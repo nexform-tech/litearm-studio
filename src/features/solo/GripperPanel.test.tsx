@@ -317,7 +317,10 @@ describe('GripperPanel', () => {
     expect(screen.getByTestId('gripper-status').textContent).toMatch(/Linux only|仅 Linux/)
     expect(screen.getByTestId('gripper-status').getAttribute('title')).toMatch(/PF_CAN|SocketCAN/)
     // 控制页的禁用原因栏把平台限制说出来，而不是把原因留给操作员猜。
-    expect(screen.getByTestId('gripper-disabled-reason').textContent).toMatch(/Linux|Linux 版/)
+    expect(screen.getByTestId('gripper-disabled-reason').textContent).toMatch(/Linux|Linux 系统/)
+    // 夹爪参数里的两根滑条也必须禁用（否则拖了没反应，又像另一个故障）。
+    expect(screen.getByTestId('gripper-force-value-slider').getAttribute('data-disabled')).not.toBeNull()
+    expect(screen.getByTestId('gripper-speed-value-slider').getAttribute('data-disabled')).not.toBeNull()
   })
 
   it('shows an unknown position as unknown rather than as zero', () => {

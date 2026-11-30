@@ -199,7 +199,7 @@ ip -details link show can0
 - 加上 `--no-gripper`，完全不使用夹爪；
 - 接口不是程序记住的那个时，用 `--can-channel <设备名>` 指定。
 
-夹爪仅包含在 Linux 版中：其 SDK 依赖 Linux SocketCAN（`PF_CAN`），Windows 上无法导入。Windows 版的夹爪面板与设置段保持原位并置灰，标注「仅 Linux 版」；控制页其他部分不变。
+夹爪仅在 Linux 系统上提供：其 SDK 依赖 Linux SocketCAN（`PF_CAN`），Windows 上无法导入。Windows 版的夹爪面板与设置段保持原位并置灰，标注「仅 Linux 系统」；控制页其他部分不变。
 
 ## 7. 首次运行：激活
 
