@@ -13,9 +13,9 @@
     "mountReverse": "反向",
     "mountMismatch": "记录声明为{{declared}}，设备实际按{{actual}}在跑 —— 请确认接线",
     "travel": "行程",
-    "noSession": "本进程没有夹爪会话。夹爪仅 Linux 版提供：SDK 依赖 SocketCAN（PF_CAN），Windows 无法加载。Linux 版请确认未以 --no-gripper 启动，且已安装 litegrip。",
+    "noSession": "当前程序没有夹爪会话。夹爪仅 Linux 版提供：SDK 依赖 SocketCAN（PF_CAN），Windows 无法加载。Linux 版请确认未以 --no-gripper 启动，且已安装 litegrip。",
     "unsupported": "仅 Linux 版",
-    "unsupportedShort": "夹爪仅 Linux 版提供；本进程没有夹爪会话。",
+    "unsupportedShort": "夹爪仅支持 Linux 版，当前不可用。",
     "unsupportedWhy": "夹爪 SDK 依赖 Linux SocketCAN（PF_CAN），Windows 版无法加载。",
     "connectHint": "连接夹爪（与机械臂共用同一条 CAN 总线）"
   },
