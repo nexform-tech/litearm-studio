@@ -26,6 +26,7 @@ litearm-python  ──USB CDC (1d50:606f @921600)──>  STM32  ──CAN──
 ### 环境要求
 
 - 控制主机：Linux 或 Windows，有一个空闲 USB 口；Python 3.10+
+- 可选夹爪：仅 Linux，SDK 依赖 SocketCAN；Windows 版没有夹爪。见 [INSTALL_ZH.md](INSTALL_ZH.md) § 6 与 [USER_MANUAL_ZH.md](USER_MANUAL_ZH.md) §3.7。
 - 机械臂控制器已上电并通过 USB 连接（USB CDC，VID:PID `1d50:606f`）
 - 只有自己构建界面时才需要 Node.js 20+ 与 pnpm
 

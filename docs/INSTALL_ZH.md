@@ -2,7 +2,7 @@
 
 # 安装 LiteArm Studio
 
-每个版本都为两个平台发布同一个程序。程序自带 Python 运行时、机械臂 SDK、夹爪 SDK、USB DFU 烧录引擎和网页界面，无需安装 Python、Node.js，也无需下载源码仓库。
+每个版本都为两个平台发布同一个程序。程序自带 Python 运行时、机械臂 SDK、USB DFU 烧录引擎和网页界面。Linux 版还自带夹爪 SDK；Windows 版无法加载它（见 § 6）。无需安装 Python、Node.js，也无需下载源码仓库。
 
 ## 1. 发布文件说明
 
@@ -185,13 +185,21 @@ sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=tt
 
 ## 6. 夹爪（仅 Linux，可选）
 
-夹爪与机械臂共用 CAN 总线，需要一个 SocketCAN 接口。默认情况下，程序会通过 `pkexec` 请求拉起该接口，并弹出图形化授权窗口。这个窗口依赖运行中的 polkit 代理，在纯 SSH 会话中不会出现。
+夹爪与机械臂共用 CAN 总线，需要一个 SocketCAN 接口。连接前先确认接口存在：
+
+```bash
+ip -details link show can0
+```
+
+输出应为 `UP`、`bitrate 1000000`。接口不存在时，检查适配器及其驱动。
+
+默认情况下，程序会通过 `pkexec` 请求拉起该接口，并弹出图形化授权窗口。这个窗口依赖运行中的 polkit 代理，在纯 SSH 会话中不会出现。
 
 - 自行拉起接口，并加上 `--no-can-setup` 跳过授权窗口；
 - 加上 `--no-gripper`，完全不使用夹爪；
 - 接口不是程序记住的那个时，用 `--can-channel <设备名>` 指定。
 
-夹爪功能仅包含在 Linux 版中。Windows 版没有这个功能，而不是被禁用：所依赖的 SDK 在 Windows 上无法导入。
+夹爪仅包含在 Linux 版中：其 SDK 依赖 Linux SocketCAN（`PF_CAN`），Windows 上无法导入。Windows 版的夹爪面板与设置段保持原位并置灰，标注「仅 Linux 版」；控制页其他部分不变。
 
 ## 7. 首次运行：激活
 

@@ -233,9 +233,9 @@ Supports spatial pose adjustments referenced to the end-effector tool:
 
 ### 3.7 LiteGrip Gripper
 
-The LiteGrip two-finger parallel gripper shares the arm's CAN bus and fills the control page's right column below the E-stop. It has its own connection, enable and stop controls; the CAN channel, mounting, calibration and travel are configured in **Settings → Gripper & bus** (§5.4), and the panel repeats the channel and CAN ID as one line of monospace text at the bottom.
+The LiteGrip two-finger parallel gripper shares the arm's CAN bus and fills the control page's right column below the E-stop. It is available in the Linux build only: its SDK needs Linux SocketCAN (`PF_CAN`), which the Windows build cannot load. On Windows the panel stays in place, disabled and labelled **Linux only**; the rest of the page is unchanged. It has its own connection, enable and stop controls; the CAN channel, mounting, calibration and travel are configured in **Settings → Gripper & bus** (§5.4), and the panel repeats the channel and CAN ID as one line of monospace text at the bottom.
 
-- Connect / Disconnect: open or close the gripper session. **Connect** is available only when the program reports a gripper session — the Linux daemon has one, the Windows build does not;
+- Connect / Disconnect: open or close the gripper session. **Connect** is available only when the daemon runs a gripper session. The Windows build never has one; on Linux, start without `--no-gripper` and with the `litegrip` SDK installed;
 - Enable / Disable: energise or release the gripper drive. Opening, closing and calibration need the drive enabled;
 - Opening: the slider sets the target opening in millimetres and sends it on release; the live reading sits next to the panel title;
 - Open / Close: drive to the open or closed mechanical stop;
@@ -315,7 +315,7 @@ How the base is mounted (upright / inverted / side ±x / ±y). The firmware has 
 
 ### 5.4 Gripper & Bus
 
-Configure the LiteGrip gripper on this CAN channel: **channel, CAN ID, mounting orientation, calibration file and measured travel**.
+Configure the LiteGrip gripper on this CAN channel: **channel, CAN ID, mounting orientation, calibration file and measured travel**. On a build without a gripper session (Windows, or Linux started with `--no-gripper`), the section stays in place but is disabled and states the reason.
 
 - Calibration comes from one of two sources: the **nominal template** (shipped with the SDK; it only declares the mounting orientation and nominal geometry and has never been measured on this machine — so millimetre targets are refused until you run a zero calibration) or a **measured calibration**;
 - The mounting orientation must match the actual wiring; the panel says so explicitly when the declared and actual orientations disagree;
@@ -417,4 +417,5 @@ application area is incomplete it stays in the bootloader, and then the steps ab
 | Red fault indicator: "Joint N Fault" | Collision obstruction, overcurrent, or driver overtemperature (>80°C) | 1. Clear physical obstructions and allow cooling<br>2. Click **Clear Fault** on the control bar<br>3. If it does not clear, click **Reset**<br>4. Still faulted: support the arm, disable, and re-enable |
 | "Controller in fault state" | Safety protection triggered (overspeed, boundary limit, communication timeout) | Clear Fault only clears latched drive alarms and Reset only resets the controller; neither guarantees a release. Support the arm, disable and re-enable. If it does not recover, restart the local program |
 | Gripper shows "Disconnected" | Cable loose, device offline, or power drop | 1. Check the end-effector connector<br>2. Click **Connect** in the gripper panel<br>3. Click **Clear Fault** once the cause is gone |
+| Gripper panel says **Linux only** and every control is disabled | This process has no gripper session. The Windows build cannot load the gripper SDK; on Linux, `--no-gripper` or a missing `litegrip` has the same effect | Windows: use a Linux control host for the gripper. Linux: start without `--no-gripper` and install the SDK (`make sdk` in a source checkout) |
 | No telemetry recorded | Arm is not in "Connected" status | Telemetry starts automatically upon live connection |

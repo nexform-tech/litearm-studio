@@ -26,6 +26,7 @@ litearm-python  ──USB CDC (1d50:606f @921600)──>  STM32  ──CAN──
 ### Requirements
 
 - Control host: Linux or Windows with a free USB port; Python 3.10+
+- Optional gripper: Linux only, because its SDK needs SocketCAN; the Windows build has no gripper. See [INSTALL.md](INSTALL.md) §6 and [USER_MANUAL.md](USER_MANUAL.md) §3.7.
 - Arm controller powered on and connected over USB (USB CDC, VID:PID `1d50:606f`)
 - Node.js 20+ and pnpm only if you are building the UI yourself
 
