@@ -93,7 +93,9 @@ def test_handshake_carries_the_gripper_connection_frame(tmp_path: Path) -> None:
     try:
         with TestClient(app) as client:
             with client.websocket_connect("/ws") as ws:
-                assert ws.receive_json()["t"] == "hello"
+                hello = ws.receive_json()
+                assert hello["t"] == "hello"
+                assert hello["gripper"] is True
                 assert ws.receive_json()["t"] == "conn"
                 # `log_meta` (接入时宣告日志流位置) 排在 `conn` 之后、`gripper_conn` 之前;
                 # 这里等的是后者, 用 `_recv_until` 跳过中间那条。
@@ -131,6 +133,7 @@ def test_health_says_so_when_there_is_no_gripper(tmp_path: Path) -> None:
             with client.websocket_connect("/ws") as ws:
                 hello = ws.receive_json()
                 assert hello["t"] == "hello"
+                assert hello["gripper"] is False
                 assert ws.receive_json()["t"] == "conn"
                 assert ws.receive_json()["t"] == "log_meta"
                 # ⚠ 没有夹爪时**不发** `gripper_conn`: 缺席不是一个连接态。

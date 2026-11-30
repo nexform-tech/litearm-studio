@@ -606,8 +606,15 @@ class Daemon:
             # 50Hz 的状态广播就能经 `_pump` 插进 `hello`/`conn` 之间, 握手顺序
             # (计划 3.1) 就不再保证。代价只是握手这几毫秒里的广播不进这个队列 ——
             # 下一拍 (20ms) 就有新的, 新窗口不会因此空一下。
+            # `gripper` is a **capability**, not a connection state: it says whether
+            # this process has a gripper session at all.  A build without one
+            # (Windows, or `--no-gripper`) never sends `gripper_conn`, so without
+            # this bit the page cannot tell "not connected yet" from "this build
+            # does not have a gripper" — and would keep showing a connection fault
+            # for a limitation the operator cannot fix.
             await self._send_direct(ws, client, {
                 "t": "hello", "daemon": self.version, "sdk": self.session.sdk_version,
+                "gripper": self.gripper is not None,
             })
             await self._send_direct(ws, client, {"t": "conn", **self.session.arm_info()})
             # ⚠ 流的元信息必须**在握手这一段**发出去 (客户端注册与 `_pump` 启动之前):

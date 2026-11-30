@@ -515,6 +515,9 @@ def test_ws_handshake_sends_hello_then_conn() -> None:
                 assert hello["t"] == "hello"
                 assert hello["daemon"] == VERSION
                 assert hello["sdk"]
+                # 这个进程没有夹爪会话 ⇒ 能力位明确为假, 页面据此显示"本版本不支持",
+                # 而不是一条永远不会到来的 gripper_conn 留下的连接故障。
+                assert hello["gripper"] is False
 
                 conn = next_frame(ws)
                 assert conn["t"] == "conn"
