@@ -15,7 +15,7 @@
     "travel": "Travel",
     "noSession": "No gripper session. The gripper is Linux-only: its SDK needs SocketCAN (PF_CAN), which Windows cannot load. On Linux, check that the daemon was not started with --no-gripper and that litegrip is installed.",
     "unsupported": "Linux only",
-    "unsupportedShort": "The gripper is Linux-only; this build does not include it.",
+    "unsupportedShort": "The gripper is Linux-only and this process has no gripper session.",
     "unsupportedWhy": "The gripper SDK needs Linux SocketCAN (PF_CAN); the Windows build cannot load it.",
     "connectHint": "Connect the gripper (it shares the arm's CAN bus)"
   },
