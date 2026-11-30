@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
+import { LineChart } from 'lucide-react'
 import {
   Chart as ChartJS,
   CategoryScale,
@@ -199,7 +200,8 @@ export function MetricsPanel({
     >
       {/* 第一行：标题、指标页签与暂停 —— 关节列表搬走以后，这一行只放这三样。 */}
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b pb-1.5">
-        <div className="text-[0.90625rem] font-semibold text-foreground">
+        <div className="flex items-center gap-1.5 text-[0.90625rem] font-semibold text-foreground">
+          <LineChart className="size-4 text-primary" />
           {t('common:metrics.title')}
         </div>
         {/* 指标切换：高度不足时不再从后往前丢图，而是让用户自己选看哪一个。
