@@ -61,7 +61,7 @@ export function GripperSection() {
 
         <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
           <Field label={t('gripper:settings.channel')}>
-            <Select value={vm.channel} onValueChange={vm.setChannel}>
+            <Select value={vm.channel} onValueChange={vm.setChannel} disabled={!vm.present}>
               <SelectTrigger id="gripper-channel" data-testid="gripper-channel">
                 {/* 内核枚举到的接口；一个都没有时仍显示当前配置，便于排查 */}
                 <SelectValue placeholder={vm.conn?.channel || '—'} />
@@ -81,6 +81,7 @@ export function GripperSection() {
               min={0}
               max={0x7ff}
               step={1}
+              disabled={!vm.present}
               onCommit={vm.setCanId}
             />
           </Field>
@@ -93,6 +94,7 @@ export function GripperSection() {
               min={0}
               max={0x7ff}
               step={1}
+              disabled={!vm.present}
               onCommit={(v) => vm.setMstId(v === 0 ? null : v)}
             />
           </Field>
@@ -146,6 +148,7 @@ export function GripperSection() {
             value={vm.importPath}
             placeholder={t('gripper:settings.importPlaceholder')}
             spellCheck={false}
+            disabled={!vm.present}
             onChange={(e) => vm.setImportPath(e.target.value)}
           />
           <Button

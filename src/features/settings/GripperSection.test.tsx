@@ -9,11 +9,13 @@ const mocks = vi.hoisted(() => {
   const state = { current: null as Record<string, unknown> | null }
   const calib = { current: null as Record<string, unknown> | null }
   const available = { current: true as boolean | null }
+  const present = { current: true }
   return {
     conn,
     state,
     calib,
     available,
+    present,
     connect: vi.fn(),
     disconnect: vi.fn(),
     listChannels: vi.fn(),
@@ -50,7 +52,7 @@ vi.mock('@/lib/arm/useGripper', () => ({
   useGripperConnection: () => ({
     conn: mocks.conn.current,
     status: mocks.conn.current ? 'connected' : 'disconnected',
-    present: true,
+    present: mocks.present.current,
     available: mocks.available.current,
     busy: { busy: false, what: '' },
     connect: mocks.connect,
@@ -102,6 +104,7 @@ describe('GripperSection', () => {
     mocks.state.current = { enabled: true, state: 'holding', gate: 'READY', positionMm: 5 }
     mocks.calib.current = null
     mocks.available.current = true
+    mocks.present.current = true
     vi.clearAllMocks()
     mocks.listChannels.mockResolvedValue(['can0'])
     mocks.writeZero.mockResolvedValue({ ok: true, beforeRad: 1.7, afterRad: 0.0001 })
@@ -110,10 +113,14 @@ describe('GripperSection', () => {
 
   it('names the Linux-only limitation when the daemon has no gripper session', async () => {
     mocks.available.current = false
+    mocks.present.current = false
     mocks.conn.current = null
     render(<GripperSection />)
     await waitFor(() => expect(mocks.listChannels).toHaveBeenCalled())
     expect(screen.getByTestId('gripper-settings-status').textContent).toMatch(/Linux only|仅 Linux/)
+    // 设置段整体惰性：通道与 ID 也不能编辑（改了也应用不了）。
+    expect((screen.getByTestId('gripper-channel') as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByTestId('gripper-import-path') as HTMLInputElement).disabled).toBe(true)
     // 设置页给出完整原因，而不只是一句"离线"。
     expect(screen.getByText(/SocketCAN/)).toBeTruthy()
   })
