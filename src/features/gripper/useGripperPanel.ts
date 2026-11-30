@@ -67,7 +67,7 @@ export type GripperPanelVm = ReturnType<typeof useGripperPanel>
  */
 export function useGripperPanel() {
   const { t } = useTranslation(['common', 'gripper'])
-  const { conn, status, present, busy, connect, disconnect } = useGripperConnection()
+  const { conn, status, present, available, busy, connect, disconnect } = useGripperConnection()
   const state = useGripperState()
   const calib = useGripperCalibration()
   useGripperAlerts()
@@ -151,10 +151,13 @@ export function useGripperPanel() {
 
   /** 为什么按钮是灰的 —— 组件必须**说出原因**，而不是只灰掉（§6.3）。
    *
-   * 没有夹爪会话时不解释：那是 daemon 侧没有夹爪的构建（Windows、
-   * `--no-gripper`），状态徽标的"离线"已经说清楚了，控制页不需要为它留一段字。
+   * 没有夹爪会话时，daemon 的 `hello.gripper` 是唯一的判据：这个构建（Windows）
+   * 或这个进程（`--no-gripper`）根本没有夹爪。这**不是**连接故障，所以要说清
+   * "仅 Linux 版提供"，不能像以前那样只留一个"离线"徽标 —— 操作员会把版本限制
+   * 当成接线问题（控制页右列那个误解）。
    */
   const disabledReason = useMemo(() => {
+    if (available === false) return t('gripper:connection.unsupportedShort')
     if (!present) return ''
     if (!connected) return t('common:disconnected')
     if (estopped) return t('common:errors.gripperEstopped')
@@ -174,7 +177,7 @@ export function useGripperPanel() {
       return why ? `${t(`gripper:gate.${gate}`)}：${why}` : t(`gripper:gate.${gate}`)
     }
     return ''
-  }, [present, connected, estopped, enabled, gate, state?.gateReason, conn?.gateReason, t])
+  }, [available, present, connected, estopped, enabled, gate, state?.gateReason, conn?.gateReason, t])
 
   const run = useCallback(
     (op: string, fn: () => Promise<unknown>) => {
@@ -260,6 +263,7 @@ export function useGripperPanel() {
   return {
     // 连接
     present,
+    available,
     status,
     connected,
     conn,

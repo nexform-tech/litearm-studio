@@ -103,6 +103,27 @@ describe('GripperClient (daemon WebSocket)', () => {
     expect(client.status).toBe('disconnected')
   })
 
+  it('takes the gripper capability from hello and keeps it across a transport drop', () => {
+    const socket = new DaemonSocket()
+    const client = new GripperClient(socket)
+    socket.connect()
+    const ws = FakeWebSocket.instances.at(-1)!
+    ws.open()
+    expect(client.available).toBeNull()
+    ws.receive({ t: 'hello', daemon: '0.1.0', sdk: '2.1.0', gripper: false })
+    expect(client.available).toBe(false)
+    // 能力与连接态分开：没有 gripper_conn 不代表"连不上"，传输断开也不该把
+    // "这个构建没有夹爪"变回未知。
+    expect(client.present).toBe(false)
+    ws.drop()
+    expect(client.available).toBe(false)
+  })
+
+  it('leaves the capability unknown when an older daemon omits the field', () => {
+    const { client } = connected()
+    expect(client.available).toBeNull()
+  })
+
   it('routes gripper_conn into the documented fields', () => {
     const { client } = connected()
     expect(client.present).toBe(true)

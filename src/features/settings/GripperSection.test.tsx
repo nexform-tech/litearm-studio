@@ -8,10 +8,12 @@ const mocks = vi.hoisted(() => {
   const conn = { current: null as Record<string, unknown> | null }
   const state = { current: null as Record<string, unknown> | null }
   const calib = { current: null as Record<string, unknown> | null }
+  const available = { current: true as boolean | null }
   return {
     conn,
     state,
     calib,
+    available,
     connect: vi.fn(),
     disconnect: vi.fn(),
     listChannels: vi.fn(),
@@ -49,6 +51,7 @@ vi.mock('@/lib/arm/useGripper', () => ({
     conn: mocks.conn.current,
     status: mocks.conn.current ? 'connected' : 'disconnected',
     present: true,
+    available: mocks.available.current,
     busy: { busy: false, what: '' },
     connect: mocks.connect,
     disconnect: mocks.disconnect,
@@ -98,10 +101,21 @@ describe('GripperSection', () => {
     }
     mocks.state.current = { enabled: true, state: 'holding', gate: 'READY', positionMm: 5 }
     mocks.calib.current = null
+    mocks.available.current = true
     vi.clearAllMocks()
     mocks.listChannels.mockResolvedValue(['can0'])
     mocks.writeZero.mockResolvedValue({ ok: true, beforeRad: 1.7, afterRad: 0.0001 })
     mocks.pickFile.mockResolvedValue({ kind: 'cancelled' })
+  })
+
+  it('names the Linux-only limitation when the daemon has no gripper session', async () => {
+    mocks.available.current = false
+    mocks.conn.current = null
+    render(<GripperSection />)
+    await waitFor(() => expect(mocks.listChannels).toHaveBeenCalled())
+    expect(screen.getByTestId('gripper-settings-status').textContent).toMatch(/Linux only|仅 Linux/)
+    // 设置页给出完整原因，而不只是一句"离线"。
+    expect(screen.getByText(/SocketCAN/)).toBeTruthy()
   })
 
   it('writes the encoder zero from the current position', async () => {

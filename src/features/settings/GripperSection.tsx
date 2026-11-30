@@ -43,16 +43,17 @@ export function GripperSection() {
             data-testid="gripper-settings-status"
             variant={vm.connected ? 'success' : 'outline'}
             className="h-auto flex-none rounded-full px-2.5 py-0.5 text-[0.71875rem] font-semibold"
+            title={vm.available === false ? t('gripper:connection.unsupportedWhy') : undefined}
           >
-            {vm.present
-              ? vm.connected
+            {vm.available === false
+              ? t('gripper:connection.unsupported')
+              : vm.connected
                 ? t('common:connected')
-                : t('common:disconnected')
-              : t('common:statusOffline')}
+                : t('common:disconnected')}
           </Badge>
         </div>
 
-        {!vm.present ? (
+        {vm.available === false ? (
           <p className="rounded-lg border border-line bg-muted/40 px-3 py-2 text-[0.71875rem] text-muted-foreground">
             {t('gripper:connection.noSession')}
           </p>

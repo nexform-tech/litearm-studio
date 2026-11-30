@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => {
   const calib = { current: null as Record<string, unknown> | null }
   const status = { current: 'disconnected' as string }
   const present = { current: true }
+  const available = { current: true as boolean | null }
   const channels = { current: ['can0'] as string[] }
   return {
     conn,
@@ -34,6 +35,7 @@ const mocks = vi.hoisted(() => {
     calib,
     status,
     present,
+    available,
     channels,
     open: vi.fn(),
     close: vi.fn(),
@@ -78,6 +80,7 @@ vi.mock('@/lib/arm/useGripper', () => ({
     conn: mocks.conn.current,
     status: mocks.status.current,
     present: mocks.present.current,
+    available: mocks.available.current,
     busy: { busy: false, what: '' },
     connect: mocks.connect,
     disconnect: mocks.disconnect,
@@ -92,6 +95,7 @@ const { GripperPanel } = await import('./GripperPanel')
 
 function connected(overrides: { conn?: Record<string, unknown>; state?: Record<string, unknown> } = {}) {
   mocks.present.current = true
+  mocks.available.current = true
   mocks.status.current = 'connected'
   mocks.conn.current = {
     status: 'connected',
@@ -301,16 +305,19 @@ describe('GripperPanel', () => {
     expect(mocks.resetStop).toHaveBeenCalledTimes(1)
   })
 
-  it('leaves the panel inert when the daemon has no gripper session', () => {
+  it('says the build has no gripper instead of showing a connection fault', () => {
     mocks.present.current = false
+    mocks.available.current = false
     mocks.conn.current = null
     mocks.status.current = 'disconnected'
     mocks.state.current = null
     render(<GripperPanel />)
     expect((screen.getByTestId('gripper-connect') as HTMLButtonElement).disabled).toBe(true)
-    // 状态徽标已经说了"离线"，不再为这个构建形态多写一段解释。
-    expect(screen.getByTestId('gripper-status').textContent).toMatch(/offline|离线/)
-    expect(screen.queryByTestId('gripper-disabled-reason')).toBeNull()
+    // 徽标说的是"仅 Linux 版"，不是误导性的"未连接/离线"。
+    expect(screen.getByTestId('gripper-status').textContent).toMatch(/Linux only|仅 Linux/)
+    expect(screen.getByTestId('gripper-status').getAttribute('title')).toMatch(/PF_CAN|SocketCAN/)
+    // 控制页的禁用原因栏把平台限制说出来，而不是把原因留给操作员猜。
+    expect(screen.getByTestId('gripper-disabled-reason').textContent).toMatch(/Linux|Linux 版/)
   })
 
   it('shows an unknown position as unknown rather than as zero', () => {

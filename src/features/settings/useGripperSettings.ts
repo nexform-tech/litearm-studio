@@ -22,7 +22,7 @@ function dirOf(path: string): string | undefined {
  */
 export function useGripperSettings() {
   const { t } = useTranslation(['common', 'gripper'])
-  const { conn, status, present } = useGripperConnection()
+  const { conn, status, present, available } = useGripperConnection()
   const state = useGripperState()
   const calib = useGripperCalibration()
   useGripperAlerts()
@@ -172,6 +172,7 @@ export function useGripperSettings() {
 
   return {
     present,
+    available,
     connected,
     conn,
     state,
