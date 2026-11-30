@@ -431,30 +431,37 @@ export function useSoloState() {
       })
   }
 
-  // 仿真模式始终展示虚拟姿态；实机模式已连接时展示同步的实际关节角；
-  // 未连接时也展示滑条对应的角度，避免读数与滑条不一致。
+  // 仿真模式始终展示虚拟姿态；实机模式已连接时展示同步的实际关节角。
+  // 实机未连接（或还没收到状态帧）时没有位姿可显示：`jointPct` 里是滑条的上一次
+  // 目标值，不是测量值。保留关节与笛卡尔两列的布局，用横杠占位 —— 既不让操作员
+  // 在「没有位姿数据」旁边读到像实时的数字，也不改变卡片高度。
   // 位姿卡给到 4 位小数：关节角 0.0001 rad ≈ 0.006°、TCP 0.1 mm，比伺服分辨率细一档，
   // 示教时该看出的差都看得出，又不会让末位一直在抖。
   // ⚠ daemon 的广播收到 6 位（`statemap._r6`），但那是为了 50Hz 帧的可读性与体积，
   // 不是测量精度；照着 6 位显示只会把噪声当成读数。
+  const poseAvailable = !s.real || (connected && armState != null)
   const jointVals = jointPct.map((pct, i) => toRad(pct, i).toFixed(4))
-  const poseJoint = jointVals.map((v, i) => ({ k: 'J' + (i + 1), v, u: 'rad' }))
+  const poseJoint = poseAvailable
+    ? jointVals.map((v, i) => ({ k: 'J' + (i + 1), v, u: 'rad' }))
+    : jointPct.map((_, i) => ({ k: 'J' + (i + 1), v: '—', u: '' }))
 
   // 关节与笛卡尔同时展示（不再用页签二选一）。顺序取 daemon `get_tcp` 的原生顺序：
   // 先位置后姿态。两列网格下因此排成 (X,Y) (Z,RX) (RY,RZ) 三行。
-  // ⚠ **没有成功读数就返回 null，不回退任何本地/初始值**：`INITIAL_STATE.cart` 是
-  // 一串写死的数字，把它当实时位姿显示会让操作员读到假数。PosePanel 会按
-  // `cartPoseHintKey` 说明「正在读 / 读失败 / 未连接 / 仿真」。
-  const poseCart = cartUnsupported || !cartPose
-    ? null
-    : [
-        { k: 'X', v: cartPose[0].toFixed(4), u: 'm' },
-        { k: 'Y', v: cartPose[1].toFixed(4), u: 'm' },
-        { k: 'Z', v: cartPose[2].toFixed(4), u: 'm' },
-        { k: 'RX', v: cartPose[3].toFixed(4), u: 'rad' },
-        { k: 'RY', v: cartPose[4].toFixed(4), u: 'rad' },
-        { k: 'RZ', v: cartPose[5].toFixed(4), u: 'rad' },
-      ]
+  // 没有成功读数时不回退任何本地/初始值：`INITIAL_STATE.cart` 是一串写死的数字，
+  // 把它当实时位姿显示会让操作员读到假数。断开/未收到状态时用横杠占住两列；
+  // 连接后读不到的情况仍由 `cartPoseHintKey` 说明原因。
+  const poseCart = !poseAvailable
+    ? ['X', 'Y', 'Z', 'RX', 'RY', 'RZ'].map((k) => ({ k, v: '—', u: '' }))
+    : cartUnsupported || !cartPose
+      ? null
+      : [
+          { k: 'X', v: cartPose[0].toFixed(4), u: 'm' },
+          { k: 'Y', v: cartPose[1].toFixed(4), u: 'm' },
+          { k: 'Z', v: cartPose[2].toFixed(4), u: 'm' },
+          { k: 'RX', v: cartPose[3].toFixed(4), u: 'rad' },
+          { k: 'RY', v: cartPose[4].toFixed(4), u: 'rad' },
+          { k: 'RZ', v: cartPose[5].toFixed(4), u: 'rad' },
+        ]
 
   const joints = jointPct.map((pct, i) => {
     // 实机：按驱动状态码逐关节显示（0=未使能、1=正常/运动中、≥8=故障）；
