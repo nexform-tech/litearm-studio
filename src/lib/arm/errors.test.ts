@@ -90,6 +90,60 @@ describe('formatArmError (daemon err.kind → i18n)', () => {
     )
   })
 
+  it('names the reason behind a firmware ENABLE rejection instead of only its code', async () => {
+    // ERR{0x10,0x03}: 固件对 ENABLE 的"可重试"档（反馈未齐 / CMODE 首写）。SDK 在抛出前
+    // 已经自动重试 12 次（3.3 s），所以到达界面的这一条不是"再按一次"就能好的那种 ——
+    // 只说"控制器拒绝了该命令（错误码 3）"等于把固件已经说清的原因丢掉。
+    await i18n.changeLanguage('zh')
+    const notReady = formatArmError(
+      daemonErr('CommandRejectedError', 'enable(12)ERR [10,03] —— 可重试', { cmd: 16, code: 3 }),
+    )
+    expect(notReady).toContain('反馈')
+    expect(notReady).toContain('重试')
+    expect(notReady).not.toContain('错误码 3')
+
+    // 锁存档：点名的按钮必须是控制栏真实存在的「复位」。
+    const latched = formatArmError(
+      daemonErr('CommandRejectedError', 'ERR [10,06]', { cmd: 16, code: 6 }),
+    )
+    expect(latched).toContain(i18n.t('solo:controlBar.reset'))
+    expect(latched).not.toContain('错误码 6')
+
+    const cmode = formatArmError(
+      daemonErr('CommandRejectedError', 'ERR [10,07]', { cmd: 16, code: 7 }),
+    )
+    expect(cmode).toContain('控制模式')
+    expect(cmode).not.toContain('错误码 7')
+
+    // 固件没有这条命令（0x00）：告诉操作员该升级，而不是透出 daemon 的中文原文。
+    const unsupported = formatArmError(
+      daemonErr('UnsupportedByFirmwareError', 'enable(12)ERR [10,00] —— 固件没有实现这条命令', {
+        cmd: 16,
+        code: 0,
+      }),
+    )
+    expect(unsupported).toContain('升级')
+    expect(unsupported).not.toContain('ERR [10,00]')
+
+    // 错误码逐命令定义：同一个 code 3 在别的命令下不许套用使能的文案。
+    expect(formatArmError(daemonErr('CommandRejectedError', 'ERR [01,03]', { cmd: 1, code: 3 }))).toBe(
+      '控制器拒绝了该命令（错误码 3）',
+    )
+
+    await i18n.changeLanguage('en')
+    const en = formatArmError(
+      daemonErr('CommandRejectedError', 'enable(12)ERR [10,03]', { cmd: 16, code: 3 }),
+    )
+    expect(en).toContain('feedback')
+    // 中文那句（daemon 的原文）不许被拼进英文句子。
+    expect(en).not.toContain('错误码')
+    expect(
+      formatArmError(daemonErr('CommandRejectedError', 'ERR [10,06]', { cmd: 16, code: 6 })),
+    ).toContain('Reset')
+
+    await i18n.changeLanguage('zh')
+  })
+
   it('names the remedy for the two ACTIVATE refusals', async () => {
     // ERR{0x3F,0x04}: 使能中。ERR{0x3F,0x02}: **聚合档** —— docs/ACTIVATION.md §7 明写
     // 不许把它说成"凭据错误"，所以这里除了断言文案有用，还要断言它**没有**替固件下结论。

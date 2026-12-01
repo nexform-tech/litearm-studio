@@ -127,6 +127,16 @@ const REASON_KEYS: Record<string, string> = {
  * 面向操作员的那一句。没登记的码照旧落到通用文案 + 原始码（见 `formatArmError`）。
  */
 const REJECTED_KEYS: Record<string, string> = {
+  // ---- 0x10 ENABLE：固件 `ctrl_enable()` 只回这五个码（真源见 SDK `errors.ERR_TEXT`）----
+  // ERR{0x10,0x00}：固件没有这条命令 —— 版本过旧（`usb_cmd.c` 的 default 分支）。
+  '16:0': 'enableUnsupportedFirmware',
+  // ERR{0x10,0x03}：**可重试档**（反馈未齐 / CMODE 首写）。SDK 在抛出前已经自动重试
+  // 12 次（3.3 s），所以文案要让操作员先查供电/通信，而不是盲目再按一次。
+  '16:3': 'enableFeedbackNotReady',
+  // ERR{0x10,0x06}：EMERGENCY / joint_fault 锁存 —— 重发无用，须先「复位」。
+  '16:6': 'enableFaultLatched',
+  // ERR{0x10,0x07}：CMODE 补写预算耗尽 —— 重发无用，须现场排查。
+  '16:7': 'enableControlModeFailed',
   // ERR{0x10,0x08} ENABLE：`ctrl_enable()` 的第一条判据就是"没激活"，重发无用、无旁路。
   '16:8': 'notActivated',
   // ERR{0x3F,0x04} ACTIVATE：固件只在**失能**时接受写授权记录（与 save_params 同语义：
@@ -166,6 +176,10 @@ const FALLBACK_ZH: Record<string, string> = {
   gripperBusy: '夹爪正在执行另一项长操作（标定），请等它结束',
   notActivated:
     '这台机械臂尚未激活，固件拒绝使能。请到「设置 → 授权激活」填写注册信息并提交激活',
+  enableUnsupportedFirmware: '控制器固件版本过旧，不支持使能命令，请升级固件',
+  enableFeedbackNotReady: '电机反馈未就绪（反馈未收齐或控制模式切换未完成），请检查驱动器供电与通信后重试',
+  enableFaultLatched: '急停或关节故障锁存，请按「复位」清除后重新使能',
+  enableControlModeFailed: '部分驱动器的控制模式切换失败，请检查驱动器供电与通信，仍失败请联系供应商',
   activationMustDisable: '固件只在失能状态下接受写入授权记录：请先按「失能」，再重新提交',
   activationWriteRejected:
     '固件拒绝了这次写入（已激活过 / 凭据与本机不符 / 写入失败共用一个错误码，无法从码上区分）：请点「刷新」看授权状态；仍未激活就核对设备 UID 后重新申请凭据',
