@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Check, X, Send } from 'lucide-react'
+import { Check, X, Send, SlidersHorizontal } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -70,8 +70,11 @@ export function JointSpacePanel({
        后裁掉。 */
     <Card className="flex-[1_0_auto] gap-2.5 rounded-[0.875rem] px-4 py-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-baseline gap-[0.5625rem]">
-          <div className="text-[0.90625rem] font-semibold text-foreground">{t('jointSpace.title')}</div>
+        <div className="flex items-center gap-[0.5625rem]">
+          <div className="flex items-center gap-1.5 text-[0.90625rem] font-semibold text-foreground">
+            <SlidersHorizontal className="size-4 text-primary" />
+            {t('jointSpace.title')}
+          </div>
           <div className="text-xs text-muted-foreground">{jointRangeLabel(joints.length)}</div>
         </div>
         <div className="flex flex-wrap items-center gap-[0.5625rem]">

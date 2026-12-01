@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next'
+import { Gauge } from 'lucide-react'
 import { Card } from '@/components/ui/card'
 
 export type PoseRow = { k: string; v: string; u: string }
@@ -41,7 +42,10 @@ export function PosePanel({
 
   return (
     <Card className="flex-none gap-2 rounded-[0.875rem] px-3.5 py-3">
-      <div className="text-[0.90625rem] font-semibold text-foreground">{t('solo:pose.title')}</div>
+      <div className="flex items-center gap-1.5 text-[0.90625rem] font-semibold text-foreground">
+        <Gauge className="size-4 text-primary" />
+        {t('solo:pose.title')}
+      </div>
       <div className="grid min-h-0 grid-cols-2 gap-x-5">
         <PoseColumn items={jointPose} labelOf={(_row, i) => t('solo:pose.jointLabel', { n: i + 1 })} />
         {cartPose ? (
