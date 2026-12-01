@@ -4,8 +4,9 @@ instead of building the project from source.
 # Installing LiteArm Studio
 
 Every release publishes the same program for two platforms. The program is
-self-contained: it carries the Python runtime, the arm SDK, the gripper SDK, the USB
-DFU engine and the web UI. You need no Python, no Node.js and no repository checkout.
+self-contained: it carries the Python runtime, the arm SDK, the USB DFU engine and the
+web UI. The Linux build also carries the gripper SDK; the Windows build cannot load it
+(see §6). You need no Python, no Node.js and no repository checkout.
 
 ## 1. What the release files are
 
@@ -231,18 +232,29 @@ Reconnect the arm after either change.
 
 ## 6. Gripper (Linux, optional)
 
-The gripper shares the arm's CAN bus and needs a SocketCAN interface. By default the
-program asks to bring it up through `pkexec`, which shows a graphical authorisation
-prompt; that prompt needs a running polkit agent, so it does nothing over a plain SSH
-session.
+The gripper shares the arm's CAN bus and needs a SocketCAN interface. Before
+connecting, check the interface:
+
+```bash
+ip -details link show can0
+```
+
+It should report `UP` and `bitrate 1000000`. If the interface is missing, the adapter
+or its driver is not loaded.
+
+By default the program asks to bring it up through `pkexec`, which shows a graphical
+authorisation prompt; that prompt needs a running polkit agent, so it does nothing over
+a plain SSH session.
 
 - Bring the interface up yourself and pass `--no-can-setup` to skip the prompt.
 - Pass `--no-gripper` to run without the gripper entirely.
 - Pass `--can-channel <device>` to name the interface if it is not the one the program
   remembers.
 
-The gripper is present in the Linux build only. It is absent from the Windows build,
-not disabled: the SDK it needs cannot import there.
+The gripper is present in the Linux build only, because its SDK needs Linux SocketCAN
+(`PF_CAN`) and cannot import on Windows. The Windows build shows the gripper panel and
+settings section disabled, labelled **Linux only**; the rest of the control page is
+unchanged.
 
 ## 7. First run: activation
 

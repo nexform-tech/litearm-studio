@@ -39,7 +39,7 @@ These are settled; the rest of the document assumes them.
 | D7 | Every SDK call happens on the tick thread. No other thread touches the gripper object. | The SDK is not thread-safe: one socket, one cached motor state, no locks. |
 | D8 | The E-stop is a `threading.Event` checked at the top of every tick. It is not a queued command. | A stop that can queue behind other work is not an emergency stop. |
 | D9 | The tick is also the keepalive. | The drive leaves the enabled state after 0.4 s without a frame from the host. |
-| D10 | Gripper support is Linux-only and is absent, not disabled, on Windows. | `import litegrip` needs `fcntl` and `PF_CAN`; it raises at import on Windows. |
+| D10 | Gripper support is Linux-only and is absent, not disabled, on Windows. | `import litegrip` needs `fcntl` and `PF_CAN`; it raises at import on Windows. The UI keeps both surfaces visible and disabled with the reason; see §6.2. |
 
 ## 3. Architecture
 
@@ -154,6 +154,11 @@ daemon cannot name passes `null` and the browser shows `text` unchanged — a
 generic "operation failed" would throw away the only clue there is.
 `gripper_busy` says a blocking call (connect, enable, clear-fault) is in
 progress, so the page can say why it is waiting.
+
+`hello` carries `gripper: true|false`, the capability bit: whether this process
+has a gripper session at all. It is not a connection state. A build without a
+session never sends `gripper_conn`; the page uses this bit to show the Linux-only
+state instead of a connection fault.
 
 ### 4.2 Uplink (browser to daemon)
 
@@ -453,6 +458,12 @@ from the arm's own controls — that is the retired product's layout
 UX baseline. Do not add a `/gripper` route, a rail item, or a top-bar title for
 it; those were removed deliberately.
 
+On a build without a gripper session — the Windows build, or Linux started with
+`--no-gripper` — both surfaces stay in place. They are disabled, the badge reads
+**Linux only**, and the disabled-reason strip names the reason. Do not hide them:
+hiding changes the page layout between builds and removes the explanation, and
+the operator reads a missing panel as a fault.
+
 The i18n namespace is `locales/{en,zh}/gripper.json`, registered in
 `src/i18n/index.ts` and asserted in `src/i18n/__tests__/i18n.test.ts`.
 
@@ -460,6 +471,10 @@ The i18n namespace is `locales/{en,zh}/gripper.json`, registered in
 
 - Everything writable is disabled unless the gripper `status` is `connected`, the
   drive is enabled, and the gate allows the command. Show why it is disabled.
+- When `hello.gripper` is false, every control is disabled, the badge reads
+  **Linux only**, and the disabled-reason strip explains that the gripper needs
+  Linux SocketCAN. The settings section shows the full reason. This is a
+  capability limit, not a connection fault; do not use the offline badge for it.
 - The aperture slider is `0..travelMm`, commits on release, and is not echoed back
   from the device while the user is dragging. "Dragging" is tracked from the
   slider's **pointer** events, not from value changes: Radix emits

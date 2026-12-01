@@ -5,11 +5,13 @@ import { formatArmError } from './errors'
 import { gripperClient } from './gripperClient'
 import type { GripperAlert, GripperCalibProgress, GripperBusy, GripperConnInfo, GripperState } from './gripperClient'
 
-/** 夹爪的连接态（`gripper_conn`，§4.1）。`present` 为 false 时本进程没有夹爪。 */
+/** 夹爪的连接态（`gripper_conn`，§4.1）。`present` 为 false 时本进程没有夹爪会话。 */
 export function useGripperConnection(): {
   conn: GripperConnInfo | null
   status: 'disconnected' | 'connecting' | 'connected' | 'error'
   present: boolean
+  /** 本进程有没有夹爪能力（`hello.gripper`）；`null` = 还没握手。 */
+  available: boolean | null
   busy: GripperBusy
   connect: (params?: Parameters<typeof gripperClient.connect>[0]) => void
   disconnect: () => void
@@ -17,6 +19,7 @@ export function useGripperConnection(): {
   const conn = useSyncExternalStore(gripperClient.subscribeConn, () => gripperClient.conn)
   const status = useSyncExternalStore(gripperClient.subscribeConn, () => gripperClient.status)
   const present = useSyncExternalStore(gripperClient.subscribeConn, () => gripperClient.present)
+  const available = useSyncExternalStore(gripperClient.subscribeConn, () => gripperClient.available)
   const busy = useSyncExternalStore(gripperClient.subscribeBusy, () => gripperClient.busy)
 
   const connect = useCallback((params?: Parameters<typeof gripperClient.connect>[0]) => {
@@ -30,7 +33,7 @@ export function useGripperConnection(): {
     })
   }, [])
 
-  return { conn, status, present, busy, connect, disconnect }
+  return { conn, status, present, available, busy, connect, disconnect }
 }
 
 /** 夹爪的实时状态（`gripper_state`）。`null` = 还没有状态帧。 */

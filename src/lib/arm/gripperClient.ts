@@ -130,6 +130,8 @@ export class GripperClient {
   readonly socket: DaemonSocket
 
   private _conn: GripperConnInfo | null = null
+  /** 本进程有没有夹爪能力（daemon `hello.gripper`）。`null` = 还没握手。 */
+  private _available: boolean | null = null
   private _state: GripperState | null = null
   private _calib: GripperCalibProgress | null = null
   private _busy: GripperBusy = { busy: false, what: '' }
@@ -148,6 +150,9 @@ export class GripperClient {
 
   constructor(socket: DaemonSocket) {
     this.socket = socket
+    // 能力位来自握手帧：没有夹爪的构建（Windows、`--no-gripper`）永远不会发
+    // `gripper_conn`，所以只听后者会把"这个构建没有夹爪"误判成"夹爪还没连上"。
+    this.socket.onFrame('hello', (msg) => this._applyHello(msg))
     this.socket.onFrame('gripper_conn', (msg) => this._applyConn(msg))
     this.socket.onFrame('gripper_state', (msg) => this._applyState(msg.state))
     this.socket.onFrame('gripper_calib', (msg) => this._applyCalib(msg))
@@ -187,6 +192,17 @@ export class GripperClient {
   /** 这一版进程有没有夹爪会话：`gripper_conn` 出现过即为有。 */
   get present() {
     return this._conn != null
+  }
+
+  /**
+   * 本进程有没有夹爪能力（`hello.gripper`）。
+   *
+   * ⚠ 与 `present` 分开：`present` 只看"收到过 `gripper_conn`"，而传输层每次
+   * 重连都会把它清空；能力位在重连之间保持不变，用它判断"这个构建不支持夹爪"，
+   * 才不会在一次 WebSocket 重连期间把 Linux 误报成 Windows。
+   */
+  get available(): boolean | null {
+    return this._available
   }
 
   subscribeConn = (cb: Listener) => {
@@ -314,6 +330,15 @@ export class GripperClient {
   }
 
   // ─────────────────────────── 内部实现 ───────────────────────────
+
+  private _applyHello(msg: Record<string, unknown>) {
+    // 旧版 daemon 不发这个字段：保持 `null`（未知），不要把它当成"没有夹爪"。
+    const next =
+      msg.gripper === true ? true : msg.gripper === false ? false : null
+    if (next === this._available) return
+    this._available = next
+    this._emitConn()
+  }
 
   private _cmd(m: string, p?: Record<string, unknown>): Promise<unknown> {
     return this.socket.sendCmd(m, p)

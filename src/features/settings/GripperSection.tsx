@@ -43,16 +43,17 @@ export function GripperSection() {
             data-testid="gripper-settings-status"
             variant={vm.connected ? 'success' : 'outline'}
             className="h-auto flex-none rounded-full px-2.5 py-0.5 text-[0.71875rem] font-semibold"
+            title={vm.available === false ? t('gripper:connection.unsupportedWhy') : undefined}
           >
-            {vm.present
-              ? vm.connected
+            {vm.available === false
+              ? t('gripper:connection.unsupported')
+              : vm.connected
                 ? t('common:connected')
-                : t('common:disconnected')
-              : t('common:statusOffline')}
+                : t('common:disconnected')}
           </Badge>
         </div>
 
-        {!vm.present ? (
+        {vm.available === false ? (
           <p className="rounded-lg border border-line bg-muted/40 px-3 py-2 text-[0.71875rem] text-muted-foreground">
             {t('gripper:connection.noSession')}
           </p>
@@ -60,7 +61,7 @@ export function GripperSection() {
 
         <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
           <Field label={t('gripper:settings.channel')}>
-            <Select value={vm.channel} onValueChange={vm.setChannel}>
+            <Select value={vm.channel} onValueChange={vm.setChannel} disabled={!vm.present}>
               <SelectTrigger id="gripper-channel" data-testid="gripper-channel">
                 {/* 内核枚举到的接口；一个都没有时仍显示当前配置，便于排查 */}
                 <SelectValue placeholder={vm.conn?.channel || '—'} />
@@ -80,6 +81,7 @@ export function GripperSection() {
               min={0}
               max={0x7ff}
               step={1}
+              disabled={!vm.present}
               onCommit={vm.setCanId}
             />
           </Field>
@@ -92,6 +94,7 @@ export function GripperSection() {
               min={0}
               max={0x7ff}
               step={1}
+              disabled={!vm.present}
               onCommit={(v) => vm.setMstId(v === 0 ? null : v)}
             />
           </Field>
@@ -145,6 +148,7 @@ export function GripperSection() {
             value={vm.importPath}
             placeholder={t('gripper:settings.importPlaceholder')}
             spellCheck={false}
+            disabled={!vm.present}
             onChange={(e) => vm.setImportPath(e.target.value)}
           />
           <Button

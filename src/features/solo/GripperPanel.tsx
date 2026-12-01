@@ -141,16 +141,17 @@ export function GripperPanel() {
             data-testid="gripper-status"
             variant={statusTone}
             className="h-auto rounded-full px-2 py-0.5 text-[0.625rem] font-semibold"
+            title={vm.available === false ? t('gripper:connection.unsupportedWhy') : undefined}
           >
-            {vm.present
-              ? vm.connected
+            {vm.available === false
+              ? t('gripper:connection.unsupported')
+              : vm.connected
                 ? t('common:connected')
                 : vm.status === 'connecting'
                   ? t('common:connecting')
                   : vm.status === 'error'
                     ? t('common:connectFailed')
-                    : t('common:disconnected')
-              : t('common:statusOffline')}
+                    : t('common:disconnected')}
           </Badge>
           {gateKnown ? (
             <Badge
@@ -183,7 +184,13 @@ export function GripperPanel() {
             id="gripper-panel-channel"
             data-testid="gripper-panel-channel"
             aria-label={t('gripper:connection.channel')}
-            title={vm.connected ? t('gripper:settings.needsDisconnect') : t('gripper:connection.connectHint')}
+            title={
+              vm.available === false
+                ? t('gripper:connection.unsupportedWhy')
+                : vm.connected
+                  ? t('gripper:settings.needsDisconnect')
+                  : t('gripper:connection.connectHint')
+            }
             className="h-7.5 min-w-0 flex-1 rounded-md font-mono text-[0.71875rem]"
           >
             <SelectValue placeholder="—" />
@@ -208,7 +215,11 @@ export function GripperPanel() {
             variant={vm.connected ? 'ghost' : 'default'}
             className="h-7.5 flex-1 rounded-md px-2 text-[0.71875rem] font-medium"
             disabled={!vm.present || vm.connected || vm.status === 'connecting'}
-            title={t('gripper:connection.connectHint')}
+            title={
+              vm.available === false
+                ? t('gripper:connection.unsupportedWhy')
+                : t('gripper:connection.connectHint')
+            }
             onClick={() => vm.connect(channel ? { channel } : {})}
           >
             {t('nav:connect')}
@@ -259,6 +270,7 @@ export function GripperPanel() {
           id="gripper-disabled-reason"
           data-testid="gripper-disabled-reason"
           className="flex items-center gap-1.5 rounded-lg border border-warn-line bg-warn-soft px-2.5 py-1.5 text-[0.65625rem] leading-snug text-warn"
+          title={vm.available === false ? t('gripper:connection.noSession') : undefined}
         >
           <TriangleAlert size="0.75rem" className="flex-none" />
           <span className="truncate">{vm.disabledReason}</span>

@@ -8,12 +8,14 @@ const mocks = vi.hoisted(() => {
   const calib = { current: null as Record<string, unknown> | null }
   const status = { current: 'connected' as string }
   const present = { current: true }
+  const available = { current: true as boolean | null }
   return {
     conn,
     state,
     calib,
     status,
     present,
+    available,
     connect: vi.fn(),
     disconnect: vi.fn(),
     listChannels: vi.fn(),
@@ -46,6 +48,7 @@ vi.mock('@/lib/arm/useGripper', () => ({
     conn: mocks.conn.current,
     status: mocks.status.current,
     present: mocks.present.current,
+    available: mocks.available.current,
     busy: { busy: false, what: '' },
     connect: vi.fn(),
     disconnect: vi.fn(),
@@ -64,6 +67,7 @@ const { useGripperSettings } = await import('./useGripperSettings')
 
 function connected(overrides: Record<string, unknown> = {}) {
   mocks.present.current = true
+  mocks.available.current = true
   mocks.status.current = 'connected'
   mocks.conn.current = {
     status: 'connected',
