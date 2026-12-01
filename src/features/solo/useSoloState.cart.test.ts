@@ -178,7 +178,8 @@ describe('useSoloState cartesian capability gating', () => {
 
     // 没有 conn 帧就没有能力结论；未连接发不出指令，与固件是否支持笛卡尔无关。
     expect(result.current.cartUnsupported).toBe(false)
-    expect(result.current.poseCart).toBeNull()
+    // 断开时两列都用横杠占位，不显示「没有位姿数据」的文字，卡片布局保持不变。
+    expect(result.current.poseCart?.map((p) => p.v)).toEqual(['—', '—', '—', '—', '—', '—'])
     expect(result.current.cartPoseHintKey).toBe('solo:cartesian.poseDisconnected')
   })
 
