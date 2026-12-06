@@ -42,8 +42,32 @@ concurrency:
   cancel-in-progress: false # never cancel a release mid-flight
 
 jobs:
+  # 发布前先确认锁文件没有落后于上游：guard 失败时 release 不会跑，也就不会打 tag、
+  # 发一版旧模型。这是 v0.25.4/v0.26.0 的教训 —— 它们都带着 v2.0.0，而上游已经 v2.2.0。
+  # 只拉 tag 列表（`--check`），不下载 60 MB 的模型。
+  guard:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout Studio
+        uses: actions/checkout@v4
+        with:
+          path: litearm-studio
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Refuse to release a stale robot model
+        working-directory: litearm-studio
+        run: node scripts/fetch-description.mjs --check
+
   # Versioning only: commit prefixes -> tag -> GitHub release. Language-agnostic.
   release:
+    needs: guard
     # Pin to a moving major tag (`@v1`), or to a commit SHA for maximum safety.
     uses: nexform-tech/workflows/.github/workflows/release.yml@v1
 

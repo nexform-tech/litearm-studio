@@ -8,7 +8,7 @@
 //
 //     https://github.com/nexform-tech/litearm-description    (package SE/litearm_description)
 //
-// Two modes, and the difference is the whole point:
+// Three modes, and the difference is the whole point:
 //
 //   track (default)  resolve the newest upstream tag, use it, and rewrite
 //                    `description.lock.json` when it moved. Local builds follow upstream,
@@ -19,12 +19,18 @@
 //                    hashes. `make deb` and the release workflow run this way: same tree,
 //                    same package. The lock pins **content**, not just a ref name, because
 //                    upstream can move a tag.
+//   check            (`--check`, or LITEARM_DESCRIPTION_MODE=check) only compare the ref the
+//                    lock pins with the newest upstream tag. No downloads, no writes.
+//                    Exit 0 when they match, 1 when the lock is behind, 2 when upstream
+//                    cannot be asked. The scheduled freshness job and the release gate run
+//                    this; a stale lock is how a release shipped the old model before.
 //
 //   node scripts/fetch-description.mjs                # newest tag, update the lock
 //   node scripts/fetch-description.mjs --locked       # exactly what the lock pins
+//   node scripts/fetch-description.mjs --check        # is the lock behind upstream?
 //   node scripts/fetch-description.mjs --ref v2.0.0   # one specific ref, lock untouched
 //
-// Environment: LITEARM_DESCRIPTION_REF, LITEARM_DESCRIPTION_MODE (track|locked),
+// Environment: LITEARM_DESCRIPTION_REF, LITEARM_DESCRIPTION_MODE (track|locked|check),
 // LITEARM_DESCRIPTION_REPO, LITEARM_DESCRIPTION_QUIET, and the three a mirror needs —
 // LITEARM_DESCRIPTION_GIT_URL (the tag list), LITEARM_DESCRIPTION_BASE_URL (the files).
 //
@@ -55,6 +61,7 @@ const BASE_URL = (process.env.LITEARM_DESCRIPTION_BASE_URL || `https://raw.githu
 const GIT_URL = process.env.LITEARM_DESCRIPTION_GIT_URL || `https://github.com/${REPO}.git`
 
 const LOCKED = process.argv.includes('--locked') || process.env.LITEARM_DESCRIPTION_MODE === 'locked'
+const CHECK = process.argv.includes('--check') || process.env.LITEARM_DESCRIPTION_MODE === 'check'
 const QUIET = process.argv.includes('--quiet') || process.env.LITEARM_DESCRIPTION_QUIET === '1'
 const say = (msg) => { if (!QUIET) process.stderr.write(`[description] ${msg}\n`) }
 const warn = (msg) => process.stderr.write(`[description] ${msg}\n`)
@@ -97,6 +104,36 @@ async function newestTag() {
     .sort((a, b) => a.parts[0] - b.parts[0] || a.parts[1] - b.parts[1] || a.parts[2] - b.parts[2])
   if (!versions.length) throw new Error(`no version tags in https://github.com/${REPO}`)
   return versions.at(-1).ref
+}
+
+/**
+ * `--check`: compare the lock's ref with the newest upstream tag, without touching the
+ * network beyond `git ls-remote` and without writing anything. Exit codes are the
+ * interface: 0 up to date, 1 stale, 2 upstream could not be asked. CI distinguishes 1
+ * ("open an issue") from 2 ("the check itself is broken").
+ */
+async function check() {
+  const lock = readJson(LOCK_PATH)
+  if (!lock) {
+    process.stderr.write('[description] error: --check needs description.lock.json; run without --check once to create it\n')
+    process.exit(2)
+  }
+  let latest
+  try {
+    latest = await newestTag()
+  } catch (error) {
+    process.stderr.write(`[description] cannot reach ${REPO} to compare tags: ${reason(error)}\n`)
+    process.exit(2)
+  }
+  if (latest === lock.ref) {
+    say(`${lock.ref} is the newest upstream tag`)
+    return
+  }
+  process.stderr.write(
+    `[description] stale: description.lock.json pins ${lock.ref}, upstream newest tag is ${latest}\n` +
+      `[description] run \`node scripts/fetch-description.mjs\` or \`make description\`, then commit description.lock.json\n`,
+  )
+  process.exit(1)
 }
 
 /** Every `meshes/...` the URDF's visuals and collisions point at, in document order. */
@@ -184,6 +221,10 @@ function writeMarker(ref, files, bytes) {
 }
 
 async function main() {
+  if (CHECK) {
+    await check()
+    return
+  }
   const lock = readJson(LOCK_PATH)
   const marker = readJson(MARKER)
 

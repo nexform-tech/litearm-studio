@@ -1,0 +1,92 @@
+# Keeps the pinned robot model from silently falling behind upstream.
+#
+# The model is not in this repository: CI and release builds take exactly the
+# bytes `description.lock.json` pins. Track mode (`pnpm dev` / `build` / `test`)
+# follows the newest upstream tag, but it only rewrites the lock in a developer's
+# working tree — if nobody commits that change, releases keep shipping the old
+# model. That is how the studio shipped v2.0.0 while upstream was on v2.2.0.
+#
+# This job is the cheap early warning: `--check` only asks upstream for its tag
+# list (no model download, no writes) and exits 0 up to date, 1 stale, 2 cannot
+# ask. On 1 it opens/refreshes an issue; on 2 it fails the job, because an
+# unreachable upstream is not evidence of a stale lock.
+name: Description freshness
+
+on:
+  schedule:
+    # Daily is enough: the release workflow also runs this check before building,
+    # so this job warns the team before a release is attempted rather than
+    # catching the problem at the last second.
+    - cron: '23 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Compare the lock with the newest upstream tag
+        id: check
+        run: |
+          set +e
+          node scripts/fetch-description.mjs --check > "$RUNNER_TEMP/description-check.log" 2>&1
+          code=$?
+          set -e
+          cat "$RUNNER_TEMP/description-check.log"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          # 0 = up to date and 1 = stale are both answers. Anything else (2 = upstream
+          # unreachable, or a crash) is the check failing, not a verdict.
+          if [ "$code" -ne 0 ] && [ "$code" -ne 1 ]; then exit "$code"; fi
+
+      - name: Open or refresh the drift issue
+        if: steps.check.outputs.code == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          title='The robot model lock is behind upstream'
+          number=$(gh issue list --state open --limit 100 --json number,title \
+            --jq '[.[] | select(.title == "The robot model lock is behind upstream")][0].number // empty')
+          {
+            echo 'The scheduled description check found `description.lock.json` behind the newest tag in `nexform-tech/litearm-description`:'
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/description-check.log"
+            echo '```'
+            echo
+            echo 'Run `make description`, commit `description.lock.json`, and open a PR. The release workflow refuses to build while the lock is stale.'
+            echo
+            echo "Workflow run: $RUN_URL"
+          } > "$RUNNER_TEMP/description-issue.md"
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body-file "$RUNNER_TEMP/description-issue.md"
+          else
+            gh issue create --title "$title" --body-file "$RUNNER_TEMP/description-issue.md" \
+              --label P1 --label 'status: needs-triage'
+          fi
+
+      - name: Close the drift issue once back in sync
+        if: steps.check.outputs.code == '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          number=$(gh issue list --state open --limit 100 --json number,title \
+            --jq '[.[] | select(.title == "The robot model lock is behind upstream")][0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue close "$number" --comment "The lock now matches the newest upstream tag again. ($RUN_URL)"
+          fi
