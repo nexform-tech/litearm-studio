@@ -125,21 +125,26 @@ upstream to the shipped panel:
 1. `scripts/fetch-description.mjs` fetches the ten files into `.cache/description/` — the raw
    upstream bytes, which the lock pins and verifies.
 2. `scripts/build-description.mjs` decimates those meshes and writes the preview into
-   `public/description/` (about 6 MiB / 129k triangles, down from 60 MiB / 1.26M). The URDF
+   `public/description/` (about 6.5 MiB / 137k triangles, down from 63 MiB / 1.31M). The URDF
    and every file name stay unchanged, so urdf-loader and the daemon need no special case.
 
 Both steps run before every `pnpm dev`, `pnpm build` and `pnpm test`; `dist/` the daemon
-serves is built from the derived copy. Two modes, and which one you get depends on who is
+serves is built from the derived copy. Three modes, and which one you get depends on who is
 building:
 
 | | resolves | use it for |
 | :--- | :--- | :--- |
 | **track** (default) | the newest upstream tag; rewrites `description.lock.json` when it moved | local dev, `pnpm test` — you see a model change the next time you build |
 | **locked** (`LITEARM_DESCRIPTION_MODE=locked`) | exactly the ref `description.lock.json` pins, hash-checked | `make deb`, the release workflow, CI — same tree, same package |
+| **check** (`--check`, `make description-check`) | only compares the lock's ref with the newest upstream tag; downloads nothing | the daily freshness job and the release gate — a stale lock blocks a release |
 
 `description.lock.json` pins each file's sha256, not just the tag, so a tag that moves upstream
 cannot silently change what a release contains. When tracking moves it, **commit that file** —
-it is the only thing that decides what a release ships.
+it is the only thing that decides what a release ships. A scheduled workflow runs the check
+daily and opens an issue when the lock falls behind; the release workflow runs the same check
+before it tags a version, so a stale lock cannot ship. That closes the gap #226 left: fetching
+the model is automatic, but the lock still needs a commit, so something has to notice when
+nobody made it.
 
 Every run re-hashes the ten cached files against the lock, about 1.5 s. The preview step is
 cached too: it costs about 2.5 s the first time and under 0.1 s after that. Track mode also
@@ -154,9 +159,10 @@ over.
 ```bash
 make description                # fetch the newest tag now, update the lock, derive the preview
 make description-locked         # fetch exactly what the lock pins, verify hashes, derive the preview
+make description-check          # fail if the lock is behind the newest upstream tag (no download)
 ```
 
-⚠ `public/description/` is a derived build artifact in both cases and stays out of git
+⚠ `public/description/` is a derived build artifact in track and locked builds and stays out of git
 (`.gitignore`), so do not "fix" the model there by hand: the next build overwrites it, and
 `src/description.model.test.ts` fails when what is on disk disagrees with the lock, with the
 link and joint names the viewport drives, or with the preview's triangle budget. The pinned

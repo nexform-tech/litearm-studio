@@ -114,20 +114,23 @@ litearm-studio-daemon --fake       # 离线：用 SDK 的假传输跑完整会�
 1. `scripts/fetch-description.mjs` 把那十个文件取到 `.cache/description/` —— 上游原始字节，
    锁文件钉住并逐文件核对的就是这一份；
 2. `scripts/build-description.mjs` 对网格做减面，把预览写进 `public/description/`
-   （约 6 MiB / 129k 三角面，原始为 60 MiB / 1.26M）。URDF 与所有文件名保持不变，所以
+   （约 6.5 MiB / 137k 三角面，原始为 63 MiB / 1.31M）。URDF 与所有文件名保持不变，所以
    urdf-loader 和守护进程都不需要特殊处理。
 
 每次 `pnpm dev` / `pnpm build` / `pnpm test` 之前两步都会跑；守护进程托管的 `dist/` 就是
-从派生出的这份预览构建的。两种模式，谁在构建决定拿到哪种：
+从派生出的这份预览构建的。三种模式，谁在构建决定拿到哪种：
 
 | | 取哪个版本 | 用在哪 |
 | :--- | :--- | :--- |
 | **track**（默认） | 上游最新的 tag；它一动就改写 `description.lock.json` | 本地开发、`pnpm test` —— 上游换了模型，下次构建就能看见 |
 | **locked**（`LITEARM_DESCRIPTION_MODE=locked`） | 恰好是 `description.lock.json` 钉住的 ref，逐个核对哈希 | `make deb`、发布工作流、CI —— 同一棵树，同一个包 |
+| **check**（`--check`、`make description-check`） | 只比较锁文件的 ref 与上游最新 tag；不下载、不写文件 | 每日巡检与发布前拦截 —— 锁落后时发不了版 |
 
 `description.lock.json` 钉的是每个文件的 sha256 而不只是 tag，所以上游挪了 tag 也不会
 悄悄换掉发布产物里的字节。track 模式把它改动之后，**记得提交这个文件** —— 发布构建装哪份
-模型，只由它决定。
+模型，只由它决定。每日巡检会在锁落后时自动开 issue；发布工作流在打 tag 之前跑同一个检查，
+所以旧模型发不出去。这补上了 #226 留下的缺口：拉取模型是自动的，但锁文件仍要人提交，
+必须有东西发现"没人提交"。
 
 每次构建都会拿这些哈希核对缓存里的副本，约 1.5 秒。减面步骤也有缓存：第一次约 2.5 秒，
 之后不到 0.1 秒。track 模式还会向上游要一次 tag 列表（一个小请求），没更新就不下载任何
@@ -139,9 +142,10 @@ litearm-studio-daemon --fake       # 离线：用 SDK 的假传输跑完整会�
 ```bash
 make description                # 现在就去取最新 tag，更新锁文件，并派生预览
 make description-locked         # 严格按锁文件取，核对哈希，并派生预览
+make description-check          # 锁文件落后于上游最新 tag 时失败（不下载）
 ```
 
-⚠ `public/description/` 两种模式下都是派生出来的构建产物，不入 git（`.gitignore`），所以
+⚠ `public/description/` 在 track 与 locked 两种模式下都是派生出来的构建产物，不入 git（`.gitignore`），所以
 别在里面手动"修"模型：下次构建就覆盖，而 `src/description.model.test.ts` 会在它与锁文件
 对不上、与视口要驱动的 link / joint 名对不上，或者超出预览的三角面预算时判失败。钉住的
 上游原始字节在 `.cache/description/`，同样不入 git。
