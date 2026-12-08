@@ -44,7 +44,8 @@ vi.mock('@/lib/arm', () => ({
     zeroGStop: mocks.zeroGStop,
   },
   formatArmError: (e: unknown) => (e instanceof Error ? e.message : String(e)),
-  isMotionSuperseded: () => false,
+  // 与 daemon 的 MotionSupersededError 同义：旧命令被新目标接管后晚到的失败。
+  isMotionSuperseded: (e: unknown) => e instanceof Error && e.message === 'superseded',
   useArmConnection: () => ({ status: mocks.status, conn: mocks.conn }),
   useArmState: () => mocks.armState,
   useArmMetrics: () => ({}),
@@ -82,13 +83,15 @@ const LIMITS = Array.from({ length: 7 }, (_, i) => ({ idx: i, kp: 1, kd: 1, tau_
 
 const POSE = [0.3, 0, 0.4, 0, 0, 0]
 
-type Deferred<T> = { promise: Promise<T>; resolve: (v: T) => void }
+type Deferred<T> = { promise: Promise<T>; resolve: (v: T) => void; reject: (e: unknown) => void }
 function deferred<T>(): Deferred<T> {
   let resolve!: (v: T) => void
-  const promise = new Promise<T>((res) => {
+  let reject!: (e: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
     resolve = res
+    reject = rej
   })
-  return { promise, resolve }
+  return { promise, resolve, reject }
 }
 
 async function renderSolo() {
@@ -370,6 +373,114 @@ describe('useSoloState joint dispatch', () => {
     expect(mocks.movel).toHaveBeenCalledTimes(1)
     expect(mocks.movel.mock.calls[0][0]).toEqual(target)
     expect(mocks.toastWarning).not.toHaveBeenCalled()
+  })
+
+  // 反馈：“就拽这个条，拽完跳回去了，拽了好几次。过一会才动”——运动中拖 J7，
+  // 广播在手臂起步前还报着旧角度，滑条不能因此把刚下发的目标弹回去。
+  it('keeps the committed target on the slider until the move lands', async () => {
+    const { result, rerender } = await renderSolo()
+    expectJointPct(result, [50, 50, 50, 50, 50, 50, 50])
+
+    const move = deferred<unknown>()
+    mocks.movej.mockReset().mockReturnValue(move.promise)
+
+    act(() => result.current.dispatchJoint(6, 70))
+    expect(mocks.movej).toHaveBeenCalledTimes(1)
+    expectJointPct(result, [50, 50, 50, 50, 50, 50, 70])
+
+    // 广播还在报“手臂没动”的旧角度（这也是运动中拖动的场景）。滑条留在目标上，
+    // 但状态卡（测量值）必须继续报真实姿态。
+    mocks.armState = enabledArm()
+    act(() => rerender())
+    expectJointPct(result, [50, 50, 50, 50, 50, 50, 70])
+    expect(result.current.poseJoint[6].v).toBe('0.0000')
+
+    // 落地 = 到位：此时广播已跟上目标，撤掉保持后跟随实测，数值不跳。
+    mocks.armState = enabledArm({ q: [0, 0, 0, 0, 0, 0, 0.4] })
+    act(() => rerender())
+    move.resolve(null)
+    await settle()
+    expectJointPct(result, [50, 50, 50, 50, 50, 50, 70])
+    expect(result.current.poseJoint[6].v).toBe('0.4000')
+  })
+
+  it('returns the slider to the reported position when the move fails', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { result } = await renderSolo()
+
+    const move = deferred<unknown>()
+    mocks.movej.mockReset().mockReturnValue(move.promise)
+
+    act(() => result.current.dispatchJoint(6, 70))
+    expectJointPct(result, [50, 50, 50, 50, 50, 50, 70])
+
+    // 不可达 / 固件拒绝 / 超时：命令 reject，保持必须撤掉，滑条回到实测，
+    // 不能让操作员一直看到一条没走到的目标。
+    move.reject(new Error('unreachable'))
+    await settle()
+
+    expectJointPct(result, [50, 50, 50, 50, 50, 50, 50])
+    expect(mocks.toastError).toHaveBeenCalledTimes(1)
+    consoleError.mockRestore()
+  })
+
+  it('lets a newer drag own the slider when the older move settles late', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { result, rerender } = await renderSolo()
+
+    const first = deferred<unknown>()
+    const second = deferred<unknown>()
+    mocks.movej
+      .mockReset()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise)
+
+    act(() => result.current.dispatchJoint(6, 70))
+    act(() => result.current.dispatchJoint(6, 80))
+    expect(mocks.movej).toHaveBeenCalledTimes(2)
+    expectJointPct(result, [50, 50, 50, 50, 50, 50, 80])
+
+    // 被接管的旧命令晚到的失败不是操作员要的结果：它既不该报错，也不许
+    // 把新目标从滑条上清掉。
+    first.reject(new Error('superseded'))
+    await settle()
+    expectJointPct(result, [50, 50, 50, 50, 50, 50, 80])
+    expect(mocks.toastError).not.toHaveBeenCalled()
+
+    // 最新那条落地后才回到实测。
+    mocks.armState = enabledArm({ q: [0, 0, 0, 0, 0, 0, 0.6] })
+    act(() => rerender())
+    second.resolve(null)
+    await settle()
+    expectJointPct(result, [50, 50, 50, 50, 50, 50, 80])
+    consoleError.mockRestore()
+  })
+
+  it('drops the held target as soon as the arm is no longer operational', async () => {
+    const { result, rerender } = await renderSolo()
+
+    const move = deferred<unknown>()
+    mocks.movej.mockReset().mockReturnValue(move.promise)
+    act(() => result.current.dispatchJoint(6, 70))
+    expectJointPct(result, [50, 50, 50, 50, 50, 50, 70])
+
+    // 失能 / 故障 / 急停 / 断线：命令已经不可能按目标落地，立即回到实测。
+    mocks.armState = enabledArm({ enabled: false })
+    act(() => rerender())
+    expectJointPct(result, [50, 50, 50, 50, 50, 50, 50])
+  })
+
+  // 3D 预览右上角的“运动中”角标只认真实广播；仿真模式没有真机，不显示。
+  it('reports moving only while the real arm broadcasts moving', async () => {
+    const { result, rerender } = await renderSolo()
+    expect(result.current.moving).toBe(false)
+
+    mocks.armState = enabledArm({ state: 'moving' })
+    act(() => rerender())
+    expect(result.current.moving).toBe(true)
+
+    act(() => result.current.viewTabs.find((tab) => tab.key === 'sim')!.onClick())
+    expect(result.current.moving).toBe(false)
   })
 })
 
