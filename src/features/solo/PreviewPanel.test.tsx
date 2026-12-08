@@ -35,7 +35,10 @@ describe('PreviewPanel motion badge', () => {
 
     const badge = await screen.findByTestId('preview-moving')
     expect(badge.textContent).toContain(i18n.t('common:moving'))
-    expect(badge.getAttribute('role')).toBe('status')
+    // live region 常驻，文本随运动状态切换；角标本身是 aria-hidden 的纯视觉件。
+    const live = screen.getByTestId('preview-moving-live')
+    expect(live.getAttribute('role')).toBe('status')
+    expect(live.textContent).toContain(i18n.t('common:moving'))
   })
 
   it('hides the moving badge once the arm stops', async () => {
@@ -44,5 +47,6 @@ describe('PreviewPanel motion badge', () => {
     // 等 lazy 视口挂载后再断言，避免把 Suspense 的空白误判成"没有角标"。
     expect(await screen.findByTestId('robot-viewport')).toBeDefined()
     expect(screen.queryByTestId('preview-moving')).toBeNull()
+    expect(screen.getByTestId('preview-moving-live').textContent ?? '').toBe('')
   })
 })

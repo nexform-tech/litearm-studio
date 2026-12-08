@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   ports: { current: [] as string[] },
   // 顶栏右侧的状态读数全部来自这一帧 —— 测试要能给它换值。
   armState: { current: null as Record<string, unknown> | null },
+  motionBusy: { current: false as boolean },
   reload: vi.fn(),
   connect: vi.fn(),
   disconnect: vi.fn(),
@@ -38,7 +39,7 @@ vi.mock('@/lib/arm', () => ({
   useArmConnection: () => ({
     status: mocks.status.current,
     conn: mocks.conn.current,
-    motionBusy: false,
+    motionBusy: mocks.motionBusy.current,
     lastError: null,
     connectError: null,
     connect: mocks.connect,
@@ -76,6 +77,7 @@ describe('TopBar port picker', () => {
     mocks.conn.current = null
     mocks.ports.current = ['/dev/ttyACM0', '/dev/ttyUSB0']
     mocks.armState.current = null
+    mocks.motionBusy.current = false
     vi.clearAllMocks()
   })
 
@@ -142,6 +144,7 @@ describe('TopBar live arm state', () => {
     mocks.conn.current = { port: '/dev/ttyACM0', firmware: 'Litearm1.8.0-7J' }
     mocks.ports.current = []
     mocks.armState.current = null
+    mocks.motionBusy.current = false
   })
 
   it('reads enable and run state off the broadcast state frame', () => {
@@ -166,6 +169,14 @@ describe('TopBar live arm state', () => {
 
   it('marks a moving run state with a pulsing dot', () => {
     mocks.armState.current = { enabled: true, state: 'moving', errs: [0, 0] }
+    render(<TopBar />)
+
+    expect(screen.getByTestId('topbar-moving')).toBeDefined()
+  })
+
+  it('marks an in-flight command before the broadcast state changes', () => {
+    mocks.armState.current = { enabled: true, state: 'ready', errs: [0, 0] }
+    mocks.motionBusy.current = true
     render(<TopBar />)
 
     expect(screen.getByTestId('topbar-moving')).toBeDefined()
