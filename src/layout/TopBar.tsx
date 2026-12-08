@@ -85,16 +85,21 @@ export function TopBar() {
       k: t('common:armEnable'),
       v: armEnabled == null ? '—' : armEnabled ? t('common:enabled') : t('common:disabled'),
       tone: armEnabled === true ? 'success' : 'none',
+      pulse: false,
     },
     {
       k: t('common:runState'),
       v: runState == null ? '—' : runStateKey ? t(runStateKey) : runState,
       tone: runState === 'fault' ? 'danger' : 'none',
+      // 顶栏本来就写着 Moving，但它是 12px 的小字；运动时加一颗呼吸点，扫一眼就能
+      // 看出"现在在动"，不必去读那一行。
+      pulse: runState === 'moving',
     },
     {
       k: t('common:faultStatus'),
       v: hasFault == null ? '—' : hasFault ? t('common:hasFault') : t('common:noFault'),
       tone: hasFault == null ? 'none' : hasFault ? 'danger' : 'success',
+      pulse: false,
     },
   ]
   const badgeVariant = connected ? 'success' : status === 'error' ? 'destructive' : 'outline'
@@ -215,6 +220,12 @@ export function TopBar() {
                   h.tone === 'success' ? 'text-success' : h.tone === 'danger' ? 'text-destructive' : 'text-foreground',
                 )}
               >
+                {h.pulse ? (
+                  <span
+                    data-testid="topbar-moving"
+                    className="mr-1 inline-block size-1.5 -translate-y-px animate-pulse rounded-full bg-[var(--info)] align-middle"
+                  />
+                ) : null}
                 {h.v}
               </div>
             </div>

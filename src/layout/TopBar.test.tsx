@@ -164,6 +164,20 @@ describe('TopBar live arm state', () => {
     expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(2)
   })
 
+  it('marks a moving run state with a pulsing dot', () => {
+    mocks.armState.current = { enabled: true, state: 'moving', errs: [0, 0] }
+    render(<TopBar />)
+
+    expect(screen.getByTestId('topbar-moving')).toBeDefined()
+  })
+
+  it('does not mark a ready arm as moving', () => {
+    mocks.armState.current = { enabled: true, state: 'ready', errs: [0, 0] }
+    render(<TopBar />)
+
+    expect(screen.queryByTestId('topbar-moving')).toBeNull()
+  })
+
   it('prints a state string it does not know verbatim', () => {
     // 固件加了新状态时, 让操作员看到固件真正说的那个词, 而不是一句我们猜的翻译。
     mocks.armState.current = { enabled: false, state: 'calibrating_j2', errs: [] }
