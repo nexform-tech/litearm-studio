@@ -333,8 +333,8 @@ class Daemon:
         #: 夹爪会话 (§3) —— 与臂会话并列, 各推各的帧、各走各的命令白名单。
         #: `None` = 本进程没有夹爪 (非 Linux, 或 `--no-gripper`)。
         self.gripper = gripper
-        #: 应用更新检查 (P1 只检查与提示; 下载/安装是后续阶段)。永远是对象,
-        #: 禁用时状态是 `disabled` —— `/api/update` 无论什么形态都要能答话。
+        #: 应用更新 (检查、下载、安装)。永远是对象, 禁用时状态是 `disabled` ——
+        #: `/api/update` 无论什么形态都要能答话。
         self.updater = updater
         self.version = version
         self.ui_dir = ui_dir
@@ -358,6 +358,40 @@ class Daemon:
         # 结构化记录 → `log` 帧 (issue #79 第 2 点)。文件仍是权威历史, 这一路只让页面
         # 实时跟上; 没有客户端时 `_on_log_record` 立刻返回, 不排任何东西。
         obs.set_sink(self._on_log_record)
+
+    # ------------------------------------------------------------ 更新状态的聚合
+    def _update_safety(self, state: Optional[dict] = None) -> dict:
+        """安装前要看的几条事实 —— 与更新状态一起交给页面。
+
+        这是**提示**, 不是闸门: 真正的拒绝发生在 `/api/update/apply` 与 helper 里
+        (见 `docs/OTA.md` §3.3 的 "Safety gates")。页面拿它来提前画警告, daemon 仍会
+        在请求到达时重新读一遍。
+        """
+        def ask(obj: Any, name: str) -> bool:
+            fn = getattr(obj, name, None)
+            if fn is None:
+                return False
+            try:
+                return bool(fn())
+            except Exception:  # noqa: BLE001 - 一条提示读不到不该让状态接口失败
+                log.warning("读取更新安全信息 %s 失败", name, exc_info=True)
+                return False
+
+        gripper = self.gripper
+        return {
+            "motionInFlight": ask(self.session, "motion_in_flight"),
+            "firmwareRunning": ask(self.session, "firmware_running"),
+            "armEnabled": ask(self.session, "arm_enabled"),
+            "gripperEnabled": ask(gripper, "enabled") if gripper is not None else False,
+            "gripperHolding": ask(gripper, "holding") if gripper is not None else False,
+            "targetWritable": None if state is None else state.get("targetWritable"),
+        }
+
+    def update_state(self) -> dict:
+        """`GET /api/update` 的完整负载: 更新器的状态 + 本进程的安全事实。"""
+        state = dict(self.updater.state())
+        state["safety"] = self._update_safety(state)
+        return state
 
     # ------------------------------------------------------------ 会话事件 → WS
     def _on_session_event(self, event: dict) -> None:
@@ -1150,7 +1184,8 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
                save_path: Optional[Callable[[str], Optional[str]]] = None,
                pick_path: Optional[Callable[[Optional[str]], Optional[str]]] = None,
                system_languages: Optional[Sequence[str]] = None,
-               updater: Optional[Any] = None) -> FastAPI:
+               updater: Optional[Any] = None,
+               request_exit: Optional[Callable[[], None]] = None) -> FastAPI:
     """建 FastAPI 应用 (不含绑定/启动 —— 那是 `run()` 的事)。
 
     `/api/health` 返回版本与连接状态; 给了静态目录就把它挂在 `/` 上
@@ -1211,25 +1246,102 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
     app.add_api_route("/api/health", lambda: JSONResponse(_health(daemon)),
                       methods=["GET"])
 
-    # ── 应用更新检查 (P1: 只检查与提示) ──────────────────────────────────────
+    # ── 应用更新 ────────────────────────────────────────────────────────────
     #
-    # 状态由 daemon 持有, 页面轮询; 不往设备的 WebSocket 协议里加帧。检查本身是
-    # 后台线程, 这个端点只读快照或点一下"开始检查", 不会阻塞。
+    # 状态由 daemon 持有, 页面轮询; 不往设备的 WebSocket 协议里加帧。检查、下载与
+    # 安装都在后台线程里跑, 这些端点只读快照或投一次请求, 不会阻塞。
     #
-    # ⚠ `/api/update/check` 有副作用 (一次出网请求), 所以与 `/api/focus`、
-    #    `/api/export` 同一套同源判据: 别的网页不该能反复让本机发请求。
+    # ⚠ 所有 POST 都有副作用 (出网 / 写磁盘 / 替换可执行文件), 所以与
+    #    `/api/focus`、`/api/export` 同一套同源判据。
+    def _update_exit() -> None:
+        """安装线程请求退出时, 把关闭动作投回事件循环。
+
+        `apply_async` 的回调跑在它自己的线程上; 直接在这里关窗会让
+        pywebview/uvicorn 在错误的线程上做事。`call_soon_threadsafe` 把顺序理清:
+        先让 HTTP 应答有机会发出去, 再关窗口。
+        """
+        if request_exit is None:
+            return
+        loop = daemon.loop
+
+        def _later() -> None:
+            loop.call_later(0.3, request_exit)
+
+        if loop is not None and not loop.is_closed():
+            loop.call_soon_threadsafe(_later)
+        else:  # pragma: no cover - 只会在事件循环已停时发生
+            request_exit()
+
+    def _origin_ok(request: Request) -> bool:
+        origin = request.headers.get("origin")
+        return origin is None or origin_allowed(
+            origin, request.headers.get("host", ""), allow_origins)
+
+    def _refuse_apply(reason: str, message: str) -> JSONResponse:
+        refuse = getattr(daemon.updater, "refuse_apply", None)
+        if refuse is not None:
+            refuse(reason, message)
+        # ⚠ `error` 必须放在 `state` 之后: 更新状态自己也有一把 `error` (检查/下载
+        #   错误), 反过来展开会把这里的拒绝码盖成 `None`。
+        return JSONResponse({"ok": False, **daemon.update_state(), "error": reason},
+                            status_code=409)
+
     @app.api_route("/api/update", methods=["GET"])
     async def _update_state() -> JSONResponse:
-        return JSONResponse({"ok": True, **daemon.updater.state()})
+        return JSONResponse({"ok": True, **daemon.update_state()})
 
     @app.api_route("/api/update/check", methods=["POST"])
     async def _update_check(request: Request) -> JSONResponse:
-        origin = request.headers.get("origin")
-        if origin is not None and not origin_allowed(
-                origin, request.headers.get("host", ""), allow_origins):
+        if not _origin_ok(request):
             return JSONResponse({"ok": False, "error": "cross-origin"}, status_code=403)
         daemon.updater.check_async()
-        return JSONResponse({"ok": True, **daemon.updater.state()})
+        return JSONResponse({"ok": True, **daemon.update_state()})
+
+    @app.api_route("/api/update/download", methods=["POST"])
+    async def _update_download(request: Request) -> JSONResponse:
+        if not _origin_ok(request):
+            return JSONResponse({"ok": False, "error": "cross-origin"}, status_code=403)
+        started = bool(daemon.updater.download_async())
+        return JSONResponse({"ok": started, **daemon.update_state()},
+                            status_code=200 if started else 409)
+
+    @app.api_route("/api/update/cancel", methods=["POST"])
+    async def _update_cancel(request: Request) -> JSONResponse:
+        if not _origin_ok(request):
+            return JSONResponse({"ok": False, "error": "cross-origin"}, status_code=403)
+        cancelled = bool(daemon.updater.cancel_download())
+        return JSONResponse({"ok": cancelled, **daemon.update_state()},
+                            status_code=200 if cancelled else 409)
+
+    @app.api_route("/api/update/apply", methods=["POST"])
+    async def _update_apply(request: Request) -> JSONResponse:
+        if not _origin_ok(request):
+            return JSONResponse({"ok": False, "error": "cross-origin"}, status_code=403)
+        confirm = False
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001 - 空体/坏 JSON 等于"没有确认"
+            body = None
+        if isinstance(body, dict):
+            confirm = body.get("confirm") is True
+
+        safety = daemon.update_state()["safety"]
+        # 硬闸门: 重跑一次也不该越过这两条。
+        if safety["motionInFlight"]:
+            return _refuse_apply("arm-busy", "机械臂正在运动, 不能现在重启")
+        if safety["firmwareRunning"]:
+            return _refuse_apply("firmware-busy", "固件升级正在进行, 不能现在重启")
+        # 需要操作员明确同意的两条: 使能会在重启后保留, 夹爪会被失能并掉件。
+        if (safety["armEnabled"] or safety["gripperHolding"]) and not confirm:
+            return _refuse_apply(
+                "needs-confirmation",
+                "机械臂仍处于使能状态, 或夹爪正夹着物体; 需要操作员确认")
+
+        result = daemon.updater.apply_async(on_exit=_update_exit)
+        payload = {"ok": bool(result["ok"]), **daemon.update_state()}
+        if not result["ok"]:
+            payload["error"] = result.get("error")
+        return JSONResponse(payload, status_code=202 if result["ok"] else 409)
 
     # ── 首屏语言: 桌面自己说的那种 ───────────────────────────────────────────
     #
@@ -1525,6 +1637,20 @@ async def serve(session: Session, *, gripper: Optional[Any] = None,
             return False
         handles[0].raise_window()
         return True
+
+    #: 更新安装成功后要求本进程退出。有窗口时关窗就是退出 (见 `window.py`);
+    #: `--no-open` 时让 uvicorn 停下, `serve` 返回后 `main` 自然结束。
+    #: 先放进 dict 是因为 `server` 在 `create_app` 之后才构造, 而闭包在调用时才查它。
+    exit_holder: dict = {"server": None}
+
+    def _request_exit() -> None:
+        if handles:
+            handles[0].close_window()
+            return
+        running = exit_holder.get("server")
+        if running is not None:
+            running.should_exit = True
+
     app = create_app(session, gripper=gripper, version=version, ui_dir=ui_dir,
                      allow_origins=allow_origins, focus=_focus,
                      save_path=_export_saver(handles, window=open_browser),
@@ -1532,10 +1658,12 @@ async def serve(session: Session, *, gripper: Optional[Any] = None,
                      updater=updates.build_updater(
                          version=version, base_url=update_base_url,
                          disabled=no_update_check,
-                         allow_insecure=update_allow_insecure))
+                         allow_insecure=update_allow_insecure),
+                     request_exit=_request_exit)
     config = uvicorn.Config(app, host=host, port=port, log_level="info",
                             ws_ping_interval=20.0, ws_ping_timeout=20.0)
     server = uvicorn.Server(config)
+    exit_holder["server"] = server
     url = f"http://{host}:{port}/"
     print(f"[litearm-studio-daemon] 监听 {url}  (WebSocket: ws://{host}:{port}/ws)")
     # `resolve_ui_dir` 是纯函数 (只看磁盘), 所以再算一次比把路径从 `create_app`

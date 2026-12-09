@@ -25,6 +25,11 @@ class FakeUpdater:
         self.started = 0
         self.stopped = 0
         self.checks = 0
+        self.downloads = 0
+        self.cancels = 0
+        self.applies = 0
+        self.last_on_exit = None
+        self.refusals: list[tuple[str, str]] = []
 
     def state(self) -> Dict[str, Any]:
         return dict(self._state)
@@ -32,6 +37,22 @@ class FakeUpdater:
     def check_async(self) -> bool:
         self.checks += 1
         return True
+
+    def download_async(self) -> bool:
+        self.downloads += 1
+        return self._state.get("status") != "disabled"
+
+    def cancel_download(self) -> bool:
+        self.cancels += 1
+        return True
+
+    def apply_async(self, *, on_exit=None) -> Dict[str, Any]:
+        self.applies += 1
+        self.last_on_exit = on_exit
+        return {"ok": True, "error": None}
+
+    def refuse_apply(self, reason: str, message: str) -> None:
+        self.refusals.append((reason, message))
 
     def start(self) -> None:
         self.started += 1
@@ -53,15 +74,19 @@ def _state(**overrides) -> Dict[str, Any]:
                    "size": 21897752, "kind": "exe", "required": False},
         "required": False,
         "error": None,
+        "download": None,
+        "install": None,
+        "applyError": None,
+        "targetWritable": True,
     }
     state.update(overrides)
     return state
 
 
-def _app(updater=None):
+def _app(updater=None, *, request_exit=None):
     session = Session(port_finder=lambda: None)
     app = create_app(session, version=VERSION, repo_dist=Path("/nonexistent-ui"),
-                     updater=updater)
+                     updater=updater, request_exit=request_exit)
     return session, app
 
 
@@ -139,3 +164,128 @@ def test_without_an_updater_the_state_is_disabled_but_still_answerable():
     assert payload["current"] == VERSION
     assert check["ok"] is True
     assert check["status"] == "disabled"
+
+
+def test_get_update_includes_the_safety_snapshot():
+    """页面在点"安装"之前就要看到臂/夹爪/固件的事实, 所以它们随状态一起下发。"""
+    session, app = _app(FakeUpdater(_state()))
+    try:
+        with TestClient(app) as client:
+            safety = client.get("/api/update").json()["safety"]
+    finally:
+        session.close()
+
+    assert safety["motionInFlight"] is False
+    assert safety["firmwareRunning"] is False
+    assert safety["armEnabled"] is False
+    assert safety["gripperHolding"] is False
+    assert safety["targetWritable"] is True
+
+
+def test_post_download_starts_the_download():
+    updater = FakeUpdater(_state())
+    session, app = _app(updater)
+    try:
+        with TestClient(app) as client:
+            response = client.post("/api/update/download")
+    finally:
+        session.close()
+
+    assert response.status_code == 200
+    assert updater.downloads == 1
+    assert response.json()["ok"] is True
+
+
+def test_post_cancel_asks_the_updater_to_cancel():
+    updater = FakeUpdater(_state(status="downloading", latest=None,
+                                 download={"received": 1, "total": 2, "percent": 50.0}))
+    session, app = _app(updater)
+    try:
+        with TestClient(app) as client:
+            response = client.post("/api/update/cancel")
+    finally:
+        session.close()
+
+    assert response.status_code == 200
+    assert updater.cancels == 1
+
+
+def test_apply_refuses_while_a_motion_is_in_flight(monkeypatch):
+    updater = FakeUpdater(_state(status="ready",
+                                 install={"path": "/tmp/litearm.new"}))
+    session, app = _app(updater)
+    monkeypatch.setattr(session, "motion_in_flight", lambda: True)
+    try:
+        with TestClient(app) as client:
+            response = client.post("/api/update/apply")
+    finally:
+        session.close()
+
+    assert response.status_code == 409
+    assert response.json()["error"] == "arm-busy"
+    assert updater.applies == 0
+    assert updater.refusals and updater.refusals[0][0] == "arm-busy"
+
+
+def test_apply_refuses_while_a_firmware_upgrade_is_running(monkeypatch):
+    updater = FakeUpdater(_state(status="ready",
+                                 install={"path": "/tmp/litearm.new"}))
+    session, app = _app(updater)
+    monkeypatch.setattr(session, "firmware_running", lambda: True)
+    try:
+        with TestClient(app) as client:
+            response = client.post("/api/update/apply")
+    finally:
+        session.close()
+
+    assert response.status_code == 409
+    assert response.json()["error"] == "firmware-busy"
+    assert updater.applies == 0
+
+
+def test_apply_needs_confirmation_when_the_arm_is_enabled(monkeypatch):
+    updater = FakeUpdater(_state(status="ready",
+                                 install={"path": "/tmp/litearm.new"}))
+    session, app = _app(updater)
+    monkeypatch.setattr(session, "arm_enabled", lambda: True)
+    try:
+        with TestClient(app) as client:
+            refused = client.post("/api/update/apply")
+            accepted = client.post("/api/update/apply", json={"confirm": True})
+    finally:
+        session.close()
+
+    assert refused.status_code == 409
+    assert refused.json()["error"] == "needs-confirmation"
+    assert accepted.status_code == 202
+    assert updater.applies == 1
+
+
+def test_apply_passes_an_exit_callback_to_the_updater():
+    updater = FakeUpdater(_state(status="ready",
+                                 install={"path": "/tmp/litearm.new"}))
+    session, app = _app(updater)
+    try:
+        with TestClient(app) as client:
+            response = client.post("/api/update/apply")
+    finally:
+        session.close()
+
+    assert response.status_code == 202
+    assert callable(updater.last_on_exit)
+
+
+def test_a_cross_origin_apply_is_refused():
+    updater = FakeUpdater(_state(status="ready",
+                                 install={"path": "/tmp/litearm.new"}))
+    session, app = _app(updater)
+    try:
+        with TestClient(app) as client:
+            response = client.post(
+                "/api/update/apply",
+                headers={"origin": "http://evil.example", "host": "127.0.0.1:8765"})
+    finally:
+        session.close()
+
+    assert response.status_code == 403
+    assert updater.applies == 0

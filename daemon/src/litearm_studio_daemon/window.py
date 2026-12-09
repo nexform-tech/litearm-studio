@@ -289,6 +289,14 @@ class WindowHandle:
         self._window.restore()
         self._window.show()
 
+    def close_window(self) -> None:
+        """关闭窗口 —— 更新安装完成后由 daemon 自己发起。
+
+        关窗是**正常退出路径** (见 `run_window`): 它让 `webview.start()` 返回,
+        于是串口被释放、进程退出, 更新 helper 才能替换可执行文件并重新启动。
+        """
+        _on_ui_thread(self._window, self._window.destroy)
+
     def ask_save_path(self, suggested_name: str) -> Optional[str]:
         """弹原生保存对话框, 返回操作员选定的路径; 取消 (或开不出来) 返回 `None`。
 

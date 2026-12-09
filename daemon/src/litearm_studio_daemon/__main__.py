@@ -80,6 +80,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="不检查更新 (气隙环境; 与 --update-base-url 传空等价)")
     p.add_argument("--update-allow-insecure", action="store_true",
                    help="允许 http:// 的更新清单, 只用于本地联调 (生产必须走 HTTPS)")
+    # 更新 helper 的入口。**不出现在 --help 里**: 它由 daemon 自己拉起, 不是给
+    # 操作员用的选项; 但它必须是 CLI 的一部分, 因为 helper 就是同一份可执行文件的
+    # 一份副本 (见 updates._prepare_helper_copy)。
+    p.add_argument("--apply-update", metavar="CONFIG", default=None,
+                   help=argparse.SUPPRESS)
     p.add_argument("--allow-origin", metavar="ORIGIN", action="append", default=[],
                    help="额外放行的跨源 WebSocket 来源, 可重复 (例如 "
                         "http://localhost:8000)。默认只接受与 Host 同源的握手; "
@@ -208,6 +213,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     fatal.ensure_streams()
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.apply_update:
+        # ⚠ 必须在 `obs.configure` / 窗口 / 会话之前返回: helper 不启动任何服务,
+        #   只等父进程退出、替换/重启, 然后把退出码交给调用者。它自己的日志写在
+        #   配置旁边的 `apply.log` 里 (见 `updates.run_apply_helper`)。
+        return updates.run_apply_helper(Path(args.apply_update))
     #: 一份"什么都没指定"的对照 —— 复用判据要拿它逐项比较 (见 `_SESSION_SHAPING`)。
     defaults = parser.parse_args([])
     # 结构化日志 (issue #79): 文件是权威历史, 页面只是它的一个视图。**排在任何有副作用

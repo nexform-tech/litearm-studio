@@ -1,38 +1,53 @@
-"""更新检查 —— 启动时拉取发布清单, 判断是否有新版本。
+"""应用内更新 —— 检查、下载、校验与安装。
 
-契约见 `docs/OTA.md`。本阶段 (P1) **只做检查和提示**: 下载、校验与安装是后续阶段
-的事, 所以这里没有下载线程, 也没有任何会替换可执行文件的代码。这个边界是刻意的:
-"发现新版本"与"执行下载来的代码"是两条风险完全不同的路径, 先把前者跑稳。
+契约见 `docs/OTA.md`。这个模块做四件事, 风险依次升高, 所以状态机把它们分得清清楚楚:
 
-状态只有一份, 由 :class:`Updater` 持有。HTTP 层 (`server.py`) 只负责把它读出去、
-把"现在检查一次"的请求投进来; 检查本身在后台线程里跑, 不占事件循环, 也不挡窗口和
-串口会话。
+1. **检查** —— 启动时后台拉一次发布清单, 与当前版本比较; 失败静默。
+2. **下载** —— 流式写入 `<target>.new.part`, 边下边算 SHA-256, 尺寸与哈希都匹配后
+   才改名为最终文件。取消或任何失败都会删掉半成品。
+3. **安装** —— 便携版复制当前可执行文件到临时目录, 拉起 `--apply-update` helper;
+   旧进程退出后 helper 复查哈希、换入新文件并用原参数重启。`.deb` 先校验包身份,
+   再走 `pkexec apt-get`, 成功后用 helper 等父进程退出并运行 launcher。
+4. **状态** —— 一份状态由 :class:`Updater` 持有。HTTP 层 (`server.py`) 只负责读快照、
+   投递动作; 检查/下载/安装都在后台线程里跑, 不占事件循环, 也不挡窗口和串口会话。
 
 清单地址默认是 GitHub 的 `releases/latest/download/` 路由 (见
 :data:`PRODUCTION_UPDATE_BASE_URL`)。**不要**改成 `api.github.com` 的 latest 端点:
 未认证 API 每小时每 IP 只有 60 次, 一个 NAT 后面的机群会把它耗尽; 下载路由不消耗
 这个额度, 而且同样会跳过 draft 与 prerelease。
 
-这是本包**第二个**出网的模块 (第一个是 `activation`)。请求只有一次匿名 GET: 没有
-设备 UID、许可证、联系人、主机名或日志数据。检查失败一律静默 —— 离线不是错误,
-界面上不该因此弹任何东西。
+这是本包**第二个**出网的模块 (第一个是 `activation`)。请求是匿名的: 没有设备 UID、
+许可证、联系人、主机名或日志数据。检查失败一律静默 —— 离线不是错误, 界面上不该
+因此弹任何东西。
+
+安全边界: 清单与产物都只走 HTTPS (重定向也一样), 产物名字必须是一个安全的文件名,
+`.deb` 必须通过 `dpkg-deb` 的身份校验, 便携版 helper 在替换前再验一次哈希。安装前
+的硬闸门 (运动在飞 / 固件升级中) 与需要确认的警告 (臂仍使能 / 夹爪夹持) 在
+`server.py` 的 `/api/update/apply` 里; helper 只执行已经写进配置的动作。
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
 import platform as platform_module
 import re
+import shutil
 import ssl
+import stat
+import subprocess
 import sys
+import tempfile
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, Optional
+from pathlib import Path
+from typing import Any, Callable, Dict, Optional, Sequence, Tuple
 
 from . import obs
 
@@ -59,12 +74,51 @@ MAX_MANIFEST_BYTES = 64 * 1024
 #: 文件"一个明确的拒绝点。
 MAX_ASSET_BYTES = 300 * 1024 * 1024
 
+#: 下载分块。22 MB 的产物按这个粒度只需要几百次状态更新, 页面看起来仍是连续的,
+#: 而每次 `read` 都不至于长期占住 GIL。
+DOWNLOAD_CHUNK_BYTES = 256 * 1024
+
+#: 单次读操作的超时。它是**读超时**, 不是整个下载的截止时间 —— 慢镜像只要在动,
+#: 就不该被一个总时限砍掉。
+DOWNLOAD_TIMEOUT_S = 30.0
+
+#: 安装 helper 等待父进程退出的上限。`.deb` 的 pkexec 认证对话框可能开着很久,
+#: 但 helper 只在认证**成功之后**才被拉起 (见 `_apply_deb`), 所以这里只需要覆盖
+#: "窗口关闭 → 进程收尾"的那几秒。留足余量是为了慢机器与杀毒软件扫描。
+HELPER_WAIT_S = 300.0
+HELPER_POLL_S = 0.2
+
+#: helper 配置文件的格式。与清单一样只增不改: 旧版本装出来的更新器会把这份配置
+#: 交给新版本的 helper (或反过来), 字段只许追加可选项。
+HELPER_SCHEMA = 1
+
+#: `.deb` 的身份。更新 `.deb` 前必须确认清单指向的确实是我们的包, 而不是一个
+#: 名字对、内容不对的产物。见 `_assert_deb_identity`。
+DEB_PACKAGE = "litearm-studio"
+DEB_LAUNCHER = Path("/usr/bin/litearm-studio")
+APT_GET = Path("/usr/bin/apt-get")
+
 #: 只允许这三类地址。`http` 只在显式的本地测试开关下放行, 且只对环回地址。
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 _VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _ASSET_NAME_MAX = 255
+#: 产物文件名只允许这些字符。**这一条也是路径安全**: 清单里的名字会被拼进下载
+#: 目录与 helper 配置, 允许 `/` 或 `..` 就允许写出目标目录。
+_ASSET_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
+
+#: PyInstaller 6.10+ 的进程跟踪变量。父进程把它们留给子进程时, 子进程会把自己
+#: 当成旧程序的 worker, 继续用旧的 `_MEI` 目录 —— 父进程一退它就报
+#: `Failed to load Python DLL`。拉起 helper 与重新启动新版本前都必须清掉。
+_PYI_ENV_VARS = (
+    "_PYI_APPLICATION_HOME_DIR",
+    "_PYI_ARCHIVE_FILE",
+    "_PYI_PARENT_PROCESS_LEVEL",
+    "_PYI_SPLASH_IPC",
+    "_MEIPASS",
+    "_MEIPASS2",
+)
 
 #: CPU 架构的规范名。清单文件名用 `amd64` / `arm64`, 与 Debian 和发布产物的命名
 #: 一致; 认不出的值原样返回, 这样"没有这个平台的清单"会以 404 的形式出现, 而不是
@@ -78,6 +132,10 @@ _ARCH_NAMES = {
 
 #: `Updater.check` 的名字里那个 `fetch` 的签名: (url, timeout) -> 响应字节。
 Fetch = Callable[[str, float], bytes]
+
+#: 产物下载的测试缝: (url, 目标路径, 进度回调, 取消事件) -> None。
+#: 生产实现见 `_download_asset`; 单测注入它就不必为每个状态写一个本地 HTTP 服务。
+AssetFetcher = Callable[[str, Path, Callable[[int], None], threading.Event], None]
 
 #: 注入时钟的签名, 便于测试断言 `lastCheckedAt`。
 Clock = Callable[[], datetime]
@@ -94,6 +152,31 @@ class UpdateError(Exception):
     def __init__(self, reason: str, message: str):
         super().__init__(message)
         self.reason = reason
+
+
+class DownloadCancelled(Exception):
+    """操作员取消了下载。不是错误, 所以不继承 `UpdateError`。"""
+
+
+class ApplyError(Exception):
+    """安装阶段的失败, 带一个给界面选文案的短码。
+
+    与 `UpdateError` 分开是因为两者的处置不同: 检查/下载失败之后可以重试,
+    安装失败时下载物通常还完好, 页面要能显示"再试一次"以及需要人工执行时的
+    确切命令。
+    """
+
+    def __init__(self, reason: str, message: str, *,
+                 detail: Optional[str] = None,
+                 command: Optional[str] = None):
+        super().__init__(message)
+        self.reason = reason
+        self.detail = detail
+        self.command = command
+
+    def as_dict(self) -> Dict[str, Any]:
+        return {"reason": self.reason, "message": str(self),
+                "detail": self.detail, "command": self.command}
 
 
 def _loopback_hostname(hostname: Optional[str]) -> bool:
@@ -283,7 +366,10 @@ def parse_manifest(raw: bytes, *, platform: str, kind: str,
     if not isinstance(asset, dict):
         raise UpdateError("bad-manifest", "清单缺少 asset 对象")
     name = asset.get("name")
-    if not isinstance(name, str) or not name or len(name) > _ASSET_NAME_MAX:
+    if (not isinstance(name, str) or not name or len(name) > _ASSET_NAME_MAX
+            or not _ASSET_NAME_RE.fullmatch(name)):
+        # ⚠ 不允许 `/`、`..` 或空名字: 这个名字会被拼进下载目录与 helper 配置。
+        #   只检查"非空"会让 `../x` 通过 basename 比较, 然后把文件写到目录外。
         raise UpdateError("bad-manifest", "清单的 asset.name 不合法")
     url = asset.get("url")
     if not isinstance(url, str) or not _valid_url(url, allow_insecure=allow_insecure):
@@ -384,6 +470,520 @@ def _http_get(url: str, timeout: float, *, allow_insecure: bool) -> bytes:
     return body
 
 
+def _download_asset(url: str, destination: Path, *, expected_size: int,
+                    expected_sha256: str, allow_insecure: bool,
+                    progress: Callable[[int], None],
+                    cancel: threading.Event,
+                    timeout: float = DOWNLOAD_TIMEOUT_S) -> None:
+    """流式下载一个发布产物, 边下边算 SHA-256, 验证通过才落到最终路径。
+
+    为什么不整段读进内存: 清单允许到 300 MB, 而一台控制机的内存该留给别的东西。
+    先写 `<目标>.part`, 校验尺寸与哈希都通过后再 `os.replace` —— 半截文件永远不会
+    出现在 helper 会读取的那个名字上。
+
+    取消或任何失败都会删掉 `.part`。因此"磁盘上有个 `.new`"本身就意味着它已经
+    通过了一次校验; helper 仍会在替换前再验一次, 那是为了关掉"下载完成 → 替换"
+    之间的窗口。
+    """
+    if not _valid_url(url, allow_insecure=allow_insecure):
+        raise UpdateError("insecure-url", f"更新产物地址必须是 HTTPS: {url}")
+    if expected_size <= 0 or expected_size > MAX_ASSET_BYTES:
+        raise UpdateError("bad-size", f"清单给出的产物大小不合理: {expected_size}")
+    if not _SHA256_RE.fullmatch(expected_sha256):
+        raise UpdateError("bad-manifest", "清单给出的 sha256 不合法")
+
+    part = destination.with_name(destination.name + ".part")
+    try:
+        part.unlink()
+    except OSError:
+        pass
+    request = urllib.request.Request(url, method="GET", headers={
+        "Accept": "application/octet-stream",
+        "User-Agent": "litearm-studio-updater",
+        "Cache-Control": "no-cache",
+        "Pragma": "no-cache",
+    })
+    digest = hashlib.sha256()
+    received = 0
+    try:
+        opener = urllib.request.build_opener(
+            _HttpsOnlyRedirects(allow_insecure=allow_insecure))
+        with opener.open(request, timeout=timeout) as response:  # noqa: S310 - 地址由构建配置/管理员决定
+            status = int(getattr(response, "status", 200))
+            if status != 200:
+                raise UpdateError("http", f"更新源返回 HTTP {status}")
+            with part.open("wb") as handle:
+                while True:
+                    if cancel.is_set():
+                        raise DownloadCancelled()
+                    chunk = response.read(DOWNLOAD_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    received += len(chunk)
+                    # 清单是尺寸的唯一权威。超过它就立刻停, 不先写满磁盘再说。
+                    if received > expected_size or received > MAX_ASSET_BYTES:
+                        raise UpdateError("bad-size", "下载的产物比清单声明的大")
+                    digest.update(chunk)
+                    handle.write(chunk)
+                    progress(received)
+        if received != expected_size:
+            raise UpdateError(
+                "bad-size",
+                f"下载的产物是 {received} 字节, 清单声明 {expected_size} 字节")
+        actual = digest.hexdigest()
+        if actual != expected_sha256:
+            raise UpdateError(
+                "checksum-mismatch",
+                f"产物 SHA-256 不匹配 (期望 {expected_sha256[:12]}…, 实得 {actual[:12]}…)")
+        os.replace(part, destination)
+    except urllib.error.HTTPError as exc:
+        try:
+            exc.read(512)
+        finally:
+            exc.close()
+        if exc.code == 404:
+            raise UpdateError("no-asset", "这个版本的产物不在更新源上") from None
+        if exc.code in (403, 429):
+            raise UpdateError("rate-limited", f"更新源返回 HTTP {exc.code}") from None
+        raise UpdateError("http", f"更新源返回 HTTP {exc.code}") from None
+    except urllib.error.URLError as exc:
+        reason = exc.reason
+        if isinstance(reason, ssl.SSLError):
+            raise UpdateError("tls", f"更新源 TLS 校验失败: {reason}") from None
+        raise UpdateError("offline", f"连不上更新源: {reason}") from None
+    except (TimeoutError, OSError) as exc:
+        # 磁盘满、目录消失、socket 读超时都会落到这里。下载失败不是"安装失败",
+        # 页面该给的是"重试下载"。
+        raise UpdateError("offline", f"下载失败: {exc}") from None
+    finally:
+        # 成功时 `.part` 已经被 `os.replace` 移走; 其余所有路径都把它清掉。
+        try:
+            part.unlink()
+        except OSError:
+            pass
+
+
+def _sha256_of_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(DOWNLOAD_CHUNK_BYTES), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _verify_downloaded_file(path: Path, *, sha256: str, size: int) -> None:
+    """替换/安装之前再验一次 —— 下载完成与真正使用之间有一个可被改写的窗口。"""
+    try:
+        info = path.stat()
+    except OSError:
+        raise ApplyError("not-ready", f"找不到已下载的产物: {path}") from None
+    if not stat.S_ISREG(info.st_mode) or info.st_size != size:
+        raise ApplyError("bad-download", "已下载产物的尺寸与清单不一致")
+    if _sha256_of_file(path) != sha256:
+        raise ApplyError("bad-download", "已下载产物的 SHA-256 与清单不一致")
+
+
+def _directory_writable(directory: Path) -> bool:
+    """真的写一个临时文件再删掉, 而不是只看 `os.access`。
+
+    `os.access` 在 root 下、ACL、只读挂载与 network share 上都会给出乐观答案;
+    而这里要回答的是"helper 等父进程退出后能不能把文件换进来"。
+    """
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        fd, name = tempfile.mkstemp(prefix=".litearm-update-", dir=str(directory))
+        os.close(fd)
+        os.unlink(name)
+        return True
+    except OSError:
+        return False
+
+
+def _child_env() -> Dict[str, str]:
+    """给 helper / 新版本进程的干净环境。见 `_PYI_ENV_VARS` 的说明。"""
+    env = dict(os.environ)
+    for name in _PYI_ENV_VARS:
+        env.pop(name, None)
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    return env
+
+
+def _popen_detached(command: Sequence[str]) -> subprocess.Popen:
+    """启动一个不随父进程退出而死的子进程。
+
+    Windows 必须带 `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`: 父进程退出后
+    子进程要继续跑, 而且不能继承父进程的控制台/进程组。POSIX 用
+    `start_new_session=True` 达到同样效果。
+    """
+    kwargs: Dict[str, Any] = {
+        "env": _child_env(),
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True,
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = (
+            getattr(subprocess, "DETACHED_PROCESS", 0)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+    else:
+        kwargs["start_new_session"] = True
+    return subprocess.Popen(list(command), **kwargs)
+
+
+def _process_alive(pid: int) -> bool:
+    """父进程还在不在。helper 必须等它退出, 否则 Windows 替换不了正在运行的镜像。"""
+    if pid <= 0:
+        return False
+    if os.name == "nt":  # pragma: no cover - 由 Windows 发布产物覆盖, CI 是 Linux
+        import ctypes
+
+        synchronize = 0x00100000
+        wait_timeout = 0x00000102
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        kernel32.WaitForSingleObject.restype = ctypes.c_ulong
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        handle = kernel32.OpenProcess(synchronize, False, int(pid))
+        if not handle:
+            return False
+        try:
+            return kernel32.WaitForSingleObject(handle, 0) == wait_timeout
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        # 进程存在, 只是不是我们能发信号的用户 (helper 与父进程通常同用户)。
+        return True
+    return True
+
+
+def _wait_for_parent_exit(parent_pid: int, timeout: float) -> bool:
+    if parent_pid <= 0:
+        return True
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not _process_alive(parent_pid):
+            return True
+        time.sleep(HELPER_POLL_S)
+    return False
+
+
+def _helper_log(path: Optional[Path], message: str) -> None:
+    """helper 是 GUI 子系统的产物里没有控制台 —— 失败必须留下一个能读的落点。"""
+    if path is None:
+        return
+    try:
+        with path.open("a", encoding="utf-8") as handle:
+            stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            handle.write(f"{stamp} {message}\n")
+    except OSError:
+        pass
+
+
+@dataclass(frozen=True)
+class HelperPlan:
+    """`--apply-update` 那一侧要执行的动作。见 `docs/OTA.md` §3.3。"""
+
+    mode: str
+    parent_pid: int
+    launch: Tuple[str, ...]
+    source: Optional[Path] = None
+    target: Optional[Path] = None
+    sha256: Optional[str] = None
+    size: Optional[int] = None
+    log: Optional[Path] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "schema": HELPER_SCHEMA,
+            "mode": self.mode,
+            "parentPid": self.parent_pid,
+            "launch": list(self.launch),
+            "source": None if self.source is None else str(self.source),
+            "target": None if self.target is None else str(self.target),
+            "sha256": self.sha256,
+            "size": self.size,
+            "log": None if self.log is None else str(self.log),
+        }
+
+
+def _absolute_path(value: Any, field: str) -> Path:
+    if not isinstance(value, str) or not value:
+        raise ApplyError("bad-helper-config", f"helper 配置的 {field} 缺失")
+    path = Path(value)
+    if not path.is_absolute():
+        raise ApplyError("bad-helper-config", f"helper 配置的 {field} 必须是绝对路径")
+    return path
+
+
+def _parse_helper_plan(doc: Any) -> HelperPlan:
+    if not isinstance(doc, dict):
+        raise ApplyError("bad-helper-config", "helper 配置的顶层不是 JSON 对象")
+    if doc.get("schema") != HELPER_SCHEMA:
+        raise ApplyError("bad-helper-config",
+                         f"helper 配置的 schema 不是 {HELPER_SCHEMA}")
+    mode = doc.get("mode")
+    if mode not in ("replace", "restart"):
+        raise ApplyError("bad-helper-config", f"helper 配置的 mode 不合法: {mode!r}")
+    parent_pid = doc.get("parentPid")
+    if isinstance(parent_pid, bool) or not isinstance(parent_pid, int) or parent_pid < 0:
+        raise ApplyError("bad-helper-config", "helper 配置的 parentPid 不合法")
+    raw_launch = doc.get("launch")
+    if (not isinstance(raw_launch, list) or not raw_launch
+            or not all(isinstance(part, str) and part for part in raw_launch)):
+        raise ApplyError("bad-helper-config", "helper 配置的 launch 不合法")
+    source = target = None
+    sha256 = None
+    size = None
+    if mode == "replace":
+        source = _absolute_path(doc.get("source"), "source")
+        target = _absolute_path(doc.get("target"), "target")
+        sha256 = doc.get("sha256")
+        if not isinstance(sha256, str) or not _SHA256_RE.fullmatch(sha256):
+            raise ApplyError("bad-helper-config", "helper 配置的 sha256 不合法")
+        size = doc.get("size")
+        if isinstance(size, bool) or not isinstance(size, int) or not 0 < size <= MAX_ASSET_BYTES:
+            raise ApplyError("bad-helper-config", "helper 配置的 size 不合法")
+    log = doc.get("log")
+    return HelperPlan(
+        mode=mode,
+        parent_pid=parent_pid,
+        launch=tuple(raw_launch),
+        source=source,
+        target=target,
+        sha256=sha256,
+        size=size,
+        log=_absolute_path(log, "log") if isinstance(log, str) and log else None,
+    )
+
+
+def _write_helper_plan(path: Path, plan: HelperPlan) -> None:
+    """配置文件只给当前用户读写; 它决定 helper 替换哪个文件。"""
+    data = json.dumps(plan.to_dict(), ensure_ascii=False, indent=2).encode("utf-8")
+    if len(data) > 64 * 1024:  # pragma: no cover - 我们的配置远小于此
+        raise ApplyError("bad-helper-config", "helper 配置过大")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    if hasattr(os, "O_BINARY"):  # pragma: no cover - Windows
+        flags |= os.O_BINARY
+    fd = os.open(str(path), flags, 0o600)
+    try:
+        os.write(fd, data)
+    finally:
+        os.close(fd)
+
+
+def _read_helper_plan(path: Path) -> HelperPlan:
+    try:
+        raw = path.read_bytes()
+    except OSError:
+        raise ApplyError("bad-helper-config", f"读不到 helper 配置: {path}") from None
+    if len(raw) > 64 * 1024:
+        raise ApplyError("bad-helper-config", "helper 配置过大")
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise ApplyError("bad-helper-config", "helper 配置不是合法的 UTF-8 JSON") from None
+    return _parse_helper_plan(doc)
+
+
+def _prepare_helper_copy(executable: Path) -> Tuple[Path, Path]:
+    """把**当前正在运行的可执行文件**复制到临时目录, 返回 (副本, 临时目录)。
+
+    Windows 不能替换一个正在运行的镜像, 所以 helper 也不能从目标文件自己启动;
+    它必须是一份副本。PyInstaller 的 onedir 形态还要连 `_internal` 一起复制,
+    只复制那个入口文件会让副本一启动就找不到自己的运行时。
+    """
+    executable = executable.resolve()
+    if not executable.is_file():
+        raise ApplyError("helper-failed", f"找不到当前可执行文件: {executable}")
+    temp_dir = Path(tempfile.mkdtemp(prefix="litearm-update-helper-"))
+    try:
+        copy = temp_dir / executable.name
+        shutil.copy2(executable, copy)
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            bundle = Path(meipass).resolve()
+            # onedir: `_MEIPASS` 就是可执行文件旁边的 `_internal/`。onefile 的
+            # `_MEIPASS` 在系统临时目录里, 与可执行文件无关, 只需要复制那一个文件。
+            # ⚠ 名字也要对: 用户完全可能把单文件产物放在 `/tmp` 里跑, 那时
+            #   `_MEIxxxx` 的父目录恰好也是 `executable.parent`。
+            if (bundle.name == "_internal" and bundle.is_dir()
+                    and bundle.parent == executable.parent):
+                shutil.copytree(bundle, temp_dir / bundle.name, dirs_exist_ok=True)
+        if os.name != "nt":
+            os.chmod(copy, stat.S_IMODE(executable.stat().st_mode))
+        return copy, temp_dir
+    except Exception as exc:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        if isinstance(exc, ApplyError):
+            raise
+        raise ApplyError("helper-failed", f"无法准备更新 helper: {exc}") from exc
+
+
+def _replace_with_retry(source: Path, target: Path, *,
+                        attempts: int = 10, delay: float = 0.3) -> None:
+    """Windows 上杀毒软件/索引器可能短暂占着文件; 重试一小段时间再放弃。"""
+    last: Optional[OSError] = None
+    for index in range(attempts):
+        try:
+            os.replace(source, target)
+            return
+        except OSError as exc:
+            last = exc
+            if index + 1 < attempts:
+                time.sleep(delay)
+    raise ApplyError("replace-failed", f"无法替换 {target}: {last}")
+
+
+def run_apply_helper(config_path: Path, *,
+                     spawn: Optional[Callable[[Sequence[str]], Any]] = None,
+                     wait_timeout: float = HELPER_WAIT_S) -> int:
+    """`--apply-update` 的实现。**只做一件小事** —— 等父进程退出, 然后替换/重启。
+
+    它不 import 会话、窗口或 HTTP: 父进程已经把要做的决定写进了配置, helper 只负责
+    在正确的时刻执行。返回码只用于父进程/日志; 正常路径上没有人等它。
+    """
+    try:
+        plan = _read_helper_plan(config_path)
+    except ApplyError as exc:
+        _helper_log(None, f"helper 配置读取失败: {exc}")
+        return 2
+    log_path = plan.log
+    _helper_log(log_path, f"helper 启动 (mode={plan.mode}, parent={plan.parent_pid})")
+    if not _wait_for_parent_exit(plan.parent_pid, wait_timeout):
+        _helper_log(log_path, "等待父进程退出超时, 放弃这次安装")
+        return 2
+
+    backup: Optional[Path] = None
+    try:
+        if plan.mode == "replace":
+            assert plan.source is not None and plan.target is not None
+            assert plan.sha256 is not None and plan.size is not None
+            _helper_log(log_path, f"校验 {plan.source}")
+            _verify_downloaded_file(plan.source, sha256=plan.sha256, size=plan.size)
+            target = plan.target
+            # 保留旧文件直到新进程成功启动。它也是一条手工回滚路径:
+            # `litearm-studio-daemon.old` 就在目标旁边。
+            backup = target.with_name(target.name + ".old")
+            try:
+                backup.unlink()
+            except OSError:
+                pass
+            if target.exists():
+                os.replace(target, backup)
+            if os.name != "nt":
+                mode = (stat.S_IMODE(backup.stat().st_mode)
+                        if backup.exists() else 0o755)
+                os.chmod(plan.source, mode)
+            try:
+                _replace_with_retry(plan.source, target)
+            except ApplyError:
+                if backup.exists():
+                    os.replace(backup, target)
+                raise
+            _helper_log(log_path, f"已替换 {target} (旧文件: {backup.name})")
+
+        launcher = spawn if spawn is not None else _popen_detached
+        launcher(plan.launch)
+        _helper_log(log_path, f"已启动: {' '.join(plan.launch)}")
+        return 0
+    except ApplyError as exc:
+        _helper_log(log_path, f"安装失败 ({exc.reason}): {exc}")
+        return 3
+    except Exception as exc:  # noqa: BLE001 - helper 的异常必须落盘, 不能消失
+        _helper_log(log_path, f" helper 异常: {type(exc).__name__}: {exc}")
+        return 4
+
+
+def _run_command(command: Sequence[str], *, timeout: float,
+                 env: Optional[Dict[str, str]] = None) -> subprocess.CompletedProcess:
+    """所有外部命令的唯一入口 —— 单测替换这里, 不必真的调用 pkexec。"""
+    return subprocess.run(list(command), capture_output=True, text=True,
+                          timeout=timeout, env=env, check=False)
+
+
+def _command_detail(proc: subprocess.CompletedProcess) -> str:
+    output = (proc.stderr or proc.stdout or "").strip()
+    if not output:
+        return f"退出码 {proc.returncode}"
+    lines = output.splitlines()
+    return "\n".join(lines[-8:])
+
+
+def _assert_deb_identity(deb: Path, *, expected_version: str) -> None:
+    """确认清单指向的 `.deb` 确实是我们的包, 且版本就是清单声明的那个。
+
+    这挡的是"清单指向了错误的产物"——比如镜像把旧包放到新文件名下。只验哈希不够:
+    哈希能证明字节没变, 不能证明这些字节属于哪个包。
+    """
+    dpkg_deb = shutil.which("dpkg-deb")
+    if not dpkg_deb:
+        raise ApplyError("install-failed", "找不到 dpkg-deb, 无法校验安装包")
+    try:
+        proc = _run_command(
+            [dpkg_deb, "-f", str(deb), "Package", "Version"], timeout=30.0)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ApplyError("install-failed", f"无法读取安装包信息: {exc}") from exc
+    if proc.returncode != 0:
+        raise ApplyError("install-failed", "dpkg-deb 读不出安装包信息",
+                         detail=_command_detail(proc))
+    fields: Dict[str, str] = {}
+    for line in (proc.stdout or "").splitlines():
+        name, sep, value = line.partition(":")
+        if sep:
+            fields[name.strip().lower()] = value.strip()
+    if fields.get("package") != DEB_PACKAGE:
+        raise ApplyError(
+            "bad-package",
+            f"安装包不是 {DEB_PACKAGE} (实为 {fields.get('package')!r})")
+    if fields.get("version") != expected_version:
+        raise ApplyError(
+            "bad-package",
+            f"安装包版本 {fields.get('version')!r} 与清单的 {expected_version!r} 不一致")
+
+
+def _install_deb_with_pkexec(deb: Path) -> None:
+    """用包管理器安装下载的 `.deb`; 认证失败与安装失败必须能区分开。"""
+    pkexec = shutil.which("pkexec")
+    apt_get = str(APT_GET) if APT_GET.is_file() else (shutil.which("apt-get") or "")
+    command = ([pkexec, apt_get, "install", "-y", str(deb)]
+               if pkexec and apt_get else [])
+    printable = " ".join(command) if command else f"apt-get install -y {deb}"
+    if not command:
+        raise ApplyError(
+            "needs-privilege",
+            "找不到 pkexec / apt-get, 需要手动安装下载好的 .deb",
+            command=printable)
+    env = dict(os.environ)
+    env["DEBIAN_FRONTEND"] = "noninteractive"
+    env["APT_LISTCHANGES_FRONTEND"] = "none"
+    try:
+        proc = _run_command(command, timeout=900.0, env=env)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ApplyError("pkexec-error", f"无法启动 pkexec: {exc}",
+                         command=printable) from exc
+    if proc.returncode == 0:
+        return
+    if proc.returncode == 126:
+        raise ApplyError("auth-cancelled", "操作员取消了解锁对话框",
+                         command=printable)
+    if proc.returncode == 127:
+        raise ApplyError("needs-privilege",
+                         "这台机器没有可用的 polkit 认证代理",
+                         detail=_command_detail(proc), command=printable)
+    if proc.returncode == 125:
+        raise ApplyError("pkexec-error", "pkexec 本身出错",
+                         detail=_command_detail(proc), command=printable)
+    raise ApplyError("install-failed", "apt-get 安装失败",
+                     detail=_command_detail(proc), command=printable)
+
+
 class Updater:
     """更新检查的状态机。一个进程一个实例, 由 `server.create_app` 持有。
 
@@ -396,7 +996,9 @@ class Updater:
                  disabled_reason: Optional[str] = None,
                  fetch: Optional[Fetch] = None,
                  allow_insecure: bool = False,
-                 now: Optional[Clock] = None) -> None:
+                 now: Optional[Clock] = None,
+                 executable: Optional[str] = None,
+                 asset_fetcher: Optional[AssetFetcher] = None) -> None:
         self.current_text = str(current_version)
         try:
             self.current: Optional[Version] = parse_version(self.current_text)
@@ -410,9 +1012,13 @@ class Updater:
                           if str(base_url or "").strip() else "")
         self._kind = "deb" if distribution == "deb" else "exe"
         self._allow_insecure = bool(allow_insecure)
+        #: 便携版要替换的文件。生产就是 `sys.executable`; 单测用临时文件注入。
+        self._executable = (Path(executable).resolve() if executable
+                            else Path(sys.executable).resolve())
         self._fetch: Fetch = fetch or (
             lambda url, timeout: _http_get(url, timeout,
                                            allow_insecure=self._allow_insecure))
+        self._asset_fetcher: Optional[AssetFetcher] = asset_fetcher
         self._now: Clock = now or (lambda: datetime.now(timezone.utc))
         if self.enabled and (self.current is None or not self.platform or not self._base_url):
             raise ValueError("启用更新检查需要合法的当前版本、平台键和 base URL")
@@ -420,10 +1026,27 @@ class Updater:
         self._lock = threading.Lock()
         self._status = "idle" if self.enabled else "disabled"
         self._latest: Optional[Dict[str, Any]] = None
+        self._manifest: Optional[Manifest] = None
         self._error: Optional[Dict[str, str]] = None
         self._last_checked: Optional[str] = None
         self._checking = False
         self._stopped = False
+        #: 下载进度与落点。`download` 是给页面的快照, `_download_path` 只在
+        #: 校验通过后才有值 —— 页面据此决定能不能显示"现在安装"。
+        self._download: Optional[Dict[str, Any]] = None
+        self._download_path: Optional[Path] = None
+        self._download_target: Optional[Path] = None
+        self._download_dir: Optional[Path] = None
+        self._download_cancel = threading.Event()
+        self._download_thread: Optional[threading.Thread] = None
+        self._downloading = False
+        #: 安装失败与检查失败分开: 安装失败后下载物仍然可用, 页面要能重试。
+        self._apply_error: Optional[Dict[str, Any]] = None
+        self._applying = False
+        self._apply_thread: Optional[threading.Thread] = None
+        #: 便携版的目录可写性。在发现新版本/开始下载时探测一次, 页面在点"安装"
+        #: 之前就能看到"这个位置不能写"。`None` = 不适用 (`.deb`) 或尚未探测。
+        self._target_writable: Optional[bool] = None
 
     # ------------------------------------------------------------------ 状态读取
 
@@ -431,6 +1054,12 @@ class Updater:
         """给 `/api/update` 与测试的快照。"""
         with self._lock:
             latest = dict(self._latest) if self._latest is not None else None
+            download = dict(self._download) if self._download is not None else None
+            apply_error = (dict(self._apply_error)
+                           if self._apply_error is not None else None)
+            install = ({"path": str(self._download_path)}
+                       if self._download_path is not None
+                       and self._status in ("ready", "applying") else None)
             return {
                 "enabled": self.enabled,
                 "reason": self.disabled_reason,
@@ -442,7 +1071,30 @@ class Updater:
                 "latest": latest,
                 "required": bool(latest and latest.get("required")),
                 "error": dict(self._error) if self._error is not None else None,
+                "download": download,
+                "install": install,
+                "applyError": apply_error,
+                "targetWritable": self._target_writable,
             }
+
+    def _probe_target_writable(self) -> Optional[bool]:
+        """便携版才需要探测目标目录; `.deb` 交给 dpkg, 这里回答 `None`。"""
+        if self.distribution == "deb":
+            return None
+        return _directory_writable(self._executable.parent)
+
+    def download_path(self) -> Optional[Path]:
+        """已校验产物的落点 —— 单测与 `apply` 内部用。"""
+        with self._lock:
+            return self._download_path
+
+    def refuse_apply(self, reason: str, message: str, *,
+                     detail: Optional[str] = None,
+                     command: Optional[str] = None) -> None:
+        """服务层拒绝安装时把原因记进状态, 让页面拿到的是可解释的短码。"""
+        with self._lock:
+            self._apply_error = {"reason": reason, "message": message,
+                                 "detail": detail, "command": command}
 
     # ------------------------------------------------------------------ 检查
 
@@ -456,11 +1108,16 @@ class Updater:
             self._stopped = True
 
     def check_async(self) -> bool:
-        """在后台发起一次检查; 已有检查在跑或已停止时返回 `False`。"""
+        """在后台发起一次检查; 已有检查在跑或已停止时返回 `False`。
+
+        ⚠ 正在下载 / 已有下载物 / 正在安装时**不**发起检查: 一次检查会把清单换成
+        另一版, 而页面手里那个已校验的产物属于旧清单。让操作员先取消下载或装完。
+        """
         if not self.enabled:
             return False
         with self._lock:
-            if self._checking or self._stopped:
+            if (self._checking or self._stopped
+                    or self._status in ("downloading", "ready", "applying")):
                 return False
             self._checking = True
         thread = threading.Thread(target=self._run_check, name="litearm-update-check",
@@ -473,18 +1130,25 @@ class Updater:
         if not self.enabled:
             return self.state()
         with self._lock:
-            if self._checking:
-                return self.state()
-            self._checking = True
+            busy = (self._checking
+                    or self._status in ("downloading", "ready", "applying"))
+            if not busy:
+                self._checking = True
+        if busy:
+            return self.state()
         self._run_check()
         return self.state()
 
     def _run_check(self) -> None:
         """真正干活的那一次。`_checking` 由调用方置位, 这里负责清掉。"""
+        writable = self._probe_target_writable()
         with self._lock:
             self._status = "checking"
             self._error = None
             self._latest = None
+            self._manifest = None
+            self._apply_error = None
+            self._target_writable = writable
         try:
             raw = self._fetch(_manifest_url(self._base_url, self.platform or ""),
                               MANIFEST_TIMEOUT_S)
@@ -504,6 +1168,7 @@ class Updater:
                 with self._lock:
                     self._status = "available"
                     self._latest = latest
+                    self._manifest = manifest
                     self._last_checked = now
                 obs.info(
                     obs.UPDATE_AVAILABLE,
@@ -515,6 +1180,9 @@ class Updater:
                 with self._lock:
                     self._status = "up-to-date"
                     self._latest = None
+                    self._manifest = None
+                    self._download = None
+                    self._download_path = None
                     self._last_checked = now
                 obs.info(
                     obs.UPDATE_CHECK_SUCCEEDED,
@@ -532,10 +1200,339 @@ class Updater:
             with self._lock:
                 self._checking = False
 
+    # ------------------------------------------------------------------ 下载
+
+    def download_async(self) -> bool:
+        """开始下载已发现的新版本; 返回是否真的启动了 (或已经在下载/已就绪)。"""
+        if not self._begin_download():
+            return False
+        thread = threading.Thread(target=self._run_download, name="litearm-update-download",
+                                  daemon=True)
+        self._download_thread = thread
+        thread.start()
+        return True
+
+    def download(self) -> Dict[str, Any]:
+        """同步下载一次 —— 单测用; 生产走 :meth:`download_async`。"""
+        with self._lock:
+            active = self._status in ("downloading", "ready")
+        if active:
+            return self.state()
+        if self._begin_download():
+            self._run_download()
+        return self.state()
+
+    def _begin_download(self) -> bool:
+        with self._lock:
+            if not self.enabled:
+                return False
+            if self._status == "downloading":
+                return True
+            if self._status == "ready":
+                return True
+            manifest = self._manifest
+            if (manifest is None
+                    or self._status not in ("available", "error")):
+                return False
+            self._download_cancel.clear()
+            self._downloading = True
+            self._status = "downloading"
+            self._error = None
+            self._apply_error = None
+            self._download = {"received": 0, "total": manifest.size,
+                              "percent": 0.0}
+            self._download_path = None
+        try:
+            target = self._download_destination(manifest)
+        except UpdateError as exc:
+            with self._lock:
+                self._downloading = False
+            self._download_failed(exc.reason, str(exc))
+            return False
+        except OSError as exc:
+            with self._lock:
+                self._downloading = False
+            self._download_failed("not-writable", f"无法准备下载目录: {exc}")
+            return False
+        with self._lock:
+            if not self._downloading:      # 期间被取消/停止了
+                return False
+            self._download_target = target
+        return True
+
+    def _download_destination(self, manifest: Manifest) -> Path:
+        if self.distribution == "deb":
+            # pkexec 拉起的 apt-get 由 root 执行; 目录必须对 root/_apt 可读。
+            directory = Path(tempfile.mkdtemp(prefix="litearm-studio-update-"))
+            try:
+                os.chmod(directory, 0o755)
+            except OSError:  # pragma: no cover - 非 POSIX / 特殊文件系统
+                pass
+            self._download_dir = directory
+            return directory / manifest.asset_name
+        if not _directory_writable(self._executable.parent):
+            raise UpdateError(
+                "not-writable",
+                f"程序所在目录不可写: {self._executable.parent}")
+        return self._executable.with_name(self._executable.name + ".new")
+
+    def _run_download(self) -> None:
+        with self._lock:
+            manifest = self._manifest
+            target = self._download_target
+        if manifest is None or target is None:  # pragma: no cover - 构造上不可达
+            self._download_failed("not-ready", "下载开始时没有可用的清单")
+            return
+        try:
+            if self._asset_fetcher is not None:
+                self._asset_fetcher(manifest.asset_url, target, self._set_progress,
+                                    self._download_cancel)
+            else:
+                _download_asset(
+                    manifest.asset_url, target,
+                    expected_size=manifest.size,
+                    expected_sha256=manifest.sha256,
+                    allow_insecure=self._allow_insecure,
+                    progress=self._set_progress,
+                    cancel=self._download_cancel)
+            if not target.is_file() or target.stat().st_size != manifest.size:
+                raise UpdateError("bad-size", "下载结束后产物尺寸与清单不一致")
+            with self._lock:
+                self._status = "ready"
+                self._download = {"received": manifest.size,
+                                  "total": manifest.size, "percent": 100.0}
+                self._download_path = target
+                self._download_target = None
+            obs.info(
+                obs.UPDATE_DOWNLOAD_SUCCEEDED,
+                body=f"已下载并校验 {manifest.asset_name} ({manifest.size} B)",
+                fields={"current": self.current_text,
+                        "latest": str(manifest.version),
+                        "platform": self.platform or "",
+                        "distribution": self.distribution})
+        except DownloadCancelled:
+            self._cleanup_partial()
+            with self._lock:
+                self._status = "available"
+                self._download = None
+                self._download_path = None
+                self._download_target = None
+                self._apply_error = None
+            obs.info(obs.UPDATE_DOWNLOAD_CANCELLED,
+                     body=f"已取消下载 {manifest.version}",
+                     fields={"latest": str(manifest.version),
+                             "platform": self.platform or ""})
+        except UpdateError as exc:
+            self._download_failed(exc.reason, str(exc))
+        except Exception as exc:  # noqa: BLE001 - 下载线程绝不能把 daemon 带走
+            self._download_failed(
+                "internal", f"下载异常: {type(exc).__name__}: {exc}")
+            log.warning("更新下载异常", exc_info=True)
+        finally:
+            with self._lock:
+                self._downloading = False
+
+    def _set_progress(self, received: int) -> None:
+        with self._lock:
+            total = self._latest.get("size") if self._latest else 0
+            if not total and self._manifest is not None:
+                total = self._manifest.size
+            percent = round(received * 100.0 / total, 1) if total else 0.0
+            self._download = {"received": int(received), "total": int(total or 0),
+                              "percent": min(percent, 100.0)}
+
+    def _download_failed(self, reason: str, message: str) -> None:
+        self._cleanup_partial()
+        with self._lock:
+            self._status = "error"
+            self._error = {"reason": reason, "message": message}
+            self._download = None
+            self._download_path = None
+            self._download_target = None
+        fields = {"current": self.current_text, "platform": self.platform or "",
+                  "distribution": self.distribution, "reason": reason}
+        obs.warning(obs.UPDATE_DOWNLOAD_FAILED,
+                    body=f"更新下载失败 ({reason}): {message}", fields=fields)
+
+    def _cleanup_partial(self) -> None:
+        """删掉这次下载的半成品; `.deb` 还带走整个临时目录。"""
+        with self._lock:
+            target = self._download_target
+            directory = self._download_dir
+            self._download_dir = None
+        if target is not None:
+            for path in (target, target.with_name(target.name + ".part")):
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+        if directory is not None:
+            shutil.rmtree(directory, ignore_errors=True)
+
+    def cancel_download(self) -> bool:
+        """请求取消下载; 只有确实在下载时返回 `True`。"""
+        with self._lock:
+            if self._status != "downloading" or not self._downloading:
+                return False
+            self._download_cancel.set()
+        return True
+
+    # ------------------------------------------------------------------ 安装
+
+    def apply_async(self, *, on_exit: Optional[Callable[[], None]] = None
+                    ) -> Dict[str, Any]:
+        """开始安装并重启。成功时状态进入 `applying`, 真正的退出由 `on_exit` 触发。
+
+        拒绝/失败时不会抛异常: 返回 `{"ok": False, "error": 原因码}` 并把原因写进
+        状态的 `applyError`, 页面因此总能解释"为什么没装成"。
+        """
+        with self._lock:
+            if self._applying:
+                return {"ok": True, "error": None}
+            if (self._status != "ready" or self._download_path is None
+                    or self._manifest is None):
+                self._apply_error = {
+                    "reason": "not-ready", "message": "还没有下载好的更新",
+                    "detail": None, "command": None}
+                return {"ok": False, "error": "not-ready"}
+            manifest = self._manifest
+            path = self._download_path
+            self._applying = True
+            self._apply_error = None
+            self._status = "applying"
+        try:
+            _verify_downloaded_file(path, sha256=manifest.sha256, size=manifest.size)
+            if self.distribution != "deb":
+                if not _directory_writable(self._executable.parent):
+                    raise ApplyError(
+                        "not-writable",
+                        f"程序所在目录不可写: {self._executable.parent}")
+                with self._lock:
+                    self._target_writable = True
+        except ApplyError as exc:
+            self._apply_failed(exc)
+            return {"ok": False, "error": exc.reason}
+        except Exception as exc:  # noqa: BLE001 - 预检失败同样要可解释
+            error = ApplyError("internal", f"安装前检查失败: {exc}")
+            self._apply_failed(error)
+            return {"ok": False, "error": error.reason}
+        thread = threading.Thread(target=self._run_apply, args=(manifest, on_exit),
+                                  name="litearm-update-apply", daemon=True)
+        self._apply_thread = thread
+        thread.start()
+        return {"ok": True, "error": None}
+
+    def _run_apply(self, manifest: Manifest,
+                   on_exit: Optional[Callable[[], None]]) -> None:
+        try:
+            if self.distribution == "deb":
+                self._apply_deb(manifest)
+            else:
+                self._apply_portable(manifest)
+            with self._lock:
+                self._status = "applying"
+            obs.info(obs.UPDATE_APPLY_STARTED,
+                     body=f"正在安装 {manifest.version}, 程序即将重启",
+                     fields={"current": self.current_text,
+                             "latest": str(manifest.version),
+                             "platform": self.platform or "",
+                             "distribution": self.distribution})
+            if on_exit is not None:
+                try:
+                    on_exit()
+                except Exception:  # noqa: BLE001 - 退出失败不能盖住"已经装好"
+                    log.warning("请求退出失败", exc_info=True)
+        except ApplyError as exc:
+            self._apply_failed(exc)
+        except Exception as exc:  # noqa: BLE001 - 安装线程同样不能把 daemon 带走
+            self._apply_failed(
+                ApplyError("internal", f"安装异常: {type(exc).__name__}: {exc}"))
+            log.warning("更新安装异常", exc_info=True)
+        finally:
+            with self._lock:
+                self._applying = False
+
+    def _apply_failed(self, exc: ApplyError) -> None:
+        with self._lock:
+            # 下载物仍然完好 (除了极端的磁盘损坏), 所以退回 `ready`: 操作员可以
+            # 再来一次, 不必重新下载 22 MB。
+            self._status = "ready"
+            self._apply_error = exc.as_dict()
+        obs.warning(obs.UPDATE_APPLY_FAILED,
+                    body=f"更新安装失败 ({exc.reason}): {exc}",
+                    fields={"current": self.current_text,
+                            "platform": self.platform or "",
+                            "distribution": self.distribution,
+                            "reason": exc.reason})
+
+    def _apply_portable(self, manifest: Manifest) -> None:
+        target = self._executable
+        source = self._download_path
+        if source is None:  # pragma: no cover - apply_async 已经挡住
+            raise ApplyError("not-ready", "没有可安装的产物")
+        helper, directory = _prepare_helper_copy(target)
+        config_path = directory / "apply.json"
+        plan = HelperPlan(
+            mode="replace",
+            parent_pid=os.getpid(),
+            launch=(str(target), *sys.argv[1:]),
+            source=source,
+            target=target,
+            sha256=manifest.sha256,
+            size=manifest.size,
+            log=directory / "apply.log",
+        )
+        _write_helper_plan(config_path, plan)
+        try:
+            _popen_detached([str(helper), "--apply-update", str(config_path)])
+        except OSError as exc:
+            raise ApplyError("helper-failed", f"无法启动更新 helper: {exc}") from exc
+
+    def _apply_deb(self, manifest: Manifest) -> None:
+        source = self._download_path
+        if source is None:  # pragma: no cover - apply_async 已经挡住
+            raise ApplyError("not-ready", "没有可安装的产物")
+        _verify_downloaded_file(source, sha256=manifest.sha256, size=manifest.size)
+        _assert_deb_identity(source, expected_version=str(manifest.version))
+        _install_deb_with_pkexec(source)
+
+        # 到这里包已经装好。自动重启失败不该把"已经安装成功"说成安装失败 ——
+        # 页面会告诉操作员手动重新打开。
+        if not DEB_LAUNCHER.is_file():
+            raise ApplyError(
+                "restart-failed",
+                f"更新已安装, 但找不到启动器 {DEB_LAUNCHER}; 请手动重新打开",
+                command=str(DEB_LAUNCHER))
+        try:
+            helper, directory = _prepare_helper_copy(self._executable)
+        except ApplyError as exc:
+            raise ApplyError(
+                "restart-failed",
+                "更新已安装, 但无法准备自动重启; 请手动重新打开",
+                detail=str(exc)) from exc
+        config_path = directory / "apply.json"
+        plan = HelperPlan(
+            mode="restart",
+            parent_pid=os.getpid(),
+            launch=(str(DEB_LAUNCHER), *sys.argv[1:]),
+            log=directory / "apply.log",
+        )
+        _write_helper_plan(config_path, plan)
+        try:
+            _popen_detached([str(helper), "--apply-update", str(config_path)])
+        except OSError as exc:
+            raise ApplyError(
+                "restart-failed",
+                "更新已安装, 但无法启动新版本; 请手动重新打开",
+                detail=str(exc)) from exc
+
     def _fail(self, reason: str, message: str) -> None:
         with self._lock:
             self._status = "error"
             self._latest = None
+            self._manifest = None
+            self._download = None
+            self._download_path = None
             self._error = {"reason": reason, "message": message}
             self._last_checked = self._now_iso()
         fields = {"current": self.current_text, "platform": self.platform or "",

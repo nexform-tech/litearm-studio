@@ -51,6 +51,9 @@ class _FakeWindow:
     def show(self) -> None:
         self.calls.append("show")
 
+    def destroy(self) -> None:
+        self.calls.append("destroy")
+
     def create_file_dialog(self, dialog_type, directory, allow_multiple, save_filename,
                            file_types):
         self.dialogs.append({"dialog_type": dialog_type, "directory": directory,
@@ -179,6 +182,16 @@ def test_run_window_hands_downloads_to_the_host(monkeypatch) -> None:
     window.run_window("http://127.0.0.1:8765/", on_ready=handles.append)
 
     assert fake.started["allow_downloads"] is True
+
+
+def test_close_window_destroys_the_window() -> None:
+    """更新安装完成后由 daemon 自己关窗 —— 这是"关窗即退出"的正常路径。"""
+    fake = _FakeWindow()
+    handle = window.WindowHandle(fake, save_dialog=30, open_dialog=20)
+
+    handle.close_window()
+
+    assert "destroy" in fake.calls
 
 
 def test_ask_save_path_offers_our_filename_in_a_directory_that_exists(monkeypatch,

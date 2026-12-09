@@ -506,6 +506,20 @@ class GripperSession:
         with self._lock:
             return self._gate
 
+    def enabled(self) -> bool:
+        """最近一帧里电机是否使能。更新安装用它提示"重启会把它失能"。"""
+        with self._lock:
+            frame = self._last_frame
+        return bool(frame is not None and frame.enabled)
+
+    def holding(self) -> bool:
+        """当前是否在力保夹持。`grasped` 由运动 FSM 的 `HOLD_FORCE` 给出 ——
+        它是"夹住了东西"在协议里唯一可靠的信号, 不能用位置猜。"""
+        with self._lock:
+            frame = self._last_frame
+        return bool(frame is not None and frame.enabled
+                    and getattr(frame, "grasped", False))
+
     # ------------------------------------------------------------------ 发布
     def add_listener(self, cb: Callable[[dict], None]) -> None:
         """Register a frame listener.  Called on the tick thread — be quick."""
@@ -677,6 +691,8 @@ class GripperSession:
             "torqueNm": round(frame.torque_nm, 5),
             "velocityMmS": round(frame.velocity_mm_s, 3),
             "enabled": enabled,
+            # 力保夹持 (HOLD_FORCE)。更新安装前的"夹爪可能夹着东西"判据就是它。
+            "grasped": bool(getattr(frame, "grasped", False)),
             "state": state,
             "errorCode": int(frame.error_code),
             "temps": {"mosTemp": int(frame.temperature_mos),

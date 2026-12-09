@@ -569,6 +569,21 @@ class Session:
         with self._lock:
             return self._motion_in_flight_locked()
 
+    def arm_enabled(self) -> bool:
+        """最近一帧状态里的使能位。没有状态帧 (= 未连接) 时是 `False`。
+
+        更新安装用它决定是否需要操作员确认: 退出只释放串口, **不会**主动失能,
+        所以已使能的臂会在重启后仍然带着能量。
+        """
+        with self._lock:
+            return bool(self._state_dict and self._state_dict.get("enabled"))
+
+    def firmware_running(self) -> bool:
+        """升级线程是否在跑。**不**走 `dfu_status()`: 那会枚举 USB, 不能拿来做
+        每秒轮询的状态查询。"""
+        with self._lock:
+            return bool(self._upgrading)
+
     def _motion_in_flight_locked(self) -> bool:
         """**调用方须持 `self._lock`**。超时后的结果未知也算在飞 (见 `MOTION_UNKNOWN_MAX_S`)。"""
         return self._motion_count > 0 or self._motion_unknown
