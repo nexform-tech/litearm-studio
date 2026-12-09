@@ -16,7 +16,13 @@ const HOME_Q = [0, 0, 0, 0, 0, 0, 0]
 // 只在进入机械臂控制台、真正需要渲染模型时才下载，避免拖慢首屏与其它页面。
 const RobotViewport = lazy(() => import('@/components/RobotViewport').then((m) => ({ default: m.RobotViewport })))
 
-export function PreviewPanel(vm: { viewTabs: SegItem[]; viewBadge: string; preview: PreviewFeed }) {
+export function PreviewPanel(vm: {
+  viewTabs: SegItem[]
+  viewBadge: string
+  preview: PreviewFeed
+  /** 实机广播正在运动：视口右上角显示“运动中”。 */
+  moving: boolean
+}) {
   const { t } = useTranslation(['common', 'solo'])
   const [showAxes, setShowAxes] = useState(true)
   const [expanded, setExpanded] = useState(false)
@@ -160,6 +166,9 @@ export function PreviewPanel(vm: { viewTabs: SegItem[]; viewBadge: string; previ
       <PreviewViewport
         ref={miniRef}
         viewBadge={vm.viewBadge}
+        // 放大时小视口只是 visibility:hidden，仍留在 DOM 里；角标跟着它一起关掉，
+        // 免得同一个运动状态出现两个 testid / 两个 role=status。
+        moving={vm.moving && !expanded}
         showAxes={showAxes}
         paused={expanded}
         hidden={expanded}
@@ -171,7 +180,7 @@ export function PreviewPanel(vm: { viewTabs: SegItem[]; viewBadge: string; previ
             <Box size="1rem" /> {t('solo:preview.title')}
           </DialogTitle>
           <div className="min-h-0 flex-1">
-            <PreviewViewport ref={expandedRef} viewBadge={vm.viewBadge} showAxes={showAxes} fill />
+            <PreviewViewport ref={expandedRef} viewBadge={vm.viewBadge} moving={vm.moving} showAxes={showAxes} fill />
           </div>
         </DialogContent>
       </Dialog>
@@ -181,9 +190,16 @@ export function PreviewPanel(vm: { viewTabs: SegItem[]; viewBadge: string; previ
 
 const PreviewViewport = forwardRef<
   RobotViewportHandle,
-  { viewBadge: string; showAxes: boolean; fill?: boolean; paused?: boolean; hidden?: boolean }
->(function PreviewViewport({ viewBadge, showAxes, fill, paused, hidden }, ref) {
-  const { t } = useTranslation('solo')
+  {
+    viewBadge: string
+    moving: boolean
+    showAxes: boolean
+    fill?: boolean
+    paused?: boolean
+    hidden?: boolean
+  }
+>(function PreviewViewport({ viewBadge, moving, showAxes, fill, paused, hidden }, ref) {
+  const { t } = useTranslation(['common', 'solo'])
   const baseStyle: CSSProperties = fill
     ? {
         width: '100%',
@@ -240,6 +256,23 @@ const PreviewViewport = forwardRef<
       >
         {viewBadge}
       </div>
+      {/* 常驻的 live region：只在运动时改变文本。角标本身是条件挂载的，若把
+          role=status 放在它上面，读屏器经常不会播报"节点和文本同时出现"的更新。 */}
+      <div data-testid="preview-moving-live" role="status" aria-live="polite" className="sr-only">
+        {moving ? t('common:moving') : ''}
+      </div>
+      {/* 运动指示：广播 state 变成 moving 时出现，停下即消失。放在视口右上角，
+          和左下角的“模式 · 实机/仿真”角标分开，不抢同一块视觉位置。 */}
+      {moving ? (
+        <div
+          data-testid="preview-moving"
+          aria-hidden="true"
+          className="pointer-events-none absolute right-[0.875rem] top-[0.75rem] z-[2] inline-flex items-center gap-1.5 rounded-[0.375rem] border border-info-line bg-info-soft px-2 py-1 text-[0.6875rem] font-semibold text-[var(--info)]"
+        >
+          <span className="size-1.5 animate-pulse rounded-full bg-[var(--info)]" />
+          {t('common:moving')}
+        </div>
+      ) : null}
     </div>
   )
 })

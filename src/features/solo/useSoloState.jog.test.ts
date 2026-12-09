@@ -16,11 +16,14 @@ const mocks = vi.hoisted(() => ({
   setSpeed: vi.fn(),
   zeroGStart: vi.fn(),
   zeroGStop: vi.fn(),
+  home: vi.fn(),
+  reset: vi.fn(),
   toastWarning: vi.fn(),
   toastError: vi.fn(),
   status: 'connected' as string,
   conn: { cart: true } as { cart: boolean; n?: number } | null,
   armState: null as unknown,
+  motionBusy: false as boolean,
 }))
 
 vi.mock('sonner', () => ({
@@ -42,10 +45,15 @@ vi.mock('@/lib/arm', () => ({
     setSpeed: mocks.setSpeed,
     zeroGStart: mocks.zeroGStart,
     zeroGStop: mocks.zeroGStop,
+    home: mocks.home,
+    reset: mocks.reset,
   },
   formatArmError: (e: unknown) => (e instanceof Error ? e.message : String(e)),
-  isMotionSuperseded: () => false,
-  useArmConnection: () => ({ status: mocks.status, conn: mocks.conn }),
+  // 与生产的 `isMotionSuperseded` 同形：看 MotionSupersededError 上的 `superseded` 标记，
+  // 不看 message（message 是给人看的，测试不该依赖它的字面量）。
+  isMotionSuperseded: (e: unknown) =>
+    (e as { superseded?: boolean } | null | undefined)?.superseded === true,
+  useArmConnection: () => ({ status: mocks.status, conn: mocks.conn, motionBusy: mocks.motionBusy }),
   useArmState: () => mocks.armState,
   useArmMetrics: () => ({}),
 }))
@@ -82,13 +90,15 @@ const LIMITS = Array.from({ length: 7 }, (_, i) => ({ idx: i, kp: 1, kd: 1, tau_
 
 const POSE = [0.3, 0, 0.4, 0, 0, 0]
 
-type Deferred<T> = { promise: Promise<T>; resolve: (v: T) => void }
+type Deferred<T> = { promise: Promise<T>; resolve: (v: T) => void; reject: (e: unknown) => void }
 function deferred<T>(): Deferred<T> {
   let resolve!: (v: T) => void
-  const promise = new Promise<T>((res) => {
+  let reject!: (e: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
     resolve = res
+    reject = rej
   })
-  return { promise, resolve }
+  return { promise, resolve, reject }
 }
 
 async function renderSolo() {
@@ -155,11 +165,14 @@ beforeEach(async () => {
   mocks.setSpeed.mockReset().mockResolvedValue(null)
   mocks.zeroGStart.mockReset().mockResolvedValue(null)
   mocks.zeroGStop.mockReset().mockResolvedValue(null)
+  mocks.home.mockReset().mockResolvedValue(null)
+  mocks.reset.mockReset().mockResolvedValue(null)
   mocks.toastWarning.mockReset()
   mocks.toastError.mockReset()
   mocks.status = 'connected'
   mocks.conn = { cart: true, n: 7 }
   mocks.armState = enabledArm()
+  mocks.motionBusy = false
   localStorage.clear()
 })
 
@@ -370,6 +383,210 @@ describe('useSoloState joint dispatch', () => {
     expect(mocks.movel).toHaveBeenCalledTimes(1)
     expect(mocks.movel.mock.calls[0][0]).toEqual(target)
     expect(mocks.toastWarning).not.toHaveBeenCalled()
+  })
+
+  // 反馈：“就拽这个条，拽完跳回去了，拽了好几次。过一会才动”——运动中拖 J7，
+  // 广播在手臂起步前还报着旧角度，滑条不能因此把刚下发的目标弹回去。
+  it('keeps the committed target on the slider until the move lands', async () => {
+    const { result, rerender } = await renderSolo()
+    expectJointPct(result, [50, 50, 50, 50, 50, 50, 50])
+
+    const move = deferred<unknown>()
+    mocks.movej.mockReset().mockReturnValue(move.promise)
+
+    act(() => result.current.dispatchJoint(6, 70))
+    expect(mocks.movej).toHaveBeenCalledTimes(1)
+    expectJointPct(result, [50, 50, 50, 50, 50, 50, 70])
+
+    // 广播还在报“手臂没动”的旧角度（这也是运动中拖动的场景）。滑条留在目标上，
+    // 但状态卡（测量值）必须继续报真实姿态。
+    mocks.armState = enabledArm()
+    act(() => rerender())
+    expectJointPct(result, [50, 50, 50, 50, 50, 50, 70])
+    expect(result.current.poseJoint[6].v).toBe('0.0000')
+
+    // 落地 = 到位：此时广播已跟上目标，撤掉保持后跟随实测，数值不跳。
+    mocks.armState = enabledArm({ q: [0, 0, 0, 0, 0, 0, 0.4] })
+    act(() => rerender())
+    move.resolve(null)
+    await settle()
+    expectJointPct(result, [50, 50, 50, 50, 50, 50, 70])
+    expect(result.current.poseJoint[6].v).toBe('0.4000')
+  })
+
+  it('returns the slider to the reported position when the move fails', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { result } = await renderSolo()
+
+    const move = deferred<unknown>()
+    mocks.movej.mockReset().mockReturnValue(move.promise)
+
+    act(() => result.current.dispatchJoint(6, 70))
+    expectJointPct(result, [50, 50, 50, 50, 50, 50, 70])
+
+    // 不可达 / 固件拒绝 / 超时：命令 reject，保持必须撤掉，滑条回到实测，
+    // 不能让操作员一直看到一条没走到的目标。
+    move.reject(new Error('unreachable'))
+    await settle()
+
+    expectJointPct(result, [50, 50, 50, 50, 50, 50, 50])
+    expect(mocks.toastError).toHaveBeenCalledTimes(1)
+    consoleError.mockRestore()
+  })
+
+  it('lets a newer drag own the slider when the older move settles late', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { result, rerender } = await renderSolo()
+
+    const first = deferred<unknown>()
+    const second = deferred<unknown>()
+    mocks.movej
+      .mockReset()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise)
+
+    act(() => result.current.dispatchJoint(6, 70))
+    act(() => result.current.dispatchJoint(6, 80))
+    expect(mocks.movej).toHaveBeenCalledTimes(2)
+    expectJointPct(result, [50, 50, 50, 50, 50, 50, 80])
+
+    // 被接管的旧命令晚到的失败不是操作员要的结果：它既不该报错，也不许
+    // 把新目标从滑条上清掉。
+    // 生产里是 MotionSupersededError（`superseded = true`），按同一个形状造。
+    first.reject(Object.assign(new Error('superseded by a newer motion'), { superseded: true }))
+    await settle()
+    expectJointPct(result, [50, 50, 50, 50, 50, 50, 80])
+    expect(mocks.toastError).not.toHaveBeenCalled()
+
+    // 最新那条落地后才回到实测。
+    mocks.armState = enabledArm({ q: [0, 0, 0, 0, 0, 0, 0.6] })
+    act(() => rerender())
+    second.resolve(null)
+    await settle()
+    expectJointPct(result, [50, 50, 50, 50, 50, 50, 80])
+    consoleError.mockRestore()
+  })
+
+  it('drops the held target as soon as the arm is no longer operational', async () => {
+    const { result, rerender } = await renderSolo()
+
+    const move = deferred<unknown>()
+    mocks.movej.mockReset().mockReturnValue(move.promise)
+    act(() => result.current.dispatchJoint(6, 70))
+    expectJointPct(result, [50, 50, 50, 50, 50, 50, 70])
+
+    // 失能 / 故障 / 急停 / 断线：命令已经不可能按目标落地，立即回到实测。
+    mocks.armState = enabledArm({ enabled: false })
+    act(() => rerender())
+    expectJointPct(result, [50, 50, 50, 50, 50, 50, 50])
+  })
+
+  it('drops the held target when the controller is reset mid-move', async () => {
+    const { result } = await renderSolo()
+    const move = deferred<unknown>()
+    mocks.movej.mockReset().mockReturnValue(move.promise)
+
+    act(() => result.current.dispatchJoint(6, 70))
+    expectJointPct(result, [50, 50, 50, 50, 50, 50, 70])
+
+    act(() => result.current.resetArm())
+    expect(mocks.reset).toHaveBeenCalledTimes(1)
+    expectJointPct(result, [50, 50, 50, 50, 50, 50, 50])
+
+    // 下一个目标必须以实测为基准，不能把 reset 前的 70% 当成其余轴的目标。
+    mocks.movej.mockReset().mockResolvedValue(null)
+    act(() => result.current.dispatchJoint(0, 60))
+    const [target] = mocks.movej.mock.calls[0]
+    expect(target).toHaveLength(7)
+    expect(target[6]).toBeCloseTo(0, 10)
+  })
+
+  it('holds the ready-pose target until its move lands', async () => {
+    mocks.armState = enabledArm({ q: [-0.8, 0, 0, 0, 0, 0, 0] })
+    const { result } = await renderSolo()
+    const move = deferred<unknown>()
+    mocks.movej.mockReset().mockReturnValue(move.promise)
+
+    act(() => result.current.homeJoints())
+
+    const [target] = mocks.movej.mock.calls[0]
+    expect(target).toEqual([0, 0.5, 0, -1, 0, 0.6, 0])
+    // J1 实测 10%，就绪姿态目标 50%：滑条显示目标，状态卡仍显示实测。
+    expect(result.current.joints[0].pct).toBeCloseTo(50, 6)
+    expect(result.current.poseJoint[0].v).toBe('-0.8000')
+  })
+
+  it('keeps the current target when Go Home is refused during a move', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { result } = await renderSolo()
+    const move = deferred<unknown>()
+    mocks.movej.mockReset().mockReturnValue(move.promise)
+
+    act(() => result.current.dispatchJoint(6, 70))
+    expectJointPct(result, [50, 50, 50, 50, 50, 50, 70])
+
+    mocks.motionBusy = true
+    mocks.home.mockReset().mockRejectedValueOnce(new Error('busy'))
+    act(() => result.current.zeroJoints())
+    await settle()
+
+    // home 没有 supersede，会被拒；被拒不能把操作员正在走的那个目标抹掉。
+    expect(mocks.home).toHaveBeenCalledTimes(1)
+    expectJointPct(result, [50, 50, 50, 50, 50, 50, 70])
+    expect(mocks.toastError).toHaveBeenCalled()
+    consoleError.mockRestore()
+  })
+
+  it('drops the held target when a drive reports a fault without the faulted bit', async () => {
+    const { result, rerender } = await renderSolo()
+    const move = deferred<unknown>()
+    mocks.movej.mockReset().mockReturnValue(move.promise)
+
+    act(() => result.current.dispatchJoint(6, 70))
+    expectJointPct(result, [50, 50, 50, 50, 50, 50, 70])
+
+    // 钩子自己的故障灯把 errs>=8 也算故障，即使 daemon 的 faulted 位仍是 false。
+    mocks.armState = enabledArm({ errs: [1, 1, 1, 1, 1, 1, 8], faulted: false, state: 'ready' })
+    act(() => rerender())
+    expectJointPct(result, [50, 50, 50, 50, 50, 50, 50])
+  })
+
+  it('keeps the target when the move lands before the next broadcast', async () => {
+    const { result } = await renderSolo()
+    const move = deferred<unknown>()
+    mocks.movej.mockReset().mockReturnValue(move.promise)
+
+    act(() => result.current.dispatchJoint(6, 70))
+    expectJointPct(result, [50, 50, 50, 50, 50, 50, 70])
+
+    // RPC 先返回、20 Hz 广播还没跟上：撤保持的这一帧不许掉回 50%。
+    move.resolve(null)
+    await settle()
+    expectJointPct(result, [50, 50, 50, 50, 50, 50, 70])
+  })
+
+  // 3D 角标和顶栏呼吸点共用这个判断：广播 moving，或本客户端有运动指令在途。
+  it('reports moving from the broadcast or an in-flight command, even in the sim view', async () => {
+    const { result, rerender } = await renderSolo()
+    expect(result.current.moving).toBe(false)
+
+    mocks.armState = enabledArm({ state: 'moving' })
+    act(() => rerender())
+    expect(result.current.moving).toBe(true)
+
+    // 切到仿真只换预览，真机还在动；顶栏也仍在提示，两个指示不能一个亮一个灭。
+    act(() => result.current.viewTabs.find((tab) => tab.key === 'sim')!.onClick())
+    expect(result.current.moving).toBe(true)
+
+    // 广播还没翻到 moving 的那一下，命令在途也算。
+    mocks.armState = enabledArm({ state: 'ready' })
+    mocks.motionBusy = true
+    act(() => rerender())
+    expect(result.current.moving).toBe(true)
+
+    mocks.motionBusy = false
+    act(() => rerender())
+    expect(result.current.moving).toBe(false)
   })
 })
 

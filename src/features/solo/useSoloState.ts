@@ -103,7 +103,7 @@ export function useSoloState() {
     }
   }, [s.speed])
 
-  const { status: armStatus, conn } = useArmConnection()
+  const { status: armStatus, conn, motionBusy } = useArmConnection()
   const armState = useArmState()
   const connected = armStatus === 'connected'
 
@@ -115,6 +115,19 @@ export function useSoloState() {
   // `s.jointPct` 可能还是按内置 7 轴种的初始值（或上一次连的另一种臂），按当前轴数
   // 裁剪/补齐后再交给界面与指令，保证"看到几根滑条"就等于"发出去几个关节角"。
   const jointPct = useMemo(() => fitJointPct(s.jointPct, jointCount), [s.jointPct, jointCount])
+
+  // 已下发、尚未落地的关节目标。非空时**滑条显示这个目标**，而不是广播里的测量角：
+  // 手臂还没起步时广播仍报着下发前的位置，直接跟随就会让刚松手的滑块立刻弹回去
+  // （操作员原话：“拽完跳回去了”），看上去像指令丢了，于是反复拖；后几条接管命令
+  // 又会排在在途命令后面，变成“过一会才动”。目标保留到这条 movej 落地（到位 /
+  // 失败 / 超时）为止；被新目标接管时由新的那条负责。`jointPct` 仍是测量值，
+  // 状态卡与 3D 预览照常显示真实姿态。
+  const [pendingJoints, setPendingJoints] = useState<{ pct: number[]; seq: number } | null>(null)
+  const jointDispatchSeq = useRef(0)
+  const displayPct = useMemo(
+    () => (pendingJoints ? fitJointPct(pendingJoints.pct, jointCount) : jointPct),
+    [pendingJoints, jointCount, jointPct],
+  )
 
   // 固件是否编译了笛卡尔规划（`conn.cart`，daemon 连接时探测固件得出）。只在
   // **已连接且固件明确报告 cart=false** 时判定为不支持：仿真模式不下发指令，
@@ -200,6 +213,36 @@ export function useSoloState() {
       id: `solo-error-${opKey}`,
     })
   }, [t])
+
+  /**
+   * 关节目标统一下发：先把目标挂到滑条上，再发命令；命令落地（到位 / 失败 /
+   * 超时）后才让滑条回到广播的测量值。被新目标接管的旧命令晚些也会落地，
+   * 但它的序号已经不是最新的，不许清掉新目标。
+   */
+  const dispatchJointTarget = useCallback(
+    (next: number[], send: () => Promise<unknown>, errorKey: string, vars?: Record<string, unknown>) => {
+      const seq = ++jointDispatchSeq.current
+      setPendingJoints({ pct: next, seq })
+      void send()
+        .then(() => {
+          setLastError(null)
+          // RPC 落地可能早于下一帧 20 Hz 广播。先把实测数组钉到目标上，再撤保持，
+          // 否则这一帧会显示广播里还没跟上的旧角度，滑块闪一下再回去。
+          setS((p) => ({ ...p, jointPct: next }))
+        })
+        .catch((err) => reportError(errorKey, err, vars))
+        .finally(() => {
+          if (jointDispatchSeq.current === seq) setPendingJoints(null)
+        })
+    },
+    [reportError],
+  )
+
+  /** 作废滑条上的在途目标，并让旧命令晚到的结算失效。 */
+  const clearJointTarget = useCallback(() => {
+    jointDispatchSeq.current += 1
+    setPendingJoints(null)
+  }, [])
 
   /**
    * 真机操作前的统一门禁：未连接 / 仿真模式给出明确提示，而不是静默 return。
@@ -405,6 +448,14 @@ export function useSoloState() {
   // 实机模式展示真实状态；仿真模式保留本地开关（纯前端临时模拟）。
   const enableOn = s.real ? realEnabled : s.enabled
 
+  // 断开 / 切仿真 / 失能 / 故障 / 急停时，未落地的目标立即作废：滑条回到广播的
+  // 测量值，不把一条已经不可能到达的目标留在界面上。`pendingJoints` 也要在依赖里：
+  // 批量模式下 Send 可能在已经失能/故障时仍把目标装进来，那时 `realEnabled` 没有
+  // 变化，只靠它是清不掉的。`realJointFault` 覆盖 `faulted` 以及逐轴 errs>=8。
+  useEffect(() => {
+    if (!realEnabled || realJointFault) setPendingJoints(null)
+  }, [realEnabled, realJointFault, pendingJoints])
+
   // 实机模式以广播的真实状态为准（zero_gravity ⇔ 零重力），避免 UI 与实际不符；
   // 切换指令在途时先按意图显示（modeIntent），仿真/未连接时退回本地选择。
   const realMode: ArmMode = s.modeIntent ?? broadcastMode ?? s.mode
@@ -463,7 +514,8 @@ export function useSoloState() {
           { k: 'RZ', v: cartPose[5].toFixed(4), u: 'rad' },
         ]
 
-  const joints = jointPct.map((pct, i) => {
+  // 滑条用 `displayPct`（在途目标优先），状态卡 `poseJoint` 仍用 `jointPct`（测量值）。
+  const joints = displayPct.map((pct, i) => {
     // 实机：按驱动状态码逐关节显示（0=未使能、1=正常/运动中、≥8=故障）；
     // 未拿到广播（未连接）一律视为未使能。仿真纯前端：仅由本地开关控制。
     const st = s.real
@@ -561,6 +613,12 @@ export function useSoloState() {
     ? { mode: 'real', q: armState?.q ?? null }
     : { mode: 'sim', q: jointPct.map((pct, i) => toRad(pct, i)) }
 
+  // 运动指示的数据源：广播报 moving，或本客户端有运动指令在途。后者覆盖两件事：
+  // 指令刚发出、20 Hz 广播还没翻到 moving 的那一下；以及零重力模式下固件可能
+  // 仍报 zero_gravity 的一次受控运动。仿真视图也显示 —— 真机确实在动，切到
+  // 仿真预览不会让它停下。零重力**手拖**（没有命令在途）仍然不标。
+  const moving = connected && (armState?.state === 'moving' || motionBusy)
+
   const currentModeName = realMode === '位置' ? t('solo:modes.position') : t('solo:modes.drag')
 
   return {
@@ -568,6 +626,8 @@ export function useSoloState() {
     viewBadge: `${currentModeName} · ${s.real ? t('common:real') : t('common:sim')}`,
     viewTabs,
     preview,
+    /** 实机广播正在运动（状态卡与 3D 角标共用）。 */
+    moving,
 
     poseJoint,
     poseCart,
@@ -599,6 +659,8 @@ export function useSoloState() {
       // 未使能/故障 → 清锁存故障并重新使能驱动。
       if (realEnabled) {
         update({ fault: false })
+        // 失能后手臂会掉下来，滑条上那条目标已经不可能到达；立即撤掉，不等广播。
+        clearJointTarget()
         if (!connected) return
         armClient
           .disable()
@@ -645,6 +707,9 @@ export function useSoloState() {
       if (!ensureRealConnected()) return
       update({ fault: false })
       setLastError(null)
+      // reset 会把轨迹参考重新锚定到当前位姿；在途的滑条目标已经失效，不能留到
+      // 下一次拖动时再被当成其余轴的基准（那会把整条臂带回重置前的目标）。
+      clearJointTarget()
       armClient.reset().catch((err) => reportError('solo:controlBar.reset', err))
     },
     homeJoints: () => {
@@ -657,13 +722,15 @@ export function useSoloState() {
       }
       // 就绪姿态 Home [0, 0.5, 0, -1, 0, 0.6, 0]（按当前轴数裁剪/补齐）
       const target = fitJoints(HOME_JOINTS, jointCount)
-      setS((p) => ({ ...p, jointPct: target.map((rad, i) => toPct(rad, i)) }))
+      // 就绪姿态本身也要在滑条上保持到落地：它和滑条松手一样是 supersede 接管，
+      // 不能只写一下 jointPct 就被下一帧广播盖回实测（review finding）。
       // ⚠ 这里**只**发这条运动的倍率，不写固件调速器：后者是全局且持续的上限，
       // 回零/就绪姿态顺手写它会让之后的滑条被一个看不见的上限夹住（issue #236）。
-      armClient
-        .movej(target, s.speed / 100, { supersede: true })
-        .then(() => setLastError(null))
-        .catch((err) => reportError('solo:controlBar.readyPose', err))
+      dispatchJointTarget(
+        target.map((rad, i) => toPct(rad, i)),
+        () => armClient.movej(target, s.speed / 100, { supersede: true }),
+        'solo:controlBar.readyPose',
+      )
     },
     zeroJoints: () => {
       if (!ensureRealConnected()) return
@@ -673,12 +740,21 @@ export function useSoloState() {
       }
       // 直立零位 Zero [0, 0, 0, 0, 0, 0, 0]（固件低速度回零）
       const target = fitJoints(ZERO_JOINTS, jointCount)
-      setS((p) => ({ ...p, jointPct: target.map((rad, i) => toPct(rad, i)) }))
       // 回零走固件自己的低速曲线；同样**不**写全局调速器（issue #236）。
-      armClient
-        .home()
-        .then(() => setLastError(null))
-        .catch((err) => reportError('solo:controlBar.home', err))
+      // `home` 没有 supersede，运动在途时会被客户端/daemon 拒绝。此时不能先把
+      // 滑条目标清掉：那会把操作员刚拖的目标从界面上抹掉，而手臂还在往那走。
+      if (pendingJoints || motionBusy) {
+        armClient
+          .home()
+          .then(() => setLastError(null))
+          .catch((err) => reportError('solo:controlBar.home', err))
+        return
+      }
+      dispatchJointTarget(
+        target.map((rad, i) => toPct(rad, i)),
+        () => armClient.home(),
+        'solo:controlBar.home',
+      )
     },
     // 使能按钮不再单独染色：六颗按钮的图标一律继承按钮文字色，由 ControlBar 统一画。
     // 当前状态由按钮的绿底与文字（使能/失能）表示。
@@ -693,16 +769,21 @@ export function useSoloState() {
     dispatchJoint: (key: number, pct: number) => {
       const clamped = Math.min(100, Math.max(0, pct))
       // 只认界面当前这根滑条：目标长度 = 这台臂的轴数，不再多发内置 7 轴的残余。
-      const next = jointPct.map((v, i) => (i === key ? clamped : v))
-      // 仿真模式下只更新虚拟姿态（纯前端），不向真机下发任何指令。
-      setS((p) => ({ ...p, jointPct: next }))
+      // 基准取 `displayPct`：在途目标的其余轴保持上一次下发的值，不会因为广播里
+      // 还没走到而把它们拽回旧角度。
+      const next = displayPct.map((v, i) => (i === key ? clamped : v))
       if (connected && s.real) {
         const target = next.map((v, i) => toRad(v, i))
-        armClient
-          .movej(target, s.speed / 100, { supersede: true })
+        dispatchJointTarget(
+          next,
+          () => armClient.movej(target, s.speed / 100, { supersede: true }),
           // 运动成功即清掉旧错误：被"正在运动"拦下后，下一次成功运动要让提示消失。
-          .then(() => setLastError(null))
-          .catch((err) => reportError('solo:ops.jointMotion', err, { n: key + 1 }))
+          'solo:ops.jointMotion',
+          { n: key + 1 },
+        )
+      } else {
+        // 仿真/未连接：只更新虚拟姿态（纯前端），不向真机下发任何指令。
+        setS((p) => ({ ...p, jointPct: next }))
       }
     },
 
@@ -712,13 +793,15 @@ export function useSoloState() {
         targetPct.map((v) => Math.min(100, Math.max(0, Number(v) || 0))),
         jointCount,
       )
-      setS((p) => ({ ...p, jointPct: clamped }))
       if (connected && s.real) {
         const target = clamped.map((v, i) => toRad(v, i))
-        armClient
-          .movej(target, s.speed / 100, { supersede: true })
-          .then(() => setLastError(null))
-          .catch((err) => reportError('solo:ops.jointMotionAll', err))
+        dispatchJointTarget(
+          clamped,
+          () => armClient.movej(target, s.speed / 100, { supersede: true }),
+          'solo:ops.jointMotionAll',
+        )
+      } else {
+        setS((p) => ({ ...p, jointPct: clamped }))
       }
     },
 

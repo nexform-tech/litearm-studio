@@ -44,7 +44,7 @@ export function TopBar() {
   }
   const title = titleMap[pathname] ?? t('nav:controlTitle')
 
-  const { status, conn, lastError, connectError, connect, disconnect } = useArmConnection()
+  const { status, conn, motionBusy, lastError, connectError, connect, disconnect } = useArmConnection()
   const armState = useArmState()
   const ports = useArmPorts()
   const [selected, setSelected] = useState<string>(AUTO_PORT)
@@ -85,16 +85,22 @@ export function TopBar() {
       k: t('common:armEnable'),
       v: armEnabled == null ? '—' : armEnabled ? t('common:enabled') : t('common:disabled'),
       tone: armEnabled === true ? 'success' : 'none',
+      pulse: false,
     },
     {
       k: t('common:runState'),
       v: runState == null ? '—' : runStateKey ? t(runStateKey) : runState,
       tone: runState === 'fault' ? 'danger' : 'none',
+      // 顶栏本来就写着 Moving，但它是 12px 的小字；运动时加一颗呼吸点，扫一眼就能
+      // 看出"现在在动"，不必去读那一行。命令在途也算：广播翻到 moving 之前、以及
+      // 零重力模式下固件仍报 zero_gravity 的一次受控运动，都不该漏掉。
+      pulse: runState === 'moving' || (connected && motionBusy),
     },
     {
       k: t('common:faultStatus'),
       v: hasFault == null ? '—' : hasFault ? t('common:hasFault') : t('common:noFault'),
       tone: hasFault == null ? 'none' : hasFault ? 'danger' : 'success',
+      pulse: false,
     },
   ]
   const badgeVariant = connected ? 'success' : status === 'error' ? 'destructive' : 'outline'
@@ -215,6 +221,12 @@ export function TopBar() {
                   h.tone === 'success' ? 'text-success' : h.tone === 'danger' ? 'text-destructive' : 'text-foreground',
                 )}
               >
+                {h.pulse ? (
+                  <span
+                    data-testid="topbar-moving"
+                    className="mr-1 inline-block size-1.5 -translate-y-px animate-pulse rounded-full bg-[var(--info)] align-middle"
+                  />
+                ) : null}
                 {h.v}
               </div>
             </div>

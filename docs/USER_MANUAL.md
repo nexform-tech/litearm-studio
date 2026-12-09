@@ -136,6 +136,7 @@ The Solo Control page provides real-time 3D pose monitoring, state readouts, joi
 - Mode Switching:
   - Real Mode: Model strictly reflects live joint positions broadcast from the robot;
   - Sim Mode: Preview motions in the interface without issuing commands to the arm;
+- Motion Indicator: While the real arm is moving, a "Moving" badge appears at the top-right of the viewport and a pulsing dot appears before the top bar's run state; both disappear when the arm stops;
 - Navigation Controls: Left-drag to rotate view 360°, scroll wheel to zoom, right-drag to pan;
 - Toolbar Actions (on the title row, next to the Real/Sim switch):
   - Axes: Toggle coordinate frames on joints and base;
@@ -196,7 +197,7 @@ The first row of the control bar holds six buttons ordered by kind: the two stat
 
 ### 3.5 Joint Space Control
 
-- J1–J7 Independent Sliders: Mapped to joint limits, displaying real-time percentages and radian values;
+- J1–J7 Independent Sliders: Mapped to the joint limits. While a move is in flight the slider shows the **commanded target** (percentage and radians), while the Status card keeps showing the **measured** joint angle; once the move lands the slider follows the measurement again;
 - Nudge Buttons: Single-step micro adjustments (`◀` / `▶`) per joint;
 - Send on Release:
   - Checked (default): Command is issued immediately when releasing the slider; the "Send" button in the panel header is greyed out but stays in place;
