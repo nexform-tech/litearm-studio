@@ -14,7 +14,8 @@
     "diagnostics": "Diagnostics",
     "gripper": "Gripper & bus",
     "activation": "Activation",
-    "firmware": "Firmware update"
+    "firmware": "Firmware update",
+    "about": "About & updates"
   },
   "payload": {
     "title": "End-effector payload",

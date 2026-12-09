@@ -23,6 +23,7 @@ import {
 import { GripperSection } from './GripperSection'
 import { ActivationSection } from './ActivationSection'
 import { FirmwareSection } from './FirmwareSection'
+import { UpdateSection } from './UpdateSection'
 
 function Section({
   title,
@@ -581,7 +582,7 @@ function DiagnosticsSection({ vm }: { vm: SettingsState }) {
 }
 
 /** 页签 id —— 与下面每个 `TabsTrigger value` 一一对应。 */
-const TAB_IDS = ['payload', 'installation', 'joints', 'diagnostics', 'gripper', 'activation', 'firmware'] as const
+const TAB_IDS = ['payload', 'installation', 'joints', 'diagnostics', 'gripper', 'activation', 'firmware', 'about'] as const
 const DEFAULT_TAB = 'payload'
 
 /**
@@ -663,7 +664,7 @@ export function SettingsPage() {
         </div>
 
         <Tabs value={tab} onValueChange={selectTab} className="w-full space-y-4">
-          <TabsList className="grid h-11 w-full grid-cols-2 rounded-xl bg-muted/60 p-1 md:grid-cols-7">
+          <TabsList className="grid h-11 w-full grid-cols-2 rounded-xl bg-muted/60 p-1 md:grid-cols-8">
             <TabsTrigger value="payload" className="gap-1.5 rounded-lg text-xs font-semibold">
               <Scale className="size-3.5" />
               {t('settings:tabs.payload')}
@@ -692,6 +693,10 @@ export function SettingsPage() {
               <HardDriveDownload className="size-3.5" />
               {t('settings:tabs.firmware')}
             </TabsTrigger>
+            <TabsTrigger value="about" className="gap-1.5 rounded-lg text-xs font-semibold">
+              <Info className="size-3.5" />
+              {t('settings:tabs.about')}
+            </TabsTrigger>
           </TabsList>
 
           <TabsContent value="payload" className="focus-visible:outline-none">
@@ -714,6 +719,9 @@ export function SettingsPage() {
           </TabsContent>
           <TabsContent value="firmware" className="focus-visible:outline-none">
             <FirmwareSection />
+          </TabsContent>
+          <TabsContent value="about" className="focus-visible:outline-none">
+            <UpdateSection />
           </TabsContent>
         </Tabs>
       </div>

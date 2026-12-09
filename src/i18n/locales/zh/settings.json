@@ -14,7 +14,8 @@
     "diagnostics": "诊断",
     "gripper": "夹爪与总线",
     "activation": "授权激活",
-    "firmware": "固件升级"
+    "firmware": "固件升级",
+    "about": "关于与更新"
   },
   "payload": {
     "title": "末端负载",

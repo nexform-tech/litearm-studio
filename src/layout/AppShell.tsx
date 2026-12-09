@@ -1,6 +1,7 @@
 import { Outlet } from 'react-router-dom'
 import { RailNav } from './RailNav'
 import { TopBar } from './TopBar'
+import { UpdateBanner } from './UpdateBanner'
 
 /**
  * Ports the mockup's fixed 1920x1080 "canvas card" shell as a real full-viewport
@@ -12,6 +13,7 @@ export function AppShell() {
       <RailNav />
       <div className="flex min-w-0 flex-1 flex-col">
         <TopBar />
+        <UpdateBanner />
         <div className="flex min-h-0 flex-1">
           <Outlet />
         </div>
