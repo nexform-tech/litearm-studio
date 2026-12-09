@@ -149,6 +149,28 @@ describe('UpdateSection', () => {
     expect(screen.getByText(/gripper is holding an object/i)).toBeTruthy()
   })
 
+  it('never sends confirmation the operator did not give', () => {
+    // 状态可能是旧快照 (ready 不轮询)。没有在当前渲染里看到警告时只能发 false;
+    // 臂真的使能的话, daemon 会用 needs-confirmation 拒绝并带回新的 safety。
+    mocks.state.current = READY
+    render(<UpdateSection />)
+
+    fireEvent.click(screen.getByTestId('update-install'))
+
+    expect(mocks.apply).toHaveBeenCalledWith(false)
+  })
+
+  it('labels a download failure as a download failure', () => {
+    mocks.state.current = {
+      ...AVAILABLE,
+      status: 'error',
+      error: { reason: 'checksum-mismatch', message: 'bad hash' },
+    }
+    render(<UpdateSection />)
+
+    expect(screen.getByTestId('update-status').textContent).toMatch(/Download failed/)
+  })
+
   it('shows the exact command when manual authorization is needed', () => {
     mocks.state.current = {
       ...READY,

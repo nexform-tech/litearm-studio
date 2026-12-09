@@ -79,7 +79,9 @@ export function UpdateSection() {
     badgeLabel = t('update:checking')
   } else if (state.status === 'error') {
     badgeVariant = 'destructive'
-    badgeLabel = t('update:checkFailed')
+    badgeLabel = state.latest
+      ? t('update:downloadFailed')
+      : t('update:checkFailed')
   } else if (state.status === 'idle') {
     badgeLabel = t('update:idle')
   }

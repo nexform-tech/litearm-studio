@@ -156,11 +156,16 @@ export function UpdateActions({
         ) : null}
 
         <div className="flex flex-wrap items-center gap-2">
+          {/* ⚠ 只在这份**当前**渲染里看到警告、且操作员勾选之后才发送
+              `confirm: true`。`ready` 状态不轮询，状态可能是旧的；拿旧快照替
+              操作员同意会让"臂已使能/夹爪夹持"的确认被静默跳过。若 daemon 看到
+              的情况不同，它会用 `needs-confirmation` 拒绝，应答里带新的 safety，
+              警告和勾选框随即出现。 */}
           <Button
             data-testid="update-install"
             size="sm"
             disabled={needsConfirmation && !confirmed}
-            onClick={() => handlers.onApply(needsConfirmation ? confirmed : true)}
+            onClick={() => handlers.onApply(needsConfirmation && confirmed)}
           >
             <RefreshCw className="size-3.5" aria-hidden="true" />
             {t('installNow')}

@@ -42,6 +42,7 @@
   "disabledPlatform": "这个平台没有更新通道。",
   "disabledVersion": "这个构建的版本号无法与发布版本比较。",
   "checkFailed": "检查失败",
+  "downloadFailed": "下载失败",
   "unavailable": "连不上本地程序，读不到更新状态。",
   "lastChecked": "上次检查",
   "never": "从未",
