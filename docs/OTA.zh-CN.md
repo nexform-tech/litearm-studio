@@ -1,12 +1,14 @@
 [English](OTA.md) | 简体中文
 
-# LiteArm Studio OTA：调研与推荐方案
+# LiteArm Studio OTA：调研与已实现的方案
 
-本文记录 LiteArm Studio 的 OTA（over-the-air）更新调研与推荐设计。读者是负责实现和发布这项功能的维护者，以及需要判断其信息安全与操作安全取舍的评审者。文中说明为什么更新器必须放在 daemon 里、发布清单与各平台安装路径是什么样，以及如何在不破坏现有打包与安全保证的前提下发布第一个版本。
+本文记录 LiteArm Studio 的 OTA（over-the-air）更新调研、设计与已发布行为。读者是负责发布这项功能的维护者，以及需要判断其信息安全与操作安全取舍的评审者。文中说明为什么更新器必须放在 daemon 里、发布清单与各平台安装路径是什么样，以及第一个带 OTA 的版本如何与现有打包和安全保证共存。
 
-这是一份设计文档，不是已发布行为的记录。关于当前代码和外部项目的事实都有来源；提议的安装路径尚未在本仓库实现或测试，在实现和端到端测试落地之前，应把它们当作建议。
+关于当前代码和外部项目的事实都有来源。下面的安装路径已在
+`daemon/src/litearm_studio_daemon/updates.py` 实现，并由
+`daemon/tests/test_update_install.py` 覆盖；§5 里剩下的加固项仍是建议。
 
-**状态。** P1 —— 清单生成器、启动检查与界面提示 —— 已实现；§3.3 的下载与安装路径尚未实现。
+**状态。** P1 —— 清单生成器、启动检查与界面提示 —— P2 —— 便携版自更新、下载、校验、helper 与重启 —— 以及 P3 —— 经 `pkexec apt-get` 的 Debian 包安装 —— 均已实现。P4（清单签名、Authenticode、自动回滚与强制更新）尚未实现。
 
 ## 1. 现状与约束
 
@@ -145,11 +147,11 @@ POST 端点使用与 `/api/export`、`/api/pick-file` 相同的同源校验。`G
 **便携安装器（Windows 和 Linux 单文件）。**
 
 1. 检查 `sys.executable` 所在目录是否可写。不可写时以 `not-writable` 停止，并显示 release URL 和已下载文件的路径。
-2. 把产物下载到同目录的 `<target>.new`，让最后的替换是原子的 `os.replace`。
-3. 把当前可执行文件复制到临时目录。Windows 上这个副本是**必需的**：运行中的可执行文件已被映射，无法替换；helper 也不能运行在它即将替换的同一个文件上。
+2. 把产物下载到同目录的 `<target>.new`，让最后的替换是原子的 `os.replace`。下载先写 `<target>.new.part`，尺寸与 SHA-256 都匹配后才改名。
+3. 把当前可执行文件复制到临时目录。Windows 上这个副本是**必需的**：运行中的可执行文件已被映射，无法替换；helper 也不能运行在它即将替换的同一个文件上。目录形态的 PyInstaller 构建（`.deb` 的载荷）还要复制 `_internal/`，否则副本启动时找不到自己的运行时。
 4. 写一个 JSON helper 配置，包含父进程 PID、目标路径、源路径、期望的 SHA-256 和大小、原始参数以及启动命令。用副本执行 `--apply-update <config>`。
 5. 旧进程回复 UI，干净地关闭窗口并退出。
-6. helper 等待父 PID 退出，重新校验源文件，用 `os.replace` 替换目标文件，然后启动目标。它保留旧进程的参数，因此 `--fake` 和其他描述会话形态的开关能跨重启保留。
+6. helper 等待父 PID 退出，重新校验源文件，把旧目标移到 `<target>.old`，用 `os.replace` 替换目标文件，然后启动目标。它保留旧进程的参数，因此 `--fake` 和其他描述会话形态的开关能跨重启保留。`.old` 文件留在原处，作为手动回滚路径；第一个版本没有自动回滚。
 
 在启动 helper 和启动新进程之前，清理 PyInstaller 的私有环境：
 
@@ -163,8 +165,8 @@ PyInstaller 6.10 引入了 `PYINSTALLER_RESET_ENVIRONMENT` 和 `_PYI_*` 跟踪�
 
 **Debian 包安装器。**
 
-1. 把 `.deb` 下载到 `/tmp` 下的临时目录，保证 root 可读。
-2. 校验清单里的 SHA-256 和大小。
+1. 把 `.deb` 下载到 `/tmp` 下的临时目录，权限 `0755`，保证 root 与 apt-get 的沙箱用户都能读。
+2. 在申请提权**之前**校验清单里的 SHA-256 和大小。
 3. 用 `dpkg-deb -f` 读取包元数据，确认 `Package` 是 `litearm-studio`，`Version` 与清单一致。这能拦住清单指向错误产物的情况。
 4. 运行 `pkexec /usr/bin/apt-get install -y <file>.deb`。`apt-get` 会从已配置的软件源解析任何新增依赖；缺少依赖时 `dpkg -i` 会把包留在损坏状态。
 5. 映射退出状态：126 是用户取消了认证对话框，127 是授权失败，125 是 pkexec 错误。分别报告这些原因；不要把取消授权说成下载失败。
@@ -181,7 +183,7 @@ PyInstaller 6.10 引入了 `PYINSTALLER_RESET_ENVIRONMENT` 和 `_PYI_*` 跟踪�
 | 条件 | 响应 |
 | :--- | :--- |
 | 有运动在飞（`session.motion_in_flight()`） | `arm-busy` |
-| 固件升级正在运行（`firmware_status().running`） | `firmware-busy` |
+| 固件升级正在运行（`session.firmware_running()`） | `firmware-busy` |
 | 机械臂已使能 | 只有带显式确认标志时才接受；UI 必须提示重启后机械臂仍保持使能，必须有人支撑 |
 | 夹爪正在夹持物体 | 只有带显式确认标志时才接受；UI 必须提示重启会失能夹爪并掉落物体 |
 | 便携版目标目录不可写 | `not-writable` |
@@ -196,8 +198,10 @@ apply 请求到达时 daemon 会再次检查闸门。UI 的检查只是便利；
 面向用户的界面：
 
 - 有新版本时显示全局 banner 或顶栏徽标。点击打开对话框，显示当前版本、新版本、下载大小、Release Notes 链接，以及两个动作：**下载并安装**、**稍后**。
-- 设置页新增 **关于与更新** 页签：当前版本、SDK 版本、安装形态（`便携版` 或 `Debian 包`）、上次检查时间、**立即检查** 按钮和自动检查开关。开关默认开启；`--no-update-check` 和空 base URL 可以覆盖。
+- 设置页的 **关于与更新** 段显示当前版本、SDK 版本、安装形态（`便携版` 或 `Debian 包`）、上次检查时间和 **立即检查** 按钮。
 - 下载期间显示进度；无法安装时显示明确的错误码。
+
+**已实现形态。** 顶栏 banner 打开一个带 Release Notes 与下载动作的对话框；设置页复用同一个动作组件，因此机械臂/夹爪警告在两个入口都不会漏。下载进度与取消在两处都可见。单独的"自动检查开关"和独立设置页签没有加：只要 daemon 启用更新，启动检查就开启，`--no-update-check` 或空 base URL 关闭整个功能。
 
 **不要在应用窗口内打开 Release Notes URL。** UI 是机械臂的控制界面。使用普通外部链接（激活同意页已经用了 `target="_blank"`），或者把 URL 作为可复制文本显示。
 
@@ -245,7 +249,8 @@ python packaging/update_manifest.py \
 - **传输。** 清单、每一次重定向和产物都要求 HTTPS。生产拒绝明文 `http://`；`--update-allow-insecure` 只用于环回测试。
 - **完整性。** 下载后校验清单里的 SHA-256 和字节数。helper 替换文件前再校验一次哈希，关掉从下载到替换之间的窗口。
 - **禁止降级。** 清单版本低于或等于当前版本时拒绝。唯一例外是将来显式的回滚功能。
-- **schema 严格。** 拒绝未知 `schema`、坏哈希、坏大小和平台不匹配。宁可退回“没有更新”，也不要猜。
+- **schema 严格。** 拒绝未知 `schema`、坏哈希、坏大小、平台不匹配，以及不是单个安全文件名的 `asset.name`（不允许 `/`、`..` 或前导标点）。这个名字会被拼进下载目录和 helper 配置，它是路径输入，不只是标签。
+- **包身份。** Debian 上，`pkexec` 之前必须用 `dpkg-deb -f` 读到 `Package: litearm-studio` 和清单里的版本。哈希证明字节没变，control 字段证明这些字节属于哪个包。
 - **签名。** TLS 加清单哈希防的是网络篡改，防不了 GitHub release 被攻陷。后续阶段应该用离线密钥签清单，并在 daemon 里验签。如果不能接受编译型的 cryptography 依赖，可以用标准库做 RSA 验签；minisign/Ed25519 则需要一小段经过评审的实现或新增依赖。Windows 可执行文件的 Authenticode 签名是另一项采购决策，它也能改善 SmartScreen 体验。
 - **隐私。** 检查是一次匿名的 `GET`，只取一个小 JSON 文件。发送形如 `litearm-studio/0.26.1 (windows-amd64)` 的 `User-Agent`，不发送设备 UID、许可证、联系人字段、主机名或日志数据。GitHub 或镜像能看到来源 IP，这和任何下载一样。把这件事写在激活隐私文本旁边，并更新 `activation.py` 里“唯一出网模块”的说法。
 - **日志。** 用结构化事件记录检查结果、可用版本、下载尝试、安装尝试和结果。不要记录带 token 的完整 URL、不需要的用户路径或任何个人信息。新事件名放进现有 `obs` schema。
@@ -253,12 +258,12 @@ python packaging/update_manifest.py \
 
 ## 5. 实施阶段
 
-| 阶段 | 交付物 | 粗略工作量 |
+| 阶段 | 交付物 | 状态 |
 | :--- | :--- | :--- |
-| P1：清单、检查、提示 | `packaging/update_manifest.py`、release workflow 步骤、`updates.py` 的检查与状态 API、UI banner、设置页页签、测试 | 3–5 人日 |
-| P2：便携版自更新 | 下载与校验、helper 模式、Windows 与 Linux 替换、重启、安全闸门、进度与取消 | 3–5 人日 |
-| P3：Debian 自更新 | `pkexec apt-get`、包身份校验、回退提示、Ubuntu 24.04 与 26.04 测试 | 2–3 人日 |
-| P4：加固 | 清单签名、Authenticode、回滚、自建更新服务或国内镜像、强制更新 | 取决于范围 |
+| P1：清单、检查、提示 | `packaging/update_manifest.py`、release workflow 步骤、`updates.py` 的检查与状态 API、UI banner、设置页段、测试 | 已实现 |
+| P2：便携版自更新 | 下载与校验、helper 模式、Windows 与 Linux 替换、重启、安全闸门、进度与取消 | 已实现 |
+| P3：Debian 自更新 | `pkexec apt-get`、包身份校验、回退提示 | 已实现；发布 workflow 仍在 Ubuntu 24.04 与 26.04 上做 smoke test |
+| P4：加固 | 清单签名、Authenticode、自动回滚、自建更新服务或国内镜像、强制更新 | 未实现 |
 
 本仓库的测试标准很高：daemon 单测、packaging 测试、Vitest 组件测试，以及每个 PR 都跑的 release workflow。上面的估算要为测试和评审加 30%–50%。
 
@@ -273,7 +278,7 @@ python packaging/update_manifest.py \
 - **只读安装位置。** `Program Files` 或 `/opt` 下的便携版可执行文件，普通用户无法替换。报告 `not-writable` 并把 release URL 给操作员，不要静默失败。
 - **`.deb` 权限。** `pkexec` 需要 polkit agent。无头机器或普通 SSH 会话弹不出对话框。返回命令和文件路径。
 - **会话期间重启。** 运动在飞或固件升级中是硬性禁止。已使能的机械臂跨重启仍保持使能；夹爪会被退出路径失能并掉落物体。UI 必须把这两件事都说清楚。
-- **坏版本。** 第一个版本没有自动回滚。在新版本启动成功前保留旧可执行文件，并记录手动重装路径。后续阶段可以加启动标记和回滚 helper。
+- **坏版本。** 第一个版本没有自动回滚。便携版 helper 会把旧可执行文件留成 `<target>.old`；恢复它需要手动改文件名。后续阶段可以加启动标记和回滚 helper。
 - **Linux 上更高的 glibc 下限。** 新版本可能要求比当前机器更新的 glibc。下载会成功，而新二进制在 Python 启动前就失败。把 `glibc 2.35` 下限留在发布说明和将来的清单 requirements 元数据里。
 - **清单 schema 漂移。** 新发布 workflow 生成的清单必须能被旧客户端读取。只增加可选字段。
 - **网络失败。** 检查要静默，下载可以让操作员重试。离线机器不要弹启动错误对话框。

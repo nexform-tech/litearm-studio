@@ -51,11 +51,11 @@ litearm-python  ──USB CDC (1d50:606f)──>  STM32  ──CAN──>  motor
 - **LiteGrip gripper** (Linux only) — enable, open, close, grasp and release, with live position, force, torque and temperature readings and a calibration check on the Gripper page. The Windows build shows the panel disabled and labelled; its SDK needs Linux SocketCAN.
 - **Settings and activation** — payload, mounting direction (upright / inverted / side ±x / ±y, sent to the firmware as the base-frame gravity vector), per-joint gains and soft limits, the firmware self-test, USB DFU firmware update, and the one-time arm activation.
 - **Internationalization** — English / 简体中文.
-- **Update check** — on startup, and from Settings → About & updates, the daemon reads the release manifest and shows a banner when a newer version exists. This build only prompts; in-app installation is not available yet.
+- **In-app updates** — on startup, and from Settings → About & updates, the daemon reads the release manifest, downloads the new build, verifies its SHA-256, and restarts into it. Portable builds replace themselves through a helper process; the `.deb` installs through `pkexec apt-get`. The banner and settings section warn before restarting with an enabled arm or a holding gripper. Manifest signing, Authenticode, and automatic rollback are not in this build (see [docs/OTA.md](docs/OTA.md) §5).
 
 ### Not in this build
 
-Trajectory teaching/playback, dexterous-hand panels and per-joint impedance or hold modes are out of scope ([docs/REFACTOR_PLAN.md](docs/REFACTOR_PLAN.md) §5–6). The controller-log page the plan dropped is back, rebuilt on the daemon's own records — see [docs/LOGS.md](docs/LOGS.md). Everything the Settings page exposes (payload, gains, limits, self-test, gripper bus, activation, firmware update) *is* wired to the daemon. In-app installation of updates is not available yet; the update check only reports that a newer release exists. See [docs/OTA.md](docs/OTA.md) for the design.
+Trajectory teaching/playback, dexterous-hand panels and per-joint impedance or hold modes are out of scope ([docs/REFACTOR_PLAN.md](docs/REFACTOR_PLAN.md) §5–6). The controller-log page the plan dropped is back, rebuilt on the daemon's own records — see [docs/LOGS.md](docs/LOGS.md). Everything the Settings page exposes (payload, gains, limits, self-test, gripper bus, activation, firmware update, in-app update) *is* wired to the daemon. Manifest signing and automatic rollback remain future work; see [docs/OTA.md](docs/OTA.md) §5.
 
 ---
 
@@ -266,7 +266,7 @@ so an untracked icon silently falls back to PyInstaller's default executable ico
 - **[Activation contract](docs/ACTIVATION.md)** / **[激活接口约定](docs/ACTIVATION_ZH.md)** — the firmware, daemon and vendor-signer agreement behind activation. For developers changing any of the three.
 - **[Log format](docs/LOGS.md)** — the record schema, where the files live, how to read them, and what is never written to them. For anyone answering "what happened?" after a session.
 - **[Refactor plan](docs/REFACTOR_PLAN.md)** — architecture, interface contract and scope decisions.
-- **[OTA design](docs/OTA.md)** — the update manifest, per-platform install paths and the plan for in-app updates. For maintainers and reviewers.
+- **[OTA design](docs/OTA.md)** — the update manifest, per-platform install paths and the shipped in-app update flow. For maintainers and reviewers.
 - **[Daemon README](daemon/README.md)**
 
 ### On the documentation centre

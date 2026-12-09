@@ -1,22 +1,24 @@
 English | [简体中文](OTA.zh-CN.md)
 
-# LiteArm Studio OTA: research and recommended design
+# LiteArm Studio OTA: research and shipped design
 
-This document records the research and the recommended design for over-the-air
-(OTA) updates in LiteArm Studio. It is for the maintainers who will implement
-and release the feature, and for the reviewers who need to judge its security
-and safety trade-offs. It explains why the application needs an updater inside
-the daemon, what the release manifest and the per-platform install paths look
-like, and how to ship a first version without breaking the current packaging
-and safety guarantees.
+This document records the research, the design, and the shipped behavior of
+over-the-air (OTA) updates in LiteArm Studio. It is for the maintainers who
+release the feature, and for the reviewers who need to judge its security and
+safety trade-offs. It explains why the updater lives in the daemon, what the
+release manifest and the per-platform install paths look like, and how the
+first OTA-capable version fits the current packaging and safety guarantees.
 
-This is a design document, not a record of shipped behavior. The facts about
-the current code and the external projects are sourced. The proposed install
-paths have not been implemented or tested in this repository; treat them as
-recommendations until the implementation and its end-to-end tests land.
+The facts about the current code and the external projects are sourced. The
+install paths below are implemented in `daemon/src/litearm_studio_daemon/updates.py`
+and covered by `daemon/tests/test_update_install.py`; the remaining hardening
+items in §5 are still recommendations.
 
 **Status.** P1 — the manifest generator, the startup check, and the UI prompt —
-is implemented. The download and install paths in §3.3 are not implemented yet.
+P2 — the portable self-update, download, verification, helper, and restart —
+and P3 — the Debian package path through `pkexec apt-get` — are implemented.
+P4 (manifest signing, Authenticode, automatic rollback, and enforced updates)
+is not implemented.
 
 ## 1. Current state and constraints
 
@@ -192,18 +194,25 @@ release job.
    not, stop with `not-writable` and show the release URL and the downloaded
    file path.
 2. Download the asset to `<target>.new` in the same directory, so the final
-   replacement is an atomic `os.replace`.
+   replacement is an atomic `os.replace`. The download writes
+   `<target>.new.part` first and only renames it after the size and SHA-256
+   match.
 3. Copy the current executable to a temporary directory. On Windows this copy
    is mandatory: the running executable is mapped and cannot be replaced, and
-   the helper must not run from the same file it is about to replace.
+   the helper must not run from the same file it is about to replace. A
+   directory-shaped PyInstaller build (the `.deb` payload) also copies its
+   `_internal/` tree, because the helper would otherwise start without its
+   runtime.
 4. Write a JSON helper config with the parent PID, the target path, the source
    path, the expected SHA-256 and size, the original arguments, and the launch
    command. Spawn the copy with `--apply-update <config>`.
 5. The old process responds to the UI, closes the window cleanly, and exits.
 6. The helper waits for the parent PID to exit. It re-verifies the source file,
-   replaces the target with `os.replace`, and launches the target. It keeps the
-   old process's arguments, so `--fake` and other session-shaping flags survive
-   the restart.
+   moves the old target to `<target>.old`, replaces the target with
+   `os.replace`, and launches the target. It keeps the old process's arguments,
+   so `--fake` and other session-shaping flags survive the restart. The
+   `.old` file is left in place as a manual rollback path; the first version
+   has no automatic rollback.
 
 Clean the PyInstaller private environment before spawning the helper and before
 launching the new process:
@@ -225,9 +234,9 @@ both platforms without a separate compiled updater.
 
 **Debian package installer.**
 
-1. Download the `.deb` to a temporary directory under `/tmp`, readable by
-   root.
-2. Verify the SHA-256 and size from the manifest.
+1. Download the `.deb` to a temporary directory under `/tmp`, mode `0755`,
+   readable by root and by apt-get's sandbox user.
+2. Verify the SHA-256 and size from the manifest before asking for privileges.
 3. Read the package metadata with `dpkg-deb -f` and check that `Package` is
    `litearm-studio` and `Version` matches the manifest. This catches a manifest
    that points at the wrong asset.
@@ -256,7 +265,7 @@ silent failure would leave the operator waiting.
 | Condition | Response |
 | :--- | :--- |
 | A motion is in flight (`session.motion_in_flight()`) | `arm-busy` |
-| A firmware upgrade is running (`firmware_status().running`) | `firmware-busy` |
+| A firmware upgrade is running (`session.firmware_running()`) | `firmware-busy` |
 | The arm is enabled | Accept only with an explicit confirmation flag; the UI must warn that the arm stays energized across the restart and must be supported |
 | The gripper is holding an object | Accept only with an explicit confirmation flag; the UI must warn that the restart disables the gripper and drops the object |
 | The portable target is not writable | `not-writable` |
@@ -293,6 +302,14 @@ consent page already uses `target="_blank"`) or show the URL as copyable text.
 All new strings go into both `en` and `zh` locale files. The existing
 `src/i18n/__tests__/keys.test.ts` fails when the two key sets differ or when a
 literal key used in the source is missing.
+
+**As shipped.** The global banner shows the available version and opens a
+dialog with the release notes and the download action; the settings section
+uses the same action component so the arm/gripper warnings cannot be missed in
+either place. Download progress and cancel stay visible in both. A separate
+"auto-check" toggle and a distinct settings tab were not added: the startup
+check is on whenever the daemon is enabled, and `--no-update-check` or an empty
+base URL turns the whole feature off.
 
 ### 3.5 Release workflow changes
 
@@ -350,7 +367,12 @@ arm. It deserves stricter treatment than the average desktop updater.
 - **No downgrade.** Refuse a manifest version lower than or equal to the
   running version. The only exception is a future explicit rollback feature.
 - **Schema strictness.** Reject an unknown `schema`, a bad hash, a bad size,
-  and a platform mismatch. Fall back to no update rather than guessing.
+  a platform mismatch, and an asset name that is not a single safe file name
+  (no `/`, `..`, or leading punctuation). The name is joined into the download
+  directory and the helper config, so it is path input, not just a label.
+- **Package identity.** On Debian, `dpkg-deb -f` must report
+  `Package: litearm-studio` and the manifest's version before `pkexec` runs.
+  The hash proves the bytes; the control fields prove which package they are.
 - **Signing.** TLS plus the manifest hash protects against network tampering,
   not against a compromised GitHub release. A later phase should sign the
   manifest with an offline key and verify it in the daemon. Verify RSA
@@ -375,12 +397,12 @@ arm. It deserves stricter treatment than the average desktop updater.
 
 ## 5. Implementation phases
 
-| Phase | Deliverables | Rough effort |
+| Phase | Deliverables | Status |
 | :--- | :--- | :--- |
-| P1: manifest, check, prompt | `packaging/update_manifest.py`, release-workflow steps, `updates.py` check and state API, UI banner, settings tab, tests | 3–5 developer-days |
-| P2: portable self-update | Download and verification, helper mode, Windows and Linux replacement, restart, safety gates, progress and cancel | 3–5 developer-days |
-| P3: Debian self-update | `pkexec apt-get`, package identity check, fallback message, tests on Ubuntu 24.04 and 26.04 | 2–3 developer-days |
-| P4: hardening | Manifest signing, Authenticode, rollback, a self-hosted update service or China mirror, forced-update enforcement | Depends on scope |
+| P1: manifest, check, prompt | `packaging/update_manifest.py`, release-workflow steps, `updates.py` check and state API, UI banner, settings section, tests | Implemented |
+| P2: portable self-update | Download and verification, helper mode, Windows and Linux replacement, restart, safety gates, progress and cancel | Implemented |
+| P3: Debian self-update | `pkexec apt-get`, package identity check, fallback message | Implemented; the release workflow still smoke-tests Ubuntu 24.04 and 26.04 |
+| P4: hardening | Manifest signing, Authenticode, automatic rollback, a self-hosted update service or China mirror, forced-update enforcement | Not implemented |
 
 The repository's test standard is high: daemon unit tests, packaging tests,
 Vitest component tests, and a release workflow that runs on every pull
@@ -420,9 +442,10 @@ request. Add 30–50% to the estimates above for tests and review.
 - **Restart during a session.** A motion in flight or a firmware upgrade is a
   hard no. An enabled arm stays enabled across the restart; a gripper is
   disabled by the exit path and drops its object. The UI must say both things.
-- **A bad release.** The first version has no automatic rollback. Keep the old
-  executable until the new one starts, and document the manual reinstall path.
-  A later phase can add a startup marker and a rollback helper.
+- **A bad release.** The first version has no automatic rollback. The portable
+  helper leaves the previous executable as `<target>.old`; restoring it is a
+  manual file rename. A later phase can add a startup marker and a rollback
+  helper.
 - **A newer glibc floor on Linux.** A new release can require a newer glibc
   than the running machine. The download succeeds and the new binary fails
   before Python starts. Keep the `glibc 2.35` floor in the release notes and

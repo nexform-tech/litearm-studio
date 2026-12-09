@@ -477,20 +477,34 @@ pytest daemon/tests -q
   不写进同意书（同意书只列上位机发出去的字段）。
 - 契约（请求体、应答、错误码、凭据文件格式）见 [`../docs/ACTIVATION.md`](../docs/ACTIVATION.md)。
 
-## 更新检查
+## 应用内更新
 
 `updates.py` 在启动后由后台线程拉一次 `${base}latest-<platform>.json`，判断是否有新版本；
-界面在「设置 → 关于与更新」和顶栏 banner 里提示。**当前阶段只检查与提示** —— 下载、
-校验与安装是后续阶段，所以这里没有任何会替换可执行文件的代码。
+界面在「设置 → 关于与更新」和顶栏 banner 里提示。用户确认后，daemon 下载产物、边下边算
+SHA-256、校验尺寸与哈希，然后按安装形态走两条路径:
+
+- **便携版**（Windows / Linux 单文件）—— 产物写到 `<target>.new`，再复制一份当前可执行
+  文件到临时目录，以 `--apply-update <config>` 拉起 helper。旧进程关窗退出后，helper 等
+  父 PID 消失，复查哈希，把旧文件留成 `.old` 并换入新文件，再用原参数启动。
+- **Debian 包** —— 产物下载到 `/tmp` 下的临时目录；`dpkg-deb -f` 确认包名与版本后，
+  通过 `pkexec /usr/bin/apt-get install -y <file>.deb` 安装。成功后再拉起一个只负责
+  "等父进程退出并运行 `/usr/bin/litearm-studio`" 的 helper。
+
+两条路径都在 `POST /api/update/apply` 之前检查安全闸门: 运动在飞 (`arm-busy`) 与固件
+升级中 (`firmware-busy`) 直接拒绝；机械臂已使能或夹爪正在夹持时要求显式 `confirm`。
+便携版目标目录不可写时返回 `not-writable`；`.deb` 没有 polkit agent 时返回
+`needs-privilege` 和可直接执行的命令。
 
 - 地址：`--update-base-url` > 环境变量 `LITEARM_STUDIO_UPDATE_BASE_URL` > **打包时注入的
   地址** > 内置 GitHub `releases/latest/download/`；传空字符串或 `--no-update-check` =
   不检查。清单走 `releases/latest/download`，不消耗 GitHub API 的匿名额度。
-- 请求是一次匿名 GET；**不发送**设备 UID、许可证、联系人字段、主机名或日志数据。清单与
-  产物地址默认要求 HTTPS；`--update-allow-insecure` 只给本地联调（且只放行环回地址）。
-- 状态由 daemon 持有，页面轮询 `GET /api/update`；`POST /api/update/check` 手动触发一次，
-  与其它有副作用的接口同一套同源判据。**不往设备 WebSocket 契约里加帧。**
-- 清单格式、平台键、后续的便携 / `.deb` 安装路径与强制更新预留见
+- 请求是匿名的；**不发送**设备 UID、许可证、联系人字段、主机名或日志数据。清单与产物
+  地址默认要求 HTTPS，重定向也要求 HTTPS；`--update-allow-insecure` 只给本地联调
+  （且只放行环回地址）。清单的 `asset.name` 必须是单个安全文件名。
+- 状态由 daemon 持有，页面轮询 `GET /api/update`；`POST /api/update/check|download|cancel|apply`
+  分别触发检查、下载、取消与安装，与其它有副作用的接口同一套同源判据。
+  **不往设备 WebSocket 契约里加帧。**
+- 清单格式、平台键、安全闸门与后续加固项见
   [`../docs/OTA.md`](../docs/OTA.md)。
 
 ### 没有硬件也要能看到界面
