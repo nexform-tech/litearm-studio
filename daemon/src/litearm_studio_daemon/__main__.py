@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 from typing import List, Optional
 
-from . import __version__, activation, fatal, obs
+from . import __version__, activation, fatal, obs, updates
 from .instance import find_running, focus as focus_running
 from .obs import handlers as obs_handlers
 from .obs import schema as obs_schema
@@ -71,6 +71,15 @@ def build_parser() -> argparse.ArgumentParser:
                    or activation.DEFAULT_ACTIVATION_URL,
                    help="激活服务地址 (默认 %(default)s; 传空字符串 = 不提供在线激活;"
                         "也可用环境变量 LITEARM_ACTIVATION_URL)")
+    p.add_argument("--update-base-url", metavar="URL",
+                   default=os.environ.get("LITEARM_STUDIO_UPDATE_BASE_URL")
+                   or updates.default_base_url(),
+                   help="更新清单的 base URL (默认 %(default)s; 传空字符串 = 不检查更新;"
+                        "也可用环境变量 LITEARM_STUDIO_UPDATE_BASE_URL)")
+    p.add_argument("--no-update-check", action="store_true",
+                   help="不检查更新 (气隙环境; 与 --update-base-url 传空等价)")
+    p.add_argument("--update-allow-insecure", action="store_true",
+                   help="允许 http:// 的更新清单, 只用于本地联调 (生产必须走 HTTPS)")
     p.add_argument("--allow-origin", metavar="ORIGIN", action="append", default=[],
                    help="额外放行的跨源 WebSocket 来源, 可重复 (例如 "
                         "http://localhost:8000)。默认只接受与 Host 同源的握手; "
@@ -113,6 +122,7 @@ def build_parser() -> argparse.ArgumentParser:
 _SESSION_SHAPING = (
     "fake", "fake_activated", "port", "ui_dir", "no_reconnect",
     "no_gripper", "can_channel", "no_can_setup", "activation_url", "allow_origin",
+    "update_base_url", "no_update_check", "update_allow_insecure",
 )
 
 
@@ -245,7 +255,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         asyncio.run(serve(session, gripper=gripper, host=args.host,
                           http_port=args.http_port, ui_dir=args.ui_dir,
                           open_browser=not args.no_open,
-                          allow_origins=args.allow_origin))
+                          allow_origins=args.allow_origin,
+                          update_base_url=args.update_base_url,
+                          no_update_check=args.no_update_check,
+                          update_allow_insecure=args.update_allow_insecure))
     except WindowUnavailable as exc:
         # ⚠ **不静默退回无界面**: 那正是"操作员以为程序关了、进程还握着串口"这个缺陷的
         # 形状。没有界面就说清楚为什么, 并且告诉他怎么显式地无界面运行。

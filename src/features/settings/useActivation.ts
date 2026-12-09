@@ -23,7 +23,7 @@ import {
  * 两条路都不清掉上一条记录，只把它标成**旧读数**（`stale`）；否则一次链路抖动就把 UID
  * 从屏幕上抹掉，而 UID 正是这一段唯一的交付物。
  *
- * 写: 一条路 —— `submit()` 走激活服务（唯一出网的动作）。由守护进程做最终校验（同意、
+ * 写: 一条路 —— `submit()` 走激活服务（唯一由操作员发起的出网动作）。由守护进程做最终校验（同意、
  * UID 是否本机、凭据格式），这里只负责把结果或错误摆到界面上。
  */
 export function useActivation() {
@@ -73,7 +73,7 @@ export function useActivation() {
     }
   }, [connected, refresh])
 
-  /** 提交注册信息并从激活服务领凭据。⚠ 全应用唯一出网的动作（见 `client.activate`）。 */
+  /** 提交注册信息并从激活服务领凭据。⚠ 全应用唯一由操作员发起的出网动作（见 `client.activate`）。 */
   const submit = useCallback(
     async (request: ActivationRequest): Promise<boolean> => {
       setSubmitting(true)

@@ -260,6 +260,13 @@ EVENTS: Final[Tuple[Tuple[str, str, str, str], ...]] = (
      "守护进程已启动"),
     ("daemon.window.closed", KIND_SYSTEM, "INFO",
      "应用窗口已关闭, 守护进程随之退出"),
+    # -- application updates (P1: check only, no download/install yet)
+    ("update.check.succeeded", KIND_SYSTEM, "INFO",
+     "更新检查完成"),
+    ("update.check.failed", KIND_SYSTEM, "WARN",
+     "更新检查失败"),
+    ("update.available", KIND_SYSTEM, "INFO",
+     "发现新版本"),
     ("state.sample", KIND_SAMPLE, "DEBUG",
      "机械臂状态采样 (1Hz 抽稀)"),
     ("daemon.startup_refused", KIND_SYSTEM, "ERROR",
@@ -326,6 +333,10 @@ UPLINK_DROPPED: Final[str] = "daemon.uplink.dropped"
 DAEMON_STARTED: Final[str] = "daemon.started"
 DAEMON_WINDOW_CLOSED: Final[str] = "daemon.window.closed"
 STARTUP_REFUSED: Final[str] = "daemon.startup_refused"
+
+UPDATE_CHECK_SUCCEEDED: Final[str] = "update.check.succeeded"
+UPDATE_CHECK_FAILED: Final[str] = "update.check.failed"
+UPDATE_AVAILABLE: Final[str] = "update.available"
 
 STATE_SAMPLE: Final[str] = "state.sample"
 

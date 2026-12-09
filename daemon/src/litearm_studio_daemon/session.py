@@ -251,7 +251,7 @@ COMMANDS: Dict[str, str] = {
                "**未激活是一种状态, 不是错误**",
     # ---- 激活 (写入; 在线领凭据) ----
     "activate": "把注册信息提交给激活服务, 拿回本机凭据并写入设备 "
-                "(唯一出网的一条命令; 须失能态)",
+                "(唯一出网的设备命令; 须失能态)",
     # ---- 固件升级 (USB DFU; 路线 A) ----
     # ⚠ 这四条**不走** `_run_command`: 升级会把设备从应用态交出去 (进 ROM
     #   bootloader), 而 `_executor` 是给"还在应用态的臂"准备的单线程串行域。
@@ -1753,7 +1753,7 @@ class Session:
         返回写入后的**回读记录**: 回读才是"落位"的证据 (ACK 只说明固件答应了)。
         """
         try:
-            # ⚠ 唯一出网的一条命令 (见 activation.py 的模块说明)。
+            # ⚠ 唯一出网的设备命令 (见 activation.py 的模块说明)。
             request = activation.build_request(p)
             device_uid = self._sdk_call(arm, lambda: _device_uid(arm), "activate")
             if device_uid is None:

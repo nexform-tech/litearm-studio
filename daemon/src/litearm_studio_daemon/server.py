@@ -43,7 +43,7 @@ from starlette.exceptions import HTTPException
 from starlette.responses import Response
 from starlette.types import Scope
 
-from . import __version__, logread, obs, ui_language, window
+from . import __version__, logread, obs, ui_language, updates, window
 from .errors import error_to_dict
 from .statemap import jsonable
 from .session import (ENERGY_DOWN_COMMANDS, READ_COMMANDS, TAKEOVER_COMMANDS,
@@ -323,7 +323,8 @@ class Daemon:
                  version: str = __version__,
                  ui_dir: Optional[Path] = None,
                  allow_origins: Iterable[str] = (),
-                 ui_languages: Iterable[str] = ()) -> None:
+                 ui_languages: Iterable[str] = (),
+                 updater: Optional[Any] = None) -> None:
         self.session = session
         #: 桌面自己的语言列表 (`ui_language.desktop_languages`), 由
         #: `/api/ui-language.js` 交给页面, 也在 `/api/health` 里如实显示。
@@ -332,6 +333,9 @@ class Daemon:
         #: 夹爪会话 (§3) —— 与臂会话并列, 各推各的帧、各走各的命令白名单。
         #: `None` = 本进程没有夹爪 (非 Linux, 或 `--no-gripper`)。
         self.gripper = gripper
+        #: 应用更新检查 (P1 只检查与提示; 下载/安装是后续阶段)。永远是对象,
+        #: 禁用时状态是 `disabled` —— `/api/update` 无论什么形态都要能答话。
+        self.updater = updater
         self.version = version
         self.ui_dir = ui_dir
         #: **额外**放行的跨源源 (命令行 `--allow-origin`)。`DEV_ORIGINS` 由
@@ -1145,7 +1149,8 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
                focus: Optional[Callable[[], bool]] = None,
                save_path: Optional[Callable[[str], Optional[str]]] = None,
                pick_path: Optional[Callable[[Optional[str]], Optional[str]]] = None,
-               system_languages: Optional[Sequence[str]] = None) -> FastAPI:
+               system_languages: Optional[Sequence[str]] = None,
+               updater: Optional[Any] = None) -> FastAPI:
     """建 FastAPI 应用 (不含绑定/启动 —— 那是 `run()` 的事)。
 
     `/api/health` 返回版本与连接状态; 给了静态目录就把它挂在 `/` 上
@@ -1166,8 +1171,12 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
         system_languages = (ui_language.desktop_languages()
                             if sys.platform.startswith("linux") else ())
     resolved = resolve_ui_dir(ui_dir, repo_dist=repo_dist)
+    if updater is None:
+        # 测试与嵌入场景没有注入更新器: 给一个禁用对象, 让 `/api/update` 仍能答话。
+        updater = updates.disabled_updater(version=version)
     daemon = Daemon(session, gripper=gripper, version=version, ui_dir=resolved,
-                    allow_origins=allow_origins, ui_languages=system_languages)
+                    allow_origins=allow_origins, ui_languages=system_languages,
+                    updater=updater)
 
     @asynccontextmanager
     async def _lifespan(_app: FastAPI):     # pragma: no cover - 由 TestClient 覆盖
@@ -1180,9 +1189,14 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
         daemon.log_meta_task = asyncio.create_task(daemon._log_meta_loop())
         if daemon.gripper is not None:
             daemon.heartbeat_task = asyncio.create_task(daemon._gripper_heartbeat_loop())
+        if daemon.updater is not None:
+            # 更新检查在后台线程里跑, 不占这个事件循环; 启动路径只发起, 不等结果。
+            daemon.updater.start()
         try:
             yield
         finally:
+            if daemon.updater is not None:
+                daemon.updater.stop()
             for name in ("heartbeat_task", "log_meta_task"):
                 task = getattr(daemon, name)
                 if task is not None:
@@ -1196,6 +1210,26 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
 
     app.add_api_route("/api/health", lambda: JSONResponse(_health(daemon)),
                       methods=["GET"])
+
+    # ── 应用更新检查 (P1: 只检查与提示) ──────────────────────────────────────
+    #
+    # 状态由 daemon 持有, 页面轮询; 不往设备的 WebSocket 协议里加帧。检查本身是
+    # 后台线程, 这个端点只读快照或点一下"开始检查", 不会阻塞。
+    #
+    # ⚠ `/api/update/check` 有副作用 (一次出网请求), 所以与 `/api/focus`、
+    #    `/api/export` 同一套同源判据: 别的网页不该能反复让本机发请求。
+    @app.api_route("/api/update", methods=["GET"])
+    async def _update_state() -> JSONResponse:
+        return JSONResponse({"ok": True, **daemon.updater.state()})
+
+    @app.api_route("/api/update/check", methods=["POST"])
+    async def _update_check(request: Request) -> JSONResponse:
+        origin = request.headers.get("origin")
+        if origin is not None and not origin_allowed(
+                origin, request.headers.get("host", ""), allow_origins):
+            return JSONResponse({"ok": False, "error": "cross-origin"}, status_code=403)
+        daemon.updater.check_async()
+        return JSONResponse({"ok": True, **daemon.updater.state()})
 
     # ── 首屏语言: 桌面自己说的那种 ───────────────────────────────────────────
     #
@@ -1442,6 +1476,9 @@ async def serve(session: Session, *, gripper: Optional[Any] = None,
                 ui_dir: Optional[str] = None, open_browser: bool = True,
                 version: str = __version__,
                 allow_origins: Iterable[str] = (),
+                update_base_url: Optional[str] = None,
+                no_update_check: bool = False,
+                update_allow_insecure: bool = False,
                 window_runner: Optional[Callable[..., None]] = None) -> None:
     """起 uvicorn, 并在需要时**拥有**应用窗口 (前台阻塞到该退出为止)。
 
@@ -1491,7 +1528,11 @@ async def serve(session: Session, *, gripper: Optional[Any] = None,
     app = create_app(session, gripper=gripper, version=version, ui_dir=ui_dir,
                      allow_origins=allow_origins, focus=_focus,
                      save_path=_export_saver(handles, window=open_browser),
-                     pick_path=_open_picker(handles, window=open_browser))
+                     pick_path=_open_picker(handles, window=open_browser),
+                     updater=updates.build_updater(
+                         version=version, base_url=update_base_url,
+                         disabled=no_update_check,
+                         allow_insecure=update_allow_insecure))
     config = uvicorn.Config(app, host=host, port=port, log_level="info",
                             ws_ping_interval=20.0, ws_ping_timeout=20.0)
     server = uvicorn.Server(config)
