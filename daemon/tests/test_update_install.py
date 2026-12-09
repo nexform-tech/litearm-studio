@@ -209,6 +209,35 @@ def test_a_read_only_target_directory_is_refused_before_downloading(tmp_path, mo
     assert state["latest"]["version"] == "0.27.0"
 
 
+def test_a_second_download_does_not_start_a_second_worker(tmp_path):
+    asset = b"new version bytes" * 50
+    doc = _manifest_doc(asset, url="https://example.test/asset.bin",
+                        name="asset.bin")
+    started = threading.Event()
+    release = threading.Event()
+
+    def fetcher(url, destination, progress, cancel):
+        started.set()
+        assert release.wait(5)
+        destination.write_bytes(asset)
+        progress(len(asset))
+
+    updater = _updater(tmp_path, doc, asset_fetcher=fetcher)
+    updater.check()
+    assert updater.download_async() is True
+    assert started.wait(2)
+    first_thread = updater._download_thread
+
+    # 第二次请求只回报"已经在下载", 不能在同一个 `.part` 上再起一个 worker
+    # (两个线程会互相 unlink 对方的文件, 失败路径还会删掉已验证的 `.new`)。
+    assert updater.download_async() is True
+    assert updater._download_thread is first_thread
+
+    release.set()
+    _wait_for(lambda: updater.state()["status"] == "ready")
+    assert updater.download_path().read_bytes() == asset
+
+
 def test_a_manifest_asset_name_cannot_escape_the_download_directory(tmp_path):
     doc = _manifest_doc(b"x", url="https://example.test/../escape.bin",
                         name="..")
@@ -286,7 +315,28 @@ def test_helper_refuses_a_tampered_source_and_keeps_the_target(tmp_path):
     assert run_apply_helper(config, spawn=spawn) == 3
     assert target.read_bytes() == b"old version"
     assert source.exists()
-    assert launched == []
+    # 父进程已经退出; 失败后必须把旧版本重新拉起来, 不能让窗口凭空消失。
+    assert launched == [[str(target), "--fake"]]
+
+
+def test_helper_restores_the_old_version_when_the_new_launch_fails(tmp_path):
+    attempts = []
+
+    def spawn(command, env=None):
+        attempts.append(list(command))
+        if len(attempts) == 1:
+            raise OSError("cannot start the new version")
+        return _Process()
+
+    _, config, _, target = _plan(
+        tmp_path, source=b"new version", target_bytes=b"old version")
+
+    assert run_apply_helper(config, spawn=spawn) == 4
+    # 新版本已经换进去了, 但启动失败 —— 必须把 .old 换回来并重启旧版本。
+    assert target.read_bytes() == b"old version"
+    assert not (tmp_path / "litearm-studio-daemon.old").exists()
+    assert len(attempts) == 2
+    assert all(command[0] == str(target) for command in attempts)
 
 
 class _Process:
@@ -548,6 +598,55 @@ def test_apply_before_download_is_refused(tmp_path):
 
     assert result == {"ok": False, "error": "not-ready"}
     assert updater.state()["applyError"]["reason"] == "not-ready"
+
+
+def test_a_failed_apply_precheck_returns_to_available_and_allows_a_retry(
+        tmp_path, monkeypatch):
+    updater, _, _ = _ready_updater(tmp_path)
+    downloaded = updater.download_path()
+    assert downloaded is not None
+    downloaded.unlink()
+
+    # 校验在安装线程里失败; 请求本身先被接受。
+    assert updater.apply_async()["ok"] is True
+    _wait_for(lambda: updater.state()["status"] == "available"
+              and updater.state()["applyError"] is not None)
+    _wait_for(lambda: not updater._applying)
+
+    state = updater.state()
+    assert state["applyError"]["reason"] == "not-ready"
+    assert state["install"] is None
+    assert state["download"] is None
+
+    # 下载物不可用时退回 `available`: 页面可以重新下载, 而不是卡在 `ready`
+    # 里反复点一个永远失败的安装按钮。
+    assert updater.download_async() is True
+    _wait_for(lambda: updater.state()["status"] == "ready")
+
+    # `_applying` 已经复位, 再次安装能被接受 (这里替换掉真正的 helper 启动)。
+    monkeypatch.setattr(updater, "_apply_portable", lambda manifest: None)
+    assert updater.apply_async()["ok"] is True
+    # 等安装线程真正收尾再结束用例: 否则 monkeypatch 会在它调用
+    # `_apply_portable` 之前被还原, 线程会带着真 helper 落进下一个用例。
+    _wait_for(lambda: not updater._applying)
+    assert updater.state()["status"] == "applying"
+
+
+def test_a_tampered_download_is_removed_and_reoffered(tmp_path):
+    updater, _, _ = _ready_updater(tmp_path)
+    path = updater.download_path()
+    assert path is not None
+    path.write_bytes(b"tampered")
+
+    assert updater.apply_async()["ok"] is True
+    _wait_for(lambda: updater.state()["status"] == "available"
+              and updater.state()["applyError"] is not None)
+    _wait_for(lambda: not updater._applying)
+
+    # 坏文件被删掉, 状态回到 available; 页面可以重新下载。
+    assert not path.exists()
+    assert updater.state()["applyError"]["reason"] == "bad-download"
+    assert updater.state()["install"] is None
 
 
 def test_deb_apply_installs_then_spawns_a_restart_plan(tmp_path, monkeypatch):

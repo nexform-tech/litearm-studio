@@ -35,6 +35,7 @@ import logging
 import os
 import platform as platform_module
 import re
+import shlex
 import shutil
 import ssl
 import stat
@@ -1152,10 +1153,44 @@ def run_apply_helper(config_path: Path, *,
         return 0
     except ApplyError as exc:
         _helper_log(log_path, f"安装失败 ({exc.reason}): {exc}")
+        _relaunch_after_helper_failure(launcher, plan, log_path, backup)
         return 3
     except Exception as exc:  # noqa: BLE001 - helper 的异常必须落盘, 不能消失
         _helper_log(log_path, f" helper 异常: {type(exc).__name__}: {exc}")
+        _relaunch_after_helper_failure(launcher, plan, log_path, backup)
         return 4
+
+
+def _relaunch_after_helper_failure(launcher: Callable[..., Any], plan: HelperPlan,
+                                   log_path: Optional[Path],
+                                   backup: Optional[Path]) -> None:
+    """父进程已经退出时, 失败路径必须把**某个**版本重新拉起来。
+
+    父进程在拉起 helper 后很快就退出; 此后校验失败、替换失败、helper 自身异常,
+    都没有界面能把原因告诉操作员。只留一行 apply.log 的代价是"窗口凭空消失"。
+    所以这里先尽量把 `.old` 换回来, 再启动目标 (旧版本); 替换没发生时目标本来
+    就是旧版本, 直接启动即可。
+
+    这条兜底与"新进程在健康标记前退出"的回滚是互补的: 那条路径自己会重启旧版本
+    并返回 5, 不会走到这里。
+    """
+    target = plan.target if plan.mode == "replace" else None
+    if backup is not None and backup.exists() and target is not None:
+        try:
+            _replace_with_retry(backup, target)
+            _helper_log(log_path, f"安装失败, 已恢复旧版本 {target}")
+        except Exception as exc:  # noqa: BLE001 - 兜底失败只能落盘
+            _helper_log(log_path,
+                        f"安装失败后恢复旧版本也失败: {type(exc).__name__}: {exc}")
+    if target is not None and not target.exists():
+        _helper_log(log_path, "安装失败后找不到可重启的目标, 放弃自动重启")
+        return
+    try:
+        _call_launcher(launcher, plan.launch, None)
+        _helper_log(log_path, f"安装失败, 已重新启动: {' '.join(plan.launch)}")
+    except Exception as exc:  # noqa: BLE001 - 兜底失败只能落盘
+        _helper_log(log_path,
+                    f"安装失败后自动重启也失败: {type(exc).__name__}: {exc}")
 
 
 def _run_command(command: Sequence[str], *, timeout: float,
@@ -1211,12 +1246,15 @@ def _install_deb_with_pkexec(deb: Path) -> None:
     apt_get = str(APT_GET) if APT_GET.is_file() else (shutil.which("apt-get") or "")
     command = ([pkexec, apt_get, "install", "-y", str(deb)]
                if pkexec and apt_get else [])
-    printable = " ".join(command) if command else f"apt-get install -y {deb}"
+    # 界面会把这条命令原样展示给操作员"复制执行"。没有 pkexec (或以 127 失败) 时,
+    # 不能再给一条普通用户跑不了的命令: 加 sudo, 并给路径加引用。
+    manual = f"sudo apt-get install -y {shlex.quote(str(deb))}"
+    printable = " ".join(command) if command else manual
     if not command:
         raise ApplyError(
             "needs-privilege",
             "找不到 pkexec / apt-get, 需要手动安装下载好的 .deb",
-            command=printable)
+            command=manual)
     env = dict(os.environ)
     env["DEBIAN_FRONTEND"] = "noninteractive"
     env["APT_LISTCHANGES_FRONTEND"] = "none"
@@ -1231,9 +1269,10 @@ def _install_deb_with_pkexec(deb: Path) -> None:
         raise ApplyError("auth-cancelled", "操作员取消了解锁对话框",
                          command=printable)
     if proc.returncode == 127:
+        # 没有 polkit agent: 再跑一次 pkexec 还是同样的失败, 给 sudo。
         raise ApplyError("needs-privilege",
                          "这台机器没有可用的 polkit 认证代理",
-                         detail=_command_detail(proc), command=printable)
+                         detail=_command_detail(proc), command=manual)
     if proc.returncode == 125:
         raise ApplyError("pkexec-error", "pkexec 本身出错",
                          detail=_command_detail(proc), command=printable)
@@ -1287,6 +1326,10 @@ class Updater:
         self._status = "idle" if self.enabled else "disabled"
         self._latest: Optional[Dict[str, Any]] = None
         self._manifest: Optional[Manifest] = None
+        #: 当前版本是否低于**最后一次成功取到的**清单的 `minimumVersion`。
+        #: 检查失败 (离线/限流/404) 不清掉它 —— 一次网络抖动不该让"必须先更新"
+        #: 的命令闸门失效; 只在一次成功检查给出新结论时改写。
+        self._required = False
         self._error: Optional[Dict[str, str]] = None
         self._last_checked: Optional[str] = None
         self._checking = False
@@ -1329,7 +1372,7 @@ class Updater:
                 "status": self._status,
                 "lastCheckedAt": self._last_checked,
                 "latest": latest,
-                "required": bool(latest and latest.get("required")),
+                "required": bool(self._required),
                 "error": dict(self._error) if self._error is not None else None,
                 "download": download,
                 "install": install,
@@ -1346,9 +1389,13 @@ class Updater:
         return _directory_writable(self._executable.parent)
 
     def required(self) -> bool:
-        """当前版本低于清单的 `minimumVersion` 时为真。"""
+        """当前版本低于**最后一次成功检查**得到的 `minimumVersion` 时为真。
+
+        失败检查不清这个标志: 否则断网、镜像 404 或用户点一次 Check now 失败,
+        `enable`/`movej` 这类命令就会重新放行。
+        """
         with self._lock:
-            return bool(self._latest and self._latest.get("required"))
+            return bool(self._required)
 
     def download_path(self) -> Optional[Path]:
         """已校验产物的落点 —— 单测与 `apply` 内部用。"""
@@ -1387,6 +1434,10 @@ class Updater:
                     or self._status in ("downloading", "ready", "applying")):
                 return False
             self._checking = True
+            # ⚠ 必须在这里就进入 `checking`。`_run_check` 是后台线程, POST 应答
+            #   紧接着读快照; 若状态还是旧值, 前端就不会开始轮询 (它只在
+            #   checking/downloading/applying 时轮询), 手动检查的结果可能永远不显示。
+            self._status = "checking"
         thread = threading.Thread(target=self._run_check, name="litearm-update-check",
                                   daemon=True)
         thread.start()
@@ -1423,9 +1474,12 @@ class Updater:
                                       allow_insecure=self._allow_insecure,
                                       public_key=self._public_key)
             now = self._now_iso()
+            # 每一次**成功**的检查都给出新结论; 失败检查保留上一次的 `_required`
+            # (见 `__init__` 的说明)。
+            required = (manifest.minimum_version is not None
+                        and self.current is not None
+                        and self.current < manifest.minimum_version)
             if self.current is not None and manifest.version > self.current:
-                required = (manifest.minimum_version is not None
-                            and self.current < manifest.minimum_version)
                 latest = {
                     "version": str(manifest.version),
                     "notesUrl": manifest.notes_url,
@@ -1437,6 +1491,7 @@ class Updater:
                     self._status = "available"
                     self._latest = latest
                     self._manifest = manifest
+                    self._required = required
                     self._last_checked = now
                 obs.info(
                     obs.UPDATE_AVAILABLE,
@@ -1449,6 +1504,7 @@ class Updater:
                     self._status = "up-to-date"
                     self._latest = None
                     self._manifest = None
+                    self._required = required
                     self._download = None
                     self._download_path = None
                     self._last_checked = now
@@ -1472,8 +1528,14 @@ class Updater:
 
     def download_async(self) -> bool:
         """开始下载已发现的新版本; 返回是否真的启动了 (或已经在下载/已就绪)。"""
-        if not self._begin_download():
+        outcome = self._begin_download()
+        if outcome == "refused":
             return False
+        if outcome == "active":
+            # ⚠ 已经在下载/已就绪时**不能**再起第二个 worker: 两个线程会同时写
+            #   同一个 `.part`, 互相 unlink 对方的文件, 失败路径还会把已经校验好的
+            #   `.new` 删掉。见 `_begin_download` 的返回值。
+            return True
         thread = threading.Thread(target=self._run_download, name="litearm-update-download",
                                   daemon=True)
         self._download_thread = thread
@@ -1482,26 +1544,25 @@ class Updater:
 
     def download(self) -> Dict[str, Any]:
         """同步下载一次 —— 单测用; 生产走 :meth:`download_async`。"""
-        with self._lock:
-            active = self._status in ("downloading", "ready")
-        if active:
-            return self.state()
-        if self._begin_download():
+        if self._begin_download() == "started":
             self._run_download()
         return self.state()
 
-    def _begin_download(self) -> bool:
+    def _begin_download(self) -> str:
+        """`started` / `active` / `refused`。
+
+        `active` 必须与 `started` 分开: 调用方只在 `started` 时起线程, 否则一次
+        重复的 POST 会起第二个下载线程, 并发写同一个临时文件。
+        """
         with self._lock:
             if not self.enabled:
-                return False
-            if self._status == "downloading":
-                return True
-            if self._status == "ready":
-                return True
+                return "refused"
+            if self._status in ("downloading", "ready"):
+                return "active"
             manifest = self._manifest
             if (manifest is None
                     or self._status not in ("available", "error")):
-                return False
+                return "refused"
             self._download_cancel.clear()
             self._downloading = True
             self._status = "downloading"
@@ -1516,17 +1577,17 @@ class Updater:
             with self._lock:
                 self._downloading = False
             self._download_failed(exc.reason, str(exc))
-            return False
+            return "refused"
         except OSError as exc:
             with self._lock:
                 self._downloading = False
             self._download_failed("not-writable", f"无法准备下载目录: {exc}")
-            return False
+            return "refused"
         with self._lock:
             if not self._downloading:      # 期间被取消/停止了
-                return False
+                return "refused"
             self._download_target = target
-        return True
+        return "started"
 
     def _download_destination(self, manifest: Manifest) -> Path:
         if self.distribution == "deb":
@@ -1653,6 +1714,11 @@ class Updater:
 
         拒绝/失败时不会抛异常: 返回 `{"ok": False, "error": 原因码}` 并把原因写进
         状态的 `applyError`, 页面因此总能解释"为什么没装成"。
+
+        ⚠ 下载物的校验与目录可写性检查都在**安装线程**里做 (`_run_apply`):
+        * 对最大 300 MB 的产物做 SHA-256 不能占 uvicorn 的事件循环;
+        * `_applying` 由线程的 `finally` 统一复位 —— 预检失败也不会把它永久留在
+          `True` (那会让后续安装请求返回 `ok: true` 却什么都不做)。
         """
         with self._lock:
             if self._applying:
@@ -1668,6 +1734,14 @@ class Updater:
             self._applying = True
             self._apply_error = None
             self._status = "applying"
+        thread = threading.Thread(target=self._run_apply, args=(manifest, path, on_exit),
+                                  name="litearm-update-apply", daemon=True)
+        self._apply_thread = thread
+        thread.start()
+        return {"ok": True, "error": None}
+
+    def _run_apply(self, manifest: Manifest, path: Path,
+                   on_exit: Optional[Callable[[], None]]) -> None:
         try:
             _verify_downloaded_file(path, sha256=manifest.sha256, size=manifest.size)
             if self.distribution != "deb":
@@ -1677,22 +1751,6 @@ class Updater:
                         f"程序所在目录不可写: {self._executable.parent}")
                 with self._lock:
                     self._target_writable = True
-        except ApplyError as exc:
-            self._apply_failed(exc)
-            return {"ok": False, "error": exc.reason}
-        except Exception as exc:  # noqa: BLE001 - 预检失败同样要可解释
-            error = ApplyError("internal", f"安装前检查失败: {exc}")
-            self._apply_failed(error)
-            return {"ok": False, "error": error.reason}
-        thread = threading.Thread(target=self._run_apply, args=(manifest, on_exit),
-                                  name="litearm-update-apply", daemon=True)
-        self._apply_thread = thread
-        thread.start()
-        return {"ok": True, "error": None}
-
-    def _run_apply(self, manifest: Manifest,
-                   on_exit: Optional[Callable[[], None]]) -> None:
-        try:
             if self.distribution == "deb":
                 self._apply_deb(manifest)
             else:
@@ -1721,10 +1779,30 @@ class Updater:
                 self._applying = False
 
     def _apply_failed(self, exc: ApplyError) -> None:
+        # `not-ready`/`bad-download`/`bad-package` 说明下载物已经不可用。退回
+        # `available` 并删掉坏文件, 页面给"重新下载"的入口; 否则操作员会卡在
+        # `ready` 里反复点安装, 而 `check`/`download` 都进不去。
+        # 其他失败 (not-writable / needs-privilege / ...) 下载物通常还在,
+        # 留在 `ready` 供重试。
+        unusable = exc.reason in ("not-ready", "bad-download", "bad-package")
+        if unusable:
+            with self._lock:
+                bad_path = self._download_path
+            self._cleanup_partial()
+            # `_cleanup_partial` 只认 `_download_target`/`_download_dir`;
+            # 便携版进入 `ready` 后 `_download_target` 已经是 None, 这里补删
+            # 真正落盘的 `<exe>.new`。
+            if bad_path is not None:
+                try:
+                    bad_path.unlink()
+                except OSError:
+                    pass
         with self._lock:
-            # 下载物仍然完好 (除了极端的磁盘损坏), 所以退回 `ready`: 操作员可以
-            # 再来一次, 不必重新下载 22 MB。
-            self._status = "ready"
+            self._status = "available" if unusable else "ready"
+            if unusable:
+                self._download = None
+                self._download_path = None
+                self._download_target = None
             self._apply_error = exc.as_dict()
         obs.warning(obs.UPDATE_APPLY_FAILED,
                     body=f"更新安装失败 ({exc.reason}): {exc}",

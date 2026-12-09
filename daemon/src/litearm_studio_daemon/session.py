@@ -429,6 +429,9 @@ class Session:
         self._last_error: Optional[str] = None
         self._state: Any = None                # 最近一帧 RobotState
         self._state_dict: Optional[dict] = None
+        #: 最近一次**看到**的使能位。断链会清掉 `_state_dict`, 但更新安装的安全
+        #: 确认不能因此以为"臂没使能": 退出不会主动失能, 重启后会带着能量回来。
+        self._last_arm_enabled = False
         self._state_stamp = 0.0
         #: 这一次连接**建立**的时刻 —— 与状态帧无关的兜底参照 (见 `_poll_once`):
         #: 连上之后一直收不到任何状态帧, 也要能判成断线。
@@ -570,13 +573,16 @@ class Session:
             return self._motion_in_flight_locked()
 
     def arm_enabled(self) -> bool:
-        """最近一帧状态里的使能位。没有状态帧 (= 未连接) 时是 `False`。
+        """最近一帧状态里的使能位; 断链后保留最后一次**看到**的值。
 
         更新安装用它决定是否需要操作员确认: 退出只释放串口, **不会**主动失能,
-        所以已使能的臂会在重启后仍然带着能量。
+        所以已使能的臂会在重启后仍然带着能量。链路已经断了的时候返回最后已知值,
+        而不是 False —— 保守地把"可能还带着能量"当作需要确认。
         """
         with self._lock:
-            return bool(self._state_dict and self._state_dict.get("enabled"))
+            if self._state_dict is not None:
+                return bool(self._state_dict.get("enabled"))
+            return bool(self._last_arm_enabled)
 
     def firmware_running(self) -> bool:
         """升级线程是否在跑。**不**走 `dfu_status()`: 那会枚举 USB, 不能拿来做
@@ -1346,6 +1352,7 @@ class Session:
                 zero_g_active=self._zero_g_active_locked(),
                 motion_in_flight=self._motion_in_flight_locked(),
             )
+            self._last_arm_enabled = bool(self._state_dict.get("enabled"))
             doc = dict(self._state_dict)
             # 推送判据: "内容变了" = 派生状态串 / 故障面 / 逐轴误差 任一变化。
             # 只看 state 串会漏掉"同一模式下温度/误差在变"这类该让面板刷新的事。
@@ -1816,6 +1823,7 @@ class Session:
                 motion_in_flight=self._motion_in_flight_locked())
             if doc is not None:
                 self._state_dict = doc
+                self._last_arm_enabled = bool(doc.get("enabled"))
                 self._last_emit_key = None          # 强制下一拍推一条
         if on_event is not None and doc is not None:
             try:

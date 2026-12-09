@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -196,6 +197,52 @@ def test_minimum_version_below_the_running_version_is_not_required():
         lambda url, timeout: _raw(_manifest(version="0.28.0", minimumVersion="0.26.0")))
 
     assert updater.check()["required"] is False
+
+
+def test_a_failed_recheck_does_not_clear_the_required_gate():
+    updater = _updater(lambda url, timeout: _raw(_manifest(minimumVersion="0.27.0")))
+    assert updater.check()["required"] is True
+
+    updater._fetch = lambda url, timeout: (_ for _ in ()).throw(
+        UpdateError("offline", "no network"))
+    state = updater.check()
+
+    # 一次网络抖动/404 不能让"必须先更新"的命令闸门失效。
+    assert state["status"] == "error"
+    assert state["required"] is True
+    assert updater.required() is True
+
+    # 只有一次成功的检查给出新结论时才清除。
+    updater._fetch = lambda url, timeout: _raw(
+        _manifest(version="0.26.1", minimumVersion="0.26.0"))
+    assert updater.check()["required"] is False
+
+
+def test_check_async_reports_checking_before_the_worker_finishes():
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_fetch(url, timeout):
+        started.set()
+        assert release.wait(5)
+        return _raw(_manifest())
+
+    updater = _updater(lambda url, timeout: _raw(_manifest()))
+    assert updater.check()["status"] == "available"
+    updater._fetch = slow_fetch
+
+    assert updater.check_async() is True
+    # POST /api/update/check 的应答必须立刻带 `checking`, 否则前端不会开始轮询,
+    # 后台检查找到的新版本可能永远不显示。
+    assert updater.state()["status"] == "checking"
+    assert started.wait(2)
+
+    release.set()
+    for _ in range(500):
+        if not updater._checking:
+            break
+        time.sleep(0.01)
+    assert updater.state()["status"] == "available"
 
 
 def test_the_manifest_url_is_derived_from_the_platform_and_base():
