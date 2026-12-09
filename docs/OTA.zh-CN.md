@@ -121,7 +121,7 @@ python packaging/sign_update_manifest.py \
 
 **不要用 `api.github.com/repos/.../releases/latest` 做检查。** 未认证 API 每小时每 IP 只允许 60 次请求，而且同一台机器上的所有工具共享这个额度；一个 NAT 后面的机群可以把它耗尽。`https://github.com/<owner>/<repo>/releases/latest/download/<asset>` 路由会解析最新 release 并重定向到产物，不消耗 API 额度；它还会跳过 draft 和 prerelease，这正是稳定通道想要的行为。
 
-`minimumVersion` 预留给将来的强制更新策略。它存在且当前版本更低时，daemon 把这次更新标记为 `required`。更新器的第一个版本只解析这个字段并在 `/api/update` 中暴露，不阻断应用。
+`minimumVersion` 驱动强制更新策略。它存在且当前版本更低时，daemon 把这次更新标记为 `required`，并以 `UpdateRequiredError` 拒绝升能量/运动命令；`estop`、`disable`、`stop_jog`、只读与固件命令仍然可达。最后一次成功取到的清单会让闸门跨过失败的检查继续生效。闸门的强度取决于清单是否可达：`--no-update-check` 或离线机器在构造上就会关闭它。
 
 清单必须保持向后兼容。发布分支上的清单生成器可能比客户机器上安装的更新器新。保持 `schema: 1`，只增加可选字段；只有在所有受支持的客户端都被强制越过旧 schema 之后，才能删除或重命名必填字段。
 
@@ -173,7 +173,7 @@ POST 端点使用与 `/api/export`、`/api/pick-file` 相同的同源校验。`G
 3. 把当前可执行文件复制到临时目录。Windows 上这个副本是**必需的**：运行中的可执行文件已被映射，无法替换；helper 也不能运行在它即将替换的同一个文件上。目录形态的 PyInstaller 构建（`.deb` 的载荷）还要复制 `_internal/`，否则副本启动时找不到自己的运行时。
 4. 写一个 JSON helper 配置，包含父进程 PID、目标路径、源路径、期望的 SHA-256 和大小、原始参数以及启动命令。用副本执行 `--apply-update <config>`。
 5. 旧进程回复 UI，干净地关闭窗口并退出。
-6. helper 等待父 PID 退出，重新校验源文件，把旧目标移到 `<target>.old`，用 `os.replace` 替换目标文件，然后启动目标。它保留旧进程的参数，因此 `--fake` 和其他描述会话形态的开关能跨重启保留。`.old` 文件留在原处，作为手动回滚路径；第一个版本没有自动回滚。
+6. helper 等待父 PID 退出，重新校验源文件，把旧目标移到 `<target>.old`，用 `os.replace` 替换目标文件，然后启动目标。它保留旧进程的参数，因此 `--fake` 和其他描述会话形态的开关能跨重启保留。`.old` 文件留在原处，作为手动回滚路径；新进程在报告健康前退出时，helper 还会自动恢复它并重启旧版本（见下面的"自动回滚"）。
 
 在启动 helper 和启动新进程之前，清理 PyInstaller 的私有环境：
 
@@ -318,7 +318,7 @@ python packaging/update_manifest.py \
 1. **清单托管。** 第一个版本用 GitHub Releases，同时保留 `LITEARM_STUDIO_UPDATE_BASE_URL` 给镜像或企业部署。暂不自建更新服务。
 2. **Debian 更新方式。** 接受 `pkexec` 认证对话框；没有 polkit agent 时回退到打印命令。不安装常驻的特权更新 daemon。
 3. **更新方式。** 默认**立即下载并重启**，提供**稍后**。不静默安装。运动在飞或固件升级中拒绝；机械臂已使能或夹爪正在夹持时强提示。
-4. **强制更新。** 现在预留 `minimumVersion` 和 `required` 状态。第一个版本不启用 UI 阻断，也不启用 daemon 命令闸门。
+4. **强制更新。** 已实现：`minimumVersion` 驱动 `required`、界面警告与 daemon 命令闸门。发布 workflow 从仓库变量 `LITEARM_STUDIO_MINIMUM_VERSION` 读取策略。
 
 ## 8. 来源
 

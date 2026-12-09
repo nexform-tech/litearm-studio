@@ -442,8 +442,8 @@ python packaging/build.py      # 产物：packaging/dist/litearm-studio-daemon[.
 - **更新清单 base 可注入**：`LITEARM_STUDIO_UPDATE_BASE_URL`（可选，必须是 http(s)）
   写进 `_build_update_base_url.py`（不入库）。不设置 = 用内置 GitHub 地址；release
   工作流从**仓库变量**取它（`vars.LITEARM_STUDIO_UPDATE_BASE_URL`）。
-- 四个生成文件（version / activation / distribution / update base）都在构建的 `finally`
-  里删除 —— 留在源码树里会让下一次"源码直接运行"读到上一次打包的值。
+- 五个生成文件（version / activation / distribution / update base / update pubkey）都在
+  构建的 `finally` 里删除 —— 留在源码树里会让下一次"源码直接运行"读到上一次打包的值。
 
 发布时由 `.github/workflows/release.yml` 的 `package` job 在 Ubuntu 22.04 与
 windows runner 上各出一个可执行程序，并附各自的 `.sha256` 校验和一起挂到 release。

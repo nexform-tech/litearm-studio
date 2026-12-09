@@ -162,10 +162,13 @@ resolves the newest release and redirects to the asset without consuming the
 API quota. It also skips drafts and prereleases, which is the desired stable
 channel.
 
-`minimumVersion` is reserved for a future forced-update policy. When it is
-present and the running version is lower, the daemon marks the update as
-`required`. The first version of the updater parses the field and exposes it in
-`/api/update` but does not block the application.
+`minimumVersion` drives the forced-update policy. When it is present and the
+running version is lower, the daemon marks the update as `required` and refuses
+energy-up and motion commands with `UpdateRequiredError`; `estop`, `disable`,
+`stop_jog`, reads, and firmware operations stay reachable. The last successful
+manifest keeps the gate on across failed checks. The gate is only as strong as
+manifest reachability: `--no-update-check` or an offline machine disables it by
+construction.
 
 The manifest must stay backward compatible. The manifest generator on the
 release branch may be newer than the updater installed on a customer machine.
@@ -246,8 +249,9 @@ release job.
    moves the old target to `<target>.old`, replaces the target with
    `os.replace`, and launches the target. It keeps the old process's arguments,
    so `--fake` and other session-shaping flags survive the restart. The
-   `.old` file is left in place as a manual rollback path; the first version
-   has no automatic rollback.
+   `.old` file is left in place as a manual rollback path; the helper also
+   restores it automatically when the new process dies before reporting health
+   (see "Automatic rollback" below).
 
 Clean the PyInstaller private environment before spawning the helper and before
 launching the new process:
@@ -343,8 +347,9 @@ User-facing surfaces:
   **Later**.
 - A settings tab named **About and updates** with the current version, SDK
   version, installation kind (`Portable` or `Debian package`), the last check
-  time, a **Check now** button, and an auto-check toggle. The toggle defaults
-  to on; `--no-update-check` and an empty base URL override it.
+  time, and a **Check now** button. The startup check is always on when the
+  daemon is enabled; `--no-update-check` and an empty base URL turn the whole
+  feature off.
 - A progress state during the download and an explicit error code when the
   install cannot proceed.
 
@@ -501,10 +506,11 @@ request. Add 30–50% to the estimates above for tests and review.
 - **Restart during a session.** A motion in flight or a firmware upgrade is a
   hard no. An enabled arm stays enabled across the restart; a gripper is
   disabled by the exit path and drops its object. The UI must say both things.
-- **A bad release.** The first version has no automatic rollback. The portable
-  helper leaves the previous executable as `<target>.old`; restoring it is a
-  manual file rename. A later phase can add a startup marker and a rollback
-  helper.
+- **A bad release.** The portable helper restores `<target>.old` and restarts
+  the old build when the new process exits before reporting health. Problems
+  that appear after startup are not detected automatically, but the operator
+  can still rename `<target>.old` back manually. The `.deb` path has no
+  automatic rollback.
 - **A newer glibc floor on Linux.** A new release can require a newer glibc
   than the running machine. The download succeeds and the new binary fails
   before Python starts. Keep the `glibc 2.35` floor in the release notes and
@@ -532,8 +538,9 @@ implementation:
 3. **Update mode.** Default to **download and restart now**, with **Later**.
    Do not install silently. Refuse while a motion or a firmware upgrade is in
    flight; warn about an enabled arm and a holding gripper.
-4. **Forced updates.** Reserve `minimumVersion` and the `required` state now.
-   Do not enable the UI block or the daemon command gate in the first version.
+4. **Forced updates.** Shipped: `minimumVersion` drives `required`, the UI
+   warning, and the daemon command gate. The release workflow takes the policy
+   from the `LITEARM_STUDIO_MINIMUM_VERSION` repository variable.
 
 ## 8. Sources
 
