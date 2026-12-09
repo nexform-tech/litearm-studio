@@ -495,6 +495,19 @@ SHA-256、校验尺寸与哈希，然后按安装形态走两条路径:
 便携版目标目录不可写时返回 `not-writable`；`.deb` 没有 polkit agent 时返回
 `needs-privilege` 和可直接执行的命令。
 
+**回滚。** 便携版 helper 把 `LITEARM_STUDIO_UPDATE_HEALTH_FILE` 传给新进程；daemon 在
+HTTP 开始监听 / 窗口创建后写标记。新进程在写标记前退出时，helper 把 `<target>.old`
+换回来并重新启动旧版本。超时但进程还活着时保留新版本（慢不是坏）。`.deb` 没有自动
+回滚。
+
+**清单签名。** 注入 `LITEARM_STUDIO_UPDATE_PUBKEY` 的构建会验 RSA/SHA-256 签名
+(`updates.verify_manifest_signature`, 纯标准库)。签名由
+`packaging/sign_update_manifest.py` 完成；私钥只在发布 secret 里。
+
+**强制更新。** 清单的 `minimumVersion` 高于当前版本时，`required` 为真；daemon 拒绝
+`enable`/`home`/`movej`/`movel`/`reset`/`zero_g_start` 与夹爪运动命令，返回
+`UpdateRequiredError`。急停、失能、只读与固件命令不受影响。
+
 - 地址：`--update-base-url` > 环境变量 `LITEARM_STUDIO_UPDATE_BASE_URL` > **打包时注入的
   地址** > 内置 GitHub `releases/latest/download/`；传空字符串或 `--no-update-check` =
   不检查。清单走 `releases/latest/download`，不消耗 GitHub API 的匿名额度。

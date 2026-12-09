@@ -8,7 +8,9 @@
 `daemon/src/litearm_studio_daemon/updates.py` 实现，并由
 `daemon/tests/test_update_install.py` 覆盖；§5 里剩下的加固项仍是建议。
 
-**状态。** P1 —— 清单生成器、启动检查与界面提示 —— P2 —— 便携版自更新、下载、校验、helper 与重启 —— 以及 P3 —— 经 `pkexec apt-get` 的 Debian 包安装 —— 均已实现。P4（清单签名、Authenticode、自动回滚与强制更新）尚未实现。
+**状态。** P1 —— 清单生成器、启动检查与界面提示 —— P2 —— 便携版自更新、下载、校验、helper 与重启 —— 以及 P3 —— 经 `pkexec apt-get` 的 Debian 包安装 —— 均已实现。
+
+P4 中能由代码完成的部分也已实现：**RSA/SHA-256 清单签名**（daemon 用标准库验签）、**便携版自动回滚**（新进程在报告健康前退出时恢复旧版本），以及经 `minimumVersion` 的**强制更新**（运动命令被拒；急停、失能、只读与固件操作仍然可达）。P4 里另外两项不是代码问题：**Authenticode** 需要采购代码签名证书与 Windows 签名工具；**自建镜像/国内 CDN** 属于部署运维，现有 base URL 与 `--asset-url` 覆盖已经为它留好接口。
 
 ## 1. 现状与约束
 
@@ -97,6 +99,26 @@ UI
 
 客户端从 `sys.platform` 和 `platform.machine()` 推导 `platform`。未知平台，或清单里的 `platform`/`kind` 与当前安装形态不一致时，必须拒绝。
 
+**签名密钥。** 已签名清单带一个可选的 `signature` 对象：
+
+```json
+"signature": {
+  "schema": 1,
+  "algorithm": "rsa-sha256",
+  "keyId": "litearm-2026",
+  "value": "<base64 RSA 签名>"
+}
+```
+
+签名覆盖的是去掉 `signature` 字段后的清单规范化 JSON（键排序、无空白、UTF-8）。在安全环境里生成一次密钥：
+
+```bash
+python packaging/sign_update_manifest.py \
+  --generate-key update-signing-key.pem --key-id litearm-2026
+```
+
+私钥内容存成 secret `LITEARM_STUDIO_UPDATE_SIGNING_KEY`，打印出的公钥 JSON 存成仓库变量 `LITEARM_STUDIO_UPDATE_PUBKEY`，key id 存成 `LITEARM_STUDIO_UPDATE_SIGNING_KEY_ID`。secret 存在时，发布 workflow 会签每一份清单。注入了公钥的构建会以 `signature-missing` 拒绝未签名清单；没有注入公钥的构建保持 HTTPS + SHA-256 的旧行为。
+
 **不要用 `api.github.com/repos/.../releases/latest` 做检查。** 未认证 API 每小时每 IP 只允许 60 次请求，而且同一台机器上的所有工具共享这个额度；一个 NAT 后面的机群可以把它耗尽。`https://github.com/<owner>/<repo>/releases/latest/download/<asset>` 路由会解析最新 release 并重定向到产物，不消耗 API 额度；它还会跳过 draft 和 prerelease，这正是稳定通道想要的行为。
 
 `minimumVersion` 预留给将来的强制更新策略。它存在且当前版本更低时，daemon 把这次更新标记为 `required`。更新器的第一个版本只解析这个字段并在 `/api/update` 中暴露，不阻断应用。
@@ -163,6 +185,8 @@ PyInstaller 6.10 引入了 `PYINSTALLER_RESET_ENVIRONMENT` 和 `_PYI_*` 跟踪�
 
 **不要从父进程直接替换正在运行的可执行文件。** Windows 会锁住映像文件。helper 副本是同时适用于两个平台、且不需要单独编译更新器的便携做法。
 
+**自动回滚（便携版）。** helper 把 `LITEARM_STUDIO_UPDATE_HEALTH_FILE` 传给新进程；daemon 在 HTTP 服务开始监听且窗口创建完成后写这个文件。新进程在写文件之前就退出时（例如缺 glibc 符号或包损坏），helper 把 `<target>.old` 换回来、重新启动旧版本，并以失败码退出。进程只是**慢**不会触发回滚：超过 `HEALTH_WAIT_S` 后 helper 保留新版本并留下日志。`.deb` 没有自动回滚；重装旧包是手工操作。
+
 **Debian 包安装器。**
 
 1. 把 `.deb` 下载到 `/tmp` 下的临时目录，权限 `0755`，保证 root 与 apt-get 的沙箱用户都能读。
@@ -190,6 +214,8 @@ PyInstaller 6.10 引入了 `PYINSTALLER_RESET_ENVIRONMENT` 和 `_PYI_*` 跟踪�
 | 下载未完成或哈希未校验 | `not-ready` |
 
 apply 请求到达时 daemon 会再次检查闸门。UI 的检查只是便利；安全判断归 daemon，和激活、命令闸门同一条纪律。
+
+**强制更新（`minimumVersion`）。** 当前版本低于清单的 `minimumVersion` 时，`/api/update` 报 `required: true`。daemon 随后拒绝 `enable`、`home`、`movej`、`movel`、`reset`、`zero_g_start` 以及夹爪的运动/升能量命令，错误类型是 `UpdateRequiredError`。`estop`、`disable`、`stop_jog`、`zero_g_stop`、只读命令和全部固件命令仍然可用，操作员总能先把机器安全收尾再更新。界面会在 banner、对话框和设置页显示强制更新提示。
 
 ### 3.4 UI 改动
 
@@ -251,7 +277,8 @@ python packaging/update_manifest.py \
 - **禁止降级。** 清单版本低于或等于当前版本时拒绝。唯一例外是将来显式的回滚功能。
 - **schema 严格。** 拒绝未知 `schema`、坏哈希、坏大小、平台不匹配，以及不是单个安全文件名的 `asset.name`（不允许 `/`、`..` 或前导标点）。这个名字会被拼进下载目录和 helper 配置，它是路径输入，不只是标签。
 - **包身份。** Debian 上，`pkexec` 之前必须用 `dpkg-deb -f` 读到 `Package: litearm-studio` 和清单里的版本。哈希证明字节没变，control 字段证明这些字节属于哪个包。
-- **签名。** TLS 加清单哈希防的是网络篡改，防不了 GitHub release 被攻陷。后续阶段应该用离线密钥签清单，并在 daemon 里验签。如果不能接受编译型的 cryptography 依赖，可以用标准库做 RSA 验签；minisign/Ed25519 则需要一小段经过评审的实现或新增依赖。Windows 可执行文件的 Authenticode 签名是另一项采购决策，它也能改善 SmartScreen 体验。
+- **清单签名。** TLS 加清单哈希防的是网络篡改，防不了 GitHub release 被攻陷。发布现在可以用 RSA/SHA-256 签每份清单（`packaging/sign_update_manifest.py`）；注入了 `LITEARM_STUDIO_UPDATE_PUBKEY` 的构建会拒绝未签名或被改动的清单。daemon 用 `pow()` 和固定的 PKCS#1 v1.5/SHA-256 比较验签，产物里不引入编译型的 `cryptography`。私钥是发布 secret，公钥 JSON 是仓库变量。没有注入公钥的构建保持旧行为（只依赖 HTTPS + SHA-256），因此可以分阶段启用。
+- **Authenticode。** 给 Windows 可执行文件签名是另一项采购决策，也能改善 SmartScreen 体验。仓库里没有证书，所以发布 workflow 暂不签 Windows 二进制。
 - **隐私。** 检查是一次匿名的 `GET`，只取一个小 JSON 文件。发送形如 `litearm-studio/0.26.1 (windows-amd64)` 的 `User-Agent`，不发送设备 UID、许可证、联系人字段、主机名或日志数据。GitHub 或镜像能看到来源 IP，这和任何下载一样。把这件事写在激活隐私文本旁边，并更新 `activation.py` 里“唯一出网模块”的说法。
 - **日志。** 用结构化事件记录检查结果、可用版本、下载尝试、安装尝试和结果。不要记录带 token 的完整 URL、不需要的用户路径或任何个人信息。新事件名放进现有 `obs` schema。
 - **服务端被攻陷。** 更新器信任清单主机。镜像必须在厂商控制之下；不要接受 UI 传入的任意 URL。base URL 是构建期或管理员设置，不是用户偏好。
@@ -263,7 +290,7 @@ python packaging/update_manifest.py \
 | P1：清单、检查、提示 | `packaging/update_manifest.py`、release workflow 步骤、`updates.py` 的检查与状态 API、UI banner、设置页段、测试 | 已实现 |
 | P2：便携版自更新 | 下载与校验、helper 模式、Windows 与 Linux 替换、重启、安全闸门、进度与取消 | 已实现 |
 | P3：Debian 自更新 | `pkexec apt-get`、包身份校验、回退提示 | 已实现；发布 workflow 仍在 Ubuntu 24.04 与 26.04 上做 smoke test |
-| P4：加固 | 清单签名、Authenticode、自动回滚、自建更新服务或国内镜像、强制更新 | 未实现 |
+| P4：加固 | 清单签名、便携版自动回滚、强制更新已实现；Authenticode、自建更新服务/国内镜像仍属外部工作 | 部分实现 |
 
 本仓库的测试标准很高：daemon 单测、packaging 测试、Vitest 组件测试，以及每个 PR 都跑的 release workflow。上面的估算要为测试和评审加 30%–50%。
 
@@ -278,9 +305,10 @@ python packaging/update_manifest.py \
 - **只读安装位置。** `Program Files` 或 `/opt` 下的便携版可执行文件，普通用户无法替换。报告 `not-writable` 并把 release URL 给操作员，不要静默失败。
 - **`.deb` 权限。** `pkexec` 需要 polkit agent。无头机器或普通 SSH 会话弹不出对话框。返回命令和文件路径。
 - **会话期间重启。** 运动在飞或固件升级中是硬性禁止。已使能的机械臂跨重启仍保持使能；夹爪会被退出路径失能并掉落物体。UI 必须把这两件事都说清楚。
-- **坏版本。** 第一个版本没有自动回滚。便携版 helper 会把旧可执行文件留成 `<target>.old`；恢复它需要手动改文件名。后续阶段可以加启动标记和回滚 helper。
+- **坏版本。** 便携版会在新进程启动阶段退出时自动回滚到 `<target>.old` 并重新启动旧版本；健康标记是 HTTP 监听 + 窗口创建成功。启动成功之后才暴露的问题仍需手动恢复 `.old`。`.deb` 没有自动回滚，需要手工重装旧包。
 - **Linux 上更高的 glibc 下限。** 新版本可能要求比当前机器更新的 glibc。下载会成功，而新二进制在 Python 启动前就失败。把 `glibc 2.35` 下限留在发布说明和将来的清单 requirements 元数据里。
 - **清单 schema 漂移。** 新发布 workflow 生成的清单必须能被旧客户端读取。只增加可选字段。
+- **签名密钥轮换。** 一个构建只内置一个公钥 key id。轮换时先发一个内置新公钥、仍由旧私钥签名的版本，再切换发布 secret；否则已安装客户端会拒绝第一份用新密钥签的清单。本版本不支持内置一组公钥。
 - **网络失败。** 检查要静默，下载可以让操作员重试。离线机器不要弹启动错误对话框。
 
 ## 7. 需要确认的决策

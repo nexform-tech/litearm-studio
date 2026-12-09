@@ -17,8 +17,16 @@ items in §5 are still recommendations.
 **Status.** P1 — the manifest generator, the startup check, and the UI prompt —
 P2 — the portable self-update, download, verification, helper, and restart —
 and P3 — the Debian package path through `pkexec apt-get` — are implemented.
-P4 (manifest signing, Authenticode, automatic rollback, and enforced updates)
-is not implemented.
+
+P4 is implemented for the code-side items: **RSA/SHA-256 manifest signing** (the
+daemon verifies with the standard library), **automatic rollback for portable
+builds** when the new process dies before reporting health, and
+**forced-update enforcement** through `minimumVersion` (motion commands are
+refused; emergency stop, disable, reads, and firmware operations stay
+reachable). Two P4 items are not code: **Authenticode** needs a purchased
+code-signing certificate and Windows signing tooling, and a **self-hosted
+mirror / China CDN** is deployment work; the base URL and asset URL overrides
+are already in place for it.
 
 ## 1. Current state and constraints
 
@@ -118,6 +126,33 @@ The file names are fixed per platform:
 The client derives `platform` from `sys.platform` and `platform.machine()`. It
 must reject an unknown platform and a manifest whose `platform` or `kind` does
 not match the running installation.
+
+**Signing keys.** A signed manifest carries an optional `signature` object:
+
+```json
+"signature": {
+  "schema": 1,
+  "algorithm": "rsa-sha256",
+  "keyId": "litearm-2026",
+  "value": "<base64 RSA signature>"
+}
+```
+
+The signature covers the canonical JSON of the manifest without the
+`signature` field (`sort_keys`, no whitespace, UTF-8). Generate the key once in
+a secure environment:
+
+```bash
+python packaging/sign_update_manifest.py \
+  --generate-key update-signing-key.pem --key-id litearm-2026
+```
+
+Store the private key as the `LITEARM_STUDIO_UPDATE_SIGNING_KEY` secret, the
+printed public-key JSON as the `LITEARM_STUDIO_UPDATE_PUBKEY` repository
+variable, and the key id as `LITEARM_STUDIO_UPDATE_SIGNING_KEY_ID`. The release
+workflow signs every manifest when the secret exists. A build with the public
+key variable embedded rejects an unsigned manifest with `signature-missing`;
+without the variable it keeps the HTTPS + SHA-256 behavior.
 
 **Do not use `api.github.com/repos/.../releases/latest` for the check.** The
 unauthenticated API allows 60 requests per hour per IP, shared by every tool on
@@ -232,6 +267,16 @@ and fails with `Failed to load Python DLL` after the old directory is gone.
 locks the image file. The helper copy is the portable pattern that works on
 both platforms without a separate compiled updater.
 
+**Automatic rollback (portable).** The helper passes
+`LITEARM_STUDIO_UPDATE_HEALTH_FILE` to the new process. The daemon writes that
+file once the HTTP server is listening and the window is created. If the new
+process exits before writing it (for example a missing glibc symbol or a
+corrupt bundle), the helper restores `<target>.old`, starts the old build again,
+and exits with a failure code. A process that is merely slow does not trigger
+rollback: after `HEALTH_WAIT_S` the helper keeps the new build and leaves a log.
+The `.deb` path has no automatic rollback; reinstalling the previous package is
+a manual operation.
+
 **Debian package installer.**
 
 1. Download the `.deb` to a temporary directory under `/tmp`, mode `0755`,
@@ -274,6 +319,14 @@ silent failure would leave the operator waiting.
 The daemon checks the gates again when the apply request arrives. The UI check
 is a convenience; the daemon owns the safety decision, in the same way that the
 daemon owns the activation and command gates.
+
+**Forced updates (`minimumVersion`).** When the running version is below the
+manifest's `minimumVersion`, `/api/update` reports `required: true`. The daemon
+then refuses `enable`, `home`, `movej`, `movel`, `reset`, `zero_g_start`, and
+the gripper motion/energy commands with `UpdateRequiredError`. `estop`,
+`disable`, `stop_jog`, `zero_g_stop`, reads, and every firmware command remain
+available, so an operator can always safe the machine before updating. The UI
+shows the required-update warning in the banner, dialog, and settings section.
 
 ### 3.4 UI changes
 
@@ -373,13 +426,19 @@ arm. It deserves stricter treatment than the average desktop updater.
 - **Package identity.** On Debian, `dpkg-deb -f` must report
   `Package: litearm-studio` and the manifest's version before `pkexec` runs.
   The hash proves the bytes; the control fields prove which package they are.
-- **Signing.** TLS plus the manifest hash protects against network tampering,
-  not against a compromised GitHub release. A later phase should sign the
-  manifest with an offline key and verify it in the daemon. Verify RSA
-  signatures with the standard library if a compiled cryptography dependency is
-  unacceptable; minisign/Ed25519 needs a small, reviewed implementation or a
-  new dependency. Authenticode signing for the Windows executable is a
-  separate procurement decision; it also improves the SmartScreen experience.
+- **Manifest signing.** TLS plus the manifest hash protects against network
+  tampering, not against a compromised GitHub release. The release can now sign
+  each manifest with RSA/SHA-256 (`packaging/sign_update_manifest.py`), and a
+  build that embeds `LITEARM_STUDIO_UPDATE_PUBKEY` refuses an unsigned or
+  altered manifest. The daemon verifies with `pow()` and a fixed
+  PKCS#1 v1.5/SHA-256 comparison — no compiled `cryptography` dependency in the
+  shipped app. The signing key is a release secret; the public-key JSON is a
+  repository variable. A build without the public key keeps the previous
+  behavior (HTTPS + SHA-256 only), so rollout is backward compatible.
+- **Authenticode.** Signing the Windows executable is a separate procurement
+  decision; it also improves the SmartScreen experience. There is no
+  certificate in this repository, so the release workflow does not sign the
+  Windows binary yet.
 - **Privacy.** The check is an anonymous `GET` for a small JSON file. Send a
   `User-Agent` such as `litearm-studio/0.26.1 (windows-amd64)` and no device
   UID, license, contact fields, hostname, or log data. The source IP is visible
@@ -402,7 +461,7 @@ arm. It deserves stricter treatment than the average desktop updater.
 | P1: manifest, check, prompt | `packaging/update_manifest.py`, release-workflow steps, `updates.py` check and state API, UI banner, settings section, tests | Implemented |
 | P2: portable self-update | Download and verification, helper mode, Windows and Linux replacement, restart, safety gates, progress and cancel | Implemented |
 | P3: Debian self-update | `pkexec apt-get`, package identity check, fallback message | Implemented; the release workflow still smoke-tests Ubuntu 24.04 and 26.04 |
-| P4: hardening | Manifest signing, Authenticode, automatic rollback, a self-hosted update service or China mirror, forced-update enforcement | Not implemented |
+| P4: hardening | Manifest signing, automatic portable rollback, forced-update enforcement implemented; Authenticode, a self-hosted service/China mirror still external | Partially implemented |
 
 The repository's test standard is high: daemon unit tests, packaging tests,
 Vitest component tests, and a release workflow that runs on every pull
@@ -452,6 +511,10 @@ request. Add 30–50% to the estimates above for tests and review.
   the manifest's future requirements metadata.
 - **Manifest schema drift.** A manifest generated by a newer release workflow
   must remain readable by older installed clients. Add optional fields only.
+- **Signing-key rotation.** A build embeds one public key id. To rotate, first
+  ship a build whose embedded key is the new one while the old key still signs,
+  then switch the release secret; otherwise installed clients reject the first
+  manifest signed with the new key. This version does not embed a key set.
 - **Network failure.** The check is silent and the download can be retried by
   the operator. Do not show a startup error dialog for an offline machine.
 
