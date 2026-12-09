@@ -44,7 +44,7 @@ from starlette.responses import Response
 from starlette.types import Scope
 
 from . import __version__, logread, obs, ui_language, updates, window
-from .errors import error_to_dict
+from .errors import UpdateRequiredError, error_to_dict
 from .statemap import jsonable
 from .session import (ENERGY_DOWN_COMMANDS, READ_COMMANDS, TAKEOVER_COMMANDS,
                       Session, is_gripper_command)
@@ -392,6 +392,13 @@ class Daemon:
         state = dict(self.updater.state())
         state["safety"] = self._update_safety(state)
         return state
+
+    def update_required(self) -> bool:
+        """强制更新是否生效 —— 命令准入要问它, 每一条命令都问一次。"""
+        try:
+            return bool(self.updater.required())
+        except AttributeError:  # 测试用的假更新器可能只有 state()
+            return bool(self.updater.state().get("required"))
 
     # ------------------------------------------------------------ 会话事件 → WS
     def _on_session_event(self, event: dict) -> None:
@@ -955,6 +962,14 @@ class Daemon:
             await self._send_direct(ws, client, {
                 "t": "res", "id": mid, "ok": False,
                 "err": {"kind": "BadMessage", "msg": "p 需是对象"},
+            })
+            return
+
+        # 强制更新: 只挡升能量/运动命令, 安全动作与只读仍然可达。
+        if self.update_required() and updates.command_blocked_by_required_update(method):
+            await self._send_direct(ws, client, {
+                "t": "res", "id": mid, "ok": False,
+                "err": error_to_dict(UpdateRequiredError(method), method=method),
             })
             return
 
@@ -1676,9 +1691,24 @@ async def serve(session: Session, *, gripper: Optional[Any] = None,
              fields={"host": host, "port": int(port), "version": version,
                      "ui_dir": str(ui_path) if ui_path is not None else "",
                      "gripper": gripper is not None})
+    def _on_window_ready(handle: Any) -> None:
+        handles.append(handle)
+        # 更新 helper 在等这个标记。窗口已经创建出来 = 新版本确实走到了界面上。
+        updates.mark_startup_healthy()
+
+    def _mark_healthy_when_serving() -> None:
+        """无界面运行时的健康标记: uvicorn 真的开始监听之后才写。"""
+        deadline = time.monotonic() + STARTUP_TIMEOUT_S
+        while not server.started and time.monotonic() < deadline:
+            time.sleep(0.05)
+        if server.started:
+            updates.mark_startup_healthy()
+
     try:
         if not open_browser:
             # 无界面: 阻塞在服务本身, 直到进程收到信号 —— 台架/服务端就是这么用的。
+            threading.Thread(target=_mark_healthy_when_serving,
+                             name="litearm-update-health", daemon=True).start()
             await server.serve()
             return
         runner = window_runner if window_runner is not None else window.run_window
@@ -1689,7 +1719,7 @@ async def serve(session: Session, *, gripper: Optional[Any] = None,
             await _wait_until_serving(server)
             # ⚠ 直接在当前 (主) 线程调用, **不** `to_thread`: GTK/Qt 都要求 GUI 主循环
             # 跑在主线程上。它阻塞到窗口关闭 —— 那一刻就是这个程序该退出的时刻。
-            runner(entry_url, on_ready=handles.append)
+            runner(entry_url, on_ready=_on_window_ready)
         finally:
             _stop_server(server, thread)
         obs.info(obs.DAEMON_WINDOW_CLOSED, body="应用窗口已关闭, 程序退出")

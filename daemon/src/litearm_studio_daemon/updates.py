@@ -27,7 +27,9 @@
 """
 from __future__ import annotations
 
+import base64
 import hashlib
+import hmac
 import json
 import logging
 import os
@@ -64,6 +66,13 @@ PRODUCTION_UPDATE_BASE_URL = (
 #: 强制升级过去。
 MANIFEST_SCHEMA = 1
 
+#: 清单签名格式。约定与清单本身一样: 只增不改。
+SIGNATURE_SCHEMA = 1
+
+#: PKCS#1 v1.5 里 SHA-256 的 DigestInfo 前缀。验证只做**比较**, 不做签名, 所以
+#: 不需要引入 cryptography; 见 `verify_manifest_signature`。
+_SHA256_DIGEST_INFO_PREFIX = bytes.fromhex("3031300d060960864801650304020105000420")
+
 #: 拉清单的超时。这是启动路径上的一个后台请求, 短超时比"等它慢慢来"重要。
 MANIFEST_TIMEOUT_S = 5.0
 
@@ -88,6 +97,15 @@ DOWNLOAD_TIMEOUT_S = 30.0
 HELPER_WAIT_S = 300.0
 HELPER_POLL_S = 0.2
 
+#: 便携版重启后, helper 等新进程报告"已经起来"的上限。新版本在窗口/HTTP 就绪时
+#: 写一个健康标记 (见 `mark_startup_healthy`); 标记没来且进程已经退出, 就回滚。
+#: 超时但进程还活着时**不回滚** —— 慢机器不是坏版本。
+HEALTH_WAIT_S = 30.0
+HEALTH_POLL_S = 0.1
+
+#: 新进程写健康标记用的环境变量。由 helper 传给新进程。
+UPDATE_HEALTH_ENV = "LITEARM_STUDIO_UPDATE_HEALTH_FILE"
+
 #: helper 配置文件的格式。与清单一样只增不改: 旧版本装出来的更新器会把这份配置
 #: 交给新版本的 helper (或反过来), 字段只许追加可选项。
 HELPER_SCHEMA = 1
@@ -97,6 +115,22 @@ HELPER_SCHEMA = 1
 DEB_PACKAGE = "litearm-studio"
 DEB_LAUNCHER = Path("/usr/bin/litearm-studio")
 APT_GET = Path("/usr/bin/apt-get")
+
+#: 强制更新 (`required`) 期间**拒绝**的命令。只挡"升能量/会让机械臂动"的那些:
+#: `estop` / `disable` / `stop_jog` / 只读 / 固件操作必须始终可达, 否则操作员在
+#: 更新前连安全收尾都做不了。
+REQUIRED_UPDATE_BLOCKED_COMMANDS = frozenset({
+    "enable", "home", "movej", "movel", "reset", "zero_g_start",
+    "gripper.enable", "gripper.open", "gripper.close", "gripper.grasp",
+    "gripper.move_to", "gripper.release", "gripper.set_zero_gravity",
+    "gripper.write_zero",
+})
+
+
+def command_blocked_by_required_update(method: str) -> bool:
+    """这条命令是否要被"必须先更新"挡住。"""
+    return method in REQUIRED_UPDATE_BLOCKED_COMMANDS
+
 
 #: 只允许这三类地址。`http` 只在显式的本地测试开关下放行, 且只对环回地址。
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -225,6 +259,122 @@ class Version:
 
 
 @dataclass(frozen=True)
+class UpdatePublicKey:
+    """发布清单的验签公钥。
+
+    刻意是一个**很小的 JSON 文档**而不是 PEM: 打包期把它写成一行 Python 常量,
+    daemon 不需要 ASN.1 解析, 也不需要 `cryptography`。`n` 是标准 base64 编码的
+    大端模数, `e` 是公开指数。
+    """
+
+    key_id: str
+    n: int
+    e: int
+
+
+def canonical_manifest_bytes(doc: Dict[str, Any]) -> bytes:
+    """签名/验签共同覆盖的字节: 去掉 `signature` 后的规范化 JSON。
+
+    规范化规则必须与 `packaging/sign_update_manifest.py` 完全一致:
+    键排序、无空格分隔符、UTF-8、不转义非 ASCII。清单里的值只有字符串、整数、
+    `null` 和对象, 所以这个序列化是确定的。
+    """
+    payload = {k: v for k, v in doc.items() if k != "signature"}
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True,
+                      separators=(",", ":")).encode("utf-8")
+
+
+def parse_update_public_key(value: Any) -> Optional[UpdatePublicKey]:
+    """解析打包期注入的公钥文档; 空值 = 不做签名校验。
+
+    文档形状: `{"keyId": "litearm-2026", "n": "<base64>", "e": 65537}`。
+    任何不合规都抛 `ValueError`: 构建期写坏一个公钥, 不应该变成"发布后静默不验签"。
+    """
+    if value is None or value == "":
+        return None
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            raise ValueError("更新公钥不是合法的 JSON") from None
+    if not isinstance(value, dict):
+        raise ValueError("更新公钥的顶层不是 JSON 对象")
+    key_id = value.get("keyId")
+    if not isinstance(key_id, str) or not key_id.strip():
+        raise ValueError("更新公钥缺少 keyId")
+    encoded = value.get("n")
+    if not isinstance(encoded, str) or not encoded:
+        raise ValueError("更新公钥缺少 n")
+    try:
+        modulus = int.from_bytes(base64.b64decode(encoded, validate=True), "big")
+    except (ValueError, TypeError):
+        raise ValueError("更新公钥的 n 不是合法的 base64") from None
+    exponent = value.get("e")
+    if isinstance(exponent, bool) or not isinstance(exponent, int) or exponent < 3:
+        raise ValueError("更新公钥的 e 不合法")
+    if modulus.bit_length() < 2048:
+        raise ValueError("更新公钥短于 2048 位")
+    return UpdatePublicKey(key_id=key_id.strip(), n=modulus, e=exponent)
+
+
+def verify_manifest_signature(doc: Dict[str, Any],
+                              public_key: UpdatePublicKey) -> None:
+    """用内置公钥验证清单签名; 不合格抛 `UpdateError("bad-signature")`。
+
+    只实现 RSA PKCS#1 v1.5 + SHA-256 的**验证**方向: `pow()`、一个前缀常量和一次
+    定长比较就够了。这也是为什么 daemon 的运行依赖里没有 cryptography。
+    """
+    signature = doc.get("signature")
+    if not isinstance(signature, dict):
+        raise UpdateError("signature-missing", "清单没有签名")
+    if signature.get("schema") != SIGNATURE_SCHEMA:
+        raise UpdateError("bad-signature", "清单签名格式版本不认")
+    if signature.get("algorithm") != "rsa-sha256":
+        raise UpdateError("bad-signature", "清单签名算法不是 rsa-sha256")
+    if signature.get("keyId") != public_key.key_id:
+        raise UpdateError("bad-signature", "清单签名用的不是当前公钥")
+    encoded = signature.get("value")
+    if not isinstance(encoded, str) or not encoded:
+        raise UpdateError("bad-signature", "清单签名值为空")
+    try:
+        raw = base64.b64decode(encoded, validate=True)
+    except (ValueError, TypeError):
+        raise UpdateError("bad-signature", "清单签名不是合法的 base64") from None
+
+    width = (public_key.n.bit_length() + 7) // 8
+    if len(raw) != width:
+        raise UpdateError("bad-signature", "清单签名长度与公钥不匹配")
+    number = int.from_bytes(raw, "big")
+    if number >= public_key.n:
+        raise UpdateError("bad-signature", "清单签名数值越界")
+    encoded_message = pow(number, public_key.e, public_key.n).to_bytes(width, "big")
+
+    digest = hashlib.sha256(canonical_manifest_bytes(doc)).digest()
+    digest_info = _SHA256_DIGEST_INFO_PREFIX + digest
+    padding_length = width - len(digest_info) - 3
+    if padding_length < 8:
+        raise UpdateError("bad-signature", "公钥太短, 放不下 SHA-256 签名")
+    expected = b"\x00\x01" + (b"\xff" * padding_length) + b"\x00" + digest_info
+    if not hmac.compare_digest(encoded_message, expected):
+        raise UpdateError("bad-signature", "清单签名校验失败")
+
+
+def _baked_update_public_key() -> Optional[UpdatePublicKey]:
+    """打包时注入的验签公钥; 源码/未配置的构建返回 `None`。"""
+    try:
+        from ._build_update_pubkey import __update_pubkey__ as baked  # type: ignore[import-not-found]
+    except ImportError:
+        return None
+    return parse_update_public_key(baked)
+
+
+def update_public_key() -> Optional[UpdatePublicKey]:
+    if not getattr(sys, "frozen", False):
+        return None
+    return _baked_update_public_key()
+
+
+@dataclass(frozen=True)
 class Manifest:
     """校验过的发布清单 —— 只保留更新器会用到的字段。"""
 
@@ -328,11 +478,15 @@ def _optional_version(value: Any, field: str) -> Optional[Version]:
 
 
 def parse_manifest(raw: bytes, *, platform: str, kind: str,
-                   allow_insecure: bool = False) -> Manifest:
+                   allow_insecure: bool = False,
+                   public_key: Optional[UpdatePublicKey] = None) -> Manifest:
     """把发布清单的字节解析成 :class:`Manifest`; 任何不合规都抛 :class:`UpdateError`。
 
     判据全部**显式且严格**: 形状不对就拒绝, 不猜。一份被猜着解析的清单, 最坏的结果
     是让一台能驱动机械臂的机器去下载另一个程序。
+
+    配置了 `public_key` 时, 签名在**其它字段之前**验证: 一个未签名或被改过的清单,
+    不应该先被拿来比较版本、再在别处出问题。
     """
     try:
         doc = json.loads(raw.decode("utf-8"))
@@ -340,6 +494,8 @@ def parse_manifest(raw: bytes, *, platform: str, kind: str,
         raise UpdateError("bad-manifest", "清单不是合法的 UTF-8 JSON") from None
     if not isinstance(doc, dict):
         raise UpdateError("bad-manifest", "清单的顶层不是 JSON 对象")
+    if public_key is not None:
+        verify_manifest_signature(doc, public_key)
     if doc.get("schema") != MANIFEST_SCHEMA:
         raise UpdateError(
             "bad-manifest",
@@ -599,16 +755,19 @@ def _directory_writable(directory: Path) -> bool:
         return False
 
 
-def _child_env() -> Dict[str, str]:
+def _child_env(extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
     """给 helper / 新版本进程的干净环境。见 `_PYI_ENV_VARS` 的说明。"""
     env = dict(os.environ)
     for name in _PYI_ENV_VARS:
         env.pop(name, None)
     env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    if extra:
+        env.update(extra)
     return env
 
 
-def _popen_detached(command: Sequence[str]) -> subprocess.Popen:
+def _popen_detached(command: Sequence[str],
+                    extra_env: Optional[Dict[str, str]] = None) -> subprocess.Popen:
     """启动一个不随父进程退出而死的子进程。
 
     Windows 必须带 `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP`: 父进程退出后
@@ -616,7 +775,7 @@ def _popen_detached(command: Sequence[str]) -> subprocess.Popen:
     `start_new_session=True` 达到同样效果。
     """
     kwargs: Dict[str, Any] = {
-        "env": _child_env(),
+        "env": _child_env(extra_env),
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.DEVNULL,
         "stderr": subprocess.DEVNULL,
@@ -674,6 +833,48 @@ def _wait_for_parent_exit(parent_pid: int, timeout: float) -> bool:
     return False
 
 
+def mark_startup_healthy() -> None:
+    """新进程启动完成后给 helper 留一个标记。
+
+    只在 `LITEARM_STUDIO_UPDATE_HEALTH_FILE` 存在时做事 —— 普通启动与源码运行
+    完全不受影响。标记里带 PID 与版本, 出问题时能看到是哪一个进程写的。
+    """
+    value = os.environ.get(UPDATE_HEALTH_ENV, "").strip()
+    if not value:
+        return
+    path = Path(value)
+    from . import __version__ as daemon_version  # noqa: PLC0415 - 避免 import 环
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({
+            "pid": os.getpid(),
+            "version": daemon_version,
+            "time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        }, ensure_ascii=False) + "\n", encoding="utf-8")
+    except OSError:
+        log.warning("无法写入更新健康标记 %s", path, exc_info=True)
+
+
+def _wait_for_health(health: Optional[Path], process: Any,
+                     timeout: float = HEALTH_WAIT_S) -> str:
+    """等新进程写健康标记; 返回 `healthy` / `dead` / `timeout`。
+
+    `dead` 才是回滚信号: 新进程没走过启动阶段就退出了。一个还活着但慢的进程不该
+    被旧版本覆盖 —— 那会把"启动慢"变成"更新永远失败"。
+    """
+    if health is None:
+        return "healthy"
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if health.exists():
+            return "healthy"
+        if process is not None and hasattr(process, "poll"):
+            if process.poll() is not None:
+                return "dead"
+        time.sleep(HEALTH_POLL_S)
+    return "timeout"
+
+
 def _helper_log(path: Optional[Path], message: str) -> None:
     """helper 是 GUI 子系统的产物里没有控制台 —— 失败必须留下一个能读的落点。"""
     if path is None:
@@ -698,6 +899,8 @@ class HelperPlan:
     sha256: Optional[str] = None
     size: Optional[int] = None
     log: Optional[Path] = None
+    #: 新进程的健康标记路径; `None` = 这个 helper 不等待新进程。
+    health: Optional[Path] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -710,6 +913,7 @@ class HelperPlan:
             "sha256": self.sha256,
             "size": self.size,
             "log": None if self.log is None else str(self.log),
+            "health": None if self.health is None else str(self.health),
         }
 
 
@@ -751,6 +955,7 @@ def _parse_helper_plan(doc: Any) -> HelperPlan:
         if isinstance(size, bool) or not isinstance(size, int) or not 0 < size <= MAX_ASSET_BYTES:
             raise ApplyError("bad-helper-config", "helper 配置的 size 不合法")
     log = doc.get("log")
+    health = doc.get("health")
     return HelperPlan(
         mode=mode,
         parent_pid=parent_pid,
@@ -760,6 +965,8 @@ def _parse_helper_plan(doc: Any) -> HelperPlan:
         sha256=sha256,
         size=size,
         log=_absolute_path(log, "log") if isinstance(log, str) and log else None,
+        health=(_absolute_path(health, "health")
+                if isinstance(health, str) and health else None),
     )
 
 
@@ -841,13 +1048,29 @@ def _replace_with_retry(source: Path, target: Path, *,
     raise ApplyError("replace-failed", f"无法替换 {target}: {last}")
 
 
+def _call_launcher(launcher: Callable[..., Any], command: Sequence[str],
+                   extra_env: Optional[Dict[str, str]]) -> Any:
+    """调用注入的/默认的启动函数。测试里的记录器只收命令, 不接受环境。"""
+    if extra_env is None:
+        return launcher(command)
+    try:
+        return launcher(command, extra_env)
+    except TypeError:
+        return launcher(command)
+
+
 def run_apply_helper(config_path: Path, *,
-                     spawn: Optional[Callable[[Sequence[str]], Any]] = None,
-                     wait_timeout: float = HELPER_WAIT_S) -> int:
+                     spawn: Optional[Callable[..., Any]] = None,
+                     wait_timeout: float = HELPER_WAIT_S,
+                     health_timeout: float = HEALTH_WAIT_S) -> int:
     """`--apply-update` 的实现。**只做一件小事** —— 等父进程退出, 然后替换/重启。
 
     它不 import 会话、窗口或 HTTP: 父进程已经把要做的决定写进了配置, helper 只负责
     在正确的时刻执行。返回码只用于父进程/日志; 正常路径上没有人等它。
+
+    便携版替换后会等新进程写健康标记 (见 `mark_startup_healthy`): 新进程在启动阶段
+    就退出时, 把 `<target>.old` 换回来并重新启动旧版本。超时但进程还活着不动手 ——
+    那是"慢", 不是"坏"。
     """
     try:
         plan = _read_helper_plan(config_path)
@@ -860,6 +1083,7 @@ def run_apply_helper(config_path: Path, *,
         _helper_log(log_path, "等待父进程退出超时, 放弃这次安装")
         return 2
 
+    launcher = spawn if spawn is not None else _popen_detached
     backup: Optional[Path] = None
     try:
         if plan.mode == "replace":
@@ -868,7 +1092,7 @@ def run_apply_helper(config_path: Path, *,
             _helper_log(log_path, f"校验 {plan.source}")
             _verify_downloaded_file(plan.source, sha256=plan.sha256, size=plan.size)
             target = plan.target
-            # 保留旧文件直到新进程成功启动。它也是一条手工回滚路径:
+            # 保留旧文件直到新进程报告健康。它也是一条手工回滚路径:
             # `litearm-studio-daemon.old` 就在目标旁边。
             backup = target.with_name(target.name + ".old")
             try:
@@ -889,8 +1113,41 @@ def run_apply_helper(config_path: Path, *,
                 raise
             _helper_log(log_path, f"已替换 {target} (旧文件: {backup.name})")
 
-        launcher = spawn if spawn is not None else _popen_detached
-        launcher(plan.launch)
+            health = plan.health
+            if health is not None:
+                try:
+                    health.unlink()
+                except OSError:
+                    pass
+            extra_env = ({UPDATE_HEALTH_ENV: str(health)}
+                         if health is not None else None)
+            process = _call_launcher(launcher, plan.launch, extra_env)
+            _helper_log(log_path, f"已启动: {' '.join(plan.launch)}")
+            outcome = _wait_for_health(health, process, health_timeout)
+            if outcome == "dead":
+                _helper_log(log_path, "新版本在报告健康前退出, 回滚到旧版本")
+                if not backup.exists():
+                    _helper_log(log_path, "找不到旧版本备份, 无法自动回滚")
+                    return 5
+                try:
+                    _replace_with_retry(backup, target)
+                    _call_launcher(launcher, plan.launch, None)
+                except Exception as exc:  # noqa: BLE001 - helper 必须留下原因
+                    _helper_log(log_path, f"回滚失败: {type(exc).__name__}: {exc}")
+                    return 6
+                _helper_log(log_path, "已回滚并重新启动旧版本")
+                return 5
+            if outcome == "timeout":
+                _helper_log(log_path, "新版本未在时限内报告健康, 但进程仍在运行; 保留新版本")
+                return 0
+            if health is not None:
+                try:
+                    health.unlink()
+                except OSError:
+                    pass
+            return 0
+
+        _call_launcher(launcher, plan.launch, None)
         _helper_log(log_path, f"已启动: {' '.join(plan.launch)}")
         return 0
     except ApplyError as exc:
@@ -998,7 +1255,8 @@ class Updater:
                  allow_insecure: bool = False,
                  now: Optional[Clock] = None,
                  executable: Optional[str] = None,
-                 asset_fetcher: Optional[AssetFetcher] = None) -> None:
+                 asset_fetcher: Optional[AssetFetcher] = None,
+                 public_key: Optional[UpdatePublicKey] = None) -> None:
         self.current_text = str(current_version)
         try:
             self.current: Optional[Version] = parse_version(self.current_text)
@@ -1019,6 +1277,8 @@ class Updater:
             lambda url, timeout: _http_get(url, timeout,
                                            allow_insecure=self._allow_insecure))
         self._asset_fetcher: Optional[AssetFetcher] = asset_fetcher
+        #: 构建期注入的验签公钥; `None` = 这个构建不要求签名 (兼容旧构建)。
+        self._public_key = public_key
         self._now: Clock = now or (lambda: datetime.now(timezone.utc))
         if self.enabled and (self.current is None or not self.platform or not self._base_url):
             raise ValueError("启用更新检查需要合法的当前版本、平台键和 base URL")
@@ -1075,6 +1335,8 @@ class Updater:
                 "install": install,
                 "applyError": apply_error,
                 "targetWritable": self._target_writable,
+                # `True` = 这个构建要求清单带有效签名。页面可以据此显示"已签名"。
+                "signatureRequired": self._public_key is not None,
             }
 
     def _probe_target_writable(self) -> Optional[bool]:
@@ -1082,6 +1344,11 @@ class Updater:
         if self.distribution == "deb":
             return None
         return _directory_writable(self._executable.parent)
+
+    def required(self) -> bool:
+        """当前版本低于清单的 `minimumVersion` 时为真。"""
+        with self._lock:
+            return bool(self._latest and self._latest.get("required"))
 
     def download_path(self) -> Optional[Path]:
         """已校验产物的落点 —— 单测与 `apply` 内部用。"""
@@ -1153,7 +1420,8 @@ class Updater:
             raw = self._fetch(_manifest_url(self._base_url, self.platform or ""),
                               MANIFEST_TIMEOUT_S)
             manifest = parse_manifest(raw, platform=self.platform or "", kind=self._kind,
-                                      allow_insecure=self._allow_insecure)
+                                      allow_insecure=self._allow_insecure,
+                                      public_key=self._public_key)
             now = self._now_iso()
             if self.current is not None and manifest.version > self.current:
                 required = (manifest.minimum_version is not None
@@ -1481,6 +1749,7 @@ class Updater:
             sha256=manifest.sha256,
             size=manifest.size,
             log=directory / "apply.log",
+            health=directory / "healthy.json",
         )
         _write_helper_plan(config_path, plan)
         try:
@@ -1566,6 +1835,7 @@ def build_updater(*, version: str, base_url: Optional[str], disabled: bool = Fal
     dist = distribution()
     key = platform_key(dist)
     base = str(base_url or "").strip()
+    public_key = update_public_key()
     try:
         parse_version(version)
         current_ok = True
@@ -1575,7 +1845,7 @@ def build_updater(*, version: str, base_url: Optional[str], disabled: bool = Fal
     def _disabled(reason: str) -> Updater:
         return Updater(current_version=version, base_url=base, distribution=dist,
                        platform=key, enabled=False, disabled_reason=reason,
-                       allow_insecure=allow_insecure)
+                       allow_insecure=allow_insecure, public_key=public_key)
 
     if disabled:
         return _disabled("disabled")
@@ -1588,7 +1858,8 @@ def build_updater(*, version: str, base_url: Optional[str], disabled: bool = Fal
     if key is None:
         return _disabled("unsupported-platform")
     return Updater(current_version=version, base_url=base, distribution=dist,
-                   platform=key, enabled=True, allow_insecure=allow_insecure)
+                   platform=key, enabled=True, allow_insecure=allow_insecure,
+                   public_key=public_key)
 
 
 def disabled_updater(*, version: str) -> Updater:

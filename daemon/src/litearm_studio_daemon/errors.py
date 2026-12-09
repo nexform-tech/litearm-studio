@@ -72,6 +72,21 @@ class UnknownCommandError(DaemonError):
         self.method = method
 
 
+class UpdateRequiredError(DaemonError):
+    """A release below `minimumVersion` is still installed; motion is refused.
+
+    `kind` = `UpdateRequiredError`.  Only energy-up and motion commands are
+    blocked: `estop`, `disable`, `stop_jog`, reads, and firmware operations must
+    stay reachable while the operator installs the required update.
+    """
+
+    def __init__(self, method: str):
+        super().__init__(
+            f"当前版本低于最低支持版本, 拒绝 {method} —— 请先在「设置 → 关于与更新」"
+            f"安装更新")
+        self.method = method
+
+
 class MotionBusyError(DaemonError):
     """已有运动在飞 —— 新的运动命令**立刻被拒**, 不排队 (`kind` = `MotionBusyError`)。
 

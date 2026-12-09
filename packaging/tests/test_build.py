@@ -547,3 +547,36 @@ def test_update_build_args_collects_the_runtime_markers() -> None:
 
     args = build.update_build_args("https://updates.example.test/")
     assert "litearm_studio_daemon._build_update_base_url" in args
+
+
+def _public_key_json() -> str:
+    import base64
+    import json
+    return json.dumps({
+        "keyId": "test-key",
+        # 2048-bit minimum: the resolver refuses shorter keys.
+        "n": base64.b64encode(b"\x80" + b"\x01" * 255).decode(),
+        "e": 65537,
+    })
+
+
+def test_update_public_key_is_optional_and_validated(monkeypatch) -> None:
+    monkeypatch.delenv(build.UPDATE_PUBKEY_ENV, raising=False)
+    assert build.resolve_update_public_key() == ""
+
+    monkeypatch.setenv(build.UPDATE_PUBKEY_ENV, _public_key_json())
+    canonical = build.resolve_update_public_key()
+    assert '"keyId":"test-key"' in canonical
+
+    monkeypatch.setenv(build.UPDATE_PUBKEY_ENV, "{not json")
+    with pytest.raises(SystemExit):
+        build.resolve_update_public_key()
+
+    monkeypatch.setenv(build.UPDATE_PUBKEY_ENV, '{"keyId": "k", "n": "AA==", "e": 65537}')
+    with pytest.raises(SystemExit):   # too short
+        build.resolve_update_public_key()
+
+
+def test_update_build_args_collects_the_public_key_module() -> None:
+    args = build.update_build_args("", _public_key_json())
+    assert "litearm_studio_daemon._build_update_pubkey" in args

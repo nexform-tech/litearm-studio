@@ -289,6 +289,77 @@ def test_helper_refuses_a_tampered_source_and_keeps_the_target(tmp_path):
     assert launched == []
 
 
+class _Process:
+    """`Popen` 的最小替身: helper 只读 `poll()`。"""
+
+    def __init__(self, code: int | None = None) -> None:
+        self.code = code
+
+    def poll(self):
+        return self.code
+
+
+def test_helper_rolls_back_when_the_new_version_dies_before_health(tmp_path):
+    health = tmp_path / "healthy.json"
+    launched = []
+
+    def spawn(command, env=None):
+        launched.append((list(command), dict(env or {})))
+        return _Process(1)      # 新进程启动阶段就退出了
+
+    _, config, _, target = _plan(
+        tmp_path, source=b"new version", target_bytes=b"old version")
+    plan = updates._read_helper_plan(config)
+    _write_helper_plan(config, HelperPlan(
+        mode=plan.mode, parent_pid=0, launch=plan.launch,
+        source=plan.source, target=plan.target,
+        sha256=plan.sha256, size=plan.size,
+        log=plan.log, health=health))
+
+    assert run_apply_helper(config, spawn=spawn, health_timeout=0.5) == 5
+    assert target.read_bytes() == b"old version"       # 已回滚
+    assert not (tmp_path / "litearm-studio-daemon.old").exists()
+    assert len(launched) == 2                          # 新版本 + 回滚后的旧版本
+    assert launched[0][1][updates.UPDATE_HEALTH_ENV] == str(health)
+
+
+def test_helper_keeps_the_new_version_once_health_is_reported(tmp_path):
+    health = tmp_path / "healthy.json"
+    launched = []
+
+    def spawn(command, env=None):
+        launched.append(list(command))
+        health.write_text("{}\n", encoding="utf-8")
+        return _Process()
+
+    _, config, _, target = _plan(
+        tmp_path, source=b"new version", target_bytes=b"old version")
+    plan = updates._read_helper_plan(config)
+    _write_helper_plan(config, HelperPlan(
+        mode=plan.mode, parent_pid=0, launch=plan.launch,
+        source=plan.source, target=plan.target,
+        sha256=plan.sha256, size=plan.size,
+        log=plan.log, health=health))
+
+    assert run_apply_helper(config, spawn=spawn, health_timeout=1.0) == 0
+    assert target.read_bytes() == b"new version"
+    assert (tmp_path / "litearm-studio-daemon.old").read_bytes() == b"old version"
+    assert len(launched) == 1
+    assert not health.exists()                         # helper 消费掉标记
+
+
+def test_mark_startup_healthy_writes_only_when_the_helper_asks(tmp_path, monkeypatch):
+    monkeypatch.delenv(updates.UPDATE_HEALTH_ENV, raising=False)
+    updates.mark_startup_healthy()
+    assert list(tmp_path.iterdir()) == []
+
+    health = tmp_path / "healthy.json"
+    monkeypatch.setenv(updates.UPDATE_HEALTH_ENV, str(health))
+    updates.mark_startup_healthy()
+    payload = json.loads(health.read_text(encoding="utf-8"))
+    assert payload["pid"] == os.getpid()
+
+
 def test_restart_plan_launches_the_installed_launcher(tmp_path):
     launched = []
     config = tmp_path / "apply.json"

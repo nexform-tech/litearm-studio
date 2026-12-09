@@ -275,6 +275,36 @@ def test_apply_passes_an_exit_callback_to_the_updater():
     assert callable(updater.last_on_exit)
 
 
+def _ws_command(client, method: str) -> Dict[str, Any]:
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"t": "cmd", "id": 1, "m": method, "p": {}})
+        for _ in range(20):
+            frame = ws.receive_json()
+            if frame.get("t") == "res":
+                return frame
+    raise AssertionError("没有等到 res 帧")
+
+
+def test_required_update_blocks_motion_but_not_safe_commands():
+    """`minimumVersion` 生效时，升能量/运动必须先更新；急停/失能不能被挡住。"""
+    updater = FakeUpdater(_state(
+        status="available", required=True,
+        latest={"version": "0.28.0", "notesUrl": None, "size": 1,
+                "kind": "exe", "required": True}))
+    session, app = _app(updater)
+    try:
+        with TestClient(app) as client:
+            move = _ws_command(client, "movej")
+            stop = _ws_command(client, "estop")
+    finally:
+        session.close()
+
+    assert move["ok"] is False
+    assert move["err"]["kind"] == "UpdateRequiredError"
+    assert move["err"]["method"] == "movej"
+    assert stop["err"]["kind"] != "UpdateRequiredError"
+
+
 def test_a_cross_origin_apply_is_refused():
     updater = FakeUpdater(_state(status="ready",
                                  install={"path": "/tmp/litearm.new"}))

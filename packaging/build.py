@@ -61,6 +61,10 @@ DISTRIBUTION_FILE = DAEMON_SRC / "litearm_studio_daemon" / "_build_distribution.
 #: 打包期注入的更新清单 base（可选）。默认由 daemon 内置 GitHub 地址；企业镜像 /
 #: staging 用同一个环境变量指向别处，终端用户不必设置任何东西。
 UPDATE_BASE_URL_FILE = DAEMON_SRC / "litearm_studio_daemon" / "_build_update_base_url.py"
+#: 打包期注入的**验签公钥**（可选）。JSON 文档，形状见
+#: `updates.parse_update_public_key`。注入后这个构建只接受带有效签名的清单；
+#: 不注入 = 保持旧行为（只依赖 HTTPS + SHA-256）。
+UPDATE_PUBKEY_FILE = DAEMON_SRC / "litearm_studio_daemon" / "_build_update_pubkey.py"
 EXE_NAME = "litearm-studio-daemon"
 
 #: 安装形态的允许取值。与 `updates.distribution()` 同一词表。
@@ -69,6 +73,9 @@ DISTRIBUTIONS = ("portable", "deb")
 
 #: 更新清单 base 的环境变量名。与 `updates.default_base_url()` 同一口径。
 UPDATE_BASE_URL_ENV = "LITEARM_STUDIO_UPDATE_BASE_URL"
+
+#: 验签公钥的环境变量名。值是 `{"keyId": "...", "n": "<base64>", "e": 65537}`。
+UPDATE_PUBKEY_ENV = "LITEARM_STUDIO_UPDATE_PUBKEY"
 
 #: 窗口后端的选择。`gtk` 借系统的 WebKitGTK（产物小），`qt` 自带 Chromium（产物 ~250 MB）。
 #: 没设就自动：有 GTK 用 GTK，否则 Qt。见 `window_backend()`。
@@ -170,15 +177,51 @@ def resolve_update_base_url() -> str:
     return url.rstrip("/") + "/"
 
 
-def update_build_args(update_base_url: str) -> list[str]:
+def resolve_update_public_key() -> str:
+    """`LITEARM_STUDIO_UPDATE_PUBKEY`；没给就返回空串（这个构建不要求清单签名）。
+
+    ⚠ 这里做一次形状校验，而不是把坏 JSON 写进产物：构建成功、发布后才发现所有
+    客户端都验不过签，是最贵的一种失败。
+    """
+    raw = os.environ.get(UPDATE_PUBKEY_ENV, "").strip()
+    if not raw:
+        return ""
+    try:
+        import base64
+        import json
+        doc = json.loads(raw)
+    except ValueError:
+        raise SystemExit(f"{UPDATE_PUBKEY_ENV} 不是合法的 JSON") from None
+    if not isinstance(doc, dict):
+        raise SystemExit(f"{UPDATE_PUBKEY_ENV} 必须是 JSON 对象")
+    key_id = doc.get("keyId")
+    encoded = doc.get("n")
+    exponent = doc.get("e")
+    if not isinstance(key_id, str) or not key_id.strip():
+        raise SystemExit(f"{UPDATE_PUBKEY_ENV} 缺少 keyId")
+    try:
+        modulus = int.from_bytes(base64.b64decode(encoded, validate=True), "big")
+    except (ValueError, TypeError):
+        raise SystemExit(f"{UPDATE_PUBKEY_ENV} 的 n 不是合法的 base64") from None
+    if isinstance(exponent, bool) or not isinstance(exponent, int) or exponent < 3:
+        raise SystemExit(f"{UPDATE_PUBKEY_ENV} 的 e 不合法")
+    if modulus.bit_length() < 2048:
+        raise SystemExit(f"{UPDATE_PUBKEY_ENV} 的公钥短于 2048 位")
+    # 规范成一行，避免把环境变量里的换行/空白带进生成的模块。
+    return json.dumps(doc, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def update_build_args(update_base_url: str, public_key: str = "") -> list[str]:
     """更新器构建期模块的 PyInstaller 参数。
 
-    `_build_distribution` **总是**有（每次构建都写），所以总是显式收；base URL 只在
-    注入时才有对应模块。两个 import 都在函数体内，静态分析不保证跟得到。
+    `_build_distribution` **总是**有（每次构建都写），所以总是显式收；base URL 与
+    验签公钥只在注入时才有对应模块。这些 import 都在函数体内，静态分析不保证跟得到。
     """
     args = ["--hidden-import", "litearm_studio_daemon._build_distribution"]
     if update_base_url:
         args += ["--hidden-import", "litearm_studio_daemon._build_update_base_url"]
+    if public_key:
+        args += ["--hidden-import", "litearm_studio_daemon._build_update_pubkey"]
     return args
 
 
@@ -674,6 +717,7 @@ def main() -> int:
     activation_url = resolve_activation_url()
     distribution = resolve_distribution()
     update_base_url = resolve_update_base_url()
+    update_public_key = resolve_update_public_key()
     mode = bundle_mode()
     # 窗口后端在这里读一次, 供产物检查判断"这次产物该不该带桌面栈" —— 参数由
     # `window_build_args()` 那边再读一遍 (同一个纯函数, 值一样)。
@@ -683,6 +727,8 @@ def main() -> int:
     print(f"[package] 安装形态 = {distribution}")
     print(f"[package] update base url = "
           f"{update_base_url or '内置 GitHub 地址 (未注入)'}")
+    print(f"[package] update manifest signatures = "
+          f"{'required (公钥已注入)' if update_public_key else 'not required (未注入公钥)'}")
 
     VERSION_FILE.write_text(
         '"""构建时生成 —— 不要提交（见 .gitignore）。"""\n'
@@ -710,6 +756,13 @@ def main() -> int:
             f'__update_base_url__ = "{update_base_url}"\n',
             encoding="utf-8")
         print(f"[package] update base url = {update_base_url}")
+
+    if update_public_key:
+        UPDATE_PUBKEY_FILE.write_text(
+            '"""构建时生成 —— 不要提交（见 .gitignore）。"""\n'
+            f'__update_pubkey__ = {update_public_key!r}\n',
+            encoding="utf-8")
+        print(f"[package] update public key = {update_public_key}")
 
     shutil.rmtree(WORK, ignore_errors=True)
     OUT_DIST.mkdir(parents=True, exist_ok=True)
@@ -739,7 +792,7 @@ def main() -> int:
             *dfu_build_args(),
             *window_build_args(),
             *activation_build_args(activation_url),
-            *update_build_args(update_base_url),
+            *update_build_args(update_base_url, update_public_key),
             *uvicorn_build_args(),
             *slimming_args(),
             *hooks_args(),
@@ -775,6 +828,7 @@ def main() -> int:
         ACTIVATION_URL_FILE.unlink(missing_ok=True)
         DISTRIBUTION_FILE.unlink(missing_ok=True)
         UPDATE_BASE_URL_FILE.unlink(missing_ok=True)
+        UPDATE_PUBKEY_FILE.unlink(missing_ok=True)
     return 0
 
 
