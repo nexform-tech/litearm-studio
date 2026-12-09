@@ -88,6 +88,8 @@ epoch="${SOURCE_DATE_EPOCH:-$(git -C "$ROOT" log -1 --format=%ct 2>/dev/null || 
 # container cannot see the host's environment otherwise, and `build.py` treats an empty
 # value exactly like an unset one. Without this line a staging build succeeds and ships a
 # package that still points at the production activation service.
+# The update inputs follow the same rule: a staging/mirror build must embed its own
+# manifest base and (optionally) the release public key, not the production defaults.
 docker run --rm \
     -v "$ROOT":/src:ro \
     -v "$ROOT/packaging/deb_build.sh":/deb_build.sh:ro \
@@ -95,6 +97,8 @@ docker run --rm \
     -e "VERSION=$VERSION" \
     -e "SOURCE_DATE_EPOCH=$epoch" \
     -e "LITEARM_ACTIVATION_URL=${LITEARM_ACTIVATION_URL:-}" \
+    -e "LITEARM_STUDIO_UPDATE_BASE_URL=${LITEARM_STUDIO_UPDATE_BASE_URL:-}" \
+    -e "LITEARM_STUDIO_UPDATE_PUBKEY=${LITEARM_STUDIO_UPDATE_PUBKEY:-}" \
     "$IMAGE" bash /deb_build.sh | tee "$build_log"
 
 artifact_name="$(sed -n 's|^\[deb\] artifact: /out/\(.*\) ([0-9.]* MB)$|\1|p' "$build_log" | tail -1)"

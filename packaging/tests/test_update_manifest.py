@@ -130,3 +130,22 @@ def test_main_writes_the_manifest_the_updater_parses(tmp_path):
     assert doc["version"] == "0.27.0"
     assert doc["asset"]["sha256"] == hashlib.sha256(b"release bytes").hexdigest()
     assert out.read_text(encoding="utf-8").endswith("\n")
+
+
+def test_urls_the_updater_would_reject_are_refused_at_generation(tmp_path):
+    asset = _asset(tmp_path, "litearm-studio_0.27.0_amd64.deb")
+
+    # 客户端只接受 HTTPS; 生成器提前用同一条判据。
+    with pytest.raises(SystemExit):
+        manifest.build_manifest(
+            version="0.27.0", platform="linux-amd64-deb", kind="deb", asset=asset,
+            asset_url="http://cdn.example.test/litearm-studio_0.27.0_amd64.deb")
+    # asset.url 的最后一段必须就是 asset.name; 客户端会拒绝不一致的地址。
+    with pytest.raises(SystemExit):
+        manifest.build_manifest(
+            version="0.27.0", platform="linux-amd64-deb", kind="deb", asset=asset,
+            asset_url="https://cdn.example.test/other-name.deb")
+    with pytest.raises(SystemExit):
+        manifest.build_manifest(
+            version="0.27.0", platform="linux-amd64-deb", kind="deb", asset=asset,
+            notes_url="http://docs.example.test/litearm/0.27.0")

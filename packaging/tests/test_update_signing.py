@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import pathlib
+import stat
 
 import pytest
 
@@ -125,3 +127,55 @@ def test_the_public_key_document_is_what_the_builder_expects():
     assert doc["e"] == 65537
     parsed = updates.parse_update_public_key(json.dumps(doc))
     assert parsed is not None and parsed.key_id == "test-key"
+
+
+def test_regenerating_a_key_tightens_an_existing_file_mode(tmp_path):
+    key_path = tmp_path / "update-signing-key.pem"
+    key_path.write_bytes(b"old key")
+    os.chmod(key_path, 0o644)
+
+    sign.write_private_key(key_path, sign.generate_private_key(2048))
+
+    # `os.open(..., 0o600)` 只在新建时生效; 覆盖已有文件后必须显式收紧。
+    if os.name == "posix":
+        assert stat.S_IMODE(key_path.stat().st_mode) == 0o600
+
+
+def test_verify_accepts_a_matching_signed_manifest(tmp_path):
+    private_key = sign.generate_private_key(2048)
+    public_doc = sign.public_key_document(private_key, "test-key")
+    path = tmp_path / "latest-linux-amd64.json"
+    path.write_text(json.dumps(_manifest()), encoding="utf-8")
+
+    sign.sign_manifest_file(path, private_key, "test-key")
+    sign.verify_signed_manifests([path], key_id="test-key",
+                                 public_key_doc=public_doc)
+
+
+def test_verify_refuses_a_key_id_that_does_not_match_the_embedded_key(tmp_path):
+    private_key = sign.generate_private_key(2048)
+    public_doc = sign.public_key_document(private_key, "embedded-key")
+    path = tmp_path / "latest-linux-amd64.json"
+    path.write_text(json.dumps(_manifest()), encoding="utf-8")
+    sign.sign_manifest_file(path, private_key, "signing-key")
+
+    # 签名本身有效, 但 keyId 与客户端内置公钥不一致 —— 客户端会全部拒绝。
+    with pytest.raises(SystemExit):
+        sign.verify_signed_manifests([path], key_id="signing-key",
+                                     public_key_doc=public_doc)
+
+
+def test_verify_refuses_a_tampered_manifest(tmp_path):
+    private_key = sign.generate_private_key(2048)
+    public_doc = sign.public_key_document(private_key, "test-key")
+    path = tmp_path / "latest-linux-amd64.json"
+    path.write_text(json.dumps(_manifest()), encoding="utf-8")
+    sign.sign_manifest_file(path, private_key, "test-key")
+
+    signed = json.loads(path.read_text(encoding="utf-8"))
+    signed["version"] = "9.9.9"
+    path.write_text(json.dumps(signed), encoding="utf-8")
+
+    with pytest.raises(SystemExit):
+        sign.verify_signed_manifests([path], key_id="test-key",
+                                     public_key_doc=public_doc)

@@ -30,6 +30,7 @@ import json
 import pathlib
 import re
 import sys
+import urllib.parse
 from typing import Any, Dict, Optional, Sequence
 
 # Windows consoles default to cp1252 and would raise on any non-ASCII print. Same
@@ -69,6 +70,15 @@ def sha256_of(path: pathlib.Path) -> str:
     return digest.hexdigest()
 
 
+def _valid_https_url(value: str) -> bool:
+    """The daemon accepts HTTPS only (loopback HTTP is a local-test escape hatch)."""
+    try:
+        parts = urllib.parse.urlsplit(value)
+    except ValueError:
+        return False
+    return parts.scheme == "https" and bool(parts.netloc)
+
+
 def build_manifest(*, version: str, platform: str, kind: str, asset: pathlib.Path,
                    repo: str = DEFAULT_REPO, channel: str = DEFAULT_CHANNEL,
                    tag: Optional[str] = None, asset_url: Optional[str] = None,
@@ -100,10 +110,16 @@ def build_manifest(*, version: str, platform: str, kind: str, asset: pathlib.Pat
                  f"https://github.com/{repo}/releases/download/{tag}/{name}")
     notes_url = (notes_url or
                  f"https://github.com/{repo}/releases/tag/{tag}")
-    if not asset_url.startswith(("https://", "http://")):
-        raise SystemExit(f"[manifest] asset url must be http(s): {asset_url!r}")
-    if not notes_url.startswith(("https://", "http://")):
-        raise SystemExit(f"[manifest] notes url must be http(s): {notes_url!r}")
+    # 客户端 (`updates._valid_url`) 只接受 HTTPS，并要求 URL 最后一段与
+    # `asset.name` 相同。这里提前用同一条判据，免得发布一份所有客户端都拒绝的
+    # 清单 —— 尤其是手写 `--asset-url` 的镜像构建。
+    if not _valid_https_url(asset_url):
+        raise SystemExit(f"[manifest] asset url must be https: {asset_url!r}")
+    if urllib.parse.urlsplit(asset_url).path.rsplit("/", 1)[-1] != name:
+        raise SystemExit(
+            f"[manifest] asset url must end in the asset name {name!r}: {asset_url!r}")
+    if not _valid_https_url(notes_url):
+        raise SystemExit(f"[manifest] notes url must be https: {notes_url!r}")
     minimum = normalize_version(minimum) if minimum else None
 
     return {
@@ -149,7 +165,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--notes-url", default=None,
                         help="override the release-notes URL")
     parser.add_argument("--minimum", default=None,
-                        help="reserved: versions below this are marked required")
+                        help="versions below this are marked required")
     return parser
 
 

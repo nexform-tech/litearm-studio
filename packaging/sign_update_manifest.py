@@ -85,6 +85,12 @@ def write_private_key(path: pathlib.Path, private_key) -> None:
         os.write(fd, data)
     finally:
         os.close(fd)
+    # ⚠ `os.open(..., 0o600)` 只在**新建**文件时生效; 覆盖一个已存在的 0644
+    #   文件会把新私钥留成所有人可读。工具随后会打印"仅当前用户可读"。
+    try:
+        path.chmod(0o600)
+    except OSError:  # pragma: no cover - 非 POSIX / 特殊文件系统
+        pass
 
 
 def load_private_key(path: pathlib.Path):
@@ -132,6 +138,67 @@ def sign_manifest_file(path: pathlib.Path, private_key, key_id: str) -> Dict[str
     return signed
 
 
+def _public_key_from_document(doc: Any):
+    """把仓库变量里的公钥 JSON 变成可验签的 RSA 公钥, 并返回 (keyId, key)。"""
+    _, _, _, rsa = _cryptography()
+    if not isinstance(doc, dict):
+        raise SystemExit("更新公钥的顶层不是 JSON 对象")
+    key_id = doc.get("keyId")
+    encoded = doc.get("n")
+    exponent = doc.get("e")
+    if not isinstance(key_id, str) or not key_id.strip():
+        raise SystemExit("更新公钥缺少 keyId")
+    if not isinstance(encoded, str) or not encoded:
+        raise SystemExit("更新公钥缺少 n")
+    if isinstance(exponent, bool) or not isinstance(exponent, int) or exponent < 3:
+        raise SystemExit("更新公钥的 e 不合法")
+    try:
+        modulus = int.from_bytes(base64.b64decode(encoded, validate=True), "big")
+    except (ValueError, TypeError):
+        raise SystemExit("更新公钥的 n 不是合法的 base64") from None
+    if modulus.bit_length() < 2048:
+        raise SystemExit("更新公钥短于 2048 位")
+    try:
+        key = rsa.RSAPublicNumbers(exponent, modulus).public_key()
+    except ValueError as exc:
+        raise SystemExit(f"更新公钥不合法: {exc}") from exc
+    return key_id.strip(), key
+
+
+def verify_signed_manifests(paths: Iterable[pathlib.Path], *,
+                            key_id: str, public_key_doc: Any) -> None:
+    """签名后立刻用发布公钥验一遍。
+
+    这一步抓的是"私钥与内置公钥不匹配"和"key id 写错"—— 两种错误都会让发布
+    成功、但所有已更新的客户端拒绝清单。它在 CI 里失败, 而不是在客户机器上。
+    """
+    hashes, _, padding, _ = _cryptography()
+    embedded_id, public_key = _public_key_from_document(public_key_doc)
+    if embedded_id != key_id:
+        raise SystemExit(
+            f"--key-id {key_id!r} 与公钥的 keyId {embedded_id!r} 不一致; "
+            "客户端会拒绝所有签名")
+    for path in paths:
+        try:
+            signed = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise SystemExit(f"读不到已签名清单 {path}: {exc}") from exc
+        signature = signed.get("signature") if isinstance(signed, dict) else None
+        if not isinstance(signature, dict):
+            raise SystemExit(f"清单 {path} 没有签名")
+        if (signature.get("schema") != SIGNATURE_SCHEMA
+                or signature.get("algorithm") != SIGNATURE_ALGORITHM
+                or signature.get("keyId") != key_id):
+            raise SystemExit(f"清单 {path} 的签名头与 --key-id 不一致")
+        try:
+            raw = base64.b64decode(signature.get("value", ""), validate=True)
+            public_key.verify(raw, canonical_manifest_bytes(signed),
+                              padding.PKCS1v15(), hashes.SHA256())
+        except Exception as exc:  # noqa: BLE001 - 统一变成构建失败
+            raise SystemExit(f"清单 {path} 的签名验证失败: {exc}") from exc
+        print(f"[sign] verified {path} (key={key_id})")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="packaging/sign_update_manifest.py",
@@ -146,6 +213,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="short key identifier embedded in manifests")
     parser.add_argument("--sign", type=pathlib.Path, nargs="+", metavar="MANIFEST",
                         help="sign one or more manifest files in place")
+    parser.add_argument("--verify", action="store_true",
+                        help="after signing, verify each manifest against the "
+                             "LITEARM_STUDIO_UPDATE_PUBKEY environment variable")
     parser.add_argument("--print-public-key", action="store_true",
                         help="print the public-key JSON for the build variable")
     return parser
@@ -179,6 +249,20 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
             signed = sign_manifest_file(path, private_key, args.key_id)
             print(f"[sign] {path}: {signed['version']} {signed['platform']} "
                   f"key={args.key_id}")
+    if args.verify:
+        if not args.sign:
+            raise SystemExit("--verify needs --sign")
+        raw = os.environ.get("LITEARM_STUDIO_UPDATE_PUBKEY", "").strip()
+        if not raw:
+            raise SystemExit(
+                "--verify needs the LITEARM_STUDIO_UPDATE_PUBKEY environment variable")
+        try:
+            public_doc = json.loads(raw)
+        except ValueError:
+            raise SystemExit(
+                "LITEARM_STUDIO_UPDATE_PUBKEY is not valid JSON") from None
+        verify_signed_manifests(args.sign, key_id=args.key_id,
+                                public_key_doc=public_doc)
     if not args.print_public_key and not args.sign:
         build_parser().print_help()
         return 2
