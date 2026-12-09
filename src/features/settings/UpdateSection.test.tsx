@@ -7,17 +7,24 @@ afterEach(cleanup)
 const mocks = vi.hoisted(() => ({
   state: { current: null as unknown },
   checking: false,
+  busy: false,
   checkNow: vi.fn(),
-  dismiss: vi.fn(),
+  download: vi.fn(),
+  cancel: vi.fn(),
+  apply: vi.fn(),
 }))
 
 vi.mock('@/lib/useUpdate', () => ({
   useUpdateState: () => ({
     state: mocks.state.current,
     checking: mocks.checking,
+    busy: mocks.busy,
     visible: false,
-    dismiss: mocks.dismiss,
+    dismiss: vi.fn(),
     checkNow: mocks.checkNow,
+    download: mocks.download,
+    cancel: mocks.cancel,
+    apply: mocks.apply,
   }),
 }))
 
@@ -26,6 +33,15 @@ vi.mock('@/lib/arm', () => ({
 }))
 
 const { UpdateSection } = await import('./UpdateSection')
+
+const SAFETY = {
+  motionInFlight: false,
+  firmwareRunning: false,
+  armEnabled: false,
+  gripperEnabled: false,
+  gripperHolding: false,
+  targetWritable: true,
+}
 
 const AVAILABLE = {
   enabled: true,
@@ -44,12 +60,25 @@ const AVAILABLE = {
   },
   required: false,
   error: null,
+  download: null,
+  install: null,
+  applyError: null,
+  targetWritable: true,
+  safety: SAFETY,
+}
+
+const READY = {
+  ...AVAILABLE,
+  status: 'ready',
+  download: { received: 21897752, total: 21897752, percent: 100 },
+  install: { path: '/tmp/litearm-studio-daemon.new' },
 }
 
 beforeEach(async () => {
   vi.clearAllMocks()
   mocks.state.current = AVAILABLE
   mocks.checking = false
+  mocks.busy = false
   await i18n.changeLanguage('en')
 })
 
@@ -59,10 +88,82 @@ describe('UpdateSection', () => {
 
     expect(screen.getByTestId('update-status').textContent).toContain('0.27.0')
     expect(screen.getByText(/20.9 MB/)).toBeTruthy()
-    // P1 没有安装动作：页面必须如实说"去 Release 页面下载"，而不是画一个假按钮。
-    expect(screen.getByText(/Download the new version/)).toBeTruthy()
+    expect(screen.getByTestId('update-download')).toBeTruthy()
     expect(screen.getByRole('link', { name: /Release notes/ })).toBeTruthy()
     expect(screen.getByTestId('update-check')).toBeTruthy()
+  })
+
+  it('starts a download from the button', () => {
+    render(<UpdateSection />)
+
+    fireEvent.click(screen.getByTestId('update-download'))
+
+    expect(mocks.download).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows progress and cancel while downloading', () => {
+    mocks.state.current = {
+      ...AVAILABLE,
+      status: 'downloading',
+      download: { received: 10485760, total: 21897752, percent: 47.9 },
+    }
+    render(<UpdateSection />)
+
+    expect(screen.getByTestId('update-progress')).toBeTruthy()
+    expect(screen.getByText(/Downloading 48% \(10\.0 MB/)).toBeTruthy()
+    fireEvent.click(screen.getByTestId('update-cancel'))
+    expect(mocks.cancel).toHaveBeenCalledTimes(1)
+  })
+
+  it('requires an explicit confirmation before installing with a live arm', () => {
+    mocks.state.current = {
+      ...READY,
+      safety: { ...SAFETY, armEnabled: true },
+    }
+    render(<UpdateSection />)
+
+    expect(screen.getByText(/arm is still enabled/i)).toBeTruthy()
+    const install = screen.getByTestId('update-install') as HTMLButtonElement
+    expect(install.disabled).toBe(true)
+
+    fireEvent.click(screen.getByTestId('update-confirm'))
+    expect((screen.getByTestId('update-install') as HTMLButtonElement).disabled).toBe(false)
+    fireEvent.click(screen.getByTestId('update-install'))
+    expect(mocks.apply).toHaveBeenCalledWith(true)
+  })
+
+  it('warns when the gripper is holding an object', () => {
+    mocks.state.current = {
+      ...READY,
+      safety: { ...SAFETY, gripperHolding: true },
+    }
+    render(<UpdateSection />)
+
+    expect(screen.getByText(/gripper is holding an object/i)).toBeTruthy()
+  })
+
+  it('shows the exact command when manual authorization is needed', () => {
+    mocks.state.current = {
+      ...READY,
+      applyError: {
+        reason: 'needs-privilege',
+        message: '需要管理员授权',
+        detail: 'no polkit agent',
+        command: 'pkexec /usr/bin/apt-get install -y /tmp/litearm.deb',
+      },
+    }
+    render(<UpdateSection />)
+
+    expect(screen.getByText(/Administrator authorization is required/)).toBeTruthy()
+    expect(screen.getByText(/pkexec \/usr\/bin\/apt-get/)).toBeTruthy()
+  })
+
+  it('stops offering the in-app install when the folder is read-only', () => {
+    mocks.state.current = { ...AVAILABLE, targetWritable: false }
+    render(<UpdateSection />)
+
+    expect(screen.getByText(/folder it runs from is not writable/)).toBeTruthy()
+    expect(screen.queryByTestId('update-download')).toBeNull()
   })
 
   it('does not offer a check when the daemon disabled updates', () => {

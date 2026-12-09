@@ -5,12 +5,27 @@ import { UPDATE_POLL_MS, useUpdateState } from './useUpdate'
 const mocks = vi.hoisted(() => ({
   fetchUpdateState: vi.fn(),
   requestUpdateCheck: vi.fn(),
+  requestUpdateDownload: vi.fn(),
+  requestUpdateCancel: vi.fn(),
+  requestUpdateApply: vi.fn(),
 }))
 
 vi.mock('./update', () => ({
   fetchUpdateState: mocks.fetchUpdateState,
   requestUpdateCheck: mocks.requestUpdateCheck,
+  requestUpdateDownload: mocks.requestUpdateDownload,
+  requestUpdateCancel: mocks.requestUpdateCancel,
+  requestUpdateApply: mocks.requestUpdateApply,
 }))
+
+const SAFETY = {
+  motionInFlight: false,
+  firmwareRunning: false,
+  armEnabled: false,
+  gripperEnabled: false,
+  gripperHolding: false,
+  targetWritable: true,
+}
 
 const CHECKING = {
   enabled: true,
@@ -23,6 +38,11 @@ const CHECKING = {
   latest: null,
   required: false,
   error: null,
+  download: null,
+  install: null,
+  applyError: null,
+  targetWritable: true,
+  safety: SAFETY,
 }
 
 const AVAILABLE = {
@@ -36,6 +56,19 @@ const AVAILABLE = {
     kind: 'exe',
     required: false,
   },
+}
+
+const DOWNLOADING = {
+  ...AVAILABLE,
+  status: 'downloading',
+  download: { received: 10485760, total: 21897752, percent: 47.9 },
+}
+
+const READY = {
+  ...AVAILABLE,
+  status: 'ready',
+  download: { received: 21897752, total: 21897752, percent: 100 },
+  install: { path: '/tmp/litearm-studio-daemon.new' },
 }
 
 const NEWER = {
@@ -72,6 +105,23 @@ describe('useUpdateState', () => {
     expect(result.current.visible).toBe(true)
   })
 
+  it('keeps polling on the download status until the file is ready', async () => {
+    mocks.fetchUpdateState
+      .mockResolvedValueOnce(DOWNLOADING)
+      .mockResolvedValueOnce(READY)
+
+    const { result } = renderHook(() => useUpdateState())
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(result.current.state?.status).toBe('downloading')
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(UPDATE_POLL_MS)
+    })
+    expect(result.current.state?.status).toBe('ready')
+  })
+
   it('keeps a dismissed version hidden, but shows a newer one', async () => {
     mocks.fetchUpdateState.mockResolvedValue(AVAILABLE)
     mocks.requestUpdateCheck.mockResolvedValue(NEWER)
@@ -91,5 +141,48 @@ describe('useUpdateState', () => {
     })
     expect(result.current.state?.latest?.version).toBe('0.28.0')
     expect(result.current.visible).toBe(true)
+  })
+
+  it('download, cancel and apply pass through to the daemon', async () => {
+    mocks.fetchUpdateState.mockResolvedValue(AVAILABLE)
+    mocks.requestUpdateDownload.mockResolvedValue({ state: DOWNLOADING, error: null })
+    mocks.requestUpdateCancel.mockResolvedValue({ state: AVAILABLE, error: null })
+    mocks.requestUpdateApply.mockResolvedValue({ state: READY, error: null })
+
+    const { result } = renderHook(() => useUpdateState())
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    await act(async () => {
+      expect(await result.current.download()).toBe(true)
+    })
+    expect(result.current.state?.status).toBe('downloading')
+
+    await act(async () => {
+      await result.current.cancel()
+    })
+    expect(mocks.requestUpdateCancel).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      expect(await result.current.apply(true)).toBeNull()
+    })
+    expect(mocks.requestUpdateApply).toHaveBeenCalledWith(true)
+  })
+
+  it('returns the apply refusal code so the caller can react immediately', async () => {
+    mocks.fetchUpdateState.mockResolvedValue(READY)
+    mocks.requestUpdateApply.mockResolvedValue({ state: READY, error: 'arm-busy' })
+
+    const { result } = renderHook(() => useUpdateState())
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    let error: string | null = null
+    await act(async () => {
+      error = await result.current.apply(true)
+    })
+    expect(error).toBe('arm-busy')
   })
 })

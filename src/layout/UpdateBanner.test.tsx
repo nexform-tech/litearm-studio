@@ -8,19 +8,35 @@ const mocks = vi.hoisted(() => ({
   visible: true,
   state: null as unknown,
   dismiss: vi.fn(),
+  download: vi.fn(),
+  cancel: vi.fn(),
+  apply: vi.fn(),
 }))
 
 vi.mock('@/lib/useUpdate', () => ({
   useUpdateState: () => ({
     state: mocks.state,
     checking: false,
+    busy: false,
     visible: mocks.visible,
     dismiss: mocks.dismiss,
     checkNow: vi.fn(),
+    download: mocks.download,
+    cancel: mocks.cancel,
+    apply: mocks.apply,
   }),
 }))
 
 const { UpdateBanner } = await import('./UpdateBanner')
+
+const SAFETY = {
+  motionInFlight: false,
+  firmwareRunning: false,
+  armEnabled: false,
+  gripperEnabled: false,
+  gripperHolding: false,
+  targetWritable: true,
+}
 
 const AVAILABLE = {
   enabled: true,
@@ -39,6 +55,11 @@ const AVAILABLE = {
   },
   required: false,
   error: null,
+  download: null,
+  install: null,
+  applyError: null,
+  targetWritable: true,
+  safety: SAFETY,
 }
 
 beforeEach(async () => {
@@ -55,6 +76,35 @@ describe('UpdateBanner', () => {
     expect(screen.getByTestId('update-banner').textContent).toContain('0.27.0')
     expect(screen.getByTestId('update-banner').textContent).toContain('0.26.1')
     expect(screen.getByRole('link', { name: /Release notes/ })).toBeTruthy()
+  })
+
+  it('opens the update dialog with the download action', () => {
+    render(<UpdateBanner />)
+
+    fireEvent.click(screen.getByTestId('update-open'))
+
+    expect(screen.getByTestId('update-dialog')).toBeTruthy()
+    expect(screen.getByTestId('update-download')).toBeTruthy()
+    fireEvent.click(screen.getByTestId('update-download'))
+    expect(mocks.download).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps a banner visible while downloading or ready', () => {
+    mocks.state = {
+      ...AVAILABLE,
+      status: 'downloading',
+      download: { received: 10485760, total: 21897752, percent: 47.9 },
+    }
+    const { rerender } = render(<UpdateBanner />)
+    expect(screen.getByTestId('update-banner').textContent).toContain('48')
+
+    mocks.state = {
+      ...AVAILABLE,
+      status: 'ready',
+      install: { path: '/tmp/litearm-studio-daemon.new' },
+    }
+    rerender(<UpdateBanner />)
+    expect(screen.getByTestId('update-banner').textContent).toContain('ready to install')
   })
 
   it('dismisses the banner for this version', () => {
