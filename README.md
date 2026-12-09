@@ -265,6 +265,7 @@ so an untracked icon silently falls back to PyInstaller's default executable ico
 - **[Activation contract](docs/ACTIVATION.md)** / **[激活接口约定](docs/ACTIVATION_ZH.md)** — the firmware, daemon and vendor-signer agreement behind activation. For developers changing any of the three.
 - **[Log format](docs/LOGS.md)** — the record schema, where the files live, how to read them, and what is never written to them. For anyone answering "what happened?" after a session.
 - **[Refactor plan](docs/REFACTOR_PLAN.md)** — architecture, interface contract and scope decisions.
+- **[OTA design](docs/OTA.md)** — the update manifest, per-platform install paths and the plan for in-app updates. For maintainers and reviewers.
 - **[Daemon README](daemon/README.md)**
 
 ### On the documentation centre

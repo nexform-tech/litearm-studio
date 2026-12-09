@@ -237,6 +237,7 @@ PyInstaller 悄悄退回它自带的默认图标。
 - **[激活接口约定](docs/ACTIVATION_ZH.md)** / **[Activation contract](docs/ACTIVATION.md)** —— 激活功能在固件、本地程序与厂商签发工具之间的约定，改其中任何一个之前先读它。
 - **[日志格式](docs/LOGS.md)** —— 记录 schema、文件位置、怎么读、以及**永远不会写进文件**的东西。回答"刚才到底发生了什么"时先看它。
 - **[重构计划](docs/REFACTOR_PLAN.md)** —— 架构、接口契约与范围决策。
+- **[OTA 方案](docs/OTA.zh-CN.md)** —— 更新清单、各平台安装路径与应用内更新计划。给维护者和评审者。
 - **[本地程序说明](daemon/README.md)**
 
 ### 在文档中心
