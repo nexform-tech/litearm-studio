@@ -15,6 +15,9 @@ the current code and the external projects are sourced. The proposed install
 paths have not been implemented or tested in this repository; treat them as
 recommendations until the implementation and its end-to-end tests land.
 
+**Status.** P1 — the manifest generator, the startup check, and the UI prompt —
+is implemented. The download and install paths in §3.3 are not implemented yet.
+
 ## 1. Current state and constraints
 
 The relevant facts come from the repository at the time of writing:

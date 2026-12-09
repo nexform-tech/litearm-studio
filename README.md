@@ -51,10 +51,11 @@ litearm-python  ──USB CDC (1d50:606f)──>  STM32  ──CAN──>  motor
 - **LiteGrip gripper** (Linux only) — enable, open, close, grasp and release, with live position, force, torque and temperature readings and a calibration check on the Gripper page. The Windows build shows the panel disabled and labelled; its SDK needs Linux SocketCAN.
 - **Settings and activation** — payload, mounting direction (upright / inverted / side ±x / ±y, sent to the firmware as the base-frame gravity vector), per-joint gains and soft limits, the firmware self-test, USB DFU firmware update, and the one-time arm activation.
 - **Internationalization** — English / 简体中文.
+- **Update check** — on startup, and from Settings → About & updates, the daemon reads the release manifest and shows a banner when a newer version exists. This build only prompts; in-app installation is not available yet.
 
 ### Not in this build
 
-Trajectory teaching/playback, dexterous-hand panels and per-joint impedance or hold modes are out of scope ([docs/REFACTOR_PLAN.md](docs/REFACTOR_PLAN.md) §5–6). The controller-log page the plan dropped is back, rebuilt on the daemon's own records — see [docs/LOGS.md](docs/LOGS.md). Everything the Settings page exposes (payload, gains, limits, self-test, gripper bus, activation, firmware update) *is* wired to the daemon.
+Trajectory teaching/playback, dexterous-hand panels and per-joint impedance or hold modes are out of scope ([docs/REFACTOR_PLAN.md](docs/REFACTOR_PLAN.md) §5–6). The controller-log page the plan dropped is back, rebuilt on the daemon's own records — see [docs/LOGS.md](docs/LOGS.md). Everything the Settings page exposes (payload, gains, limits, self-test, gripper bus, activation, firmware update) *is* wired to the daemon. In-app installation of updates is not available yet; the update check only reports that a newer release exists. See [docs/OTA.md](docs/OTA.md) for the design.
 
 ---
 
