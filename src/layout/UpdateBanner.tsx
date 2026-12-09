@@ -39,7 +39,9 @@ export function UpdateBanner() {
         ? t('bannerInstalling', { version: latest.version })
         : status === 'error'
           ? t('bannerError', { version: latest.version })
-          : t('available', { version: latest.version, current: state.current })
+          : state.required
+            ? t('bannerRequired', { version: latest.version, current: state.current })
+            : t('available', { version: latest.version, current: state.current })
 
   return (
     <>

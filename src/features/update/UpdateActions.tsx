@@ -75,14 +75,17 @@ export function UpdateActions({
       )
     }
     return (
-      <div className="flex flex-wrap items-center gap-2">
-        <Button data-testid="update-download" size="sm" onClick={handlers.onDownload}>
-          <Download className="size-3.5" aria-hidden="true" />
-          {t('downloadAndInstall')}
-        </Button>
-        <span className="text-[0.6875rem] text-muted-foreground">
-          {t('availableSize', { size: formatBytes(state.latest.size) })}
-        </span>
+      <div className="flex flex-col gap-2">
+        {state.required ? <Notice tone="danger">{t('requiredHint')}</Notice> : null}
+        <div className="flex flex-wrap items-center gap-2">
+          <Button data-testid="update-download" size="sm" onClick={handlers.onDownload}>
+            <Download className="size-3.5" aria-hidden="true" />
+            {t('downloadAndInstall')}
+          </Button>
+          <span className="text-[0.6875rem] text-muted-foreground">
+            {t('availableSize', { size: formatBytes(state.latest.size) })}
+          </span>
+        </div>
       </div>
     )
   }
@@ -117,6 +120,7 @@ export function UpdateActions({
   if (status === 'ready') {
     return (
       <div className="flex flex-col gap-2">
+        {state.required ? <Notice tone="danger">{t('requiredHint')}</Notice> : null}
         {state.applyError ? (
           <Notice tone="danger">
             <span title={state.applyError.detail ?? state.applyError.message}>

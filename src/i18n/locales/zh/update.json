@@ -78,8 +78,12 @@
     "replaceFailed": "无法替换可执行文件，已恢复旧版本。",
     "badHelperConfig": "更新助手的配置不正确。",
     "internal": "更新出现了意外错误。",
-    "unknown": "更新失败。"
+    "unknown": "更新失败。",
+    "badSignature": "更新清单的签名校验失败。",
+    "signatureMissing": "更新清单没有签名；这个构建只接受已签名的发布。"
   },
   "applyingBadge": "正在安装…",
-  "bannerError": "下载失败；打开更新对话框重试 LiteArm Studio {{version}}。"
+  "bannerError": "下载失败；打开更新对话框重试 LiteArm Studio {{version}}。",
+  "requiredHint": "这是一个必须安装的版本。安装完成前，机械臂运动与夹爪动作都会被拒绝。",
+  "bannerRequired": "必须更新到 {{version}}（当前 {{current}}）。安装完成前，机械臂运动会被拒绝。"
 }

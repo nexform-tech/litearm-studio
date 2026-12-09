@@ -93,6 +93,13 @@ describe('UpdateSection', () => {
     expect(screen.getByTestId('update-check')).toBeTruthy()
   })
 
+  it('states that a required update blocks arm motion until installed', () => {
+    mocks.state.current = { ...AVAILABLE, required: true }
+    render(<UpdateSection />)
+
+    expect(screen.getByText(/Arm motion and gripper actions stay blocked/)).toBeTruthy()
+  })
+
   it('starts a download from the button', () => {
     render(<UpdateSection />)
 

@@ -145,6 +145,7 @@ describe('更新文案的工具函数', () => {
     expect(updateErrorKey('offline')).toBe('update:error.offline')
     expect(updateErrorKey('no-manifest')).toBe('update:error.noManifest')
     expect(updateErrorKey('checksum-mismatch')).toBe('update:error.checksumMismatch')
+    expect(updateErrorKey('bad-signature')).toBe('update:error.badSignature')
     expect(updateErrorKey('needs-privilege')).toBe('update:error.needsPrivilege')
     expect(updateErrorKey('something-new')).toBe('update:error.unknown')
 

@@ -77,6 +77,8 @@ export type UpdateState = {
   applyError: UpdateApplyError | null
   /** 便携版所在目录可写；`.deb` 为 `null`。 */
   targetWritable: boolean | null
+  /** `true` = 这个构建要求清单带有效签名。 */
+  signatureRequired: boolean
   safety: UpdateSafety
 }
 
@@ -91,6 +93,8 @@ const ERROR_KEYS: Record<string, string> = {
   offline: 'update:error.offline',
   'no-manifest': 'update:error.noManifest',
   'bad-manifest': 'update:error.badManifest',
+  'bad-signature': 'update:error.badSignature',
+  'signature-missing': 'update:error.signatureMissing',
   http: 'update:error.http',
   'rate-limited': 'update:error.rateLimited',
   tls: 'update:error.tls',

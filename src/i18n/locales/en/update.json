@@ -78,8 +78,12 @@
     "replaceFailed": "The executable could not be replaced. The old version was restored.",
     "badHelperConfig": "The update helper configuration is not valid.",
     "internal": "The update failed unexpectedly.",
-    "unknown": "The update failed."
+    "unknown": "The update failed.",
+    "badSignature": "The update manifest signature is not valid.",
+    "signatureMissing": "The update manifest is not signed; this build requires a signed release."
   },
   "applyingBadge": "Installing…",
-  "bannerError": "The download failed; open the update dialog to retry LiteArm Studio {{version}}."
+  "bannerError": "The download failed; open the update dialog to retry LiteArm Studio {{version}}.",
+  "requiredHint": "This version is required. Arm motion and gripper actions stay blocked until it is installed.",
+  "bannerRequired": "Update {{version}} is required (current {{current}}). Arm motion is blocked until it is installed."
 }

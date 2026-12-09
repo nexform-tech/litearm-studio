@@ -78,6 +78,13 @@ describe('UpdateBanner', () => {
     expect(screen.getByRole('link', { name: /Release notes/ })).toBeTruthy()
   })
 
+  it('says arm motion is blocked when the update is required', () => {
+    mocks.state = { ...AVAILABLE, required: true }
+    render(<UpdateBanner />)
+
+    expect(screen.getByTestId('update-banner').textContent).toMatch(/motion is blocked/)
+  })
+
   it('opens the update dialog with the download action', () => {
     render(<UpdateBanner />)
 
