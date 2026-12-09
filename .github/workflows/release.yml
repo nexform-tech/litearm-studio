@@ -108,6 +108,11 @@ jobs:
       # Actions → Variables），不必改工作流，也不必让用户设环境变量。
       # 不设置 = 用 daemon 里的内置生产地址（见 activation.PRODUCTION_ACTIVATION_URL）。
       LITEARM_ACTIVATION_URL: ${{ vars.LITEARM_ACTIVATION_URL }}
+      # 更新清单的 base：不设置 = 用 daemon 内置的 GitHub releases/latest/download
+      # 地址。设置成镜像时，客户端去镜像读 latest-*.json；镜像上的清单与产物由镜像
+      # 运营方同步（清单里的 asset.url 默认仍指向 GitHub，可在生成时用 --asset-url
+      # 改写）。见 updates.PRODUCTION_UPDATE_BASE_URL。
+      LITEARM_STUDIO_UPDATE_BASE_URL: ${{ vars.LITEARM_STUDIO_UPDATE_BASE_URL }}
       # ⚠ 机器人模型也是产物输入: 本地构建会自动跟随上游最新 tag, 发布构建必须按
       # description.lock.json 取那一版 —— 这个 tag 发布了哪份模型, 事后要能重建出来。
       LITEARM_DESCRIPTION_MODE: locked
@@ -234,6 +239,9 @@ jobs:
         # 同一份 (见那里的注释)。
         env:
           LITEARM_STUDIO_BUNDLE_MODE: onedir
+          # ⚠ 这一次构建的产物装进 .deb，更新器必须知道自己是 deb：它要走
+          # `pkexec apt-get`，不能拿便携产物去覆盖 dpkg 拥有的文件。
+          LITEARM_STUDIO_DISTRIBUTION: deb
         run: '"$PYTHON" packaging/build.py'
 
       - name: Build the Debian package
@@ -276,6 +284,42 @@ jobs:
       - name: Checksums
         working-directory: litearm-studio
         run: python packaging/checksums.py upload
+
+      # 更新清单：每个平台一份，附加到 release。放在 Checksums **之后**，免得
+      # checksums.py 又给清单本身生成 .sha256 旁文件。客户端走
+      # releases/latest/download/latest-<platform>.json，不消耗 GitHub API 额度。
+      - name: Write the update manifest (Windows)
+        if: runner.os == 'Windows'
+        working-directory: litearm-studio
+        shell: bash
+        run: |
+          python packaging/update_manifest.py \
+            --version "$VERSION" \
+            --tag "$VERSION" \
+            --platform windows-amd64 \
+            --kind exe \
+            --asset "upload/litearm-studio-${VERSION#v}-windows-amd64.exe" \
+            --out upload/latest-windows-amd64.json
+
+      - name: Write the update manifests (Linux)
+        if: runner.os == 'Linux'
+        working-directory: litearm-studio
+        shell: bash
+        run: |
+          python packaging/update_manifest.py \
+            --version "$VERSION" \
+            --tag "$VERSION" \
+            --platform linux-amd64 \
+            --kind exe \
+            --asset "upload/litearm-studio-${VERSION#v}-linux-amd64" \
+            --out upload/latest-linux-amd64.json
+          python packaging/update_manifest.py \
+            --version "$VERSION" \
+            --tag "$VERSION" \
+            --platform linux-amd64-deb \
+            --kind deb \
+            --asset "upload/litearm-studio_${VERSION#v}_amd64.deb" \
+            --out upload/latest-linux-amd64-deb.json
 
       - name: Attach artifacts to the release
         working-directory: litearm-studio

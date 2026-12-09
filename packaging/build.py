@@ -55,7 +55,20 @@ VERSION_FILE = DAEMON_SRC / "litearm_studio_daemon" / "_build_version.py"
 #: 打包期注入的激活服务地址（可选）。与版本号同一个套路：构建时生成、不入库、
 #: 用完删掉。见 `activation.default_activation_url()`。
 ACTIVATION_URL_FILE = DAEMON_SRC / "litearm_studio_daemon" / "_build_activation_url.py"
+#: 安装形态（`portable` / `deb`）。`.deb` 与便携版是同一个发布 job 里的两次构建，
+#: 更新器必须知道自己在哪一种里 —— `.deb` 更新走包管理器，不能拿便携产物去替换。
+DISTRIBUTION_FILE = DAEMON_SRC / "litearm_studio_daemon" / "_build_distribution.py"
+#: 打包期注入的更新清单 base（可选）。默认由 daemon 内置 GitHub 地址；企业镜像 /
+#: staging 用同一个环境变量指向别处，终端用户不必设置任何东西。
+UPDATE_BASE_URL_FILE = DAEMON_SRC / "litearm_studio_daemon" / "_build_update_base_url.py"
 EXE_NAME = "litearm-studio-daemon"
+
+#: 安装形态的允许取值。与 `updates.distribution()` 同一词表。
+DISTRIBUTION_ENV = "LITEARM_STUDIO_DISTRIBUTION"
+DISTRIBUTIONS = ("portable", "deb")
+
+#: 更新清单 base 的环境变量名。与 `updates.default_base_url()` 同一口径。
+UPDATE_BASE_URL_ENV = "LITEARM_STUDIO_UPDATE_BASE_URL"
 
 #: 窗口后端的选择。`gtk` 借系统的 WebKitGTK（产物小），`qt` 自带 Chromium（产物 ~250 MB）。
 #: 没设就自动：有 GTK 用 GTK，否则 Qt。见 `window_backend()`。
@@ -124,6 +137,49 @@ def activation_build_args(url: str) -> list[str]:
     if not url:
         return []
     return ["--hidden-import", "litearm_studio_daemon._build_activation_url"]
+
+
+def resolve_distribution() -> str:
+    """`LITEARM_STUDIO_DISTRIBUTION` > `portable`。只认 `portable` / `deb`。
+
+    `.deb` 构建必须显式说自己是 deb：更新器据此选择 `latest-<platform>-deb.json`
+    和包管理器安装路径。写错一个值要**当场失败**，不能静默按 portable 走 —— 那会
+    让一个 dpkg 拥有的安装被当成"可以自己替换文件"。
+    """
+    value = os.environ.get(DISTRIBUTION_ENV, "").strip().lower()
+    if not value:
+        return "portable"
+    if value not in DISTRIBUTIONS:
+        raise SystemExit(
+            f"{DISTRIBUTION_ENV} 只接受 {' / '.join(DISTRIBUTIONS)}，实得 {value!r}")
+    return value
+
+
+def resolve_update_base_url() -> str:
+    """`LITEARM_STUDIO_UPDATE_BASE_URL`；没给就返回空串（用 daemon 内置的 GitHub 地址）。
+
+    ⚠ 与激活地址不同，这个**不是必填**：正式包用内置地址即可。它存在是为了能用同一份
+    源码出指向镜像 / staging 的包，而**不**要求终端用户设环境变量。
+    """
+    url = os.environ.get(UPDATE_BASE_URL_ENV, "").strip()
+    if not url:
+        return ""
+    if not url.startswith(("http://", "https://")):
+        raise SystemExit(f"{UPDATE_BASE_URL_ENV} 必须是 http(s) 地址，实得 {url!r}")
+    # 统一成带尾斜杠的 base；更新器按 `<base>/latest-<platform>.json` 拼。
+    return url.rstrip("/") + "/"
+
+
+def update_build_args(update_base_url: str) -> list[str]:
+    """更新器构建期模块的 PyInstaller 参数。
+
+    `_build_distribution` **总是**有（每次构建都写），所以总是显式收；base URL 只在
+    注入时才有对应模块。两个 import 都在函数体内，静态分析不保证跟得到。
+    """
+    args = ["--hidden-import", "litearm_studio_daemon._build_distribution"]
+    if update_base_url:
+        args += ["--hidden-import", "litearm_studio_daemon._build_update_base_url"]
+    return args
 
 
 #: 夹爪 SDK 的平台判据。与 daemon 侧的 `__main__.build_gripper_session` 同一条口径：
@@ -616,16 +672,27 @@ def main() -> int:
     # ⚠ 先判参数形态, 再写任何构建产物: 坏参数要在**落地文件之前**就失败, 否则源码树里
     #   会留下一个只属于这次失败构建的 `_build_*` 文件 (下一条注释解释了它为什么要命)。
     activation_url = resolve_activation_url()
+    distribution = resolve_distribution()
+    update_base_url = resolve_update_base_url()
     mode = bundle_mode()
     # 窗口后端在这里读一次, 供产物检查判断"这次产物该不该带桌面栈" —— 参数由
     # `window_build_args()` 那边再读一遍 (同一个纯函数, 值一样)。
     backend = window_backend()
     print(f"[package] version = {version}")
     print(f"[package] 交付形态 = {mode}")
+    print(f"[package] 安装形态 = {distribution}")
+    print(f"[package] update base url = "
+          f"{update_base_url or '内置 GitHub 地址 (未注入)'}")
 
     VERSION_FILE.write_text(
         '"""构建时生成 —— 不要提交（见 .gitignore）。"""\n'
         f'__version__ = "{version}"\n',
+        encoding="utf-8")
+
+    # 安装形态每次构建都必须有: 更新器据此决定走 dpkg 还是自替换。
+    DISTRIBUTION_FILE.write_text(
+        '"""构建时生成 —— 不要提交（见 .gitignore）。"""\n'
+        f'__distribution__ = "{distribution}"\n',
         encoding="utf-8")
 
     if activation_url:
@@ -636,6 +703,13 @@ def main() -> int:
         print(f"[package] activation url = {activation_url}")
     else:
         print("[package] activation url = 内置生产地址 (未注入)")
+
+    if update_base_url:
+        UPDATE_BASE_URL_FILE.write_text(
+            '"""构建时生成 —— 不要提交（见 .gitignore）。"""\n'
+            f'__update_base_url__ = "{update_base_url}"\n',
+            encoding="utf-8")
+        print(f"[package] update base url = {update_base_url}")
 
     shutil.rmtree(WORK, ignore_errors=True)
     OUT_DIST.mkdir(parents=True, exist_ok=True)
@@ -665,6 +739,7 @@ def main() -> int:
             *dfu_build_args(),
             *window_build_args(),
             *activation_build_args(activation_url),
+            *update_build_args(update_base_url),
             *uvicorn_build_args(),
             *slimming_args(),
             *hooks_args(),
@@ -698,6 +773,8 @@ def main() -> int:
     finally:
         VERSION_FILE.unlink(missing_ok=True)
         ACTIVATION_URL_FILE.unlink(missing_ok=True)
+        DISTRIBUTION_FILE.unlink(missing_ok=True)
+        UPDATE_BASE_URL_FILE.unlink(missing_ok=True)
     return 0
 
 
