@@ -44,7 +44,7 @@ from starlette.responses import Response
 from starlette.types import Scope
 
 from . import __version__, logread, obs, ui_language, updates, window
-from .errors import UpdateRequiredError, error_to_dict
+from .errors import UpdateInProgressError, UpdateRequiredError, error_to_dict
 from .statemap import jsonable
 from .session import (ENERGY_DOWN_COMMANDS, READ_COMMANDS, TAKEOVER_COMMANDS,
                       Session, is_gripper_command)
@@ -399,6 +399,13 @@ class Daemon:
             return bool(self.updater.required())
         except AttributeError:  # 测试用的假更新器可能只有 state()
             return bool(self.updater.state().get("required"))
+
+    def update_applying(self) -> bool:
+        """安装是否已开始 —— 命令准入要问它, 免得运动被重启切断。"""
+        try:
+            return bool(self.updater.applying())
+        except AttributeError:  # 测试用的假更新器可能只有 state()
+            return self.updater.state().get("status") == "applying"
 
     # ------------------------------------------------------------ 会话事件 → WS
     def _on_session_event(self, event: dict) -> None:
@@ -962,6 +969,15 @@ class Daemon:
             await self._send_direct(ws, client, {
                 "t": "res", "id": mid, "ok": False,
                 "err": {"kind": "BadMessage", "msg": "p 需是对象"},
+            })
+            return
+
+        # 安装已提交: 程序马上要重启。运动/升能量与被重启掐断的写命令一律拒绝 ——
+        # `.deb` 的 pkexec/apt-get 可能开着几分钟, 这期间不能让新的运动起飞。
+        if self.update_applying() and updates.command_blocked_by_update_apply(method):
+            await self._send_direct(ws, client, {
+                "t": "res", "id": mid, "ok": False,
+                "err": error_to_dict(UpdateInProgressError(method), method=method),
             })
             return
 
@@ -1693,8 +1709,12 @@ async def serve(session: Session, *, gripper: Optional[Any] = None,
                      "gripper": gripper is not None})
     def _on_window_ready(handle: Any) -> None:
         handles.append(handle)
-        # 更新 helper 在等这个标记。窗口已经创建出来 = 新版本确实走到了界面上。
-        updates.mark_startup_healthy()
+        # ⚠ 健康标记**不能**在这里直接写: `run_window` 的 on_ready 跑在
+        #   `webview.start()` **之前**, 那时窗口对象刚建好, GUI 后端还没初始化 ——
+        #   后端起不来 (例如缺 WebKit/CXXABI 不匹配) 的坏版本会先报健康再退出,
+        #   helper 就不会回滚。等 backend 真正把窗口显示出来 (`shown` 事件) 再写;
+        #   后端失败时事件不会触发, helper 按"新进程在报告健康前退出"回滚。
+        handle.on_shown(updates.mark_startup_healthy)
 
     def _mark_healthy_when_serving() -> None:
         """无界面运行时的健康标记: uvicorn 真的开始监听之后才写。"""

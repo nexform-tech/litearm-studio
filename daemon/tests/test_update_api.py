@@ -305,6 +305,41 @@ def test_required_update_blocks_motion_but_not_safe_commands():
     assert stop["err"]["kind"] != "UpdateRequiredError"
 
 
+def test_applying_blocks_motion_and_writes_but_not_safe_commands():
+    """安装已提交后, 运动与会被重启掐断的写命令必须被拒; 急停/失能仍可达。
+
+    `.deb` 的 `pkexec apt-get` 可能开着几分钟; 这期间如果放行 `movej`, 安装完成
+    关窗重启时就会把在飞的运动切断。`firmware_upgrade` 更糟: DFU 擦写中途重启会
+    把控制器留在 bootloader 里。
+    """
+    updater = FakeUpdater(_state(status="applying",
+                                 install={"path": "/tmp/litearm.new"}))
+    session, app = _app(updater)
+    try:
+        with TestClient(app) as client:
+            move = _ws_command(client, "movej")
+            flash = _ws_command(client, "firmware_upgrade")
+            payload = _ws_command(client, "set_payload")
+            read = _ws_command(client, "get_tcp")
+            stop = _ws_command(client, "estop")
+            disable = _ws_command(client, "disable")
+    finally:
+        session.close()
+
+    assert move["ok"] is False
+    assert move["err"]["kind"] == "UpdateInProgressError"
+    assert move["err"]["method"] == "movej"
+    assert flash["ok"] is False
+    assert flash["err"]["kind"] == "UpdateInProgressError"
+    # 待重启的臂上改控制参数同样要挡 (可能会让仍使能的臂动起来)。
+    assert payload["ok"] is False
+    assert payload["err"]["kind"] == "UpdateInProgressError"
+    # 只读与安全动作不受影响 (未连接时会走各自的错误, 但不是"更新中")。
+    assert read["err"]["kind"] != "UpdateInProgressError"
+    assert stop["err"]["kind"] != "UpdateInProgressError"
+    assert disable["err"]["kind"] != "UpdateInProgressError"
+
+
 def test_a_cross_origin_apply_is_refused():
     updater = FakeUpdater(_state(status="ready",
                                  install={"path": "/tmp/litearm.new"}))

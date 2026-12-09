@@ -23,6 +23,9 @@ describe('formatArmError (daemon err.kind → i18n)', () => {
     expect(formatArmError(daemonErr('UpdateRequiredError', '必须先更新'))).toBe(
       '当前版本必须更新后才能操作机械臂。请到「设置 → 关于与更新」安装更新。',
     )
+    expect(formatArmError(daemonErr('UpdateInProgressError', '更新正在安装'))).toBe(
+      '更新正在安装，程序即将重启；请等新版本启动完成后再操作机械臂。',
+    )
     expect(formatArmError(daemonErr('CommandTimeoutError', '超过 60s'))).toBe(
       '指令执行超时：本地程序未在规定时间内返回响应，请检查机械臂状态',
     )

@@ -121,7 +121,7 @@ python packaging/sign_update_manifest.py \
 
 **不要用 `api.github.com/repos/.../releases/latest` 做检查。** 未认证 API 每小时每 IP 只允许 60 次请求，而且同一台机器上的所有工具共享这个额度；一个 NAT 后面的机群可以把它耗尽。`https://github.com/<owner>/<repo>/releases/latest/download/<asset>` 路由会解析最新 release 并重定向到产物，不消耗 API 额度；它还会跳过 draft 和 prerelease，这正是稳定通道想要的行为。
 
-`minimumVersion` 驱动强制更新策略。它存在且当前版本更低时，daemon 把这次更新标记为 `required`，并以 `UpdateRequiredError` 拒绝升能量/运动命令；`estop`、`disable`、`stop_jog`、只读与固件命令仍然可达。最后一次成功取到的清单会让闸门跨过失败的检查继续生效。闸门的强度取决于清单是否可达：`--no-update-check` 或离线机器在构造上就会关闭它。
+`minimumVersion` 驱动强制更新策略。它存在且当前版本更低时，daemon 把这次更新标记为 `required`，并以 `UpdateRequiredError` 拒绝升能量/运动命令；`estop`、`disable`、`stop_jog`、只读与固件命令仍然可达。最后一次成功取到的清单会让闸门跨过失败的检查继续生效。闸门的强度取决于清单是否可达：`--no-update-check` 或离线机器在构造上就会关闭它。`minimumVersion` 不能高于清单自身的 `version`：否则装完清单提供的版本仍然低于最低版本，运动被锁死且没有可装的更新。生成器会拒绝这种清单；daemon 也会忽略无法满足的最低版本，而不是据此锁死运动。
 
 清单必须保持向后兼容。发布分支上的清单生成器可能比客户机器上安装的更新器新。保持 `schema: 1`，只增加可选字段；只有在所有受支持的客户端都被强制越过旧 schema 之后，才能删除或重命名必填字段。
 
@@ -185,7 +185,7 @@ PyInstaller 6.10 引入了 `PYINSTALLER_RESET_ENVIRONMENT` 和 `_PYI_*` 跟踪�
 
 **不要从父进程直接替换正在运行的可执行文件。** Windows 会锁住映像文件。helper 副本是同时适用于两个平台、且不需要单独编译更新器的便携做法。
 
-**自动回滚（便携版）。** helper 把 `LITEARM_STUDIO_UPDATE_HEALTH_FILE` 传给新进程；daemon 在 HTTP 服务开始监听且窗口创建完成后写这个文件。新进程在写文件之前就退出时（例如缺 glibc 符号或包损坏），helper 把 `<target>.old` 换回来、重新启动旧版本，并以失败码退出。进程只是**慢**不会触发回滚：超过 `HEALTH_WAIT_S` 后 helper 保留新版本并留下日志。`.deb` 没有自动回滚；重装旧包是手工操作。
+**自动回滚（便携版）。** helper 把 `LITEARM_STUDIO_UPDATE_HEALTH_FILE` 传给新进程；无界面模式下 daemon 在 HTTP 服务开始监听后写这个文件，窗口模式则等 GUI 后端报告窗口**真正显示**（`Window.events.shown`）后再写。只建好窗口对象不算：`run_window` 的 `on_ready` 跑在 `webview.start()` 之前，后端初始化失败（例如缺 WebKit 或 `CXXABI` 不匹配）时根本到不了 shown 事件。新进程在写文件之前就退出时（例如缺 glibc 符号、包损坏或窗口打不开），helper 把 `<target>.old` 换回来、重新启动旧版本，并以失败码退出。进程只是**慢**不会触发回滚：超过 `HEALTH_WAIT_S` 后 helper 保留新版本并留下日志。`.deb` 没有自动回滚；重装旧包是手工操作。
 
 **Debian 包安装器。**
 
@@ -215,6 +215,8 @@ PyInstaller 6.10 引入了 `PYINSTALLER_RESET_ENVIRONMENT` 和 `_PYI_*` 跟踪�
 
 apply 请求到达时 daemon 会再次检查闸门。UI 的检查只是便利；安全判断归 daemon，和激活、命令闸门同一条纪律。
 
+安装被接受之后，闸门不会停在请求边界：在进程重启之前，daemon 会以 `UpdateInProgressError` 拒绝运动、升能量、会被重启掐断的写操作（`activate`、`firmware_upgrade`、`save_params`、`reset_factory_params`），以及在待重启的臂上改变控制参数的写操作（`set_payload`、`set_gravity_*`、`set_inertia_scale`、`set_joint_param`、`set_joint_limits`）。这在 `.deb` 路径上最要紧：`pkexec`/`apt-get` 可能开着几分钟，这期间发起的运动会在安装完成、窗口关闭时被切断。`estop`、`disable`、`stop_jog` 与只读命令仍然可用。
+
 **强制更新（`minimumVersion`）。** 当前版本低于清单的 `minimumVersion` 时，`/api/update` 报 `required: true`。daemon 随后拒绝 `enable`、`home`、`movej`、`movel`、`reset`、`zero_g_start` 以及夹爪的运动/升能量命令，错误类型是 `UpdateRequiredError`。`estop`、`disable`、`stop_jog`、`zero_g_stop`、只读命令和全部固件命令仍然可用，操作员总能先把机器安全收尾再更新。界面会在 banner、对话框和设置页显示强制更新提示。
 
 ### 3.4 UI 改动
@@ -227,7 +229,7 @@ apply 请求到达时 daemon 会再次检查闸门。UI 的检查只是便利；
 - 设置页的 **关于与更新** 段显示当前版本、SDK 版本、安装形态（`便携版` 或 `Debian 包`）、上次检查时间和 **立即检查** 按钮。
 - 下载期间显示进度；无法安装时显示明确的错误码。
 
-**已实现形态。** 顶栏 banner 打开一个带 Release Notes 与下载动作的对话框；设置页复用同一个动作组件，因此机械臂/夹爪警告在两个入口都不会漏。下载进度与取消在两处都可见。单独的"自动检查开关"和独立设置页签没有加：只要 daemon 启用更新，启动检查就开启，`--no-update-check` 或空 base URL 关闭整个功能。
+**已实现形态。** 顶栏 banner 打开一个带 Release Notes 与下载动作的对话框；设置页复用同一个动作组件，因此机械臂/夹爪警告在两个入口都不会漏。下载进度与取消在两处都可见。没有单独的"自动检查开关"：只要 daemon 启用更新，启动检查就开启，`--no-update-check` 或空 base URL 关闭整个功能。设置页签是「关于与更新」，展示状态与同一套动作。
 
 **不要在应用窗口内打开 Release Notes URL。** UI 是机械臂的控制界面。使用普通外部链接（激活同意页已经用了 `target="_blank"`），或者把 URL 作为可复制文本显示。
 
@@ -305,7 +307,7 @@ python packaging/update_manifest.py \
 - **只读安装位置。** `Program Files` 或 `/opt` 下的便携版可执行文件，普通用户无法替换。报告 `not-writable` 并把 release URL 给操作员，不要静默失败。
 - **`.deb` 权限。** `pkexec` 需要 polkit agent。无头机器或普通 SSH 会话弹不出对话框。返回命令和文件路径。
 - **会话期间重启。** 运动在飞或固件升级中是硬性禁止。已使能的机械臂跨重启仍保持使能；夹爪会被退出路径失能并掉落物体。UI 必须把这两件事都说清楚。
-- **坏版本。** 便携版会在新进程启动阶段退出时自动回滚到 `<target>.old` 并重新启动旧版本；健康标记是 HTTP 监听 + 窗口创建成功。启动成功之后才暴露的问题仍需手动恢复 `.old`。`.deb` 没有自动回滚，需要手工重装旧包。
+- **坏版本。** 便携版会在新进程启动阶段退出时自动回滚到 `<target>.old` 并重新启动旧版本；健康标记在无界面模式下是"HTTP 开始监听"，窗口模式下是"GUI 后端真正显示了窗口"（`shown` 事件，而不是窗口对象刚建好）。启动成功之后才暴露的问题仍需手动恢复 `.old`。`.deb` 没有自动回滚，需要手工重装旧包。
 - **Linux 上更高的 glibc 下限。** 新版本可能要求比当前机器更新的 glibc。下载会成功，而新二进制在 Python 启动前就失败。把 `glibc 2.35` 下限留在发布说明和将来的清单 requirements 元数据里。
 - **清单 schema 漂移。** 新发布 workflow 生成的清单必须能被旧客户端读取。只增加可选字段。
 - **签名密钥轮换。** 一个构建只内置一个公钥 key id。轮换时先发一个内置新公钥、仍由旧私钥签名的版本，再切换发布 secret；否则已安装客户端会拒绝第一份用新密钥签的清单。本版本不支持内置一组公钥。

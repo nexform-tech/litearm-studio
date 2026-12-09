@@ -87,6 +87,22 @@ class UpdateRequiredError(DaemonError):
         self.method = method
 
 
+class UpdateInProgressError(DaemonError):
+    """An update is being installed; the daemon will restart shortly.
+
+    `kind` = `UpdateInProgressError`.  Motion, energy-up, and writes that the
+    restart would cut short are refused after `/api/update/apply` is accepted —
+    the `.deb` path can spend minutes in `pkexec`/`apt-get`, and a motion started
+    in that window would be interrupted when the window closes.  Emergency
+    actions (`estop`, `disable`, `stop_jog`) and reads stay reachable.
+    """
+
+    def __init__(self, method: str):
+        super().__init__(
+            f"更新正在安装, 程序即将重启, 拒绝 {method} —— 请等待新版本启动完成")
+        self.method = method
+
+
 class MotionBusyError(DaemonError):
     """已有运动在飞 —— 新的运动命令**立刻被拒**, 不排队 (`kind` = `MotionBusyError`)。
 

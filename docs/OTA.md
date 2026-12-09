@@ -168,7 +168,11 @@ energy-up and motion commands with `UpdateRequiredError`; `estop`, `disable`,
 `stop_jog`, reads, and firmware operations stay reachable. The last successful
 manifest keeps the gate on across failed checks. The gate is only as strong as
 manifest reachability: `--no-update-check` or an offline machine disables it by
-construction.
+construction. `minimumVersion` must not exceed the manifest's own `version`:
+otherwise installing the offered release would still leave the client below the
+minimum, with motion blocked and no update left to install. The generator
+rejects such a manifest, and the daemon ignores an unsatisfiable minimum rather
+than enforcing it.
 
 The manifest must stay backward compatible. The manifest generator on the
 release branch may be newer than the updater installed on a customer machine.
@@ -272,14 +276,19 @@ locks the image file. The helper copy is the portable pattern that works on
 both platforms without a separate compiled updater.
 
 **Automatic rollback (portable).** The helper passes
-`LITEARM_STUDIO_UPDATE_HEALTH_FILE` to the new process. The daemon writes that
-file once the HTTP server is listening and the window is created. If the new
-process exits before writing it (for example a missing glibc symbol or a
-corrupt bundle), the helper restores `<target>.old`, starts the old build again,
-and exits with a failure code. A process that is merely slow does not trigger
-rollback: after `HEALTH_WAIT_S` the helper keeps the new build and leaves a log.
-The `.deb` path has no automatic rollback; reinstalling the previous package is
-a manual operation.
+`LITEARM_STUDIO_UPDATE_HEALTH_FILE` to the new process. In headless mode the
+daemon writes that file once the HTTP server is listening; in windowed mode it
+waits until the GUI backend reports the window as actually shown
+(`Window.events.shown`). Creating the window object is not enough: `run_window`
+calls `on_ready` before `webview.start()`, and a backend that fails to
+initialize (for example a missing WebKit or a `CXXABI` mismatch) never reaches
+the shown event. If the new process exits before writing the marker (a missing
+glibc symbol, a corrupt bundle, or a window that cannot open), the helper
+restores `<target>.old`, starts the old build again, and exits with a failure
+code. A process that is merely slow does not trigger rollback: after
+`HEALTH_WAIT_S` the helper keeps the new build and leaves a log. The `.deb` path
+has no automatic rollback; reinstalling the previous package is a manual
+operation.
 
 **Debian package installer.**
 
@@ -324,6 +333,17 @@ The daemon checks the gates again when the apply request arrives. The UI check
 is a convenience; the daemon owns the safety decision, in the same way that the
 daemon owns the activation and command gates.
 
+Once the install is accepted, the gate does not stop at the request boundary:
+the daemon refuses motion, energy-up, writes that the restart would cut short
+(`activate`, `firmware_upgrade`, `save_params`, `reset_factory_params`), and
+control-parameter writes that could disturb the still-energized arm
+(`set_payload`, `set_gravity_*`, `set_inertia_scale`, `set_joint_param`,
+`set_joint_limits`) with `UpdateInProgressError` until the process restarts.
+This matters most for the `.deb` path, where `pkexec`/`apt-get` can stay open
+for minutes: a motion started in that window would be interrupted when the
+install finishes and the window closes. `estop`, `disable`, `stop_jog`, and
+reads remain reachable.
+
 **Forced updates (`minimumVersion`).** When the running version is below the
 manifest's `minimumVersion`, `/api/update` reports `required: true`. The daemon
 then refuses `enable`, `home`, `movej`, `movel`, `reset`, `zero_g_start`, and
@@ -365,9 +385,10 @@ literal key used in the source is missing.
 dialog with the release notes and the download action; the settings section
 uses the same action component so the arm/gripper warnings cannot be missed in
 either place. Download progress and cancel stay visible in both. A separate
-"auto-check" toggle and a distinct settings tab were not added: the startup
-check is on whenever the daemon is enabled, and `--no-update-check` or an empty
-base URL turns the whole feature off.
+"auto-check" toggle was not added: the startup check is on whenever the daemon
+is enabled, and `--no-update-check` or an empty base URL turns the whole
+feature off. The settings tab is **About & updates**, showing the state and the
+same actions.
 
 ### 3.5 Release workflow changes
 

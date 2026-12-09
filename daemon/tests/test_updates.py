@@ -199,6 +199,28 @@ def test_minimum_version_below_the_running_version_is_not_required():
     assert updater.check()["required"] is False
 
 
+def test_an_unsatisfiable_minimum_does_not_enforce_an_update():
+    """`minimumVersion` 高于清单版本时不能据此锁死运动。
+
+    客户端装完清单提供的版本仍然低于 minimum, 而清单已经是最新: 强制更新只会
+    让 `enable`/`movej` 永久被拒且没有可装的更新。生成器现在会拒绝这种清单;
+    客户端再守一道, 强制更新的前提是清单版本本身满足 minimum。
+    """
+    updater = _updater(lambda url, timeout: _raw(
+        _manifest(version="0.27.0", minimumVersion="0.28.0")))
+    state = updater.check()
+    assert state["status"] == "available"
+    assert state["required"] is False
+    assert updater.required() is False
+
+    # 已经是最新版本、minimum 又高于它: 状态是 up-to-date, 同样不能强制。
+    same = _updater(lambda url, timeout: _raw(
+        _manifest(version="0.26.1", minimumVersion="0.27.0")))
+    state = same.check()
+    assert state["status"] == "up-to-date"
+    assert state["required"] is False
+
+
 def test_a_failed_recheck_does_not_clear_the_required_gate():
     updater = _updater(lambda url, timeout: _raw(_manifest(minimumVersion="0.27.0")))
     assert updater.check()["required"] is True

@@ -493,12 +493,19 @@ SHA-256、校验尺寸与哈希，然后按安装形态走两条路径:
 两条路径都在 `POST /api/update/apply` 之前检查安全闸门: 运动在飞 (`arm-busy`) 与固件
 升级中 (`firmware-busy`) 直接拒绝；机械臂已使能或夹爪正在夹持时要求显式 `confirm`。
 便携版目标目录不可写时返回 `not-writable`；`.deb` 没有 polkit agent 时返回
-`needs-privilege` 和可直接执行的命令。
+`needs-privilege` 和可直接执行的命令。安装被接受后，在进程重启之前 daemon 会以
+`UpdateInProgressError` 拒绝运动、升能量、会被重启掐断的写操作
+(`activate` / `firmware_upgrade` / `save_params` / `reset_factory_params`) 以及在
+待重启的臂上改变控制参数的写操作 (`set_payload` / `set_gravity_*` /
+`set_inertia_scale` / `set_joint_param` / `set_joint_limits`) ——
+`.deb` 的 `pkexec apt-get` 可能开着几分钟，这期间不能让新的运动起飞；急停、失能与
+只读命令仍然可达。
 
-**回滚。** 便携版 helper 把 `LITEARM_STUDIO_UPDATE_HEALTH_FILE` 传给新进程；daemon 在
-HTTP 开始监听 / 窗口创建后写标记。新进程在写标记前退出时，helper 把 `<target>.old`
-换回来并重新启动旧版本。超时但进程还活着时保留新版本（慢不是坏）。`.deb` 没有自动
-回滚。
+**回滚。** 便携版 helper 把 `LITEARM_STUDIO_UPDATE_HEALTH_FILE` 传给新进程；无界面
+模式下 daemon 在 HTTP 开始监听后写标记，窗口模式则等 GUI 后端报告窗口**真正显示**
+(`Window.events.shown`) 后再写 —— 只建好窗口对象不算，后端起不来时事件不会触发。
+新进程在写标记前退出时，helper 把 `<target>.old` 换回来并重新启动旧版本。超时但进程
+还活着时保留新版本（慢不是坏）。`.deb` 没有自动回滚。
 
 **清单签名。** 注入 `LITEARM_STUDIO_UPDATE_PUBKEY` 的构建会验 RSA/SHA-256 签名
 (`updates.verify_manifest_signature`, 纯标准库)。签名由
@@ -506,7 +513,9 @@ HTTP 开始监听 / 窗口创建后写标记。新进程在写标记前退出时
 
 **强制更新。** 清单的 `minimumVersion` 高于当前版本时，`required` 为真；daemon 拒绝
 `enable`/`home`/`movej`/`movel`/`reset`/`zero_g_start` 与夹爪运动命令，返回
-`UpdateRequiredError`。急停、失能、只读与固件命令不受影响。
+`UpdateRequiredError`。急停、失能、只读与固件命令不受影响。`minimumVersion` 不能高于
+清单自身的 `version`：否则装完仍然低于最低版本，运动会被永久锁死。生成器会拒绝这种
+清单；daemon 也会忽略无法满足的最低版本。
 
 - 地址：`--update-base-url` > 环境变量 `LITEARM_STUDIO_UPDATE_BASE_URL` > **打包时注入的
   地址** > 内置 GitHub `releases/latest/download/`；传空字符串或 `--no-update-check` =

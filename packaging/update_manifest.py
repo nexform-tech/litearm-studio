@@ -31,7 +31,7 @@ import pathlib
 import re
 import sys
 import urllib.parse
-from typing import Any, Dict, Optional, Sequence
+from typing import Any, Dict, Optional, Sequence, Tuple
 
 # Windows consoles default to cp1252 and would raise on any non-ASCII print. Same
 # guard as build.py / deb.py / checksums.py: a release script must not die on its
@@ -59,6 +59,12 @@ def normalize_version(value: str) -> str:
     if not _VERSION_RE.fullmatch(version):
         raise SystemExit(f"[manifest] version must be X.Y.Z: {value!r}")
     return version
+
+
+def _version_tuple(value: str) -> Tuple[int, int, int]:
+    """A validated `X.Y.Z` string as a comparable tuple."""
+    major, minor, patch = (int(part) for part in value.split("."))
+    return major, minor, patch
 
 
 def sha256_of(path: pathlib.Path) -> str:
@@ -121,6 +127,13 @@ def build_manifest(*, version: str, platform: str, kind: str, asset: pathlib.Pat
     if not _valid_https_url(notes_url):
         raise SystemExit(f"[manifest] notes url must be https: {notes_url!r}")
     minimum = normalize_version(minimum) if minimum else None
+    # 最低版本高于本次发布 = 客户端装完这个版本仍然低于最低版本, 而清单又已经是
+    # 最新的: 强制更新会把运动永久锁死, 且没有可装的更新。这种配置错误必须在
+    # 生成清单时失败, 而不是等到客户机器上才发现。
+    if minimum is not None and _version_tuple(minimum) > _version_tuple(version):
+        raise SystemExit(
+            f"[manifest] minimumVersion {minimum!r} is higher than the release "
+            f"version {version!r}; installed clients could never satisfy it")
 
     return {
         "schema": 1,

@@ -600,6 +600,41 @@ def test_apply_before_download_is_refused(tmp_path):
     assert updater.state()["applyError"]["reason"] == "not-ready"
 
 
+def test_applying_stays_true_from_request_until_the_restart(tmp_path, monkeypatch):
+    """安装一开始 `applying()` 就为真 —— 命令准入靠它在整段时间挡住运动。
+
+    预检阶段 (`_applying`) 与安装已提交 (`status=applying`) 都要算; 预检失败时
+    状态退回, `applying()` 也要跟着变回假。
+    """
+    updater, _, _ = _ready_updater(tmp_path)
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_apply(manifest):
+        started.set()
+        release.wait(5.0)
+
+    monkeypatch.setattr(updater, "_apply_portable", slow_apply)
+    assert updater.apply_async()["ok"] is True
+    assert started.wait(2.0)
+    assert updater.applying() is True
+
+    release.set()
+    _wait_for(lambda: not updater._applying)
+    # 安装已提交, 状态停在 applying 直到进程重启 —— 命令仍须被挡住。
+    assert updater.applying() is True
+
+    # 预检失败 (下载物被删) 会把状态退回 ready/available 并解除闸门。
+    failed_dir = tmp_path / "failed"
+    failed_dir.mkdir()
+    failed, _, _ = _ready_updater(failed_dir)
+    assert failed.download_path() is not None
+    failed.download_path().unlink()
+    assert failed.apply_async()["ok"] is True
+    _wait_for(lambda: not failed._applying)
+    assert failed.applying() is False
+
+
 def test_a_failed_apply_precheck_returns_to_available_and_allows_a_retry(
         tmp_path, monkeypatch):
     updater, _, _ = _ready_updater(tmp_path)

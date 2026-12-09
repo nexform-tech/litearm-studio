@@ -90,6 +90,21 @@ def test_minimum_version_is_reserved_but_validated(tmp_path):
             minimum="soon")
 
 
+def test_minimum_version_cannot_exceed_the_release_version(tmp_path):
+    """最低版本高于本次发布 = 装完也仍低于最低版本: 客户端会被永久锁死运动。"""
+    asset = _asset(tmp_path, "litearm-studio-0.27.0-windows-amd64.exe")
+
+    # 等于发布版本是合法的 (强制所有旧版本升到本次发布)。
+    assert manifest.build_manifest(
+        version="0.27.0", platform="windows-amd64", kind="exe", asset=asset,
+        minimum="0.27.0")["minimumVersion"] == "0.27.0"
+
+    with pytest.raises(SystemExit):
+        manifest.build_manifest(
+            version="0.27.0", platform="windows-amd64", kind="exe", asset=asset,
+            minimum="0.28.0")
+
+
 def test_platform_and_kind_must_agree(tmp_path):
     """A deb manifest with an exe platform key would be fetched by the wrong clients."""
     asset = _asset(tmp_path, "litearm-studio_0.27.0_amd64.deb")

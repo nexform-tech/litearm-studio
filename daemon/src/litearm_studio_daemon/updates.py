@@ -127,10 +127,27 @@ REQUIRED_UPDATE_BLOCKED_COMMANDS = frozenset({
     "gripper.write_zero",
 })
 
+#: 安装已提交 (`applying`) 期间拒绝的命令。运动/升能量已在
+#: `REQUIRED_UPDATE_BLOCKED_COMMANDS` 里; 这里补上**会被重启掐断**的写操作, 以及
+#: 在待重启的臂上改变控制参数的写操作 —— 最要紧的是 `firmware_upgrade`: `.deb` 的
+#: pkexec/apt-get 可能开着几分钟, 期间另一个人发起的运动会在安装完成、窗口关闭时
+#: 被切断; 而 DFU 擦写中途被打断会把控制器留在 bootloader 里。急停/失能/只读仍然
+#: 放行 (它们只会让机器更安全)。
+APPLY_BLOCKED_COMMANDS = REQUIRED_UPDATE_BLOCKED_COMMANDS | frozenset({
+    "activate", "firmware_upgrade", "reset_factory_params", "save_params",
+    "set_gravity_scale", "set_gravity_vector", "set_inertia_scale",
+    "set_joint_limits", "set_joint_param", "set_payload",
+})
+
 
 def command_blocked_by_required_update(method: str) -> bool:
     """这条命令是否要被"必须先更新"挡住。"""
     return method in REQUIRED_UPDATE_BLOCKED_COMMANDS
+
+
+def command_blocked_by_update_apply(method: str) -> bool:
+    """安装进行中是否要拒绝这条命令。"""
+    return method in APPLY_BLOCKED_COMMANDS
 
 
 #: 只允许这三类地址。`http` 只在显式的本地测试开关下放行, 且只对环回地址。
@@ -1397,6 +1414,17 @@ class Updater:
         with self._lock:
             return bool(self._required)
 
+    def applying(self) -> bool:
+        """安装是否已经开始 —— 命令准入要问它, 免得运动被重启切断。
+
+        包含两段: `_applying` 覆盖安装线程预检与启动 helper 的短暂窗口; 状态
+        `applying` 覆盖安装已提交、进程等待重启的窗口 (`.deb` 的 apt-get 可能开着
+        几分钟)。预检失败会把状态退回 `available`/`ready` 并复位 `_applying`,
+        命令随之恢复。
+        """
+        with self._lock:
+            return bool(self._applying or self._status == "applying")
+
     def download_path(self) -> Optional[Path]:
         """已校验产物的落点 —— 单测与 `apply` 内部用。"""
         with self._lock:
@@ -1476,9 +1504,19 @@ class Updater:
             now = self._now_iso()
             # 每一次**成功**的检查都给出新结论; 失败检查保留上一次的 `_required`
             # (见 `__init__` 的说明)。
-            required = (manifest.minimum_version is not None
+            minimum = manifest.minimum_version
+            # 强制更新的前提是**清单提供的版本本身满足 minimumVersion**。一份
+            # minimum 高于自身版本的清单 (发布配置错误 / 旧工具产出) 不能拿来锁死
+            # 运动: 客户端装完这个版本仍然低于 minimum, 而且已经没有可装的更新。
+            # 构建期 (`packaging/update_manifest.py`) 会拒绝这种清单; 这里再守一道。
+            satisfiable = minimum is None or manifest.version >= minimum
+            if minimum is not None and not satisfiable:
+                log.warning(
+                    "更新清单的 minimumVersion %s 高于清单版本 %s, 忽略强制更新",
+                    minimum, manifest.version)
+            required = (satisfiable and minimum is not None
                         and self.current is not None
-                        and self.current < manifest.minimum_version)
+                        and self.current < minimum)
             if self.current is not None and manifest.version > self.current:
                 latest = {
                     "version": str(manifest.version),
