@@ -46,8 +46,8 @@ The relevant facts come from the repository at the time of writing:
 | The Windows executable is not code-signed; `docs/INSTALL.md` documents the SmartScreen prompt. | An automatic update can launch an unsigned executable. Code signing is a separate decision and is recommended. |
 | The repository and its releases are on GitHub, which may be slow or unreachable in some customer networks. | The default manifest can be on GitHub, but the updater must support a mirror base URL. |
 
-Versions up to 0.26.1 (the latest release when this document was written) have
-no updater. The first OTA-capable release must be installed manually once. After
+Versions up to 0.26.2 (the last pre-OTA release) have no updater. The first
+OTA-capable release must be installed manually once. After
 that release is on the machine, later updates can be offered automatically. The
 release notes for the first OTA release must say this explicitly.
 
