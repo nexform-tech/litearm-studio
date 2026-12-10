@@ -181,6 +181,28 @@ afterEach(() => {
 })
 
 describe('useSoloState cartesian jog', () => {
+  it('does not send a jog while the arm is not enabled', async () => {
+    // 未使能时固件对每条 movel 回 ERR [3A,3]。面板已按 enabled 置灰，这里守住
+    // 其它调用方也不能绕过使能门禁，把一次点动变成一串固件报错。
+    mocks.armState = enabledArm({
+      enabled: false,
+      state: 'disabled',
+      errs: [0, 0, 0, 0, 0, 0, 0],
+    })
+    const { result } = await renderSolo()
+    const poses = controlTcpPose()
+
+    act(() => result.current.onJogPress('X+'))
+    await settle()
+
+    expect(poses).toHaveLength(0)
+    expect(mocks.movel).not.toHaveBeenCalled()
+    expect(mocks.toastWarning).toHaveBeenCalledWith(
+      '机械臂未使能 —— 请先使能再操作',
+      { id: 'solo-not-enabled' },
+    )
+  })
+
   it('converts the mm step to metres on a base-frame translation press/release', async () => {
     const { result } = await renderSolo()
     const poses = controlTcpPose()
@@ -250,7 +272,7 @@ describe('useSoloState cartesian jog', () => {
     expect(pose[5]).toBeCloseTo(0, 10)
   })
 
-  it('stops the in-flight chain when the operator releases mid-sequence', async () => {
+  it('cancels the chain but lets the in-flight segment finish when released mid-sequence', async () => {
     const { result } = await renderSolo()
     const poses = controlTcpPose()
     const movels = controlMovel()
@@ -263,19 +285,19 @@ describe('useSoloState cartesian jog', () => {
     movels[0].resolve(null)
     await settle()
 
-    // 续段：getTcpPose 落地后连续点动标志置位，第二段是 16 个路点（长按连续趋近）。
+    // 续段：getTcpPose 落地后连续点动标志置位。续段按 50mm 封顶：默认 10mm
+    // 步长 → 5 点 × 0.01 m = 0.05 m，从 POSE.x=0.3 到 0.35。
     expect(mocks.getTcpPose).toHaveBeenCalledTimes(2)
     poses[1].resolve(POSE)
     await settle()
     expect(mocks.movel).toHaveBeenCalledTimes(2)
-    // 续段不是再来一个单击：默认 10 mm 步长 × NEXT_SEGMENT_POINTS(16) = 0.16 m。
-    expect(mocks.movel.mock.calls[1][0][0]).toBeCloseTo(0.46, 10)
+    expect(mocks.movel.mock.calls[1][0][0]).toBeCloseTo(0.35, 10)
 
-    // 松开时第二段（movel）还在途：除了作废这一代链路，还要发一条受控停止 ——
-    // 否则机械臂会继续走完 16×步长的续段。
+    // 松开时第二段（movel）还在途：作废这一代链路，但**不发 stop_jog** ——
+    // 固件 1.12.3 在 movej 接管时会锁故障掉臂，模块级开关暂时关掉；代价是在途
+    // 续段会走完（已按 50mm/20° 封顶），所以这一段落地后不能再拉下一段。
     act(() => result.current.onJogRelease())
-    expect(mocks.stopJog).toHaveBeenCalledTimes(1)
-    expect(mocks.stopJog.mock.calls[0][0]).toBeCloseTo(0.5, 10)
+    expect(mocks.stopJog).not.toHaveBeenCalled()
     movels[1].resolve(null)
     await settle()
 

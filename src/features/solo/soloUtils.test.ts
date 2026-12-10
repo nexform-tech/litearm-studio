@@ -2,11 +2,15 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import i18n from '@/i18n'
 import {
   JOINT_LIMITS,
+  NEXT_SEGMENT_MAX_ROT_RAD,
+  NEXT_SEGMENT_MAX_TRANS_M,
+  NEXT_SEGMENT_POINTS,
   SEED_JOINT_PCT,
   describeArmFault,
   fitJointPct,
   fitJoints,
   jointRangeLabel,
+  nextSegmentPoints,
   pctToRadNum,
 } from './soloUtils'
 
@@ -39,6 +43,39 @@ describe('jointRangeLabel', () => {
     expect(jointRangeLabel(1)).toBe('J1')
     expect(jointRangeLabel(2)).toBe('J1–J2')
     expect(jointRangeLabel(7)).toBe('J1–J7')
+  })
+})
+
+describe('nextSegmentPoints', () => {
+  it('keeps the full 16 points when the step is small', () => {
+    expect(nextSegmentPoints(0.001, false)).toBe(NEXT_SEGMENT_POINTS)   // 1 mm
+    expect(nextSegmentPoints(Math.PI / 180, true)).toBe(NEXT_SEGMENT_POINTS) // 1°
+  })
+
+  it('caps the continuation at 50 mm / 20°', () => {
+    expect(nextSegmentPoints(0.01, false)).toBe(5)      // 10 mm → 50 mm
+    expect(nextSegmentPoints(0.025, false)).toBe(2)     // 25 mm → 50 mm
+    expect(nextSegmentPoints(0.05, false)).toBe(1)      // 50 mm
+    expect(nextSegmentPoints((5 * Math.PI) / 180, true)).toBe(4)   // 5° → 20°
+    expect(nextSegmentPoints((10 * Math.PI) / 180, true)).toBe(2)  // 10° → 20°
+    expect(nextSegmentPoints((30 * Math.PI) / 180, true)).toBe(1)  // 30°
+  })
+
+  it('never exceeds the cap unless a single step is already larger', () => {
+    // 续段至少 1 点；若用户选的单步本身超过封顶（例如 30° > 20°），
+    // 最多也只能走这一小步——这仍比 16×步长小一个数量级。
+    for (const step of [0.001, 0.005, 0.01, 0.025, 0.05]) {
+      const cap = Math.max(NEXT_SEGMENT_MAX_TRANS_M, step)
+      expect(nextSegmentPoints(step, false) * step)
+        .toBeLessThanOrEqual(cap + 1e-9)
+    }
+    for (const deg of [1, 5, 10, 15, 30]) {
+      const step = (deg * Math.PI) / 180
+      const cap = Math.max(NEXT_SEGMENT_MAX_ROT_RAD, step)
+      expect(nextSegmentPoints(step, true) * step)
+        .toBeLessThanOrEqual(cap + 1e-9)
+    }
+    expect(nextSegmentPoints(0, false)).toBe(NEXT_SEGMENT_POINTS)
   })
 })
 

@@ -112,6 +112,33 @@ MOTION_UNKNOWN_SETTLE_FRAMES = 3
 MOTION_UNKNOWN_STEP_RAD = 0.001
 RECONNECT_WINDOW_S = 60.0
 
+#: 固件 `home` 的关节速度是写死的 **0.10 rad/s**（SDK `Arm.home` 的文档）。
+#: 主机等多久必须按**当前姿态到零位的行程**算，不能像 `movej` 那样固定 15s：
+#: 折叠姿态回零可能要 30s+，固定值会把一次正常的回零报成 `MotionTimeoutError`
+#: （现场日志：16:08:20 开始，16:08:35 报超时，手臂其实还在走）。
+HOME_SPEED_RAD_S = 0.10
+#: 回零等待的下限（与旧行为一致）与上限（约 5.5 rad 行程 + 余量）。
+HOME_TIMEOUT_MIN_S = 15.0
+HOME_TIMEOUT_MAX_S = 60.0
+#: 到位判据要连续静止若干帧，另给启停/调度留余量。
+HOME_TIMEOUT_MARGIN_S = 5.0
+
+
+def _home_timeout_s(state: Any) -> float:
+    """按 `max|q| / 0.10 rad/s + 余量` 算回零要等多久，夹在 [15, 60] 秒。
+
+    `state` 为 `None` 或没有 `q`（还没收到状态帧）时退回下限：那说明连接本身
+    可能有问题，保持旧的 15s，不把等待拉长。全部关节同时回零，最慢的那根轴
+    决定完成时间，所以取 `max` 而不是求和。
+    """
+    q = getattr(state, "q", None) if state is not None else None
+    if not q:
+        return HOME_TIMEOUT_MIN_S
+    travel = max(abs(float(v)) for v in q)
+    return min(HOME_TIMEOUT_MAX_S,
+               max(HOME_TIMEOUT_MIN_S,
+                   travel / HOME_SPEED_RAD_S + HOME_TIMEOUT_MARGIN_S))
+
 #: 会触发**固件整扇区擦写**的命令 —— 擦写窗口里 CPU 取指停顿, 100Hz 被动状态流会**断**,
 #: 但链路是好的。判活必须给这段时间让路, 否则"保存参数"会被读成"设备掉了"。
 #:
@@ -1670,7 +1697,11 @@ class Session:
                 arm.reset()
                 return None
             if m == "home":
-                return _state_result(arm.home())
+                # 固件回零速度固定 0.10 rad/s，15s 只够 1.5 rad；按行程给足等待，
+                # 否则从折叠姿态回零会被误报成超时（臂其实还在走）。
+                with self._lock:
+                    state = self._state
+                return _state_result(arm.home(timeout=_home_timeout_s(state)))
             if m == "movej":
                 return _state_result(arm.movej(_q(p), _speed(p)))
             if m == "movel":

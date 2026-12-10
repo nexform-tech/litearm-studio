@@ -110,4 +110,18 @@ describe('CartesianPanel capability notice', () => {
     const sync = screen.getByRole('button', { name: /同步当前位姿/ }) as HTMLButtonElement
     expect(sync.disabled).toBe(true)
   })
+
+  it('disables the cartesian controls while the arm is not enabled', () => {
+    // 未使能时固件会以 ERR [3A,3] 拒绝每一条 movel；点动盘与 movel 都必须先置灰，
+    // 不能等操作员点下去再弹一串固件报错。
+    renderPanel({ connected: true, enabled: false })
+
+    const pads = screen.getByTestId('cartesian-jog-pads') as HTMLElement
+    expect(pads.style.pointerEvents).toBe('none')
+
+    const movel = screen.getByRole('button', { name: /运动到目标位姿/ }) as HTMLButtonElement
+    expect(movel.disabled).toBe(true)
+    const sync = screen.getByRole('button', { name: /同步当前位姿/ }) as HTMLButtonElement
+    expect(sync.disabled).toBe(true)
+  })
 })

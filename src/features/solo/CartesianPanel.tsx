@@ -81,6 +81,8 @@ export function CartesianPanel({
   simMode = false,
   /** 实机已连接；未连接时点动/movel/同步都没有可下发的对象。 */
   connected = true,
+  /** 实机已使能；未使能时固件会以 `ERR [3A,3]` 拒绝每一条 movel。 */
+  enabled = true,
   /** 笛卡尔不可用（`conn.cart === false`）：两张卡都不可用。 */
   cartUnsupported = false,
   /** 不可用的成因是"探测没答上来"而非"固件确报不支持" —— 只影响那句提示怎么说。 */
@@ -101,6 +103,7 @@ export function CartesianPanel({
 }: {
   simMode?: boolean
   connected?: boolean
+  enabled?: boolean
   cartUnsupported?: boolean
   cartProbeSilent?: boolean
   frames: SegItem[]
@@ -127,9 +130,11 @@ export function CartesianPanel({
   const [syncing, setSyncing] = useState(false)
   const [moving, setMoving] = useState(false)
 
-  // 面板不可用的三种原因：仿真模式（不下发指令）、未连接、固件缺少笛卡尔规划。
+  // 面板不可用的四种原因：仿真模式（不下发指令）、未连接、未使能、固件缺少笛卡尔规划。
+  // 未使能必须在这里挡住：固件对每条 movel 回 `ERR [3A,3]`，现场会变成一串
+  // "未使能"报错（笛卡尔面板从前只看 connected，因而在使能前仍可点动）。
   // 头部控件仍然可点，便于在不可用时查看坐标系/步长设置。
-  const inactive = simMode || cartUnsupported || !connected
+  const inactive = simMode || cartUnsupported || !connected || !enabled
   const disabledStyle = inactive ? { opacity: 0.45, pointerEvents: 'none' as const } : undefined
 
   const handleSyncPose = async () => {
@@ -205,7 +210,11 @@ export function CartesianPanel({
           </div>
         </div>
 
-        <div className="flex min-h-0 flex-1 items-stretch justify-center gap-6 py-1" style={disabledStyle}>
+        <div
+          data-testid="cartesian-jog-pads"
+          className="flex min-h-0 flex-1 items-stretch justify-center gap-6 py-1"
+          style={disabledStyle}
+        >
           <div className="w-full min-w-0 max-w-[12rem]">
             <DirectionPad cells={transCells} onPress={onJogPress} onRelease={onJogRelease} />
           </div>

@@ -76,6 +76,7 @@ export function SoloConsole() {
           <CartesianPanel
             simMode={simMode}
             connected={vm.realConnected}
+            enabled={vm.enabled}
             cartUnsupported={vm.cartUnsupported}
             cartProbeSilent={vm.cartProbeSilent}
             frames={vm.frames}

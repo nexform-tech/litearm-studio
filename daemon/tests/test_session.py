@@ -7,6 +7,7 @@ from __future__ import annotations
 import statistics
 import threading
 import time
+from types import SimpleNamespace
 from typing import Optional
 
 import litearm
@@ -24,10 +25,13 @@ from litearm_studio_daemon.errors import (
 from litearm_studio_daemon.session import (
     COMMANDS,
     ENERGY_DOWN_COMMANDS,
+    HOME_TIMEOUT_MAX_S,
+    HOME_TIMEOUT_MIN_S,
     MOTION_COMMANDS,
     READ_COMMANDS,
     TAKEOVER_COMMANDS,
     Session,
+    _home_timeout_s,
     build_fake_transport_factory,
 )
 
@@ -706,6 +710,43 @@ def test_fake_end_to_end_flow(fake_session: Session) -> None:
     assert fake_session.execute("disable", {}) is None
 
     assert fake_session.disconnect() is True
+
+
+# ------------------------------------------------------------------ home 等待时长
+
+def test_home_timeout_is_travel_based_and_bounded() -> None:
+    """回零等待按 `max|q| / 0.10 rad/s + 余量` 算，不能固定 15s。
+
+    现场日志：16:08:20 点回零，16:08:35 报 `未到位, 超时 15.0s`，而臂其实
+    还在走。固定 15s 只够 1.5 rad，折叠姿态回零必然误报。
+    """
+    assert _home_timeout_s(None) == HOME_TIMEOUT_MIN_S
+    # 1.5 rad / 0.10 + 5s 余量 = 20s
+    assert _home_timeout_s(SimpleNamespace(q=[0.1, -1.5])) == pytest.approx(20.0)
+    # 上限：10 rad / 0.10 + 5s = 105s ⇒ 夹到 60s
+    assert _home_timeout_s(SimpleNamespace(q=[10.0])) == HOME_TIMEOUT_MAX_S
+
+
+def test_home_passes_the_travel_based_timeout_to_the_sdk(
+        fake_session: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`_run_command` 必须把当前姿态算出的 timeout 传给 `Arm.home`。"""
+    fake_session.execute("enable", {})
+    fake_session.execute("movej", {
+        "q": [0.0, -1.5, 0.0, 0.0, 0.0, 0.0, 0.0], "speed": 0.5,
+    })
+    assert _wait(lambda: (fake_session.state() or {}).get(
+        "q", [None] * 7)[1] == pytest.approx(-1.5, abs=1e-3)), fake_session.state()
+
+    arm = fake_session._arm
+    seen: dict = {}
+
+    def fake_home(*, timeout=None):
+        seen["timeout"] = timeout
+        return arm.get_state().value
+
+    monkeypatch.setattr(arm, "home", fake_home)
+    fake_session.execute("home", {})
+    assert seen["timeout"] == pytest.approx(20.0)
 
 
 def test_zero_gravity_start_stop_marks_the_state(fake_session: Session) -> None:
