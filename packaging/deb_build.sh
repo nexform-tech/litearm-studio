@@ -74,6 +74,12 @@ export LITEARM_STUDIO_VERSION="$VERSION"
 # for people who are not installing a package — it is not what this package is built from.
 export LITEARM_STUDIO_BUNDLE_MODE=onedir
 
+# ⚠ The install kind is a **frozen artifact input**: the updater must know it lives in a
+# dpkg-owned tree. Without this, a locally built `.deb` embeds `portable`, offers the
+# one-file exe manifest, and ends every update in `not-writable` (or, as root, tries to
+# replace dpkg-owned files). Release builds set it for the same reason.
+export LITEARM_STUDIO_DISTRIBUTION=deb
+
 echo "[deb 3/5] packaging the executable as a directory (version $VERSION)"
 "$PY" packaging/build.py
 

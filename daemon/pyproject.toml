@@ -49,7 +49,9 @@ dependencies = [
 [project.optional-dependencies]
 # 测试依赖 (pytest 放 extra, 生产运行不需要它)。
 # `httpx` 只有一处用途: `fastapi.testclient.TestClient` 要它做 HTTP 传输。
-test = ["pytest>=7", "httpx"]
+# `cryptography` 只给 `packaging/sign_update_manifest.py` 与它的测试用: daemon 的
+# 验签是纯标准库 (见 `updates.verify_manifest_signature`), 不会把它打进产物。
+test = ["pytest>=7", "httpx", "cryptography>=42"]
 
 # 应用窗口 (`window.py`)。`pywebview` 本身是纯 Python —— 真正渲染的内核要么来自系统,
 # 要么由 `ui-qt` 自带一个。

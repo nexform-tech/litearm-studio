@@ -91,6 +91,7 @@ RUN /venv/bin/python -m pip install -q \
         pywebview==6.2.1 \
         pytest==9.1.1 \
         httpx==0.28.1 \
+        cryptography==51.0.1 \
         pyinstaller==6.22.3
 # --- end of the dependency pin ---
 

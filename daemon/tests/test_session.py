@@ -18,6 +18,7 @@ from litearm_studio_daemon.errors import (
     MotionBusyError,
     NotConnectedCommandError,
     PortChangeWhileConnectedError,
+    UpdateInProgressError,
     UnknownCommandError,
 )
 from litearm_studio_daemon.session import (
@@ -290,6 +291,24 @@ def test_second_motion_command_is_rejected_while_one_is_in_flight(
         assert fake_session.motion_in_flight() is True
     finally:
         fake_session._motion_count = 0
+
+
+def test_the_update_gate_refuses_motion_before_it_counts_as_in_flight(
+        fake_session: Session) -> None:
+    """安装占位与运动准入在同一个临界区 —— 不会"已经放行、还没计入在飞"。"""
+    fake_session.set_command_gate(lambda method: method == "movej")
+    try:
+        with pytest.raises(UpdateInProgressError):
+            fake_session.execute("movej", {"q": Q7})
+        assert fake_session.motion_in_flight() is False
+
+        # 写命令同样被挡; 闸门不关心的只读命令照常执行。
+        fake_session.set_command_gate(lambda method: method == "set_payload")
+        with pytest.raises(UpdateInProgressError):
+            fake_session.execute("set_payload", {"mass": 1.0})
+        fake_session.execute("get_tcp", {})
+    finally:
+        fake_session.set_command_gate(None)
 
 
 def test_energy_down_commands_are_never_blocked_by_the_motion_mutex(

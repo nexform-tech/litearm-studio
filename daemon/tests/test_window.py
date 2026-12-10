@@ -25,12 +25,27 @@ from typing import Any
 
 import pytest
 
-from litearm_studio_daemon import window
+from litearm_studio_daemon import updates, window
 from litearm_studio_daemon.server import create_app, serve
 from litearm_studio_daemon.session import Session
 
 
 # ------------------------------------------------------------------ 假件
+
+class _FakeShownEvent:
+    """pywebview `Window.events.shown` 的最小替身: 只支持注册与触发。"""
+
+    def __init__(self) -> None:
+        self.handlers: list = []
+
+    def __iadd__(self, handler):
+        self.handlers.append(handler)
+        return self
+
+    def fire(self) -> None:
+        for handler in list(self.handlers):
+            handler()
+
 
 class _FakeWindow:
     """pywebview 的 `Window`: 只记下被调了哪些方法, 以及对话框拿到了什么参数。"""
@@ -44,12 +59,17 @@ class _FakeWindow:
         #: 直接给定对话框的返回值 —— 用来造 pywebview 那些别扭的形状 (`(None,)`)。
         self.raw_result = raw_result
         self.uid = "probe-window"
+        #: 更新健康标记靠它: 只有窗口**真正显示**时 backend 才会 set。
+        self.events = types.SimpleNamespace(shown=_FakeShownEvent())
 
     def restore(self) -> None:
         self.calls.append("restore")
 
     def show(self) -> None:
         self.calls.append("show")
+
+    def destroy(self) -> None:
+        self.calls.append("destroy")
 
     def create_file_dialog(self, dialog_type, directory, allow_multiple, save_filename,
                            file_types):
@@ -90,9 +110,17 @@ class _Handle:
 
     def __init__(self) -> None:
         self.raised = 0
+        self.shown_callbacks: list = []
 
     def raise_window(self) -> None:
         self.raised += 1
+
+    def on_shown(self, callback) -> None:
+        self.shown_callbacks.append(callback)
+
+    def fire_shown(self) -> None:
+        for callback in list(self.shown_callbacks):
+            callback()
 
 
 # ------------------------------------------------------------------ 软依赖
@@ -179,6 +207,34 @@ def test_run_window_hands_downloads_to_the_host(monkeypatch) -> None:
     window.run_window("http://127.0.0.1:8765/", on_ready=handles.append)
 
     assert fake.started["allow_downloads"] is True
+
+
+def test_close_window_destroys_the_window() -> None:
+    """更新安装完成后由 daemon 自己关窗 —— 这是"关窗即退出"的正常路径。"""
+    fake = _FakeWindow()
+    handle = window.WindowHandle(fake, save_dialog=30, open_dialog=20)
+
+    handle.close_window()
+
+    assert "destroy" in fake.calls
+
+
+def test_on_shown_waits_for_the_backend_to_actually_show_the_window() -> None:
+    """健康标记挂在 `shown` 上 —— 建好窗口对象 ≠ GUI 起来了。
+
+    这正是 v0.25.0 那类"新版本窗口打不开"的失败: `run_window` 的 `on_ready` 在
+    `webview.start()` 之前, 后端初始化失败时窗口对象已经有了。更新 helper 只认
+    `shown` 之后的健康标记, 所以坏版本会被回滚而不是被保留。
+    """
+    fake = _FakeWindow()
+    handle = window.WindowHandle(fake, save_dialog=30, open_dialog=20)
+    called: list = []
+
+    handle.on_shown(lambda: called.append("shown"))
+
+    assert called == []                       # 只是建了个窗口对象
+    fake.events.shown.fire()
+    assert called == ["shown"]                # backend 真的显示了它
 
 
 def test_ask_save_path_offers_our_filename_in_a_directory_that_exists(monkeypatch,
@@ -479,6 +535,36 @@ def test_closing_the_window_stops_the_server_and_tears_the_session_down(
     port = seen["url"].split(":")[2].rstrip("/")
     with pytest.raises(OSError):
         urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=1)
+
+
+def test_the_update_health_marker_waits_for_the_window_to_show(monkeypatch,
+                                                              tmp_path) -> None:
+    """新版本只有**真正显示了窗口**才算健康 —— 否则坏版本会躲过自动回滚。
+
+    场景: 更新 helper 拉起新版本并等 `LITEARM_STUDIO_UPDATE_HEALTH_FILE`。新版本
+    建好窗口对象、但 GUI 后端初始化失败时, 旧实现会在 `webview.start()` 之前就写
+    健康标记; helper 于是保留一个打不开窗口的版本。健康标记必须等 backend 的
+    `shown` 事件。
+    """
+    session, _ = _unconnected_session(monkeypatch)
+    health = tmp_path / "healthy.json"
+    monkeypatch.setenv("LITEARM_STUDIO_UPDATE_HEALTH_FILE", str(health))
+    handle = _Handle()
+    seen: dict = {}
+
+    def fake_window(url: str, *, on_ready) -> None:
+        on_ready(handle)
+        # 窗口对象已经建好, 但 backend 还没显示它 —— 此时报健康就是过早。
+        seen["before"] = health.exists()
+        assert handle.shown_callbacks == [updates.mark_startup_healthy]
+        handle.fire_shown()
+        seen["after"] = health.exists()
+
+    asyncio.run(serve(session, http_port=0, ui_dir="/nonexistent-ui",
+                      window_runner=fake_window))
+
+    assert seen == {"before": False, "after": True}
+    assert json.loads(health.read_text(encoding="utf-8"))["pid"] == os.getpid()
 
 
 def test_a_window_that_cannot_open_still_releases_the_hardware(monkeypatch) -> None:

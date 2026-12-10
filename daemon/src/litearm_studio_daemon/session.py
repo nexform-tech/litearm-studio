@@ -49,7 +49,8 @@ from . import ports
 from .errors import (NOT_CONNECTED_DFU_PRESENT, NOT_CONNECTED_NO_SESSION,
                      FirmwareUpgradeError, MotionBusyError,
                      NotConnectedCommandError, PortChangeWhileConnectedError,
-                     UpgradeBusyError, UnknownCommandError)
+                     UpdateInProgressError, UpgradeBusyError,
+                     UnknownCommandError)
 
 log = logging.getLogger("litearm_studio_daemon.session")
 
@@ -251,7 +252,7 @@ COMMANDS: Dict[str, str] = {
                "**未激活是一种状态, 不是错误**",
     # ---- 激活 (写入; 在线领凭据) ----
     "activate": "把注册信息提交给激活服务, 拿回本机凭据并写入设备 "
-                "(唯一出网的一条命令; 须失能态)",
+                "(唯一出网的设备命令; 须失能态)",
     # ---- 固件升级 (USB DFU; 路线 A) ----
     # ⚠ 这四条**不走** `_run_command`: 升级会把设备从应用态交出去 (进 ROM
     #   bootloader), 而 `_executor` 是给"还在应用态的臂"准备的单线程串行域。
@@ -429,6 +430,9 @@ class Session:
         self._last_error: Optional[str] = None
         self._state: Any = None                # 最近一帧 RobotState
         self._state_dict: Optional[dict] = None
+        #: 最近一次**看到**的使能位。断链会清掉 `_state_dict`, 但更新安装的安全
+        #: 确认不能因此以为"臂没使能": 退出不会主动失能, 重启后会带着能量回来。
+        self._last_arm_enabled = False
         self._state_stamp = 0.0
         #: 这一次连接**建立**的时刻 —— 与状态帧无关的兜底参照 (见 `_poll_once`):
         #: 连上之后一直收不到任何状态帧, 也要能判成断线。
@@ -440,6 +444,10 @@ class Session:
         self._zero_g_since: Optional[float] = None
         #: 运动在飞计数 (不是 bool: 同一瞬间可能既有在途、又有刚提交的)
         self._motion_count = 0
+        #: 更新安装闸门 —— 由守护进程在构造后注入 (见 `set_command_gate`)。它在
+        #: **命令准入的同一临界区**里被调用, 关掉"命令已通过服务层检查、但还没
+        #: 计入在飞运动"的窗口: 安装一旦占位, 这条命令就不能再起飞。
+        self._command_gate: Optional[Callable[[str], bool]] = None
         #: 超时后的"结果未知"状态 (见 `MOTION_UNKNOWN_MAX_S`)。
         self._motion_unknown = False
         self._motion_unknown_deadline = 0.0
@@ -463,6 +471,10 @@ class Session:
                                           else dfu.engine)
         #: 升级在途。**它是一条安全闸**: 见 `_note_link_lost` 与 `execute`。
         self._upgrading = False
+        #: 升级命令已通过准入、但还在校验/枚举 USB (`_begin_upgrade` 的前半段)。
+        #: 这段窗口里 `_upgrading` 还没置位, 但重启同样会打断 DFU —— 所以
+        #: `firmware_running()` 把它也算成"在跑", 安装闸门因此看得到。
+        self._upgrade_pending = False
         #: 升级线程 —— 收尾时要知道它还在不在。
         self._upgrade_thread: Optional[threading.Thread] = None
         #: 当前(或最近一次)升级的标识与相位快照, 供 `firmware_status` 恢复界面。
@@ -564,10 +576,40 @@ class Session:
         with self._lock:
             return self._arm is not None and self._status == "connected"
 
+    def set_command_gate(self, gate: Optional[Callable[[str], bool]]) -> None:
+        """注入"这条命令现在能不能执行"的额外准入 (更新安装用)。
+
+        与 `update_applying()` 的服务层检查互补: 服务层的 check-then-act 之间
+        有一条已经放行、还在 `to_thread` 里排队的命令; 这个闸门在真正提交的临界区
+        里再看一次, 于是"安装占位"与"运动起飞"不可能同时成立。
+        """
+        with self._lock:
+            self._command_gate = gate
+
     def motion_in_flight(self) -> bool:
         """「运动在飞」这个布尔量 —— 计划 2 节原则 3 要求对外暴露。"""
         with self._lock:
             return self._motion_in_flight_locked()
+
+    def arm_enabled(self) -> bool:
+        """最近一帧状态里的使能位; 断链后保留最后一次**看到**的值。
+
+        更新安装用它决定是否需要操作员确认: 退出只释放串口, **不会**主动失能,
+        所以已使能的臂会在重启后仍然带着能量。链路已经断了的时候返回最后已知值,
+        而不是 False —— 保守地把"可能还带着能量"当作需要确认。
+        """
+        with self._lock:
+            if self._state_dict is not None:
+                return bool(self._state_dict.get("enabled"))
+            return bool(self._last_arm_enabled)
+
+    def firmware_running(self) -> bool:
+        """升级线程是否在跑 (含"已通过准入、还在校验/枚举"的窗口)。
+
+        **不**走 `dfu_status()`: 那会枚举 USB, 不能拿来做每秒轮询的状态查询。
+        """
+        with self._lock:
+            return bool(self._upgrading or self._upgrade_pending)
 
     def _motion_in_flight_locked(self) -> bool:
         """**调用方须持 `self._lock`**。超时后的结果未知也算在飞 (见 `MOTION_UNKNOWN_MAX_S`)。"""
@@ -1331,6 +1373,7 @@ class Session:
                 zero_g_active=self._zero_g_active_locked(),
                 motion_in_flight=self._motion_in_flight_locked(),
             )
+            self._last_arm_enabled = bool(self._state_dict.get("enabled"))
             doc = dict(self._state_dict)
             # 推送判据: "内容变了" = 派生状态串 / 故障面 / 逐轴误差 任一变化。
             # 只看 state 串会漏掉"同一模式下温度/误差在变"这类该让面板刷新的事。
@@ -1496,6 +1539,20 @@ class Session:
         with self._lock:
             if m not in COMMANDS:
                 raise UnknownCommandError(m, sorted(COMMANDS))
+            # ⚠ 与下面的运动互斥/计数在**同一个临界区**里: 更新安装一占位, 这条
+            #   已经通过服务层检查的命令就不能再起飞; 反过来, 如果它先完成了准入
+            #   与计数, 安装线程读 safety 时必然看到"运动在飞"。
+            gate = self._command_gate
+            if gate is not None and gate(m):
+                raise UpdateInProgressError(m)
+            if m == "firmware_upgrade":
+                # ⚠ 与 gate 在同一个临界区里占坑。`_begin_upgrade` 还要校验
+                #   token/confirm 并枚举 USB, 那段时间 `_upgrading` 仍是 False;
+                #   没有这个 pending 标志, 安装线程会读到 "firmware 没在跑" 然后
+                #   接受安装, DFU 擦写随重启被切断。
+                if self._upgrading or self._upgrade_pending:
+                    raise UpgradeBusyError(m)
+                self._upgrade_pending = True
             if m in MOTION_COMMANDS and self._motion_in_flight_locked() and not supersede:
                 raise MotionBusyError(m)
             if m in MOTION_COMMANDS:
@@ -1512,7 +1569,13 @@ class Session:
             if m == "firmware_upgrade":
                 # ⚠ 升级**不占**命令执行器, 也不在这里阻塞: 它返回后进程就交给
                 #   ROM bootloader 了, 进度与结果只能走广播帧 (见 `_begin_upgrade`)。
-                return self._begin_upgrade(arm, params)
+                #   成功时 `_begin_upgrade` 已把 `_upgrading` 置位; 失败时这里
+                #   必须放掉 pending, 让操作员改完参数能再试。
+                try:
+                    return self._begin_upgrade(arm, params)
+                finally:
+                    with self._lock:
+                        self._upgrade_pending = False
             # ⚠ 降能量方向的动作走**另一条**执行器: 与在途运动并行, 不排队等它结束
             # (见 `ENERGY_DOWN_COMMANDS`)。这是「急停永远可达」的落点 —— 只在准入处
             # 豁免运动互斥是不够的, 那样它仍会排在阻塞十几秒的 movej 后面。
@@ -1753,7 +1816,7 @@ class Session:
         返回写入后的**回读记录**: 回读才是"落位"的证据 (ACK 只说明固件答应了)。
         """
         try:
-            # ⚠ 唯一出网的一条命令 (见 activation.py 的模块说明)。
+            # ⚠ 唯一出网的设备命令 (见 activation.py 的模块说明)。
             request = activation.build_request(p)
             device_uid = self._sdk_call(arm, lambda: _device_uid(arm), "activate")
             if device_uid is None:
@@ -1801,6 +1864,7 @@ class Session:
                 motion_in_flight=self._motion_in_flight_locked())
             if doc is not None:
                 self._state_dict = doc
+                self._last_arm_enabled = bool(doc.get("enabled"))
                 self._last_emit_key = None          # 强制下一拍推一条
         if on_event is not None and doc is not None:
             try:

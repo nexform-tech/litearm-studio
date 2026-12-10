@@ -167,7 +167,8 @@ $ litearm-studio-daemon
 
 **以下选项一旦被显式改过就不复用**（`__main__._SESSION_SHAPING`）：`--fake`、
 `--fake-unactivated`、`--port`、`--ui-dir`、`--no-reconnect`、
-`--no-gripper`、`--can-channel`、`--no-can-setup`、`--activation-url`、`--allow-origin`。
+`--no-gripper`、`--can-channel`、`--no-can-setup`、`--activation-url`、`--allow-origin`、
+`--update-base-url`、`--no-update-check`、`--update-allow-insecure`。
 它们描述的是"这次要一个什么样的会话"，而复用一个已经在跑的实例等于把它们静默丢掉 ——
 与「显式指定的口不做退让」（见「串口怎么选」）是同一条纪律。桌面条目不带参数，走的就是
 复用那条路。
@@ -434,8 +435,15 @@ python packaging/build.py      # 产物：packaging/dist/litearm-studio-daemon[.
 - **激活服务地址可注入**：`LITEARM_ACTIVATION_URL`（可选，必须是 http(s)）写进同样
   构建时生成的 `_build_activation_url.py`（不入库）。不设置 = 用内置生产地址。
   release 工作流从**仓库变量**取它（`vars.LITEARM_ACTIVATION_URL`），所以换地址不必
-  改工作流、更不必让用户设环境变量。两个生成文件都在构建的 `finally` 里删除 ——
-  留在源码树里会让下一次"源码直接运行"读到上一次打包的值。
+  改工作流、更不必让用户设环境变量。
+- **安装形态可注入**：`LITEARM_STUDIO_DISTRIBUTION`（`portable` / `deb`）写进
+  `_build_distribution.py`（不入库）。`.deb` 构建必须显式传 `deb`：更新器据此选择
+  `latest-<platform>-deb.json`，不能拿便携产物去覆盖 dpkg 拥有的文件。
+- **更新清单 base 可注入**：`LITEARM_STUDIO_UPDATE_BASE_URL`（可选，必须是 http(s)）
+  写进 `_build_update_base_url.py`（不入库）。不设置 = 用内置 GitHub 地址；release
+  工作流从**仓库变量**取它（`vars.LITEARM_STUDIO_UPDATE_BASE_URL`）。
+- 五个生成文件（version / activation / distribution / update base / update pubkey）都在
+  构建的 `finally` 里删除 —— 留在源码树里会让下一次"源码直接运行"读到上一次打包的值。
 
 发布时由 `.github/workflows/release.yml` 的 `package` job 在 Ubuntu 22.04 与
 windows runner 上各出一个可执行程序，并附各自的 `.sha256` 校验和一起挂到 release。
@@ -448,7 +456,7 @@ pytest daemon/tests -q
 
 全部用例跑在 `litearm.testing.FakeTransport` 上，**不需要硬件，也不会碰串口**。
 
-## 激活（唯一出网的功能）
+## 激活与更新检查（两处出网）
 
 设备的授权记录（是否已激活 + 设备 UID）由 `license` 命令**只读**取回，界面显示在
 「设置 → 授权激活」。写入授权只有一条路，由 `activate` 命令完成：
@@ -463,12 +471,63 @@ pytest daemon/tests -q
   打包期注入见下面「打包」一节的 `LITEARM_ACTIVATION_URL`：它让同一份源码能出指向
   不同环境的包，而**终端用户不必设环境变量**——"连不上激活服务"是这条链路上最没法
   自助排查的一种失败（界面只说连不上，说不出该连哪）。
-- **本进程只有这一处出网**（`activation.py`）。它**不上报**任何东西：发出去的字段由
-  《激活注册信息同意书》在界面上逐项列出，同意由用户在界面上勾选 —— 而**门禁判在这里**，
-  因为界面的禁用按钮挡不住直连 WebSocket 的客户端。
+- **本进程的出网路径有两条**：`activation.py`（激活，见本节）与 `updates.py`（更新
+  检查，见下一节）。两条都只发自己的请求，不共享任何设备或个人信息。
 - **服务端记录来源 IP**，客户端不采集也不上报内网地址/主机名；这一条披露在隐私政策里，
   不写进同意书（同意书只列上位机发出去的字段）。
 - 契约（请求体、应答、错误码、凭据文件格式）见 [`../docs/ACTIVATION.md`](../docs/ACTIVATION.md)。
+
+## 应用内更新
+
+`updates.py` 在启动后由后台线程拉一次 `${base}latest-<platform>.json`，判断是否有新版本；
+界面在「设置 → 关于与更新」和顶栏 banner 里提示。用户确认后，daemon 下载产物、边下边算
+SHA-256、校验尺寸与哈希，然后按安装形态走两条路径:
+
+- **便携版**（Windows / Linux 单文件）—— 产物写到 `<target>.new`，再复制一份当前可执行
+  文件到临时目录，以 `--apply-update <config>` 拉起 helper。旧进程关窗退出后，helper 等
+  父 PID 消失，复查哈希，把旧文件留成 `.old` 并换入新文件，再用原参数启动。
+- **Debian 包** —— 产物下载到 `/tmp` 下的临时目录；`dpkg-deb -f` 确认包名与版本后，
+  通过 `pkexec /usr/bin/apt-get install -y <file>.deb` 安装。成功后再拉起一个只负责
+  "等父进程退出并运行 `/usr/bin/litearm-studio`" 的 helper。
+
+两条路径都在 `POST /api/update/apply` 之前检查安全闸门: 运动在飞 (`arm-busy`) 与固件
+升级中 (`firmware-busy`) 直接拒绝；机械臂已使能或夹爪正在夹持时要求显式 `confirm`。
+便携版目标目录不可写时返回 `not-writable`；`.deb` 没有 polkit agent 时返回
+`needs-privilege` 和可直接执行的命令。安装被接受后，在进程重启之前 daemon 会以
+`UpdateInProgressError` 拒绝运动、升能量、会被重启掐断的写操作
+(`activate` / `firmware_upgrade` / `save_params` / `reset_factory_params`) 以及在
+待重启的臂上改变控制参数的写操作 (`set_payload` / `set_gravity_*` /
+`set_inertia_scale` / `set_joint_param` / `set_joint_limits`) ——
+`.deb` 的 `pkexec apt-get` 可能开着几分钟，这期间不能让新的运动起飞；急停、失能与
+只读命令仍然可达。
+
+**回滚。** 便携版 helper 把 `LITEARM_STUDIO_UPDATE_HEALTH_FILE` 传给新进程；无界面
+模式下 daemon 在 HTTP 开始监听后写标记，窗口模式则等 GUI 后端报告窗口**真正显示**
+(`Window.events.shown`) 后再写 —— 只建好窗口对象不算，后端起不来时事件不会触发。
+新进程在写标记前退出时，helper 把 `<target>.old` 换回来并重新启动旧版本。超时但进程
+还活着时保留新版本（慢不是坏）。`.deb` 没有自动回滚。
+
+**清单签名。** 注入 `LITEARM_STUDIO_UPDATE_PUBKEY` 的构建会验 RSA/SHA-256 签名
+(`updates.verify_manifest_signature`, 纯标准库)。签名由
+`packaging/sign_update_manifest.py` 完成；私钥只在发布 secret 里。
+
+**强制更新。** 清单的 `minimumVersion` 高于当前版本时，`required` 为真；daemon 拒绝
+`enable`/`home`/`movej`/`movel`/`reset`/`zero_g_start` 与夹爪运动命令，返回
+`UpdateRequiredError`。急停、失能、只读与固件命令不受影响。`minimumVersion` 不能高于
+清单自身的 `version`：否则装完仍然低于最低版本，运动会被永久锁死。生成器会拒绝这种
+清单；daemon 也会忽略无法满足的最低版本。
+
+- 地址：`--update-base-url` > 环境变量 `LITEARM_STUDIO_UPDATE_BASE_URL` > **打包时注入的
+  地址** > 内置 GitHub `releases/latest/download/`；传空字符串或 `--no-update-check` =
+  不检查。清单走 `releases/latest/download`，不消耗 GitHub API 的匿名额度。
+- 请求是匿名的；**不发送**设备 UID、许可证、联系人字段、主机名或日志数据。清单与产物
+  地址默认要求 HTTPS，重定向也要求 HTTPS；`--update-allow-insecure` 只给本地联调
+  （且只放行环回地址）。清单的 `asset.name` 必须是单个安全文件名。
+- 状态由 daemon 持有，页面轮询 `GET /api/update`；`POST /api/update/check|download|cancel|apply`
+  分别触发检查、下载、取消与安装，与其它有副作用的接口同一套同源判据。
+  **不往设备 WebSocket 契约里加帧。**
+- 清单格式、平台键、安全闸门与后续加固项见
+  [`../docs/OTA.md`](../docs/OTA.md)。
 
 ### 没有硬件也要能看到界面
 

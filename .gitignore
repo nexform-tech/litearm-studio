@@ -81,3 +81,11 @@ packaging/build/
 daemon/src/litearm_studio_daemon/_build_version.py
 # 打包脚本构建时注入的激活服务地址 (来自 LITEARM_ACTIVATION_URL, 可选)
 daemon/src/litearm_studio_daemon/_build_activation_url.py
+# 打包脚本构建时写入的安装形态 (portable / deb) —— 更新器据此选择安装路径
+daemon/src/litearm_studio_daemon/_build_distribution.py
+# 打包脚本构建时注入的更新清单 base (来自 LITEARM_STUDIO_UPDATE_BASE_URL, 可选)
+daemon/src/litearm_studio_daemon/_build_update_base_url.py
+daemon/src/litearm_studio_daemon/_build_update_pubkey.py
+# 更新签名私钥绝不入库（公钥以仓库变量 / 生成的模块形式存在）。
+update-signing-key.pem
+*.update-signing-key.pem

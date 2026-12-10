@@ -193,8 +193,9 @@
     "firmwareDfuPermission": "Cannot open the DFU device (permission denied): the board is in the bootloader, but this user cannot access it. On Linux it needs a udev rule: SUBSYSTEM==\"usb\", ATTR{idVendor}==\"0483\", ATTR{idProduct}==\"df11\", MODE=\"0666\"",
     "firmwareFlashFailed": "Flashing failed: {{message}}. The affected sectors were erased back to blank where possible, so you can retry; repeated failures need an SWD probe",
     "firmwareReconnectFailed": "The firmware was written and verified by read-back, but the controller could not be reconnected: {{message}}",
-    "firmwareCancelled": "The update was cancelled (cancelling has no effect once flashing has started)"
+    "firmwareCancelled": "The update was cancelled (cancelling has no effect once flashing has started)",
+    "updateRequired": "A required update must be installed before the arm can move. Open Settings → About & updates and install it.",
+    "updateInProgress": "An update is being installed and the application will restart shortly. Wait for the new version to open before moving the arm."
   },
-  "moving": "Moving",
   "zero_gravity": "Zero-gravity"
 }

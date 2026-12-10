@@ -289,6 +289,24 @@ class WindowHandle:
         self._window.restore()
         self._window.show()
 
+    def close_window(self) -> None:
+        """关闭窗口 —— 更新安装完成后由 daemon 自己发起。
+
+        关窗是**正常退出路径** (见 `run_window`): 它让 `webview.start()` 返回,
+        于是串口被释放、进程退出, 更新 helper 才能替换可执行文件并重新启动。
+        """
+        _on_ui_thread(self._window, self._window.destroy)
+
+    def on_shown(self, callback: Callable[[], None]) -> None:
+        """窗口**真正显示出来**之后回调一次 —— 不是"窗口对象刚建好"。
+
+        更新 helper 用它判断新版本是否已经起来: `run_window` 的 `on_ready` 跑在
+        `webview.start()` **之前**, 那一刻 GUI 后端还没初始化; 只有 backend 把窗口
+        真正显示出来 (`Window.events.shown`) 才说明 GUI 可用。后端初始化失败时这个
+        事件永远不会触发, helper 因此会把新版本当作"没起来"并回滚。
+        """
+        self._window.events.shown += callback
+
     def ask_save_path(self, suggested_name: str) -> Optional[str]:
         """弹原生保存对话框, 返回操作员选定的路径; 取消 (或开不出来) 返回 `None`。
 

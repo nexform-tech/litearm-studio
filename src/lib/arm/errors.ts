@@ -17,6 +17,8 @@ const KIND_KEYS: Record<string, string> = {
   NotConnectedError: 'notConnected',
   UnknownCommandError: 'unknownCommand',
   MotionBusyError: 'motionBusy',
+  UpdateRequiredError: 'updateRequired',
+  UpdateInProgressError: 'updateInProgress',
   CommandTimeoutError: 'commandTimeout',
   TransportError: 'transportError',
   FirmwareMismatchError: 'firmwareMismatch',
@@ -156,6 +158,9 @@ const FALLBACK_ZH: Record<string, string> = {
     '检测到一块停在 bootloader (DFU) 里的控制器：它没有应用态可连，所以「连接」不会成功。请到「设置 → 固件升级」直接烧录，或断电重新上电',
   unknownCommand: '本地程序不支持该命令（不在命令白名单里）',
   motionBusy: '机械臂当前正处于运动中，请等待当前动作完成或急停后再试',
+  updateRequired: '当前版本必须更新后才能操作机械臂。请到「设置 → 关于与更新」安装更新。',
+  updateInProgress:
+    '更新正在安装，程序即将重启；请等新版本启动完成后再操作机械臂。',
   commandTimeout: '指令执行超时：本地程序未在规定时间内返回响应，请检查机械臂状态',
   transportError: '与机械臂的通信失败，请检查 USB 连接、设备供电与本地程序状态',
   firmwareMismatch: '固件版本与本地程序不匹配，请升级控制器固件或本地程序',

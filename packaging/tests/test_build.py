@@ -507,3 +507,76 @@ def test_the_gio_hook_only_keeps_the_platform_module() -> None:
     hook = _load_hook("hook-gi.repository.Gio.py")
 
     assert hook.hiddenimports == ["gi.repository.GioUnix"]
+
+
+# ---------------------------------------------------------------- update injection
+
+
+def test_distribution_defaults_to_portable(monkeypatch) -> None:
+    monkeypatch.delenv(build.DISTRIBUTION_ENV, raising=False)
+    assert build.resolve_distribution() == "portable"
+
+
+def test_distribution_accepts_deb_and_refuses_unknown(monkeypatch) -> None:
+    """写错形态要当场失败：静默按 portable 会让 dpkg 拥有的安装被当成可自替换。"""
+    monkeypatch.setenv(build.DISTRIBUTION_ENV, "deb")
+    assert build.resolve_distribution() == "deb"
+
+    monkeypatch.setenv(build.DISTRIBUTION_ENV, "appimage")
+    with pytest.raises(SystemExit):
+        build.resolve_distribution()
+
+
+def test_update_base_url_is_optional_and_normalized(monkeypatch) -> None:
+    monkeypatch.delenv(build.UPDATE_BASE_URL_ENV, raising=False)
+    assert build.resolve_update_base_url() == ""
+
+    monkeypatch.setenv(build.UPDATE_BASE_URL_ENV, "https://updates.example.test/litearm")
+    assert build.resolve_update_base_url() == "https://updates.example.test/litearm/"
+
+    monkeypatch.setenv(build.UPDATE_BASE_URL_ENV, "ftp://updates.example.test")
+    with pytest.raises(SystemExit):
+        build.resolve_update_base_url()
+
+
+def test_update_build_args_collects_the_runtime_markers() -> None:
+    """两个模块都是函数体内 import，静态分析不保证跟得到。"""
+    args = build.update_build_args("")
+    assert "litearm_studio_daemon._build_distribution" in args
+    assert "litearm_studio_daemon._build_update_base_url" not in args
+
+    args = build.update_build_args("https://updates.example.test/")
+    assert "litearm_studio_daemon._build_update_base_url" in args
+
+
+def _public_key_json() -> str:
+    import base64
+    import json
+    return json.dumps({
+        "keyId": "test-key",
+        # 2048-bit minimum: the resolver refuses shorter keys.
+        "n": base64.b64encode(b"\x80" + b"\x01" * 255).decode(),
+        "e": 65537,
+    })
+
+
+def test_update_public_key_is_optional_and_validated(monkeypatch) -> None:
+    monkeypatch.delenv(build.UPDATE_PUBKEY_ENV, raising=False)
+    assert build.resolve_update_public_key() == ""
+
+    monkeypatch.setenv(build.UPDATE_PUBKEY_ENV, _public_key_json())
+    canonical = build.resolve_update_public_key()
+    assert '"keyId":"test-key"' in canonical
+
+    monkeypatch.setenv(build.UPDATE_PUBKEY_ENV, "{not json")
+    with pytest.raises(SystemExit):
+        build.resolve_update_public_key()
+
+    monkeypatch.setenv(build.UPDATE_PUBKEY_ENV, '{"keyId": "k", "n": "AA==", "e": 65537}')
+    with pytest.raises(SystemExit):   # too short
+        build.resolve_update_public_key()
+
+
+def test_update_build_args_collects_the_public_key_module() -> None:
+    args = build.update_build_args("", _public_key_json())
+    assert "litearm_studio_daemon._build_update_pubkey" in args

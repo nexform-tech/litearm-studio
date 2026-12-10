@@ -260,6 +260,23 @@ EVENTS: Final[Tuple[Tuple[str, str, str, str], ...]] = (
      "守护进程已启动"),
     ("daemon.window.closed", KIND_SYSTEM, "INFO",
      "应用窗口已关闭, 守护进程随之退出"),
+    # -- application updates
+    ("update.check.succeeded", KIND_SYSTEM, "INFO",
+     "更新检查完成"),
+    ("update.check.failed", KIND_SYSTEM, "WARN",
+     "更新检查失败"),
+    ("update.available", KIND_SYSTEM, "INFO",
+     "发现新版本"),
+    ("update.download.succeeded", KIND_SYSTEM, "INFO",
+     "更新产物已下载并校验"),
+    ("update.download.failed", KIND_SYSTEM, "WARN",
+     "更新产物下载失败"),
+    ("update.download.cancelled", KIND_SYSTEM, "INFO",
+     "操作员取消了更新下载"),
+    ("update.apply.started", KIND_SYSTEM, "INFO",
+     "更新已安装, 程序即将重启"),
+    ("update.apply.failed", KIND_SYSTEM, "WARN",
+     "更新安装失败"),
     ("state.sample", KIND_SAMPLE, "DEBUG",
      "机械臂状态采样 (1Hz 抽稀)"),
     ("daemon.startup_refused", KIND_SYSTEM, "ERROR",
@@ -326,6 +343,15 @@ UPLINK_DROPPED: Final[str] = "daemon.uplink.dropped"
 DAEMON_STARTED: Final[str] = "daemon.started"
 DAEMON_WINDOW_CLOSED: Final[str] = "daemon.window.closed"
 STARTUP_REFUSED: Final[str] = "daemon.startup_refused"
+
+UPDATE_CHECK_SUCCEEDED: Final[str] = "update.check.succeeded"
+UPDATE_CHECK_FAILED: Final[str] = "update.check.failed"
+UPDATE_AVAILABLE: Final[str] = "update.available"
+UPDATE_DOWNLOAD_SUCCEEDED: Final[str] = "update.download.succeeded"
+UPDATE_DOWNLOAD_FAILED: Final[str] = "update.download.failed"
+UPDATE_DOWNLOAD_CANCELLED: Final[str] = "update.download.cancelled"
+UPDATE_APPLY_STARTED: Final[str] = "update.apply.started"
+UPDATE_APPLY_FAILED: Final[str] = "update.apply.failed"
 
 STATE_SAMPLE: Final[str] = "state.sample"
 
