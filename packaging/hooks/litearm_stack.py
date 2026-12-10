@@ -71,6 +71,14 @@ STACK_LIBRARIES: Tuple[str, ...] = (
     r"libmount\.so.*",
     r"libblkid\.so.*",
     r"libselinux\.so.*",
+    # GIO/GnuTLS 的传递依赖 —— 同样由构建机的 `ldd` 闭包带进来。WebKit 的渲染
+    # 子进程继承 `LD_LIBRARY_PATH` 后会装到这些同名旧库，与系统 WebKit 期望的
+    # 版本对不上，直接段错误 (Signal 11)。系统 WebKit/GTK 的 Depends 一定带它们，
+    # Python 侧不直接用，所以和上面那几条一样交给目标机。
+    r"libdbus-1\.so.*",
+    r"libsystemd\.so.*",
+    r"libgcrypt\.so.*",
+    r"libgpg-error\.so.*",
 )
 
 #: 这些路径前缀下的东西是桌面栈的运行期数据/插件，同样由目标机提供。
