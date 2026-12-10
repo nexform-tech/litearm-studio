@@ -198,6 +198,8 @@ helper 结束时会删掉自己的临时副本目录；`.deb` 安装成功后会
 5. 映射退出状态：126 是用户取消了认证对话框，127 是授权失败，125 是 pkexec 错误，43 是 root 侧哈希校验拒绝。分别报告这些原因；不要把取消授权说成下载失败。
 6. 旧进程退出后通过 `/usr/bin/litearm-studio` 重启，让安装好的 launcher 设置 `LITEGRIP_FACTORY_CALIB`。
 
+经 pkexec 执行的程序（`pkexec` 本身、`sh`、`sha256sum`、`apt-get`）只从 root 拥有的系统目录解析，且解析后的目标及其父目录必须归 root 所有、不允许 group/other 写。daemon 的 `PATH` 完全不参与：`~/.local/bin` 这类用户可写目录里的同名程序绝不能以 root 运行。
+
 **不要直接覆盖 `/usr/lib/litearm-studio` 下的文件。** 它们归 dpkg 所有；静默替换会让包数据库继续描述旧版本。即使下载成功，也要走包管理器。
 
 如果 `pkexec` 或 polkit agent 不可用，返回 `needs-privilege`，并带上已下载文件的路径和操作员可以直接执行的命令。没有 polkit agent 的无头机器无法弹出认证对话框，静默失败只会让操作员一直等下去。
@@ -215,6 +217,8 @@ helper 结束时会删掉自己的临时副本目录；`.deb` 安装成功后会
 | 夹爪正在动作（`open`/`close`/`move` 在飞） | 只有带显式确认标志时才接受；重启会把这个动作切断 |
 | 便携版目标目录不可写 | `not-writable` |
 | 下载未完成或哈希未校验 | `not-ready` |
+
+`firmware_running()` 既包含正在跑的升级线程，也包含“已通过准入、还在校验镜像/枚举 USB”的窗口，所以闸门在这个窗口里不会读到 false。
 
 apply 请求到达时 daemon 会再次检查闸门。daemon **先**占住安装状态（`applying`），再做权威的 safety 读取；已经通过服务层检查、还在排队的命令由 `Session`（机械臂）与 `GripperSession`（夹爪）准入临界区里的同一个闸门拦住。UI 的检查只是便利；安全判断归 daemon，和激活、命令闸门同一条纪律。
 

@@ -321,6 +321,12 @@ operation.
 6. Restart through `/usr/bin/litearm-studio` after the old process exits, so
    `LITEGRIP_FACTORY_CALIB` is set by the installed launcher.
 
+Every program executed through pkexec — `pkexec` itself, `sh`, `sha256sum`,
+and `apt-get` — is resolved from root-owned system directories, and the
+resolved target and its parent must be root-owned and not group/other
+writable. The daemon's `PATH` is never consulted: a binary in a user-writable
+directory such as `~/.local/bin` must not run as root.
+
 **Do not overwrite files under `/usr/lib/litearm-studio` directly.** dpkg owns
 them; a silent replacement leaves the package database describing the old
 version. Use the package manager even when the download succeeded.
@@ -343,6 +349,10 @@ silent failure would leave the operator waiting.
 | The gripper is moving (`open`/`close`/`move` in flight) | Accept only with an explicit confirmation flag; the restart cuts the action short |
 | The portable target is not writable | `not-writable` |
 | The download is not complete or the hash is not verified | `not-ready` |
+
+`firmware_running()` covers both the running upgrade thread and an upgrade
+that has been admitted but is still validating its image and enumerating USB,
+so the gate cannot open inside that window.
 
 The daemon checks the gates again when the apply request arrives. It reserves
 the install (`applying`) **before** the authoritative safety read; a command
