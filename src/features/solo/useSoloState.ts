@@ -12,7 +12,6 @@ import {
   HOME_JOINTS,
   JOINT_LIMITS,
   MODE_INTENT_TIMEOUT_MS,
-  NEXT_SEGMENT_POINTS,
   ROT_STEPS,
   SEED_JOINT_PCT,
   SOLO_SPEED_STORAGE_KEY,
@@ -22,6 +21,7 @@ import {
   describeArmFault,
   fitJointPct,
   fitJoints,
+  nextSegmentPoints,
   normalizeLimits,
   parseJog,
   readStoredSpeed,
@@ -67,9 +67,9 @@ const POSE_STALE_MS = 1500
  * `stop_jog` 的 `movej` 接管，会锁存安全故障（FAULT/EMERGENCY）并失能——现场
  * 两次掉臂都是这条路径（2026-12-10 16:08 / 18:16，7J 1.12.3）。
  *
- * ⚠ 关闭后松手会让**在途续段走完**：最多 `NEXT_SEGMENT_POINTS`（16）× 当前步长
- * ——默认 10mm/5° 时约 160mm/80°，最大步长时 800mm/480°。恢复前必须等固件把
- * `movej` 接管修好，或把步长/速度压到安全范围；不要把这个开关当成永久方案。
+ * ⚠ 关闭后松手会让**在途续段走完**：续段按 `NEXT_SEGMENT_MAX_TRANS_M`（50mm）/
+ * `NEXT_SEGMENT_MAX_ROT_RAD`（20°）封顶——默认 10mm/5° 时约 50mm/20°，最大步长
+ * 只剩 1 点。恢复前仍要等固件把 movej 接管修好；不要把这个开关当成永久方案。
  */
 const STOP_JOG_ON_RELEASE = false
 
@@ -317,7 +317,9 @@ export function useSoloState() {
             jogContinuousRef.current = true
           }
 
-          const points = first ? FIRST_SEGMENT_POINTS : NEXT_SEGMENT_POINTS
+          // 续段按总行程/总角度封顶：stop_jog 关闭期间，松手后最多走完这一段，
+          // 不能再用固定的 16×步长（默认 160mm/80°，最大 800mm/480°）。
+          const points = first ? FIRST_SEGMENT_POINTS : nextSegmentPoints(step, isRot)
           first = false
 
           // 本地生成笛卡尔路点；daemon 只有 movel（单条直线），逐段下发末点目标。
@@ -900,8 +902,8 @@ export function useSoloState() {
     },
     onJogRelease: () => {
       // 松手：作废续段链路，不再拉下一段。只按一下（首段 1 个步长）本来就让它走完。
-      // ⚠ `stop_jog` 暂时关闭（见 `STOP_JOG_ON_RELEASE`）：在途续段会走完，松手后
-      // 仍可能多走最多 16×步长——这是为了避免固件在 movej 接管时锁故障掉臂。
+      // ⚠ `stop_jog` 暂时关闭（见 `STOP_JOG_ON_RELEASE`）：在途续段会走完，但它已按
+      // 50mm/20° 封顶（`nextSegmentPoints`），这是为了避免固件在 movej 接管时锁故障掉臂。
       jogHoldingRef.current = false
       if (jogContinuousRef.current) {
         jogGenRef.current++ // 作废在途连续链路

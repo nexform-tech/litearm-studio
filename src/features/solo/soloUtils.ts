@@ -59,6 +59,23 @@ export const ROT_STEPS = ['1 °', '5 °', '10 °', '15 °', '30 °']
 export const FIRST_SEGMENT_POINTS = 1
 export const NEXT_SEGMENT_POINTS = 16
 
+//: 续段总行程/总角度封顶（`stop_jog` 关闭期间的安全阀）。
+//: 16 点续段在默认 10mm/5° 步长下就是 160mm/80°，松手后全走完太远；封顶后
+//: 默认步长取 5 点/4 点（50mm/20°），最大步长只剩 1 点。等固件的 movej 接管
+//: 修好、`stop_jog` 恢复后，这两个上限可以重新评估。
+export const NEXT_SEGMENT_MAX_TRANS_M = 0.05
+export const NEXT_SEGMENT_MAX_ROT_RAD = (20 * Math.PI) / 180
+
+/** 续段路点数：尽量让 `points × |step|` 不超过上限；单步本身超限时退化为 1 点。 */
+export function nextSegmentPoints(step: number, isRot: boolean): number {
+  const cap = isRot ? NEXT_SEGMENT_MAX_ROT_RAD : NEXT_SEGMENT_MAX_TRANS_M
+  const perPoint = Math.abs(step)
+  if (!(perPoint > 0)) return NEXT_SEGMENT_POINTS
+  // +1e-9：0.05 / 0.01 在浮点下可能是 4.999999…，不能因此少给一点。
+  return Math.max(1, Math.min(NEXT_SEGMENT_POINTS,
+    Math.floor(cap / perPoint + 1e-9)))
+}
+
 export const JOG_AXIS_MAP: Record<string, CartAxis> = {
   X: 'X', Y: 'Y', Z: 'Z', TX: 'X', TY: 'Y', TZ: 'Z',
   RX: 'RX', RY: 'RY', RZ: 'RZ', RTX: 'RX', RTY: 'RY', RTZ: 'RZ',

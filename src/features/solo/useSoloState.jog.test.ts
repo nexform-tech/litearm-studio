@@ -285,17 +285,17 @@ describe('useSoloState cartesian jog', () => {
     movels[0].resolve(null)
     await settle()
 
-    // 续段：getTcpPose 落地后连续点动标志置位，第二段是 16 个路点（长按连续趋近）。
+    // 续段：getTcpPose 落地后连续点动标志置位。续段按 50mm 封顶：默认 10mm
+    // 步长 → 5 点 × 0.01 m = 0.05 m，从 POSE.x=0.3 到 0.35。
     expect(mocks.getTcpPose).toHaveBeenCalledTimes(2)
     poses[1].resolve(POSE)
     await settle()
     expect(mocks.movel).toHaveBeenCalledTimes(2)
-    // 续段不是再来一个单击：默认 10 mm 步长 × NEXT_SEGMENT_POINTS(16) = 0.16 m。
-    expect(mocks.movel.mock.calls[1][0][0]).toBeCloseTo(0.46, 10)
+    expect(mocks.movel.mock.calls[1][0][0]).toBeCloseTo(0.35, 10)
 
     // 松开时第二段（movel）还在途：作废这一代链路，但**不发 stop_jog** ——
     // 固件 1.12.3 在 movej 接管时会锁故障掉臂，模块级开关暂时关掉；代价是在途
-    // 续段会走完（最多 16×步长），所以这一段落地后不能再拉下一段。
+    // 续段会走完（已按 50mm/20° 封顶），所以这一段落地后不能再拉下一段。
     act(() => result.current.onJogRelease())
     expect(mocks.stopJog).not.toHaveBeenCalled()
     movels[1].resolve(null)
