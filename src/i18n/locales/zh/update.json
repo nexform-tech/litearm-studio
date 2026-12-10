@@ -18,6 +18,7 @@
   "restartNotice": "程序会自动关闭并重新启动。",
   "armEnabledWarning": "机械臂仍处于使能状态。重启后它仍会带电，请先支撑好。",
   "gripperHoldingWarning": "夹爪正夹着物体。重启会让夹爪失能并掉下物体。",
+  "gripperMovingWarning": "夹爪正在动作。重启会把这个动作切断。",
   "confirmWarnings": "我已了解上面的警告，仍要现在重启。",
   "notWritable": "这份程序无法自行更新：它所在的目录不可写。",
   "notWritableHint": "请从 Release 页面下载新版本，手动替换可执行文件。",

@@ -44,6 +44,8 @@ export type UpdateSafety = {
   armEnabled: boolean
   gripperEnabled: boolean
   gripperHolding: boolean
+  /** open/close/move 正在进行 —— 重启会切断动作, 与 holding 一样需要确认。 */
+  gripperMoving: boolean
   targetWritable: boolean | null
 }
 

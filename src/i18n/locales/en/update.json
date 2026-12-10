@@ -18,6 +18,7 @@
   "restartNotice": "The application will close and restart automatically.",
   "armEnabledWarning": "The arm is still enabled. It stays energized across the restart and must be supported.",
   "gripperHoldingWarning": "The gripper is holding an object. Restarting disables the gripper and drops the object.",
+  "gripperMovingWarning": "The gripper is moving. Restarting cuts the action short.",
   "confirmWarnings": "I understand the warnings above and want to restart now.",
   "notWritable": "This copy cannot update itself: the folder it runs from is not writable.",
   "notWritableHint": "Download the new version from the release page and replace the executable manually.",

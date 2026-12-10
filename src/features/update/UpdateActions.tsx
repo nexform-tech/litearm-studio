@@ -54,7 +54,9 @@ export function UpdateActions({
 
   const status = state?.status
   const safety = state?.safety
-  const needsConfirmation = Boolean(safety?.armEnabled || safety?.gripperHolding)
+  const needsConfirmation = Boolean(
+    safety?.armEnabled || safety?.gripperHolding || safety?.gripperMoving,
+  )
 
   // 换了一个版本、或重新进入"可安装"状态时，确认框要重新勾。
   useEffect(() => {
@@ -62,6 +64,23 @@ export function UpdateActions({
   }, [state?.latest?.version, status])
 
   if (!state || !state.enabled) return null
+
+  // 安装失败的提示在 `ready` 与 `available` 两种状态下都要出现: daemon 在
+  // 下载物已不可用 (not-ready / bad-download / bad-package) 时会退回 `available`
+  // 并保留 `applyError`, 只画"下载"按钮会让操作员看不到失败原因。
+  const applyErrorNotice = state.applyError ? (
+    <Notice tone="danger">
+      <span title={state.applyError.detail ?? state.applyError.message}>
+        {t(updateErrorKey(state.applyError.reason))}
+      </span>
+      {state.applyError.command ? (
+        <span className="mt-1 flex items-start gap-1 font-mono text-[0.6875rem]">
+          <Terminal className="mt-0.5 size-3 flex-none" aria-hidden="true" />
+          <code className="break-all">{state.applyError.command}</code>
+        </span>
+      ) : null}
+    </Notice>
+  ) : null
 
   if (status === 'available' && state.latest) {
     if (state.targetWritable === false) {
@@ -77,6 +96,7 @@ export function UpdateActions({
     return (
       <div className="flex flex-col gap-2">
         {state.required ? <Notice tone="danger">{t('requiredHint')}</Notice> : null}
+        {applyErrorNotice}
         <div className="flex flex-wrap items-center gap-2">
           <Button data-testid="update-download" size="sm" onClick={handlers.onDownload}>
             <Download className="size-3.5" aria-hidden="true" />
@@ -121,25 +141,16 @@ export function UpdateActions({
     return (
       <div className="flex flex-col gap-2">
         {state.required ? <Notice tone="danger">{t('requiredHint')}</Notice> : null}
-        {state.applyError ? (
-          <Notice tone="danger">
-            <span title={state.applyError.detail ?? state.applyError.message}>
-              {t(updateErrorKey(state.applyError.reason))}
-            </span>
-            {state.applyError.command ? (
-              <span className="mt-1 flex items-start gap-1 font-mono text-[0.6875rem]">
-                <Terminal className="mt-0.5 size-3 flex-none" aria-hidden="true" />
-                <code className="break-all">{state.applyError.command}</code>
-              </span>
-            ) : null}
-          </Notice>
-        ) : null}
+        {applyErrorNotice}
 
         {safety?.armEnabled ? (
           <Notice tone="warning">{t('armEnabledWarning')}</Notice>
         ) : null}
         {safety?.gripperHolding ? (
           <Notice tone="warning">{t('gripperHoldingWarning')}</Notice>
+        ) : null}
+        {safety?.gripperMoving ? (
+          <Notice tone="warning">{t('gripperMovingWarning')}</Notice>
         ) : null}
 
         {needsConfirmation ? (

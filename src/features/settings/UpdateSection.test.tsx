@@ -40,6 +40,7 @@ const SAFETY = {
   armEnabled: false,
   gripperEnabled: false,
   gripperHolding: false,
+  gripperMoving: false,
   targetWritable: true,
 }
 
@@ -147,6 +148,38 @@ describe('UpdateSection', () => {
     render(<UpdateSection />)
 
     expect(screen.getByText(/gripper is holding an object/i)).toBeTruthy()
+  })
+
+  it('warns when the gripper is moving and requires confirmation', () => {
+    mocks.state.current = {
+      ...READY,
+      safety: { ...SAFETY, gripperMoving: true },
+    }
+    render(<UpdateSection />)
+
+    expect(screen.getByText(/gripper is moving/i)).toBeTruthy()
+    expect((screen.getByTestId('update-install') as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(screen.getByTestId('update-confirm'))
+    fireEvent.click(screen.getByTestId('update-install'))
+    expect(mocks.apply).toHaveBeenCalledWith(true)
+  })
+
+  it('shows why a discarded download failed before offering it again', () => {
+    // daemon 在 bad-package / bad-download 时会退回 available 并保留 applyError;
+    // 只画"下载并安装"会让操作员不知道上一次为什么失败。
+    mocks.state.current = {
+      ...AVAILABLE,
+      applyError: {
+        reason: 'bad-package',
+        message: '安装包版本与清单不一致',
+        detail: null,
+        command: null,
+      },
+    }
+    render(<UpdateSection />)
+
+    expect(screen.getByText(/not the expected LiteArm Studio release/)).toBeTruthy()
+    expect(screen.getByTestId('update-download')).toBeTruthy()
   })
 
   it('never sends confirmation the operator did not give', () => {

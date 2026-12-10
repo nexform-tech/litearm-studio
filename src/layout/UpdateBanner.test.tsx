@@ -35,6 +35,7 @@ const SAFETY = {
   armEnabled: false,
   gripperEnabled: false,
   gripperHolding: false,
+  gripperMoving: false,
   targetWritable: true,
 }
 
