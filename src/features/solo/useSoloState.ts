@@ -864,6 +864,12 @@ export function useSoloState() {
       // 仿真模式纯前端：笛卡尔点动需要 IK/位姿 RPC，不与真机交互；未连接同理。
       // 面板通常已置灰，这里兜住其它调用方并给出提示，而不是静默。
       if (!ensureRealConnected()) return
+      // 未使能时每一条 movel 都会被固件以 `ERR [3A,3]` 拒。面板已按 `enabled` 置灰，
+      // 这里再兜一层：别的入口（快捷键/未来调用方）不能绕过使能门禁刷出一串报错。
+      if (!enableOn) {
+        toast.warning(t('common:errors.notEnabled'), { id: 'solo-not-enabled' })
+        return
+      }
       // 固件没有笛卡尔规划：点动的每一段都会以 movel 下发并被拒。面板已置灰，这里
       // 兜住任何其它调用方，免得变成一串重复的固件报错。
       if (cartHintKey) {

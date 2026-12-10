@@ -181,6 +181,28 @@ afterEach(() => {
 })
 
 describe('useSoloState cartesian jog', () => {
+  it('does not send a jog while the arm is not enabled', async () => {
+    // 未使能时固件对每条 movel 回 ERR [3A,3]。面板已按 enabled 置灰，这里守住
+    // 其它调用方也不能绕过使能门禁，把一次点动变成一串固件报错。
+    mocks.armState = enabledArm({
+      enabled: false,
+      state: 'disabled',
+      errs: [0, 0, 0, 0, 0, 0, 0],
+    })
+    const { result } = await renderSolo()
+    const poses = controlTcpPose()
+
+    act(() => result.current.onJogPress('X+'))
+    await settle()
+
+    expect(poses).toHaveLength(0)
+    expect(mocks.movel).not.toHaveBeenCalled()
+    expect(mocks.toastWarning).toHaveBeenCalledWith(
+      '机械臂未使能 —— 请先使能再操作',
+      { id: 'solo-not-enabled' },
+    )
+  })
+
   it('converts the mm step to metres on a base-frame translation press/release', async () => {
     const { result } = await renderSolo()
     const poses = controlTcpPose()
