@@ -52,6 +52,12 @@ FAILURE_MARKERS = (
     "Failed to load shared library",
     "CXXABI_",
     "GLIBC_",
+    # WebKit 的渲染子进程继承 `LD_LIBRARY_PATH` 里的包内库后，与系统 WebKit
+    # 版本对不上，直接段错误。窗口可能因此永远连不上，日志里留下这一类形状。
+    "Segmentation fault",
+    "Signal 11",
+    "core dumped",
+    "段错误",
 )
 
 #: `timeout(1)` exits with 124 when the command was still running at the deadline.

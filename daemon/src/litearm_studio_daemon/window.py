@@ -167,6 +167,86 @@ def _use_the_system_stack() -> None:
             log.debug("%s 指向的包内目录不存在 (%s), 交回系统那一份", name, pointed_at)
 
 
+def _will_use_gtk() -> bool:
+    """这次 `webview.start()` 会不会选 GTK 后端。
+
+    ⚠ 只有 GTK 需要清 `LD_LIBRARY_PATH`：它的 WebKitGTK 在系统里，子进程必须用
+    系统库；Qt 后端的 QtWebEngine 是**打包在 `_internal` 里**的，清掉反而会让
+    `QtWebEngineProcess` 找不到自己的 Qt 库。判断口径与 pywebview 一致：
+    `PYWEBVIEW_GUI` 显式指定时听它的，否则 Linux 上 GTK 优先。
+    """
+    if not sys.platform.startswith("linux"):
+        return False
+    forced = os.environ.get("PYWEBVIEW_GUI", "").strip().lower()
+    if forced:
+        return forced == "gtk"
+    try:
+        import gi  # noqa: PLC0415 - 只有 GTK 构建才有
+        gi.require_version("Gtk", "3.0")
+        gi.require_version("WebKit2", "4.1")
+        from gi.repository import Gtk, WebKit2  # noqa: F401, PLC0415 - 真能导入才算
+        return True
+    except Exception:  # noqa: BLE001 - 缺 gi/typelib ⇒ pywebview 会退到 Qt
+        return False
+
+
+def _drop_bundle_from_ld_library_path() -> None:
+    """把 PyInstaller 塞进 `LD_LIBRARY_PATH` 的**包内目录**摘掉（原地修改环境）。
+
+    ⚠ 这是给 **WebKit 渲染子进程** 用的，不是给我们自己: PyInstaller 的 bootloader
+    在解释器起来之前把 `_MEIPASS`（onedir 是 `.../_internal`）放到 `LD_LIBRARY_PATH`
+    最前面；GTK 起的 `WebKitWebProcess` 会继承整个环境，于是它装到的是包内那套
+    libdbus-1 / libcrypto / libsystemd / libgcrypt，而不是系统 WebKitGTK 期望的版本，
+    窗口渲染进程直接段错误 (Signal 11)。
+
+    ⚠ 只在**窗口启动前**调用: 主进程自己的 Python 扩展（`_ssl` 等）已经加载完，
+    剩下的桌面栈本来就该用系统那一份（见 `packaging/hooks/hook-gi.py`）。
+    """
+    bundle = getattr(sys, "_MEIPASS", None)
+    if not bundle:
+        return
+    current = os.environ.get("LD_LIBRARY_PATH")
+    if not current:
+        return
+    bundle_real = os.path.realpath(bundle)
+    kept: list[str] = []
+    dropped: list[str] = []
+    for entry in current.split(os.pathsep):
+        if not entry:
+            continue
+        real = os.path.realpath(entry)
+        if real == bundle_real or real.startswith(bundle_real + os.sep):
+            dropped.append(entry)
+        else:
+            kept.append(entry)
+    if not dropped:
+        return
+    if kept:
+        os.environ["LD_LIBRARY_PATH"] = os.pathsep.join(kept)
+    else:
+        os.environ.pop("LD_LIBRARY_PATH", None)
+    log.info("LD_LIBRARY_PATH 去掉包内目录 %s —— WebKit 子进程改用系统库",
+             ", ".join(dropped))
+
+
+def _sanitise_ld_library_path_for_the_renderer() -> None:
+    """GTK 后端：**先探明** GTK 可用，再清 `LD_LIBRARY_PATH`；Qt 路径原样不动。
+
+    ⚠ 顺序不能反: `_will_use_gtk()` 要 import `gi`/`Gtk`/`WebKit2`，而包内的
+    `gi/_gi.so` 依赖 `libgirepository-1.0.so.1` —— 那个库是**有意留在包内**的
+    （目标机不一定装 `python3-gi`）。先把 `_internal` 摘掉再探，会把"包里的
+    `libgirepository` 找不到"误判成"没有 GTK"，于是 pywebview 真的退到 Qt。
+    所以这里先带着包内路径探；探到 GTK 后，再把包内路径从**子进程**的环境里摘掉。
+    """
+    if not sys.platform.startswith("linux"):
+        return
+    forced = os.environ.get("PYWEBVIEW_GUI", "").strip().lower()
+    if forced == "qt":
+        return
+    if _will_use_gtk():
+        _drop_bundle_from_ld_library_path()
+
+
 def _import_webview() -> Any:
     """导入 pywebview —— 导入之前先把包内那套桌面栈的指针收回来 (见上)。
 
@@ -374,6 +454,10 @@ def run_window(url: str, *, on_ready: Callable[[Any], None],
         raise WindowUnavailable(_unavailable_message("pywebview 没有创建窗口"))
     on_ready(WindowHandle(window, save_dialog=int(webview.FileDialog.SAVE),
                           open_dialog=int(webview.FileDialog.OPEN)))
+    # ⚠ 必须在 `webview.start()` 之前、窗口对象建好之后做: WebKit 的渲染子进程是在
+    # `start()` 里才 spawn 的。只在 GTK 后端做 —— Qt 的 QtWebEngine 就在 `_internal`
+    # 里，清掉会让它找不到自己的库。
+    _sanitise_ld_library_path_for_the_renderer()
     log.info("应用窗口已打开: %s", url)
     try:
         # ⚠ `icon` 是 `start()` 的参数而不是 `create_window()` 的 (6.2.1 的签名如此)。

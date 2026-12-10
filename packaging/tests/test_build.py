@@ -348,7 +348,8 @@ def test_the_gi_hook_stops_the_whole_desktop_stack() -> None:
                    # glib 自己的依赖: PyInstaller 用 ldd 拿的是整条传递闭包, 这几条就是这么
                    # 混进来的 —— 挡掉 libglib 之后它们成了孤儿, 却照样同名盖住系统的。
                    "libpcre.so.3", "libpcre2-8.so.0", "libmount.so.1", "libblkid.so.1",
-                   "libselinux.so.1",
+                   "libselinux.so.1", "libdbus-1.so.3", "libsystemd.so.0",
+                   "libgcrypt.so.20", "libgpg-error.so.0",
                    # C++/编译器运行库: 构建机 22.04 的版本没有 26.04 系统库要的
                    # CXXABI_1.3.15 / GCC_13.0.0, 包内旧库会让 WebKitGTK 的 typelib
                    # 加载失败 (issue #123 的 26.04 版本)。
@@ -397,6 +398,10 @@ def test_the_stack_rules_flag_a_copy_and_leave_our_own_files_alone() -> None:
         "lib/libgtk-3.so.0",                      # 带目录的
         "libgdk_pixbuf-2.0.so.0",
         "libmount.so.1",                          # glib 的依赖, 见名单里的说明
+        "libdbus-1.so.3",                         # GIO 的依赖, WebKit 子进程会继承 LD_LIBRARY_PATH
+        "libsystemd.so.0",                        # systemd 的依赖, 同上
+        "libgcrypt.so.20",                        # GnuTLS 的依赖, 同上
+        "libgpg-error.so.0",                      # libgcrypt 的依赖, 同上
         "libstdc++.so.6",                         # C++ 运行库, 必须用目标机的
         "libgcc_s.so.1",                          # 编译器运行库, 同上
         "gi_typelibs/Gtk-3.0.typelib",            # typelib 及其目录

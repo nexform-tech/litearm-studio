@@ -102,7 +102,10 @@ class _FakeWebview:
     def start(self, **kwargs):
         # 两个后端都是在 `start()` 建视图时读 `ALLOW_DOWNLOADS` 的, 所以"设没设"要在
         # 这一刻量 —— start 之后再设等于没设。
-        self.started = {**kwargs, "allow_downloads": self.settings["ALLOW_DOWNLOADS"]}
+        # `LD_LIBRARY_PATH` 也在这一刻量：WebKit 的渲染子进程是 start() 里才 spawn 的，
+        # 环境必须在它之前清掉包内目录。
+        self.started = {**kwargs, "allow_downloads": self.settings["ALLOW_DOWNLOADS"],
+                        "ld_library_path": os.environ.get("LD_LIBRARY_PATH")}
 
 
 class _Handle:
@@ -157,7 +160,91 @@ def test_a_missing_backend_says_what_to_install(monkeypatch) -> None:
     assert "--no-open" in message
 
 
+# ------------------------------------------------------------------ LD_LIBRARY_PATH
+
+def test_drops_the_frozen_bundle_from_ld_library_path(monkeypatch, tmp_path) -> None:
+    """包内目录必须从 LD_LIBRARY_PATH 摘掉，但别碰系统路径。
+
+    PyInstaller 把 `_MEIPASS` 放在最前面，WebKit 的渲染子进程继承它之后会装到
+    包内的 libdbus/libcrypto/...，与系统 WebKit 期望的版本对不上，Signal 11。
+    """
+    bundle = tmp_path / "_internal"
+    bundle.mkdir()
+    monkeypatch.setattr(sys, "_MEIPASS", str(bundle), raising=False)
+    monkeypatch.setenv("LD_LIBRARY_PATH", f"/usr/lib:{bundle}:/opt/lib")
+
+    window._drop_bundle_from_ld_library_path()
+
+    assert os.environ["LD_LIBRARY_PATH"] == "/usr/lib:/opt/lib"
+
+
+def test_unsets_ld_library_path_when_only_the_bundle_was_there(monkeypatch,
+                                                               tmp_path) -> None:
+    bundle = tmp_path / "_internal"
+    bundle.mkdir()
+    monkeypatch.setattr(sys, "_MEIPASS", str(bundle), raising=False)
+    monkeypatch.setenv("LD_LIBRARY_PATH", str(bundle))
+
+    window._drop_bundle_from_ld_library_path()
+
+    assert "LD_LIBRARY_PATH" not in os.environ
+
+
+def test_leaves_ld_library_path_alone_outside_a_frozen_bundle(monkeypatch) -> None:
+    monkeypatch.delattr(sys, "_MEIPASS", raising=False)
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/usr/lib:/opt/lib")
+
+    window._drop_bundle_from_ld_library_path()
+
+    assert os.environ["LD_LIBRARY_PATH"] == "/usr/lib:/opt/lib"
+
+
+def test_sanitise_skips_a_forced_qt_backend(monkeypatch, tmp_path) -> None:
+    """`PYWEBVIEW_GUI=qt` 时连探都不探，包内路径原样留着。"""
+    bundle = tmp_path / "_internal"
+    bundle.mkdir()
+    monkeypatch.setattr(sys, "_MEIPASS", str(bundle), raising=False)
+    monkeypatch.setenv("LD_LIBRARY_PATH", f"{bundle}:/usr/lib")
+    monkeypatch.setenv("PYWEBVIEW_GUI", "qt")
+
+    window._sanitise_ld_library_path_for_the_renderer()
+
+    assert os.environ["LD_LIBRARY_PATH"] == f"{bundle}:/usr/lib"
+
+
 # ------------------------------------------------------------------ 打开窗口
+
+def test_run_window_sanitises_ld_library_path_before_start(monkeypatch,
+                                                           tmp_path) -> None:
+    """窗口启动前必须已经把包内目录摘掉 —— 子进程是在 start() 里 spawn 的。"""
+    fake = _FakeWebview()
+    bundle = tmp_path / "_internal"
+    bundle.mkdir()
+    monkeypatch.setitem(sys.modules, "webview", fake)
+    monkeypatch.setattr(sys, "_MEIPASS", str(bundle), raising=False)
+    monkeypatch.setenv("LD_LIBRARY_PATH", f"{bundle}:/usr/lib")
+    monkeypatch.setattr(window, "_will_use_gtk", lambda: True)
+
+    window.run_window("http://127.0.0.1:8765/", on_ready=lambda handle: None)
+
+    assert fake.started["ld_library_path"] == "/usr/lib"
+
+
+def test_run_window_leaves_ld_library_path_alone_for_qt(monkeypatch,
+                                                        tmp_path) -> None:
+    """Qt 后端自带 QtWebEngine，它的 Qt 库就在 `_internal` 里 —— 不能清。"""
+    fake = _FakeWebview()
+    bundle = tmp_path / "_internal"
+    bundle.mkdir()
+    monkeypatch.setitem(sys.modules, "webview", fake)
+    monkeypatch.setattr(sys, "_MEIPASS", str(bundle), raising=False)
+    monkeypatch.setenv("LD_LIBRARY_PATH", f"{bundle}:/usr/lib")
+    monkeypatch.setattr(window, "_will_use_gtk", lambda: False)
+
+    window.run_window("http://127.0.0.1:8765/", on_ready=lambda handle: None)
+
+    assert fake.started["ld_library_path"] == f"{bundle}:/usr/lib"
+
 
 def test_run_window_points_at_the_daemon_and_hands_back_a_handle(monkeypatch,
                                                                  tmp_path) -> None:
