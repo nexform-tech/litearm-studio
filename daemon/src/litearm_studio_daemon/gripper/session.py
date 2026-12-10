@@ -43,6 +43,7 @@ from ..errors import (
     GripperEstoppedError,
     GripperLinkError,
     GripperNotConnectedError,
+    UpdateInProgressError,
     UnknownCommandError,
 )
 from . import calibration, constants
@@ -241,6 +242,9 @@ class GripperSession:
         self._gate: Optional[GateState] = None
         self._gate_reason = ""
         self._last_frame: Optional[TelemetryFrame] = None
+        #: 更新安装闸门 —— 由守护进程注入 (见 `set_command_gate`)。夹爪命令是
+        #: 排队执行的: 与臂同样的 check-then-act 窗口也要在这个准入临界区里关掉。
+        self._command_gate: Optional[Callable[[str], bool]] = None
         #: When a ``grasp`` with a hold time should let go, or ``None``.
         self._release_at: Optional[float] = None
         self._closed = False
@@ -520,6 +524,30 @@ class GripperSession:
         return bool(frame is not None and frame.enabled
                     and getattr(frame, "grasped", False))
 
+    def moving(self) -> bool:
+        """是否正在执行 open/close/move (更新安装前的确认闸门用)。
+
+        判据与 `state()` 里的 `state == "moving"` 相同: 最近一帧的 `motion_state`
+        处于 probe 阶段。`enabled` 为假时状态机不可能在动, 不把断链前残留的旧帧
+        当成"正在运动"。
+        """
+        with self._lock:
+            frame = self._last_frame
+        if frame is None or not frame.enabled:
+            return False
+        raw = frame.motion_state
+        # probe 阶段的 `OPEN_PROBE`/`CLOSE_PROBE` 是"还在行程中"; 普通 open/close
+        # 由后端 SDK 的斜坡驱动时 FSM 停在 HOLD, 线上标签是 `SERVO` (见
+        # `WorkerLoop._motion_label`)。两者都要算在动。
+        return ((raw in _PROBE_WIRE
+                 and raw not in ("DONE", "FAILED", "CANCELLED"))
+                or raw == MotionState.SERVO.value)
+
+    def set_command_gate(self, gate: Optional[Callable[[str], bool]]) -> None:
+        """注入"这条夹爪命令现在能不能执行"的额外准入 (更新安装用)。"""
+        with self._lock:
+            self._command_gate = gate
+
     # ------------------------------------------------------------------ 发布
     def add_listener(self, cb: Callable[[dict], None]) -> None:
         """Register a frame listener.  Called on the tick thread — be quick."""
@@ -724,6 +752,11 @@ class GripperSession:
                 raise GripperNotConnectedError("夹爪会话已关闭")
             if method not in GRIPPER_COMMANDS:
                 raise UnknownCommandError(method, sorted(GRIPPER_COMMANDS))
+            # 安装一占位, 排队中的夹爪动作就不能再提交; 反过来, 已提交的动作会在
+            # 安装线程读 safety 时体现为 `moving`/`holding`。急停/失能不受影响。
+            gate = self._command_gate
+            if gate is not None and gate(method):
+                raise UpdateInProgressError(method)
             if method in _NEEDS_CONNECTION and self._status != "connected":
                 raise GripperNotConnectedError(
                     f"夹爪未连接, 拒绝 {method} (status={self._status})")

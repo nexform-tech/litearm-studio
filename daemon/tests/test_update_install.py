@@ -10,6 +10,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -144,6 +146,28 @@ def test_download_verifies_and_lands_on_the_target_new_path(tmp_path):
     # `.part` 只能是下载过程中的名字。
     assert not (tmp_path / "litearm-studio-daemon.new.part").exists()
     assert server.hits == 1
+
+
+def test_a_deb_download_stays_readable_under_a_strict_umask(tmp_path):
+    """apt-get 的 `_apt` 沙箱用户要读得到包; 文件权限不能跟着 umask 走。"""
+    asset = b"deb bytes"
+    with _AssetServer(asset) as server:
+        doc = _manifest_doc(asset, url=f"{server.url}/litearm.deb",
+                            name="litearm.deb", kind="deb",
+                            platform="linux-amd64-deb")
+        updater = _updater(tmp_path, doc, distribution="deb",
+                           platform="linux-amd64-deb")
+        old = os.umask(0o077)
+        try:
+            updater.check()
+            state = updater.download()
+        finally:
+            os.umask(old)
+
+    assert state["status"] == "ready"
+    path = Path(state["install"]["path"])
+    assert path.read_bytes() == asset
+    assert stat.S_IMODE(path.stat().st_mode) == 0o644
 
 
 def test_a_checksum_mismatch_leaves_no_partial_file(tmp_path):
@@ -398,6 +422,43 @@ def test_helper_keeps_the_new_version_once_health_is_reported(tmp_path):
     assert not health.exists()                         # helper 消费掉标记
 
 
+def test_helper_removes_its_own_temporary_directory(tmp_path):
+    helper_dir = tmp_path / (updates.HELPER_TMP_PREFIX + "test")
+    helper_dir.mkdir()
+    target = tmp_path / "litearm-studio-daemon"
+    target.write_bytes(b"old version")
+    source = tmp_path / "new-version"
+    source.write_bytes(b"new version")
+    config = helper_dir / "apply.json"
+    _write_helper_plan(config, HelperPlan(
+        mode="replace", parent_pid=0, launch=(str(target), "--fake"),
+        source=source, target=target, sha256=_sha(b"new version"),
+        size=len(b"new version"), log=helper_dir / "apply.log"))
+
+    assert run_apply_helper(config, spawn=lambda command: None) == 0
+    assert target.read_bytes() == b"new version"
+    # helper 副本 (onedir 时可达数百 MB) 与配置一起删掉。
+    assert not helper_dir.exists()
+
+
+def test_stale_update_temp_dirs_are_swept(tmp_path, monkeypatch):
+    stale = tmp_path / (updates.HELPER_TMP_PREFIX + "stale")
+    stale.mkdir()
+    old = time.time() - updates.STALE_TMP_AGE_S - 60
+    os.utime(stale, (old, old))
+    fresh = tmp_path / (updates.UPDATE_TMP_PREFIX + "fresh")
+    fresh.mkdir()
+    unrelated = tmp_path / "keep-me"
+    unrelated.mkdir()
+    monkeypatch.setattr(updates.tempfile, "gettempdir", lambda: str(tmp_path))
+
+    updates._sweep_stale_temp_dirs()
+
+    assert not stale.exists()
+    assert fresh.exists()
+    assert unrelated.exists()
+
+
 def test_mark_startup_healthy_writes_only_when_the_helper_asks(tmp_path, monkeypatch):
     monkeypatch.delenv(updates.UPDATE_HEALTH_ENV, raising=False)
     updates.mark_startup_healthy()
@@ -506,6 +567,7 @@ def test_deb_identity_checks_package_and_version(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("code,reason", [
     (0, None),
+    (43, "bad-download"),
     (126, "auth-cancelled"),
     (127, "needs-privilege"),
     (125, "pkexec-error"),
@@ -522,11 +584,92 @@ def test_pkexec_exit_codes_map_to_distinct_reasons(tmp_path, monkeypatch, code, 
     monkeypatch.setattr(updates, "_run_command",
                         lambda command, **kwargs: _proc(code, stderr="boom"))
     if reason is None:
-        updates._install_deb_with_pkexec(deb)
+        updates._install_deb_with_pkexec(deb, sha256="0" * 64)
         return
     with pytest.raises(ApplyError) as excinfo:
-        updates._install_deb_with_pkexec(deb)
+        updates._install_deb_with_pkexec(deb, sha256="0" * 64)
     assert excinfo.value.reason == reason
+
+
+def test_root_side_install_reverifies_the_copy_before_apt_get(
+        tmp_path, monkeypatch):
+    """提权后必须对 root-owned 副本重算哈希; 不能直接 apt-get 用户可写的路径。"""
+    deb = tmp_path / "litearm-studio_0.27.0_amd64.deb"
+    deb.write_bytes(b"deb")
+    apt_get = tmp_path / "apt-get"
+    apt_get.write_bytes(b"")
+    seen = []
+    monkeypatch.setattr(updates, "APT_GET", apt_get)
+    monkeypatch.setattr(updates.shutil, "which",
+                        lambda name: {"pkexec": "/usr/bin/pkexec",
+                                      "apt-get": "/usr/bin/apt-get",
+                                      "sha256sum": "/usr/bin/sha256sum",
+                                      "sh": "/bin/sh"}.get(name))
+    monkeypatch.setattr(updates, "_run_command",
+                        lambda command, **kwargs: seen.append(list(command)) or _proc(0))
+    sha = hashlib.sha256(deb.read_bytes()).hexdigest()
+
+    updates._install_deb_with_pkexec(deb, sha256=sha)
+
+    assert seen, "没有调用 pkexec"
+    command = seen[0]
+    assert command[0] == "/usr/bin/pkexec"
+    assert command[1] == "/bin/sh"
+    assert command[2] == "-c"
+    script = command[3]
+    # 副本先落到 root-only 临时目录, 再对副本校验, 最后安装副本 —— 不是安装原路径。
+    assert "mktemp -d" in script
+    assert "cp -- \"$1\"" in script
+    assert "sha256sum" in script
+    assert f"{apt_get} install -y \"$work/package.deb\"" in script
+    assert command[-2:] == [str(deb), sha]
+
+
+def _run_root_install_script(tmp_path, deb: Path, sha: str):
+    """在非 root 下真的执行一次脚本 —— 校验的是脚本逻辑, 不是字符串形状。"""
+    apt_get = tmp_path / "apt-get"
+    recorded = tmp_path / "apt-call"
+    apt_get.write_text(
+        f"#!/bin/sh\nprintf '%s\\n' \"$@\" > '{recorded}'\nexit 0\n",
+        encoding="utf-8")
+    apt_get.chmod(0o755)
+    script = (updates._DEB_ROOT_INSTALL_SCRIPT
+              .replace("@SHA256SUM@", shutil.which("sha256sum"))
+              .replace("@APT_GET@", str(apt_get)))
+    proc = subprocess.run(
+        ["/bin/sh", "-c", script, "litearm-update-deb", str(deb), sha],
+        capture_output=True, text=True)
+    return proc, recorded
+
+
+def test_root_side_install_script_installs_a_verified_copy(tmp_path):
+    deb = tmp_path / "litearm-studio_0.27.0_amd64.deb"
+    deb.write_bytes(b"deb bytes")
+    sha = hashlib.sha256(deb.read_bytes()).hexdigest()
+
+    proc, recorded = _run_root_install_script(tmp_path, deb, sha)
+
+    assert proc.returncode == 0, proc.stderr
+    args = recorded.read_text(encoding="utf-8").splitlines()
+    assert args[:2] == ["install", "-y"]
+    assert args[2].endswith("package.deb")
+    # apt-get 读的是 root 侧临时目录里的副本, 不是用户可写的原路径。
+    assert args[2] != str(deb)
+    # 脚本用完就删掉副本目录。
+    assert not Path(args[2]).exists()
+    assert not Path(args[2]).parent.exists()
+
+
+def test_root_side_install_script_refuses_a_swapped_file(tmp_path):
+    deb = tmp_path / "litearm-studio_0.27.0_amd64.deb"
+    deb.write_bytes(b"deb bytes")
+
+    proc, recorded = _run_root_install_script(tmp_path, deb, "0" * 64)
+
+    assert proc.returncode == 43
+    assert "checksum mismatch" in proc.stderr
+    assert not recorded.exists()        # apt-get 根本没有被调用
+    assert deb.read_bytes() == b"deb bytes"
 
 
 def test_pkexec_missing_reports_the_exact_command(tmp_path, monkeypatch):
@@ -535,7 +678,7 @@ def test_pkexec_missing_reports_the_exact_command(tmp_path, monkeypatch):
     monkeypatch.setattr(updates, "APT_GET", tmp_path / "missing-apt-get")
     monkeypatch.setattr(updates.shutil, "which", lambda name: None)
     with pytest.raises(ApplyError) as excinfo:
-        updates._install_deb_with_pkexec(deb)
+        updates._install_deb_with_pkexec(deb, sha256="0" * 64)
     assert excinfo.value.reason == "needs-privilege"
     assert "apt-get install -y" in (excinfo.value.command or "")
 
@@ -598,6 +741,37 @@ def test_apply_before_download_is_refused(tmp_path):
 
     assert result == {"ok": False, "error": "not-ready"}
     assert updater.state()["applyError"]["reason"] == "not-ready"
+
+
+def test_apply_reserves_the_gate_before_checking_safety(tmp_path):
+    """安装占位必须先于 safety 读取 —— 这是闸门 check-then-act 的封口。"""
+    updater, _, _ = _ready_updater(tmp_path)
+    observed = []
+
+    def precondition():
+        observed.append(updater.applying())
+        return ("arm-busy", "机械臂正在运动")
+
+    result = updater.apply_async(precondition=precondition)
+
+    assert result == {"ok": False, "error": "arm-busy"}
+    assert observed == [True]
+    assert updater.applying() is False          # 拒绝后释放, 命令恢复
+    assert updater.state()["status"] == "ready"
+    assert updater.state()["applyError"]["reason"] == "arm-busy"
+
+
+def test_apply_releases_the_gate_when_the_safety_check_raises(tmp_path):
+    updater, _, _ = _ready_updater(tmp_path)
+
+    def precondition():
+        raise RuntimeError("safety snapshot failed")
+
+    with pytest.raises(RuntimeError):
+        updater.apply_async(precondition=precondition)
+
+    assert updater.applying() is False
+    assert updater.state()["status"] == "ready"
 
 
 def test_applying_stays_true_from_request_until_the_restart(tmp_path, monkeypatch):
@@ -687,6 +861,8 @@ def test_a_tampered_download_is_removed_and_reoffered(tmp_path):
 def test_deb_apply_installs_then_spawns_a_restart_plan(tmp_path, monkeypatch):
     updater, asset, _ = _ready_updater(
         tmp_path, distribution="deb", platform="linux-amd64-deb", kind="deb")
+    download_dir = updater._download_dir
+    assert download_dir is not None and download_dir.is_dir()
     launcher = tmp_path / "litearm-studio"
     launcher.write_bytes(b"launcher")
     helper = tmp_path / "helper"
@@ -698,8 +874,10 @@ def test_deb_apply_installs_then_spawns_a_restart_plan(tmp_path, monkeypatch):
     monkeypatch.setattr(updates, "DEB_LAUNCHER", launcher)
     monkeypatch.setattr(updates, "_assert_deb_identity",
                         lambda deb, expected_version: None)
-    monkeypatch.setattr(updates, "_install_deb_with_pkexec",
-                        lambda deb: installed.append(Path(deb)))
+    monkeypatch.setattr(
+        updates, "_install_deb_with_pkexec",
+        lambda deb, **kwargs: installed.append(
+            (Path(deb), Path(deb).read_bytes(), kwargs.get("sha256"))))
     monkeypatch.setattr(updates, "_prepare_helper_copy",
                         lambda executable: (helper, tmp_path))
     monkeypatch.setattr(updates, "_popen_detached",
@@ -708,7 +886,11 @@ def test_deb_apply_installs_then_spawns_a_restart_plan(tmp_path, monkeypatch):
     assert updater.apply_async(on_exit=exit_called.set)["ok"] is True
     assert exit_called.wait(2.0)
 
-    assert installed and installed[0].read_bytes() == asset
+    assert installed and installed[0][1] == asset
+    assert installed[0][2] == hashlib.sha256(asset).hexdigest()
+    assert updater.state()["install"] is None
+    # 包已装好、重启 helper 已拉起 —— 下载目录与 .deb 不再留着占 /tmp。
+    assert not download_dir.exists()
     plan = json.loads(Path(spawned[0][2]).read_text(encoding="utf-8"))
     assert plan["mode"] == "restart"
     assert plan["launch"][0] == str(launcher)
@@ -721,7 +903,7 @@ def test_a_cancelled_authorization_returns_to_ready(tmp_path, monkeypatch):
                         lambda deb, expected_version: None)
     monkeypatch.setattr(
         updates, "_install_deb_with_pkexec",
-        lambda deb: (_ for _ in ()).throw(
+        lambda deb, **kwargs: (_ for _ in ()).throw(
             ApplyError("auth-cancelled", "操作员取消了解锁对话框")))
 
     result = updater.apply_async()

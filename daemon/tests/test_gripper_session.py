@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, List, Optional
 
@@ -18,12 +19,14 @@ from litearm_studio_daemon.errors import (
     GripperCalibrationError,
     GripperEstoppedError,
     GripperNotConnectedError,
+    UpdateInProgressError,
     UnknownCommandError,
 )
 from litearm_studio_daemon.gripper import can_link
 from litearm_studio_daemon.gripper import constants
 from litearm_studio_daemon.gripper.config import ChannelConfig, ChannelStore
 from litearm_studio_daemon.gripper.session import GripperSession
+from litearm_studio_daemon.gripper.telemetry import EMPTY_FRAME
 from litearm_studio_daemon.gripper.core import commands as cmd
 from litearm_studio_daemon.gripper.core.motion import MotionParams, MotionState
 from litearm_studio_daemon.gripper.core.worker import WorkerLoop
@@ -166,6 +169,46 @@ def test_session_connects_enables_and_moves_in_simulation(tmp_path: Path) -> Non
         frame = session.state()
         assert frame["state"] == "holding", frame
         assert frame["gate"] == "READY"
+    finally:
+        session.close()
+
+
+def test_moving_reports_an_open_close_or_move_in_flight(tmp_path: Path) -> None:
+    """更新安装前的确认闸门: 只有真正在动的 probe 阶段才算 moving。"""
+    session = make_session(tmp_path)
+    try:
+        session._last_frame = replace(
+            EMPTY_FRAME, enabled=True, motion_state="OPEN_PROBE")
+        assert session.moving() is True
+        session._last_frame = replace(
+            EMPTY_FRAME, enabled=True, motion_state="CLOSE_PROBE")
+        assert session.moving() is True
+        # 普通 open/close 走后端 SDK 斜坡时标签是 SERVO, 同样算在动。
+        session._last_frame = replace(
+            EMPTY_FRAME, enabled=True, motion_state=MotionState.SERVO.value)
+        assert session.moving() is True
+        session._last_frame = replace(
+            EMPTY_FRAME, enabled=True, motion_state="DONE")
+        assert session.moving() is False
+        # 没使能时旧帧里的 probe 阶段不算在动。
+        session._last_frame = replace(
+            EMPTY_FRAME, enabled=False, motion_state="OPEN_PROBE")
+        assert session.moving() is False
+    finally:
+        session.close()
+
+
+def test_the_update_gate_blocks_queued_gripper_motion(tmp_path: Path) -> None:
+    """安装占位与夹爪命令准入在同一个临界区, 排队中的动作不会在占位后起飞。"""
+    session = make_session(tmp_path)
+    try:
+        session.set_command_gate(lambda method: method == "gripper.close")
+        with pytest.raises(UpdateInProgressError):
+            session.execute("gripper.close", {})
+        session.set_command_gate(None)
+        # 闸门解除后回到原有的连接态判据, 而不是继续报更新错误。
+        with pytest.raises(GripperNotConnectedError):
+            session.execute("gripper.close", {})
     finally:
         session.close()
 

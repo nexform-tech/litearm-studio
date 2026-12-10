@@ -46,9 +46,14 @@ class FakeUpdater:
         self.cancels += 1
         return True
 
-    def apply_async(self, *, on_exit=None) -> Dict[str, Any]:
+    def apply_async(self, *, on_exit=None, precondition=None) -> Dict[str, Any]:
         self.applies += 1
         self.last_on_exit = on_exit
+        if precondition is not None:
+            refusal = precondition()
+            if refusal is not None:
+                self.refuse_apply(*refusal)
+                return {"ok": False, "error": refusal[0]}
         return {"ok": True, "error": None}
 
     def refuse_apply(self, reason: str, message: str) -> None:
@@ -83,10 +88,35 @@ def _state(**overrides) -> Dict[str, Any]:
     return state
 
 
-def _app(updater=None, *, request_exit=None):
+class FakeGripper:
+    """只回答更新安全快照要问的三件事; 不启动线程、不连设备。"""
+
+    def __init__(self, *, enabled=True, holding=False, moving=False) -> None:
+        self._enabled = enabled
+        self._holding = holding
+        self._moving = moving
+        self.listeners: list[Any] = []
+
+    def add_listener(self, callback) -> None:
+        self.listeners.append(callback)
+
+    def enabled(self) -> bool:
+        return self._enabled
+
+    def holding(self) -> bool:
+        return self._holding
+
+    def moving(self) -> bool:
+        return self._moving
+
+    def heartbeat(self) -> None:
+        pass
+
+
+def _app(updater=None, *, request_exit=None, gripper=None):
     session = Session(port_finder=lambda: None)
     app = create_app(session, version=VERSION, repo_dist=Path("/nonexistent-ui"),
-                     updater=updater, request_exit=request_exit)
+                     updater=updater, request_exit=request_exit, gripper=gripper)
     return session, app
 
 
@@ -179,6 +209,7 @@ def test_get_update_includes_the_safety_snapshot():
     assert safety["firmwareRunning"] is False
     assert safety["armEnabled"] is False
     assert safety["gripperHolding"] is False
+    assert safety["gripperMoving"] is False
     assert safety["targetWritable"] is True
 
 
@@ -257,6 +288,49 @@ def test_apply_needs_confirmation_when_the_arm_is_enabled(monkeypatch):
 
     assert refused.status_code == 409
     assert refused.json()["error"] == "needs-confirmation"
+    assert accepted.status_code == 202
+    assert updater.applies == 1
+
+
+def test_apply_rechecks_safety_after_reserving_the_install(monkeypatch):
+    """快速检查放行后仍要占位再查一次 —— 挡的是"已排队、刚起飞"的运动。"""
+    updater = FakeUpdater(_state(status="ready",
+                                 install={"path": "/tmp/litearm.new"}))
+    session, app = _app(updater)
+    calls = {"count": 0}
+
+    def motion_in_flight() -> bool:
+        calls["count"] += 1
+        return calls["count"] > 1       # 第一次 (快速检查) 没有在飞, 第二次有
+
+    monkeypatch.setattr(session, "motion_in_flight", motion_in_flight)
+    try:
+        with TestClient(app) as client:
+            response = client.post("/api/update/apply")
+    finally:
+        session.close()
+
+    assert response.status_code == 409
+    assert response.json()["error"] == "arm-busy"
+    assert updater.applies == 1         # 请求确实进了 apply_async 的占位与复检
+    assert updater.refusals[-1][0] == "arm-busy"
+
+
+def test_apply_needs_confirmation_while_the_gripper_is_moving():
+    """夹爪 open/close/move 在飞时, 重启同样会切断动作 —— 走确认闸门。"""
+    updater = FakeUpdater(_state(status="ready",
+                                 install={"path": "/tmp/litearm.new"}))
+    session, app = _app(updater, gripper=FakeGripper(moving=True))
+    try:
+        with TestClient(app) as client:
+            refused = client.post("/api/update/apply")
+            accepted = client.post("/api/update/apply", json={"confirm": True})
+    finally:
+        session.close()
+
+    assert refused.status_code == 409
+    assert refused.json()["error"] == "needs-confirmation"
+    assert refused.json()["safety"]["gripperMoving"] is True
     assert accepted.status_code == 202
     assert updater.applies == 1
 

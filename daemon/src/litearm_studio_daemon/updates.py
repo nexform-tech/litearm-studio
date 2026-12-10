@@ -107,6 +107,15 @@ HEALTH_POLL_S = 0.1
 #: 新进程写健康标记用的环境变量。由 helper 传给新进程。
 UPDATE_HEALTH_ENV = "LITEARM_STUDIO_UPDATE_HEALTH_FILE"
 
+#: helper 副本与下载目录的临时目录前缀。两个前缀也用于清理: helper 结束后删掉
+#: 自己的目录; 崩溃/失败留下的旧目录由下一次更新前扫掉 (24h 之前的不可能是活进程)。
+HELPER_TMP_PREFIX = "litearm-update-helper-"
+UPDATE_TMP_PREFIX = "litearm-studio-update-"
+
+#: 旧临时目录多久算作遗留。helper 与下载都是"分钟级"的动作; 24 小时之前的目录
+#: 不可能还有进程在用, 可以放心删掉。
+STALE_TMP_AGE_S = 24 * 60 * 60.0
+
 #: helper 配置文件的格式。与清单一样只增不改: 旧版本装出来的更新器会把这份配置
 #: 交给新版本的 helper (或反过来), 字段只许追加可选项。
 HELPER_SCHEMA = 1
@@ -687,6 +696,14 @@ def _download_asset(url: str, destination: Path, *, expected_size: int,
             if status != 200:
                 raise UpdateError("http", f"更新源返回 HTTP {status}")
             with part.open("wb") as handle:
+                # `.deb` 由 root 的 apt-get 读取, 而 apt 会降权到 `_apt` 沙箱用户;
+                # 文件权限跟随 umask, 在 `umask 077` 的机器上会变成 0600, 沙箱用户
+                # 读不到。目录已经是 0755, 文件也显式固定为 0644。
+                if os.name != "nt" and hasattr(os, "fchmod"):
+                    try:
+                        os.fchmod(handle.fileno(), 0o644)
+                    except OSError:  # pragma: no cover - 特殊文件系统
+                        pass
                 while True:
                     if cancel.is_set():
                         raise DownloadCancelled()
@@ -893,6 +910,20 @@ def _wait_for_health(health: Optional[Path], process: Any,
     return "timeout"
 
 
+def _helper_log_path(fallback_dir: Path) -> Optional[Path]:
+    """helper 日志放在固定的 state 目录, 而不是会被删掉的 helper 临时目录。
+
+    临时目录在 helper 结束后就删了; 把日志留在里面等于"失败原因和目录一起消失"。
+    拿不到 state 目录时退回临时目录 (至少这次失败还有记录)。
+    """
+    try:
+        directory = obs.default_log_dir()
+        directory.mkdir(parents=True, exist_ok=True)
+        return directory / "update-helper.log"
+    except (OSError, RuntimeError):  # pragma: no cover - 只读/无法解析 HOME
+        return fallback_dir / "apply.log"
+
+
 def _helper_log(path: Optional[Path], message: str) -> None:
     """helper 是 GUI 子系统的产物里没有控制台 —— 失败必须留下一个能读的落点。"""
     if path is None:
@@ -1017,6 +1048,48 @@ def _read_helper_plan(path: Path) -> HelperPlan:
     return _parse_helper_plan(doc)
 
 
+def _sweep_stale_temp_dirs(max_age_s: float = STALE_TMP_AGE_S) -> None:
+    """删掉上一次更新崩溃/失败留下的 helper 副本与 `.deb` 下载目录。
+
+    helper 成功后自己会清理; 但 Windows 不能删除正在运行的映像, 进程被杀也留得下
+    目录。这里只碰本模块自己的两个前缀, 且只删超过 `max_age_s` 的目录 —— 正在跑的
+    helper 或下载目录都很年轻, 不会被误伤。
+    """
+    root = Path(tempfile.gettempdir())
+    cutoff = time.time() - max_age_s
+    try:
+        entries = list(root.iterdir())
+    except OSError:  # pragma: no cover - 临时目录读不了时没必要让更新失败
+        return
+    for entry in entries:
+        if not (entry.name.startswith(HELPER_TMP_PREFIX)
+                or entry.name.startswith(UPDATE_TMP_PREFIX)):
+            continue
+        try:
+            if not entry.is_dir() or entry.stat().st_mtime > cutoff:
+                continue
+        except OSError:  # pragma: no cover - 目录在扫描时消失
+            continue
+        shutil.rmtree(entry, ignore_errors=True)
+
+
+def _cleanup_helper_dir(config_path: Path) -> None:
+    """删掉 helper 自己的临时目录。
+
+    只认 `_prepare_helper_copy` 造出来的前缀: helper 配置由父进程写成, 删除任意
+    `config_path.parent` 会变成"配置指向哪里就删哪里"。Windows 上正在运行的
+    exe 删不掉, `rmtree` 会留下它; 下一次更新前的扫描负责收尾。
+    """
+    directory = config_path.parent
+    if not directory.name.startswith(HELPER_TMP_PREFIX):
+        return
+    if os.name == "nt":
+        # 正在运行的 exe 与已加载的 DLL 会锁住文件; 部分删除反而可能在解释器
+        # 收尾时拆掉它还要用的运行时。留给下一次更新前的过期扫描。
+        return
+    shutil.rmtree(directory, ignore_errors=True)
+
+
 def _prepare_helper_copy(executable: Path) -> Tuple[Path, Path]:
     """把**当前正在运行的可执行文件**复制到临时目录, 返回 (副本, 临时目录)。
 
@@ -1027,7 +1100,8 @@ def _prepare_helper_copy(executable: Path) -> Tuple[Path, Path]:
     executable = executable.resolve()
     if not executable.is_file():
         raise ApplyError("helper-failed", f"找不到当前可执行文件: {executable}")
-    temp_dir = Path(tempfile.mkdtemp(prefix="litearm-update-helper-"))
+    _sweep_stale_temp_dirs()
+    temp_dir = Path(tempfile.mkdtemp(prefix=HELPER_TMP_PREFIX))
     try:
         copy = temp_dir / executable.name
         shutil.copy2(executable, copy)
@@ -1094,11 +1168,13 @@ def run_apply_helper(config_path: Path, *,
         plan = _read_helper_plan(config_path)
     except ApplyError as exc:
         _helper_log(None, f"helper 配置读取失败: {exc}")
+        _cleanup_helper_dir(config_path)
         return 2
     log_path = plan.log
     _helper_log(log_path, f"helper 启动 (mode={plan.mode}, parent={plan.parent_pid})")
     if not _wait_for_parent_exit(plan.parent_pid, wait_timeout):
         _helper_log(log_path, "等待父进程退出超时, 放弃这次安装")
+        _cleanup_helper_dir(config_path)
         return 2
 
     launcher = spawn if spawn is not None else _popen_detached
@@ -1176,6 +1252,11 @@ def run_apply_helper(config_path: Path, *,
         _helper_log(log_path, f" helper 异常: {type(exc).__name__}: {exc}")
         _relaunch_after_helper_failure(launcher, plan, log_path, backup)
         return 4
+    finally:
+        # helper 副本可能有几百 MB (onedir 的 `_internal/`)。日志已经写在固定的
+        # state 目录里, 这里删掉整个临时目录; Windows 删不掉正在运行的 exe,
+        # `_sweep_stale_temp_dirs` 会在下一次更新时收尾。
+        _cleanup_helper_dir(config_path)
 
 
 def _relaunch_after_helper_failure(launcher: Callable[..., Any], plan: HelperPlan,
@@ -1257,21 +1338,62 @@ def _assert_deb_identity(deb: Path, *, expected_version: str) -> None:
             f"安装包版本 {fields.get('version')!r} 与清单的 {expected_version!r} 不一致")
 
 
-def _install_deb_with_pkexec(deb: Path) -> None:
-    """用包管理器安装下载的 `.deb`; 认证失败与安装失败必须能区分开。"""
+#: 由 pkexec 以 root 身份执行的安装脚本。
+#:
+#: 为什么不能直接 `pkexec apt-get install <用户可写的路径>`: 用户态校验与 pkexec
+#: 之间隔着一个认证对话框, 期间同一用户的任何进程都能把文件换掉; 操作员为一次
+#: "正常更新"输入密码, root 却安装了一个被换过的包。root 侧先把文件复制到仅 root
+#: 可写的目录, 再对**副本**重算 SHA-256, 最后只安装这份副本 —— 换文件的窗口就关掉了。
+#:
+#: 位置参数: $1 = 下载的 .deb, $2 = 清单里的 SHA-256。
+#: 退出码 43 = 副本哈希不匹配 (与 pkexec 自己的 125/126/127 区分开)。
+_DEB_ROOT_INSTALL_SCRIPT = r"""set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT HUP INT TERM
+chmod 0755 "$work"
+cp -- "$1" "$work/package.deb"
+chmod 0644 "$work/package.deb"
+got=$(@SHA256SUM@ -- "$work/package.deb")
+got=${got%% *}
+if [ "$got" != "$2" ]; then
+    echo "update package checksum mismatch: $got" >&2
+    exit 43
+fi
+DEBIAN_FRONTEND=noninteractive APT_LISTCHANGES_FRONTEND=none @APT_GET@ install -y "$work/package.deb"
+"""
+
+
+def _install_deb_with_pkexec(deb: Path, *, sha256: str) -> None:
+    """用包管理器安装下载的 `.deb`; 认证失败与安装失败必须能区分开。
+
+    `sha256` 会交给 root 侧脚本重新校验 —— 用户态已经验过一次, 但那与 pkexec
+    之间隔着一个认证对话框, 不能作为提权后安装的信任依据。
+    """
+    if not _SHA256_RE.fullmatch(sha256):
+        raise ApplyError("bad-manifest", "清单给出的 sha256 不合法")
     pkexec = shutil.which("pkexec")
     apt_get = str(APT_GET) if APT_GET.is_file() else (shutil.which("apt-get") or "")
-    command = ([pkexec, apt_get, "install", "-y", str(deb)]
-               if pkexec and apt_get else [])
     # 界面会把这条命令原样展示给操作员"复制执行"。没有 pkexec (或以 127 失败) 时,
     # 不能再给一条普通用户跑不了的命令: 加 sudo, 并给路径加引用。
     manual = f"sudo apt-get install -y {shlex.quote(str(deb))}"
-    printable = " ".join(command) if command else manual
-    if not command:
+    if not pkexec or not apt_get:
         raise ApplyError(
             "needs-privilege",
             "找不到 pkexec / apt-get, 需要手动安装下载好的 .deb",
             command=manual)
+    sha256sum = shutil.which("sha256sum")
+    if not sha256sum:
+        raise ApplyError(
+            "install-failed", "找不到 sha256sum, 无法在提权后校验安装包",
+            command=manual)
+    shell = shutil.which("sh") or "/bin/sh"
+    script = (_DEB_ROOT_INSTALL_SCRIPT
+              .replace("@SHA256SUM@", shlex.quote(sha256sum))
+              .replace("@APT_GET@", shlex.quote(apt_get)))
+    command = [pkexec, shell, "-c", script, "litearm-update-deb",
+               str(deb), sha256]
     env = dict(os.environ)
     env["DEBIAN_FRONTEND"] = "noninteractive"
     env["APT_LISTCHANGES_FRONTEND"] = "none"
@@ -1279,12 +1401,16 @@ def _install_deb_with_pkexec(deb: Path) -> None:
         proc = _run_command(command, timeout=900.0, env=env)
     except (OSError, subprocess.SubprocessError) as exc:
         raise ApplyError("pkexec-error", f"无法启动 pkexec: {exc}",
-                         command=printable) from exc
+                         command=manual) from exc
     if proc.returncode == 0:
         return
+    if proc.returncode == 43:
+        raise ApplyError(
+            "bad-download", "安装包在提权后校验失败, 已拒绝安装",
+            detail=_command_detail(proc), command=manual)
     if proc.returncode == 126:
         raise ApplyError("auth-cancelled", "操作员取消了解锁对话框",
-                         command=printable)
+                         command=manual)
     if proc.returncode == 127:
         # 没有 polkit agent: 再跑一次 pkexec 还是同样的失败, 给 sudo。
         raise ApplyError("needs-privilege",
@@ -1292,9 +1418,9 @@ def _install_deb_with_pkexec(deb: Path) -> None:
                          detail=_command_detail(proc), command=manual)
     if proc.returncode == 125:
         raise ApplyError("pkexec-error", "pkexec 本身出错",
-                         detail=_command_detail(proc), command=printable)
+                         detail=_command_detail(proc), command=manual)
     raise ApplyError("install-failed", "apt-get 安装失败",
-                     detail=_command_detail(proc), command=printable)
+                     detail=_command_detail(proc), command=manual)
 
 
 class Updater:
@@ -1630,7 +1756,8 @@ class Updater:
     def _download_destination(self, manifest: Manifest) -> Path:
         if self.distribution == "deb":
             # pkexec 拉起的 apt-get 由 root 执行; 目录必须对 root/_apt 可读。
-            directory = Path(tempfile.mkdtemp(prefix="litearm-studio-update-"))
+            _sweep_stale_temp_dirs()
+            directory = Path(tempfile.mkdtemp(prefix=UPDATE_TMP_PREFIX))
             try:
                 os.chmod(directory, 0o755)
             except OSError:  # pragma: no cover - 非 POSIX / 特殊文件系统
@@ -1736,6 +1863,26 @@ class Updater:
         if directory is not None:
             shutil.rmtree(directory, ignore_errors=True)
 
+    def _cleanup_installed_download(self) -> None:
+        """`.deb` 安装成功后删掉下载目录; 便携版的产物由 helper `os.replace` 消费。
+
+        调用时机必须在重启 helper 已经拉起之后: 之前任何一步失败都还要把下载物
+        留在 `ready` 给操作员重试。
+        """
+        with self._lock:
+            path = self._download_path
+            directory = self._download_dir
+            self._download_path = None
+            self._download_dir = None
+            self._download_target = None
+        if path is not None:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+        if directory is not None:
+            shutil.rmtree(directory, ignore_errors=True)
+
     def cancel_download(self) -> bool:
         """请求取消下载; 只有确实在下载时返回 `True`。"""
         with self._lock:
@@ -1746,12 +1893,19 @@ class Updater:
 
     # ------------------------------------------------------------------ 安装
 
-    def apply_async(self, *, on_exit: Optional[Callable[[], None]] = None
+    def apply_async(self, *, on_exit: Optional[Callable[[], None]] = None,
+                    precondition: Optional[Callable[
+                        [], Optional[Tuple[str, str]]]] = None
                     ) -> Dict[str, Any]:
         """开始安装并重启。成功时状态进入 `applying`, 真正的退出由 `on_exit` 触发。
 
         拒绝/失败时不会抛异常: 返回 `{"ok": False, "error": 原因码}` 并把原因写进
         状态的 `applyError`, 页面因此总能解释"为什么没装成"。
+
+        `precondition` 在**占住 `_applying` 之后**才被调用, 返回 `(reason, message)`
+        表示拒绝。这个顺序是安全闸门的一部分: 服务层读 safety 与命令准入之间不能
+        有"已经放行、还没计入在飞"的窗口 (见 `server._update_apply`)。预检拒绝时
+        把状态退回 `ready`, 操作员可以处理完再点一次。
 
         ⚠ 下载物的校验与目录可写性检查都在**安装线程**里做 (`_run_apply`):
         * 对最大 300 MB 的产物做 SHA-256 不能占 uvicorn 的事件循环;
@@ -1772,11 +1926,38 @@ class Updater:
             self._applying = True
             self._apply_error = None
             self._status = "applying"
+        if precondition is not None:
+            try:
+                refusal = precondition()
+            except Exception:
+                self._release_apply()
+                raise
+            if refusal is not None:
+                reason, message = refusal
+                self._release_apply(reason=reason, message=message)
+                return {"ok": False, "error": reason}
         thread = threading.Thread(target=self._run_apply, args=(manifest, path, on_exit),
                                   name="litearm-update-apply", daemon=True)
         self._apply_thread = thread
         thread.start()
         return {"ok": True, "error": None}
+
+    def _release_apply(self, *, reason: Optional[str] = None,
+                       message: Optional[str] = None) -> None:
+        """撤销一次尚未启动线程的安装占位。
+
+        只由 `apply_async` 在预检拒绝/异常时调用; 此时安装线程还没有出现, 不存在
+        与 `_run_apply` 的 `finally` 竞争。拒绝原因与状态复位在同一把锁里写好,
+        页面不会读到"已回到 ready、但 applyError 还是上一轮"的中间态。
+        """
+        with self._lock:
+            self._applying = False
+            if self._status == "applying":
+                self._status = ("ready" if self._download_path is not None
+                                else "available")
+            if reason is not None:
+                self._apply_error = {"reason": reason, "message": message or reason,
+                                     "detail": None, "command": None}
 
     def _run_apply(self, manifest: Manifest, path: Path,
                    on_exit: Optional[Callable[[], None]]) -> None:
@@ -1864,7 +2045,7 @@ class Updater:
             target=target,
             sha256=manifest.sha256,
             size=manifest.size,
-            log=directory / "apply.log",
+            log=_helper_log_path(directory),
             health=directory / "healthy.json",
         )
         _write_helper_plan(config_path, plan)
@@ -1879,7 +2060,7 @@ class Updater:
             raise ApplyError("not-ready", "没有可安装的产物")
         _verify_downloaded_file(source, sha256=manifest.sha256, size=manifest.size)
         _assert_deb_identity(source, expected_version=str(manifest.version))
-        _install_deb_with_pkexec(source)
+        _install_deb_with_pkexec(source, sha256=manifest.sha256)
 
         # 到这里包已经装好。自动重启失败不该把"已经安装成功"说成安装失败 ——
         # 页面会告诉操作员手动重新打开。
@@ -1900,7 +2081,7 @@ class Updater:
             mode="restart",
             parent_pid=os.getpid(),
             launch=(str(DEB_LAUNCHER), *sys.argv[1:]),
-            log=directory / "apply.log",
+            log=_helper_log_path(directory),
         )
         _write_helper_plan(config_path, plan)
         try:
@@ -1910,6 +2091,9 @@ class Updater:
                 "restart-failed",
                 "更新已安装, 但无法启动新版本; 请手动重新打开",
                 detail=str(exc)) from exc
+        # 包已经装好、重启 helper 也已拉起, 下载物不再需要。留着它只会在 `/tmp`
+        # (很多机器是 tmpfs) 累积约 22 MB/次。
+        self._cleanup_installed_download()
 
     def _fail(self, reason: str, message: str) -> None:
         with self._lock:

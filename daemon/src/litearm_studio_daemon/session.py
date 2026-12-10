@@ -49,7 +49,8 @@ from . import ports
 from .errors import (NOT_CONNECTED_DFU_PRESENT, NOT_CONNECTED_NO_SESSION,
                      FirmwareUpgradeError, MotionBusyError,
                      NotConnectedCommandError, PortChangeWhileConnectedError,
-                     UpgradeBusyError, UnknownCommandError)
+                     UpdateInProgressError, UpgradeBusyError,
+                     UnknownCommandError)
 
 log = logging.getLogger("litearm_studio_daemon.session")
 
@@ -443,6 +444,10 @@ class Session:
         self._zero_g_since: Optional[float] = None
         #: 运动在飞计数 (不是 bool: 同一瞬间可能既有在途、又有刚提交的)
         self._motion_count = 0
+        #: 更新安装闸门 —— 由守护进程在构造后注入 (见 `set_command_gate`)。它在
+        #: **命令准入的同一临界区**里被调用, 关掉"命令已通过服务层检查、但还没
+        #: 计入在飞运动"的窗口: 安装一旦占位, 这条命令就不能再起飞。
+        self._command_gate: Optional[Callable[[str], bool]] = None
         #: 超时后的"结果未知"状态 (见 `MOTION_UNKNOWN_MAX_S`)。
         self._motion_unknown = False
         self._motion_unknown_deadline = 0.0
@@ -566,6 +571,16 @@ class Session:
     def connected(self) -> bool:
         with self._lock:
             return self._arm is not None and self._status == "connected"
+
+    def set_command_gate(self, gate: Optional[Callable[[str], bool]]) -> None:
+        """注入"这条命令现在能不能执行"的额外准入 (更新安装用)。
+
+        与 `update_applying()` 的服务层检查互补: 服务层的 check-then-act 之间
+        有一条已经放行、还在 `to_thread` 里排队的命令; 这个闸门在真正提交的临界区
+        里再看一次, 于是"安装占位"与"运动起飞"不可能同时成立。
+        """
+        with self._lock:
+            self._command_gate = gate
 
     def motion_in_flight(self) -> bool:
         """「运动在飞」这个布尔量 —— 计划 2 节原则 3 要求对外暴露。"""
@@ -1518,6 +1533,12 @@ class Session:
         with self._lock:
             if m not in COMMANDS:
                 raise UnknownCommandError(m, sorted(COMMANDS))
+            # ⚠ 与下面的运动互斥/计数在**同一个临界区**里: 更新安装一占位, 这条
+            #   已经通过服务层检查的命令就不能再起飞; 反过来, 如果它先完成了准入
+            #   与计数, 安装线程读 safety 时必然看到"运动在飞"。
+            gate = self._command_gate
+            if gate is not None and gate(m):
+                raise UpdateInProgressError(m)
             if m in MOTION_COMMANDS and self._motion_in_flight_locked() and not supersede:
                 raise MotionBusyError(m)
             if m in MOTION_COMMANDS:

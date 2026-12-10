@@ -33,7 +33,7 @@ import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterable, List, Optional, Sequence
+from typing import Any, Callable, Iterable, List, Optional, Sequence, Tuple
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
@@ -351,9 +351,16 @@ class Daemon:
         self.heartbeat_task: Optional[asyncio.Task] = None
         #: 日志流位置的播报任务 (见 `_log_meta_loop`) —— 与夹爪无关, 总是起。
         self.log_meta_task: Optional[asyncio.Task] = None
+        # 命令准入的最后一瞥: 服务层在收请求时查过 `update_applying()`, 但一条
+        # 已通过检查、还在 `to_thread` 里排队的命令可能赶在安装占位之前进入执行器。
+        # 把同一个闸门放进两个会话的准入临界区, 两个方向就都封住了。
+        session.set_command_gate(self._command_blocked_by_apply)
         # 会话事件 (可能来自轮询线程/执行器线程) → 事件循环的桥
         session.add_listener(self._on_session_event)
         if gripper is not None:
+            set_gate = getattr(gripper, "set_command_gate", None)
+            if set_gate is not None:
+                set_gate(self._command_blocked_by_apply)
             gripper.add_listener(self._on_gripper_event)
         # 结构化记录 → `log` 帧 (issue #79 第 2 点)。文件仍是权威历史, 这一路只让页面
         # 实时跟上; 没有客户端时 `_on_log_record` 立刻返回, 不排任何东西。
@@ -384,6 +391,8 @@ class Daemon:
             "armEnabled": ask(self.session, "arm_enabled"),
             "gripperEnabled": ask(gripper, "enabled") if gripper is not None else False,
             "gripperHolding": ask(gripper, "holding") if gripper is not None else False,
+            # open/close/move 正在进行: 重启会把动作切断。与 holding 一样走确认闸门。
+            "gripperMoving": ask(gripper, "moving") if gripper is not None else False,
             "targetWritable": None if state is None else state.get("targetWritable"),
         }
 
@@ -406,6 +415,11 @@ class Daemon:
             return bool(self.updater.applying())
         except AttributeError:  # 测试用的假更新器可能只有 state()
             return self.updater.state().get("status") == "applying"
+
+    def _command_blocked_by_apply(self, method: str) -> bool:
+        """`Session` / `GripperSession` 准入临界区里的最终闸门。"""
+        return (updates.command_blocked_by_update_apply(method)
+                and self.update_applying())
 
     # ------------------------------------------------------------ 会话事件 → WS
     def _on_session_event(self, event: dict) -> None:
@@ -1356,19 +1370,31 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
         if isinstance(body, dict):
             confirm = body.get("confirm") is True
 
-        safety = daemon.update_state()["safety"]
-        # 硬闸门: 重跑一次也不该越过这两条。
-        if safety["motionInFlight"]:
-            return _refuse_apply("arm-busy", "机械臂正在运动, 不能现在重启")
-        if safety["firmwareRunning"]:
-            return _refuse_apply("firmware-busy", "固件升级正在进行, 不能现在重启")
-        # 需要操作员明确同意的两条: 使能会在重启后保留, 夹爪会被失能并掉件。
-        if (safety["armEnabled"] or safety["gripperHolding"]) and not confirm:
-            return _refuse_apply(
-                "needs-confirmation",
-                "机械臂仍处于使能状态, 或夹爪正夹着物体; 需要操作员确认")
+        def _refusal() -> Optional[Tuple[str, str]]:
+            safety = daemon.update_state()["safety"]
+            # 硬闸门: 重跑一次也不该越过这两条。
+            if safety["motionInFlight"]:
+                return ("arm-busy", "机械臂正在运动, 不能现在重启")
+            if safety["firmwareRunning"]:
+                return ("firmware-busy", "固件升级正在进行, 不能现在重启")
+            # 需要操作员明确同意的几条: 使能会在重启后保留, 夹爪会被失能并掉件,
+            # 正在执行的夹爪动作会被重启切断。
+            if (safety["armEnabled"] or safety["gripperHolding"]
+                    or safety["gripperMoving"]) and not confirm:
+                return ("needs-confirmation",
+                        "机械臂仍处于使能状态, 夹爪正在运动或夹着物体; 需要操作员确认")
+            return None
 
-        result = daemon.updater.apply_async(on_exit=_update_exit)
+        # 先快速失败一次, 明显不满足时不必先占住安装状态。真正的检查在
+        # `apply_async` 里: 它先占住 `_applying`, 再调用同一个 `_refusal`。这个顺序
+        # 与 `Session` 的命令准入闸门一起, 关掉"命令已通过服务层检查、还没计入
+        # 在飞运动"的窗口 —— 安装与运动不可能同时被接受。
+        refusal = _refusal()
+        if refusal is not None:
+            return _refuse_apply(*refusal)
+
+        result = daemon.updater.apply_async(on_exit=_update_exit,
+                                            precondition=_refusal)
         payload = {"ok": bool(result["ok"]), **daemon.update_state()}
         if not result["ok"]:
             payload["error"] = result.get("error")
