@@ -62,6 +62,17 @@ const POSE_POLL_MS = 100
 /** 超过这么久没有新的位姿读数，就把已有数字标成「已过期」（不直接清空）。 */
 const POSE_STALE_MS = 1500
 
+/**
+ * 松手时是否发 `stop_jog`。**暂时关闭**：固件 1.12.3 在 `movel` 在途时收到
+ * `stop_jog` 的 `movej` 接管，会锁存安全故障（FAULT/EMERGENCY）并失能——现场
+ * 两次掉臂都是这条路径（2026-12-10 16:08 / 18:16，7J 1.12.3）。
+ *
+ * ⚠ 关闭后松手会让**在途续段走完**：最多 `NEXT_SEGMENT_POINTS`（16）× 当前步长
+ * ——默认 10mm/5° 时约 160mm/80°，最大步长时 800mm/480°。恢复前必须等固件把
+ * `movej` 接管修好，或把步长/速度压到安全范围；不要把这个开关当成永久方案。
+ */
+const STOP_JOG_ON_RELEASE = false
+
 const INITIAL_STATE: SoloState = {
   enabled: true,
   real: true,
@@ -888,13 +899,14 @@ export function useSoloState() {
       void runJog(gen, baseAxis, isRot, step, s.frame, s.speed)
     },
     onJogRelease: () => {
-      // 松手：作废续段链路，并**受控停住在途续段**。只按一下（首段 1 个步长）不需要
-      // 额外停止命令，让它走完这一步即可。
+      // 松手：作废续段链路，不再拉下一段。只按一下（首段 1 个步长）本来就让它走完。
+      // ⚠ `stop_jog` 暂时关闭（见 `STOP_JOG_ON_RELEASE`）：在途续段会走完，松手后
+      // 仍可能多走最多 16×步长——这是为了避免固件在 movej 接管时锁故障掉臂。
       jogHoldingRef.current = false
       if (jogContinuousRef.current) {
         jogGenRef.current++ // 作废在途连续链路
         jogContinuousRef.current = false
-        if (connected && s.real) {
+        if (STOP_JOG_ON_RELEASE && connected && s.real) {
           // `stop_jog` 走 daemon 的受控接管通道，不排队等这条 movel 结束；
           // 固件收到新的 movej 会作废在途笛卡尔规划，从当前状态收口。
           void armClient

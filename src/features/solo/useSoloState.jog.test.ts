@@ -272,7 +272,7 @@ describe('useSoloState cartesian jog', () => {
     expect(pose[5]).toBeCloseTo(0, 10)
   })
 
-  it('stops the in-flight chain when the operator releases mid-sequence', async () => {
+  it('cancels the chain but lets the in-flight segment finish when released mid-sequence', async () => {
     const { result } = await renderSolo()
     const poses = controlTcpPose()
     const movels = controlMovel()
@@ -293,11 +293,11 @@ describe('useSoloState cartesian jog', () => {
     // 续段不是再来一个单击：默认 10 mm 步长 × NEXT_SEGMENT_POINTS(16) = 0.16 m。
     expect(mocks.movel.mock.calls[1][0][0]).toBeCloseTo(0.46, 10)
 
-    // 松开时第二段（movel）还在途：除了作废这一代链路，还要发一条受控停止 ——
-    // 否则机械臂会继续走完 16×步长的续段。
+    // 松开时第二段（movel）还在途：作废这一代链路，但**不发 stop_jog** ——
+    // 固件 1.12.3 在 movej 接管时会锁故障掉臂，模块级开关暂时关掉；代价是在途
+    // 续段会走完（最多 16×步长），所以这一段落地后不能再拉下一段。
     act(() => result.current.onJogRelease())
-    expect(mocks.stopJog).toHaveBeenCalledTimes(1)
-    expect(mocks.stopJog.mock.calls[0][0]).toBeCloseTo(0.5, 10)
+    expect(mocks.stopJog).not.toHaveBeenCalled()
     movels[1].resolve(null)
     await settle()
 
