@@ -205,6 +205,34 @@ def test_upgrading_an_unknown_token_is_refused(session) -> None:
     with pytest.raises(FirmwareUpgradeError) as ei:
         session.execute("firmware_upgrade", {"token": "nope", "confirm": True})
     assert ei.value.reason == "image_unreadable"
+    # 校验失败必须放掉准入时占的 pending, 否则后续升级会被误判成"正在跑"。
+    assert session.firmware_running() is False
+
+
+def test_firmware_upgrade_reserves_the_running_gate_before_validation(
+        session, monkeypatch) -> None:
+    """安装闸门读 safety 时, 正在校验/枚举 USB 的升级也必须算"在跑"。"""
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_begin(arm, params):
+        started.set()
+        release.wait(5.0)
+        return {"ok": True}
+
+    monkeypatch.setattr(session, "_begin_upgrade", slow_begin)
+    worker = threading.Thread(target=lambda: session.execute("firmware_upgrade", {}))
+    worker.start()
+    try:
+        assert started.wait(2.0)
+        assert session.firmware_running() is True
+        # 同一窗口里的第二条升级请求要当场被拒。
+        with pytest.raises(UpgradeBusyError):
+            session.execute("firmware_upgrade", {})
+    finally:
+        release.set()
+        worker.join(5.0)
+    assert session.firmware_running() is False
 
 
 def test_upgrading_without_an_engine_is_refused_before_entering_dfu() -> None:

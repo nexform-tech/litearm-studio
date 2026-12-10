@@ -471,6 +471,10 @@ class Session:
                                           else dfu.engine)
         #: 升级在途。**它是一条安全闸**: 见 `_note_link_lost` 与 `execute`。
         self._upgrading = False
+        #: 升级命令已通过准入、但还在校验/枚举 USB (`_begin_upgrade` 的前半段)。
+        #: 这段窗口里 `_upgrading` 还没置位, 但重启同样会打断 DFU —— 所以
+        #: `firmware_running()` 把它也算成"在跑", 安装闸门因此看得到。
+        self._upgrade_pending = False
         #: 升级线程 —— 收尾时要知道它还在不在。
         self._upgrade_thread: Optional[threading.Thread] = None
         #: 当前(或最近一次)升级的标识与相位快照, 供 `firmware_status` 恢复界面。
@@ -600,10 +604,12 @@ class Session:
             return bool(self._last_arm_enabled)
 
     def firmware_running(self) -> bool:
-        """升级线程是否在跑。**不**走 `dfu_status()`: 那会枚举 USB, 不能拿来做
-        每秒轮询的状态查询。"""
+        """升级线程是否在跑 (含"已通过准入、还在校验/枚举"的窗口)。
+
+        **不**走 `dfu_status()`: 那会枚举 USB, 不能拿来做每秒轮询的状态查询。
+        """
         with self._lock:
-            return bool(self._upgrading)
+            return bool(self._upgrading or self._upgrade_pending)
 
     def _motion_in_flight_locked(self) -> bool:
         """**调用方须持 `self._lock`**。超时后的结果未知也算在飞 (见 `MOTION_UNKNOWN_MAX_S`)。"""
@@ -1539,6 +1545,14 @@ class Session:
             gate = self._command_gate
             if gate is not None and gate(m):
                 raise UpdateInProgressError(m)
+            if m == "firmware_upgrade":
+                # ⚠ 与 gate 在同一个临界区里占坑。`_begin_upgrade` 还要校验
+                #   token/confirm 并枚举 USB, 那段时间 `_upgrading` 仍是 False;
+                #   没有这个 pending 标志, 安装线程会读到 "firmware 没在跑" 然后
+                #   接受安装, DFU 擦写随重启被切断。
+                if self._upgrading or self._upgrade_pending:
+                    raise UpgradeBusyError(m)
+                self._upgrade_pending = True
             if m in MOTION_COMMANDS and self._motion_in_flight_locked() and not supersede:
                 raise MotionBusyError(m)
             if m in MOTION_COMMANDS:
@@ -1555,7 +1569,13 @@ class Session:
             if m == "firmware_upgrade":
                 # ⚠ 升级**不占**命令执行器, 也不在这里阻塞: 它返回后进程就交给
                 #   ROM bootloader 了, 进度与结果只能走广播帧 (见 `_begin_upgrade`)。
-                return self._begin_upgrade(arm, params)
+                #   成功时 `_begin_upgrade` 已把 `_upgrading` 置位; 失败时这里
+                #   必须放掉 pending, 让操作员改完参数能再试。
+                try:
+                    return self._begin_upgrade(arm, params)
+                finally:
+                    with self._lock:
+                        self._upgrade_pending = False
             # ⚠ 降能量方向的动作走**另一条**执行器: 与在途运动并行, 不排队等它结束
             # (见 `ENERGY_DOWN_COMMANDS`)。这是「急停永远可达」的落点 —— 只在准入处
             # 豁免运动互斥是不够的, 那样它仍会排在阻塞十几秒的 movej 后面。
