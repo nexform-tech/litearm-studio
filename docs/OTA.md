@@ -271,6 +271,12 @@ tracking variables. Without the reset, a spawned `sys.executable` is treated as
 a worker subprocess of the old application, inherits the old `_MEI` directory,
 and fails with `Failed to load Python DLL` after the old directory is gone.
 
+The helper removes its temporary copy directory when it finishes; a successful
+`.deb` install also removes the download directory. The helper log is kept at
+`update-helper.log` under the platform state/log directory, so it survives the
+cleanup. Windows cannot delete a running image, so outdated helper/download
+directories (older than 24 hours) are swept before the next update.
+
 **Do not replace the running executable from the parent process.** Windows
 locks the image file. The helper copy is the portable pattern that works on
 both platforms without a separate compiled updater.
@@ -292,18 +298,26 @@ operation.
 
 **Debian package installer.**
 
-1. Download the `.deb` to a temporary directory under `/tmp`, mode `0755`,
-   readable by root and by apt-get's sandbox user.
+1. Download the `.deb` to a temporary directory under `/tmp`, directory mode
+   `0755`, file mode `0644` — readable by root and by apt-get's sandbox user.
 2. Verify the SHA-256 and size from the manifest before asking for privileges.
 3. Read the package metadata with `dpkg-deb -f` and check that `Package` is
    `litearm-studio` and `Version` matches the manifest. This catches a manifest
    that points at the wrong asset.
-4. Run `pkexec /usr/bin/apt-get install -y <file>.deb`. `apt-get` resolves any
-   new dependency from the configured repositories; `dpkg -i` would leave the
-   package in a broken state if a dependency is missing.
+4. Run a `pkexec` shell that copies the file to a root-owned directory,
+   re-computes its SHA-256 there, and only then runs
+   `apt-get install -y <copy>`. The user-level check and the authentication
+   dialog are separated by an arbitrarily long window; without the root-side
+   re-check, a same-user process could swap the `.deb` while the operator is
+   typing their password and get an arbitrary package installed as root. The
+   copy is verified after it is made, so the bytes apt-get reads are the bytes
+   that were checked. `apt-get` resolves any new dependency from the configured
+   repositories; `dpkg -i` would leave the package in a broken state if a
+   dependency is missing.
 5. Map the exit status: 126 is a dismissed authentication dialog, 127 is an
-   authorization failure, and 125 is a pkexec error. Report these as distinct
-   reasons; do not report a cancelled authorization as a failed download.
+   authorization failure, 125 is a pkexec error, and 43 is the root-side
+   checksum refusing the copy. Report these as distinct reasons; do not report
+   a cancelled authorization as a failed download.
 6. Restart through `/usr/bin/litearm-studio` after the old process exits, so
    `LITEGRIP_FACTORY_CALIB` is set by the installed launcher.
 
@@ -326,12 +340,17 @@ silent failure would leave the operator waiting.
 | A firmware upgrade is running (`session.firmware_running()`) | `firmware-busy` |
 | The arm is enabled | Accept only with an explicit confirmation flag; the UI must warn that the arm stays energized across the restart and must be supported |
 | The gripper is holding an object | Accept only with an explicit confirmation flag; the UI must warn that the restart disables the gripper and drops the object |
+| The gripper is moving (`open`/`close`/`move` in flight) | Accept only with an explicit confirmation flag; the restart cuts the action short |
 | The portable target is not writable | `not-writable` |
 | The download is not complete or the hash is not verified | `not-ready` |
 
-The daemon checks the gates again when the apply request arrives. The UI check
-is a convenience; the daemon owns the safety decision, in the same way that the
-daemon owns the activation and command gates.
+The daemon checks the gates again when the apply request arrives. It reserves
+the install (`applying`) **before** the authoritative safety read; a command
+that already passed the server-level check is stopped by the same gate inside
+the admission critical section of `Session` (arm) and `GripperSession`. The UI
+check is a convenience; the
+daemon owns the safety decision, in the same way that the daemon owns the
+activation and command gates.
 
 Once the install is accepted, the gate does not stop at the request boundary:
 the daemon refuses motion, energy-up, writes that the restart would cut short

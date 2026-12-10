@@ -183,17 +183,19 @@ POST 端点使用与 `/api/export`、`/api/pick-file` 相同的同源校验。`G
 
 PyInstaller 6.10 引入了 `PYINSTALLER_RESET_ENVIRONMENT` 和 `_PYI_*` 跟踪变量。没有这个重置时，spawn 出来的 `sys.executable` 会被当成旧应用的 worker 子进程，继承旧的 `_MEI` 目录；旧目录消失后就会报 `Failed to load Python DLL`。
 
+helper 结束时会删掉自己的临时副本目录；`.deb` 安装成功后会连同下载目录一起删掉。helper 日志写在平台 state/log 目录下的 `update-helper.log`，不会随临时目录消失。Windows 删不掉正在运行的映像，因此超过 24 小时的 helper/下载目录会在下一次更新前统一清理。
+
 **不要从父进程直接替换正在运行的可执行文件。** Windows 会锁住映像文件。helper 副本是同时适用于两个平台、且不需要单独编译更新器的便携做法。
 
 **自动回滚（便携版）。** helper 把 `LITEARM_STUDIO_UPDATE_HEALTH_FILE` 传给新进程；无界面模式下 daemon 在 HTTP 服务开始监听后写这个文件，窗口模式则等 GUI 后端报告窗口**真正显示**（`Window.events.shown`）后再写。只建好窗口对象不算：`run_window` 的 `on_ready` 跑在 `webview.start()` 之前，后端初始化失败（例如缺 WebKit 或 `CXXABI` 不匹配）时根本到不了 shown 事件。新进程在写文件之前就退出时（例如缺 glibc 符号、包损坏或窗口打不开），helper 把 `<target>.old` 换回来、重新启动旧版本，并以失败码退出。进程只是**慢**不会触发回滚：超过 `HEALTH_WAIT_S` 后 helper 保留新版本并留下日志。`.deb` 没有自动回滚；重装旧包是手工操作。
 
 **Debian 包安装器。**
 
-1. 把 `.deb` 下载到 `/tmp` 下的临时目录，权限 `0755`，保证 root 与 apt-get 的沙箱用户都能读。
+1. 把 `.deb` 下载到 `/tmp` 下的临时目录，目录权限 `0755`、文件权限 `0644`，保证 root 与 apt-get 的沙箱用户都能读。
 2. 在申请提权**之前**校验清单里的 SHA-256 和大小。
 3. 用 `dpkg-deb -f` 读取包元数据，确认 `Package` 是 `litearm-studio`，`Version` 与清单一致。这能拦住清单指向错误产物的情况。
-4. 运行 `pkexec /usr/bin/apt-get install -y <file>.deb`。`apt-get` 会从已配置的软件源解析任何新增依赖；缺少依赖时 `dpkg -i` 会把包留在损坏状态。
-5. 映射退出状态：126 是用户取消了认证对话框，127 是授权失败，125 是 pkexec 错误。分别报告这些原因；不要把取消授权说成下载失败。
+4. 用 `pkexec` 拉起一个 shell：先把文件复制到仅 root 可写的目录，在 root 侧对**副本**重算 SHA-256，校验通过后才 `apt-get install -y <副本>`。用户态校验与认证对话框之间隔着一段任意长的时间；若只在用户态校验，同一用户的进程可以在操作员输入密码时换掉 `.deb`，让 root 安装任意包。校验的是复制后的字节，apt-get 读的也是同一份副本，换文件的窗口因此关闭。`apt-get` 会从已配置的软件源解析任何新增依赖；缺少依赖时 `dpkg -i` 会把包留在损坏状态。
+5. 映射退出状态：126 是用户取消了认证对话框，127 是授权失败，125 是 pkexec 错误，43 是 root 侧哈希校验拒绝。分别报告这些原因；不要把取消授权说成下载失败。
 6. 旧进程退出后通过 `/usr/bin/litearm-studio` 重启，让安装好的 launcher 设置 `LITEGRIP_FACTORY_CALIB`。
 
 **不要直接覆盖 `/usr/lib/litearm-studio` 下的文件。** 它们归 dpkg 所有；静默替换会让包数据库继续描述旧版本。即使下载成功，也要走包管理器。
@@ -210,10 +212,11 @@ PyInstaller 6.10 引入了 `PYINSTALLER_RESET_ENVIRONMENT` 和 `_PYI_*` 跟踪�
 | 固件升级正在运行（`session.firmware_running()`） | `firmware-busy` |
 | 机械臂已使能 | 只有带显式确认标志时才接受；UI 必须提示重启后机械臂仍保持使能，必须有人支撑 |
 | 夹爪正在夹持物体 | 只有带显式确认标志时才接受；UI 必须提示重启会失能夹爪并掉落物体 |
+| 夹爪正在动作（`open`/`close`/`move` 在飞） | 只有带显式确认标志时才接受；重启会把这个动作切断 |
 | 便携版目标目录不可写 | `not-writable` |
 | 下载未完成或哈希未校验 | `not-ready` |
 
-apply 请求到达时 daemon 会再次检查闸门。UI 的检查只是便利；安全判断归 daemon，和激活、命令闸门同一条纪律。
+apply 请求到达时 daemon 会再次检查闸门。daemon **先**占住安装状态（`applying`），再做权威的 safety 读取；已经通过服务层检查、还在排队的命令由 `Session`（机械臂）与 `GripperSession`（夹爪）准入临界区里的同一个闸门拦住。UI 的检查只是便利；安全判断归 daemon，和激活、命令闸门同一条纪律。
 
 安装被接受之后，闸门不会停在请求边界：在进程重启之前，daemon 会以 `UpdateInProgressError` 拒绝运动、升能量、会被重启掐断的写操作（`activate`、`firmware_upgrade`、`save_params`、`reset_factory_params`），以及在待重启的臂上改变控制参数的写操作（`set_payload`、`set_gravity_*`、`set_inertia_scale`、`set_joint_param`、`set_joint_limits`）。这在 `.deb` 路径上最要紧：`pkexec`/`apt-get` 可能开着几分钟，这期间发起的运动会在安装完成、窗口关闭时被切断。`estop`、`disable`、`stop_jog` 与只读命令仍然可用。
 
@@ -319,7 +322,7 @@ python packaging/update_manifest.py \
 
 1. **清单托管。** 第一个版本用 GitHub Releases，同时保留 `LITEARM_STUDIO_UPDATE_BASE_URL` 给镜像或企业部署。暂不自建更新服务。
 2. **Debian 更新方式。** 接受 `pkexec` 认证对话框；没有 polkit agent 时回退到打印命令。不安装常驻的特权更新 daemon。
-3. **更新方式。** 默认**立即下载并重启**，提供**稍后**。不静默安装。运动在飞或固件升级中拒绝；机械臂已使能或夹爪正在夹持时强提示。
+3. **更新方式。** 默认**立即下载并重启**，提供**稍后**。不静默安装。运动在飞或固件升级中拒绝；机械臂已使能、夹爪正在夹持或正在动作时强提示。
 4. **强制更新。** 已实现：`minimumVersion` 驱动 `required`、界面警告与 daemon 命令闸门。发布 workflow 从仓库变量 `LITEARM_STUDIO_MINIMUM_VERSION` 读取策略。
 
 ## 8. 来源
