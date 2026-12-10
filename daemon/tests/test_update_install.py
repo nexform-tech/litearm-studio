@@ -579,8 +579,11 @@ def test_pkexec_exit_codes_map_to_distinct_reasons(tmp_path, monkeypatch, code, 
     apt_get = tmp_path / "apt-get"
     apt_get.write_bytes(b"")
     monkeypatch.setattr(updates, "APT_GET", apt_get)
-    monkeypatch.setattr(updates.shutil, "which",
-                        lambda name: "/usr/bin/pkexec" if name == "pkexec" else "/usr/bin/apt-get")
+    monkeypatch.setattr(
+        updates, "_trusted_executable",
+        lambda name: {"pkexec": "/usr/bin/pkexec",
+                      "sha256sum": "/usr/bin/sha256sum",
+                      "sh": "/bin/sh"}.get(name))
     monkeypatch.setattr(updates, "_run_command",
                         lambda command, **kwargs: _proc(code, stderr="boom"))
     if reason is None:
@@ -600,11 +603,11 @@ def test_root_side_install_reverifies_the_copy_before_apt_get(
     apt_get.write_bytes(b"")
     seen = []
     monkeypatch.setattr(updates, "APT_GET", apt_get)
-    monkeypatch.setattr(updates.shutil, "which",
-                        lambda name: {"pkexec": "/usr/bin/pkexec",
-                                      "apt-get": "/usr/bin/apt-get",
-                                      "sha256sum": "/usr/bin/sha256sum",
-                                      "sh": "/bin/sh"}.get(name))
+    monkeypatch.setattr(
+        updates, "_trusted_executable",
+        lambda name: {"pkexec": "/usr/bin/pkexec",
+                      "sha256sum": "/usr/bin/sha256sum",
+                      "sh": "/bin/sh"}.get(name))
     monkeypatch.setattr(updates, "_run_command",
                         lambda command, **kwargs: seen.append(list(command)) or _proc(0))
     sha = hashlib.sha256(deb.read_bytes()).hexdigest()
@@ -672,11 +675,28 @@ def test_root_side_install_script_refuses_a_swapped_file(tmp_path):
     assert deb.read_bytes() == b"deb bytes"
 
 
+def test_privileged_tools_never_come_from_the_caller_path(tmp_path, monkeypatch):
+    """PATH 里的同名程序 (例如 ~/.local/bin) 不能进入 root 侧脚本。"""
+    fake = tmp_path / "sha256sum"
+    fake.write_text("#!/bin/sh\necho hijacked\n", encoding="utf-8")
+    fake.chmod(0o755)
+    monkeypatch.setenv(
+        "PATH", str(tmp_path) + os.pathsep + os.environ.get("PATH", ""))
+
+    trusted = updates._trusted_executable("sha256sum")
+
+    assert trusted != str(fake)
+    if trusted is not None:
+        assert Path(trusted).resolve().parent in {
+            directory.resolve() for directory in updates._TRUSTED_BIN_DIRS
+        }
+
+
 def test_pkexec_missing_reports_the_exact_command(tmp_path, monkeypatch):
     deb = tmp_path / "litearm-studio_0.27.0_amd64.deb"
     deb.write_bytes(b"deb")
     monkeypatch.setattr(updates, "APT_GET", tmp_path / "missing-apt-get")
-    monkeypatch.setattr(updates.shutil, "which", lambda name: None)
+    monkeypatch.setattr(updates, "_trusted_executable", lambda name: None)
     with pytest.raises(ApplyError) as excinfo:
         updates._install_deb_with_pkexec(deb, sha256="0" * 64)
     assert excinfo.value.reason == "needs-privilege"

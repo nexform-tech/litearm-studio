@@ -1338,6 +1338,40 @@ def _assert_deb_identity(deb: Path, *, expected_version: str) -> None:
             f"安装包版本 {fields.get('version')!r} 与清单的 {expected_version!r} 不一致")
 
 
+#: 可以参与提权安装的系统目录。**绝不从 `PATH` 取路径**: daemon 通常由桌面会话
+#: 启动, `PATH` 前面可能有 `~/.local/bin`; 把那里的同名程序嵌进 root 脚本, 等于
+#: 在操作员输入管理员密码后把 root 执行权交出去。
+_TRUSTED_BIN_DIRS = (Path("/usr/bin"), Path("/bin"), Path("/usr/sbin"),
+                     Path("/sbin"), Path("/usr/local/bin"),
+                     Path("/usr/local/sbin"))
+
+
+def _trusted_executable(name: str) -> Optional[str]:
+    """在固定系统目录里找一个 root 拥有、非 group/other 可写的可执行文件。
+
+    判定的是 `resolve()` 之后的真实文件与它的父目录: 符号链接本身也要落在受信
+    位置, 否则 `~/.local/bin/sha256sum -> /usr/bin/sha256sum` 这类写法会把
+    "受信路径"又变成用户可写目录。
+    """
+    for directory in _TRUSTED_BIN_DIRS:
+        try:
+            resolved = (directory / name).resolve(strict=True)
+            info = resolved.stat()
+            parent = resolved.parent.stat()
+        except (OSError, RuntimeError):
+            continue
+        if (not stat.S_ISREG(info.st_mode)
+                or info.st_uid != 0
+                or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+                or not os.access(resolved, os.X_OK)):
+            continue
+        if (parent.st_uid != 0
+                or parent.st_mode & (stat.S_IWGRP | stat.S_IWOTH)):
+            continue
+        return str(resolved)
+    return None
+
+
 #: 由 pkexec 以 root 身份执行的安装脚本。
 #:
 #: 为什么不能直接 `pkexec apt-get install <用户可写的路径>`: 用户态校验与 pkexec
@@ -1373,8 +1407,9 @@ def _install_deb_with_pkexec(deb: Path, *, sha256: str) -> None:
     """
     if not _SHA256_RE.fullmatch(sha256):
         raise ApplyError("bad-manifest", "清单给出的 sha256 不合法")
-    pkexec = shutil.which("pkexec")
-    apt_get = str(APT_GET) if APT_GET.is_file() else (shutil.which("apt-get") or "")
+    pkexec = _trusted_executable("pkexec")
+    apt_get = (str(APT_GET) if APT_GET.is_file()
+               else (_trusted_executable("apt-get") or ""))
     # 界面会把这条命令原样展示给操作员"复制执行"。没有 pkexec (或以 127 失败) 时,
     # 不能再给一条普通用户跑不了的命令: 加 sudo, 并给路径加引用。
     manual = f"sudo apt-get install -y {shlex.quote(str(deb))}"
@@ -1383,12 +1418,16 @@ def _install_deb_with_pkexec(deb: Path, *, sha256: str) -> None:
             "needs-privilege",
             "找不到 pkexec / apt-get, 需要手动安装下载好的 .deb",
             command=manual)
-    sha256sum = shutil.which("sha256sum")
+    sha256sum = _trusted_executable("sha256sum")
     if not sha256sum:
         raise ApplyError(
-            "install-failed", "找不到 sha256sum, 无法在提权后校验安装包",
+            "install-failed", "找不到受信任的 sha256sum, 无法在提权后校验安装包",
             command=manual)
-    shell = shutil.which("sh") or "/bin/sh"
+    shell = _trusted_executable("sh")
+    if not shell:
+        raise ApplyError(
+            "install-failed", "找不到受信任的 sh, 无法执行提权安装",
+            command=manual)
     script = (_DEB_ROOT_INSTALL_SCRIPT
               .replace("@SHA256SUM@", shlex.quote(sha256sum))
               .replace("@APT_GET@", shlex.quote(apt_get)))
