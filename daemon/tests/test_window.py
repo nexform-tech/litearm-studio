@@ -715,6 +715,45 @@ def test_a_frozen_directory_that_is_not_there_hands_the_stack_back(monkeypatch,
     assert "GIO_MODULE_DIR" not in os.environ
 
 
+def test_gstreamer_bundle_paths_are_handed_back_to_the_system(monkeypatch,
+                                                              tmp_path) -> None:
+    """PyInstaller 的 GStreamer 变量指回包内时必须摘掉。
+
+    `GST_PLUGIN_PATH=_MEIPASS` 会让 WebKit 的渲染子进程把 `_internal` 下的每个
+    `.so`（包括 Python 扩展）当插件扫描；`GST_PLUGIN_SYSTEM_PATH=''` 又禁掉系统
+    插件；`GST_REGISTRY` 指向包内的只读文件。三条都交回系统。
+    """
+    bundle = tmp_path / "_internal"
+    bundle.mkdir()
+    monkeypatch.setattr(sys, "_MEIPASS", str(bundle), raising=False)
+    monkeypatch.setenv(
+        "GST_PLUGIN_PATH",
+        f"{bundle}:{bundle / 'gst_plugins'}:/usr/lib/gstreamer-1.0")
+    monkeypatch.setenv("GST_PLUGIN_SYSTEM_PATH", "")
+    monkeypatch.setenv("GST_REGISTRY", str(bundle / "registry.bin"))
+
+    window._use_the_system_gstreamer()
+
+    assert os.environ["GST_PLUGIN_PATH"] == "/usr/lib/gstreamer-1.0"
+    assert "GST_PLUGIN_SYSTEM_PATH" not in os.environ
+    assert "GST_REGISTRY" not in os.environ
+
+
+def test_gstreamer_system_paths_are_left_alone(monkeypatch, tmp_path) -> None:
+    bundle = tmp_path / "_internal"
+    bundle.mkdir()
+    monkeypatch.setattr(sys, "_MEIPASS", str(bundle), raising=False)
+    monkeypatch.setenv("GST_PLUGIN_PATH", "/usr/lib/gstreamer-1.0")
+    monkeypatch.setenv("GST_PLUGIN_SYSTEM_PATH", "/usr/lib/gstreamer-1.0")
+    monkeypatch.setenv("GST_REGISTRY", "/home/user/.cache/gstreamer-1.0/registry.bin")
+
+    window._use_the_system_gstreamer()
+
+    assert os.environ["GST_PLUGIN_PATH"] == "/usr/lib/gstreamer-1.0"
+    assert os.environ["GST_PLUGIN_SYSTEM_PATH"] == "/usr/lib/gstreamer-1.0"
+    assert os.environ["GST_REGISTRY"].startswith("/home/user/")
+
+
 def test_a_frozen_directory_that_exists_is_left_alone(monkeypatch, tmp_path) -> None:
     """目录真的在 (别的形态把桌面栈收进了包) 就别动它 —— 那条路本来就该走包里的。
 

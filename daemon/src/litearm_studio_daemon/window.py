@@ -143,6 +143,49 @@ def _set_desktop_identity() -> None:
 #: ⚠ 名字不能改: 它们是 GLib 自己读的变量, 不是我们的约定。
 FROZEN_STACK_ENV = ("GI_TYPELIB_PATH", "GIO_MODULE_DIR")
 
+#: PyInstaller 的 GStreamer runtime hook (`pyi_rth_gstreamer`) 也指向包内：
+#: `GST_PLUGIN_PATH` 是 `_MEIPASS`（扫描整棵 `_internal`，把 Python 扩展 `.so`
+#: 当插件加载）、`GST_PLUGIN_SYSTEM_PATH=''`（禁掉系统插件）、`GST_REGISTRY` 指向
+#: 包内 registry。WebKit 的渲染子进程继承这些变量后，GStreamer 会在
+#: `_internal/python3.10/lib-dynload/` 里逐个尝试加载 `_ssl`/`_hashlib` 等扩展
+#: （undefined symbol 警告只是运气好，真冲突就是段错误）。这几条同样交回系统。
+FROZEN_RENDERER_ENV = ("GST_PLUGIN_PATH", "GST_PLUGIN_SYSTEM_PATH", "GST_REGISTRY")
+
+
+def _use_the_system_gstreamer() -> None:
+    """把 PyInstaller 的 GStreamer 变量收回系统那一份（见 `FROZEN_RENDERER_ENV`）。"""
+    bundle = getattr(sys, "_MEIPASS", None)
+    if not bundle:
+        return
+    bundle_real = os.path.realpath(bundle)
+    for name in FROZEN_RENDERER_ENV:
+        value = os.environ.get(name)
+        if value is None:
+            continue
+        if name == "GST_PLUGIN_SYSTEM_PATH":
+            # 空串 = "不要系统插件"；删掉才回到发行版默认目录。
+            if value == "":
+                os.environ.pop(name, None)
+            continue
+        if name == "GST_REGISTRY":
+            real = os.path.realpath(value)
+            if real == bundle_real or real.startswith(bundle_real + os.sep):
+                os.environ.pop(name, None)
+            continue
+        # GST_PLUGIN_PATH：保留包外的条目，只摘包内目录。
+        kept = []
+        for entry in value.split(os.pathsep):
+            if not entry:
+                continue
+            real = os.path.realpath(entry)
+            if real == bundle_real or real.startswith(bundle_real + os.sep):
+                continue
+            kept.append(entry)
+        if kept:
+            os.environ[name] = os.pathsep.join(kept)
+        else:
+            os.environ.pop(name, None)
+
 
 def _use_the_system_stack() -> None:
     """把上面那几个变量收回来 —— 那些东西改由目标机提供 (见 packaging/hooks/hook-gi.py)。
@@ -165,6 +208,7 @@ def _use_the_system_stack() -> None:
         if pointed_at and not os.path.exists(pointed_at):
             del os.environ[name]
             log.debug("%s 指向的包内目录不存在 (%s), 交回系统那一份", name, pointed_at)
+    _use_the_system_gstreamer()
 
 
 def _will_use_gtk() -> bool:
