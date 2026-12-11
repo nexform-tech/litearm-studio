@@ -8,7 +8,7 @@ name = "litearm-studio-daemon"
 # 但**写法必须改**: 规范原文的 `0.0.0-semantic-release` **不是合法的 PEP 440
 # 版本号**, setuptools 会在 `pip install -e` 时直接拒绝
 # (`configuration error: project.version must be pep440`) —— 这也是兄弟仓
-# litearm-python 的 pyproject 里写着实际版本号 `2.1.0` 的原因。
+# litearm-python 的 pyproject 里写着实际版本号 `2.5.0` 的原因。
 # PEP 440 允许的本地版本段用 `+`, 故写成 `0.0.0+semantic-release`: 语义相同
 # (0.0.0 + 标记 semantic-release), 且合法。
 # 本包**不发布到任何索引** (release.yml 是 source-only 形态, 没有 publish job),

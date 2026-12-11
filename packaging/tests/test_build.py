@@ -128,7 +128,8 @@ def test_window_build_args_prefers_qt_when_both_bindings_are_present(monkeypatch
 def test_arm_build_args_collects_the_sdk_and_its_serial_dependency(monkeypatch):
     _installed(monkeypatch, "litearm", "serial")
 
-    assert build.arm_build_args() == ["--collect-all", "litearm", "--collect-all", "serial"]
+    assert build.arm_build_args() == [
+        "--collect-submodules", "litearm", "--collect-all", "serial"]
 
 
 def test_arm_build_args_refuses_to_package_an_armless_build(monkeypatch):
