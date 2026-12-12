@@ -123,6 +123,7 @@ export function SoloConsole() {
               setRotStep={vm.setRotStep}
               onMovelTarget={vm.movelTarget}
               onSyncCurrentPose={vm.syncCurrentTcpPose}
+              onMovePath={vm.movePath}
             />
           )}
         </div>

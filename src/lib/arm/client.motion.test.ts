@@ -138,6 +138,22 @@ describe('ArmClient motion mutex and notify throttle', () => {
     await inFlight
   })
 
+  it('sends move_path with the pose list and releases the mutex on its reply', async () => {
+    const { client, ws } = connectedClient()
+    const poses = [
+      [0.3, 0, 0.4, 3.1416, 0, 0],
+      [0.31, 0, 0.4, 3.1416, 0, 0],
+    ] as [number, number, number, number, number, number][]
+    const inFlight = client.movePath(poses, 0.3)
+    expect(client.motionBusy).toBe(true)
+
+    const frame = ws.lastFrame('cmd')!
+    expect(frame).toMatchObject({ m: 'move_path', p: { poses, speed: 0.3 } })
+    ws.receive({ t: 'res', id: frame.id, ok: true, v: null })
+    await inFlight
+    expect(client.motionBusy).toBe(false)
+  })
+
   it('releases the motion mutex when the socket drops mid-motion', async () => {
     vi.useFakeTimers()
     const { client, ws } = connectedClient()

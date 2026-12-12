@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   getJointParams: vi.fn(),
   getTcpPose: vi.fn(),
   movel: vi.fn(),
+  movePath: vi.fn(),
   movej: vi.fn(),
   movejSync: vi.fn(),
   // 连接时的调速器归一化（issue #236）会走这条；缺了 effect 里会抛 `not a function`。
@@ -35,6 +36,7 @@ vi.mock('@/lib/arm', () => ({
     getJointParams: mocks.getJointParams,
     getTcpPose: mocks.getTcpPose,
     movel: mocks.movel,
+    movePath: mocks.movePath,
     movej: mocks.movej,
     movejSync: mocks.movejSync,
     setSpeed: mocks.setSpeed,
@@ -297,6 +299,7 @@ describe('useSoloState unavailable feedback', () => {
     mocks.getJointParams.mockReset().mockResolvedValue(LIMITS)
     mocks.getTcpPose.mockReset().mockResolvedValue([0.32, 0, 0.45, 0, 1.57, 0])
     mocks.movel.mockReset().mockResolvedValue(null)
+    mocks.movePath.mockReset().mockResolvedValue(null)
     mocks.movej.mockReset().mockResolvedValue(null)
     mocks.movejSync.mockReset().mockResolvedValue(null)
     mocks.setSpeed.mockReset().mockResolvedValue(null)
@@ -328,6 +331,52 @@ describe('useSoloState unavailable feedback', () => {
     expect(mocks.movel).not.toHaveBeenCalled()
     expect(mocks.getTcpPose).not.toHaveBeenCalled()
     expect(mocks.toastWarning).toHaveBeenCalled()
+  })
+
+  it('sends a multi-point Cartesian path through move_path', async () => {
+    const { result } = await renderSolo()
+    const poses: [number, number, number, number, number, number][] = [
+      [0.3, 0, 0.4, 0, 1.57, 0],
+      [0.31, 0, 0.4, 0, 1.57, 0],
+    ]
+
+    await act(async () => {
+      await result.current.movePath(poses)
+    })
+
+    expect(mocks.movePath).toHaveBeenCalledWith(poses, 0.5)
+  })
+
+  it('refuses a path when the firmware has no Cartesian planner', async () => {
+    mocks.conn = { cart: false }
+    const { result } = await renderSolo()
+
+    await act(async () => {
+      await result.current.movePath([[0.3, 0, 0.4, 0, 1.57, 0]])
+    })
+
+    expect(mocks.movePath).not.toHaveBeenCalled()
+    expect(mocks.toastWarning).toHaveBeenCalledWith(
+      expect.stringContaining('笛卡尔'),
+      { id: 'solo-cart-unsupported' },
+    )
+  })
+
+  it('refuses more than 32 waypoints before sending anything', async () => {
+    const { result } = await renderSolo()
+    const poses = Array.from({ length: 33 }, () =>
+      [0.3, 0, 0.4, 0, 1.57, 0] as [number, number, number, number, number, number],
+    )
+
+    await act(async () => {
+      await result.current.movePath(poses)
+    })
+
+    expect(mocks.movePath).not.toHaveBeenCalled()
+    expect(mocks.toastWarning).toHaveBeenCalledWith(
+      expect.stringContaining('32'),
+      { id: 'solo-path-limit' },
+    )
   })
 
   it('warns when the arm is connected but not enabled', async () => {

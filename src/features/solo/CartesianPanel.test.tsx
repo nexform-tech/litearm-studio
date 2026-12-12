@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
 import type { PadCell } from '@/components/DirectionPad'
@@ -55,6 +55,39 @@ function renderPanel(overrides: Partial<Parameters<typeof CartesianPanel>[0]> = 
     />,
   )
 }
+
+describe('CartesianPanel waypoint list', () => {
+  beforeEach(async () => {
+    await i18n.changeLanguage('zh')
+  })
+
+  it('records the current pose and runs the collected waypoints', async () => {
+    const onSyncCurrentPose = vi.fn().mockResolvedValue({
+      pos: [0.3, 0, 0.4],
+      rpy: [0, 1.57, 0],
+    })
+    const onMovePath = vi.fn().mockResolvedValue(undefined)
+    renderPanel({ onSyncCurrentPose, onMovePath })
+
+    fireEvent.click(screen.getByTestId('waypoint-add'))
+    await waitFor(() => expect(screen.getByText('#1')).toBeTruthy())
+    fireEvent.click(screen.getByTestId('waypoint-add'))
+    await waitFor(() => expect(screen.getByText('#2')).toBeTruthy())
+
+    fireEvent.click(screen.getByTestId('waypoint-run'))
+    await waitFor(() => expect(onMovePath).toHaveBeenCalledTimes(1))
+    expect(onMovePath.mock.calls[0][0]).toHaveLength(2)
+  })
+
+  it('does not record when the current pose cannot be read', async () => {
+    const onSyncCurrentPose = vi.fn().mockResolvedValue(null)
+    renderPanel({ onSyncCurrentPose })
+
+    fireEvent.click(screen.getByTestId('waypoint-add'))
+    await waitFor(() => expect(onSyncCurrentPose).toHaveBeenCalledTimes(1))
+    expect(screen.queryByText('#1')).toBeNull()
+  })
+})
 
 describe('CartesianPanel capability notice', () => {
   beforeEach(async () => {
