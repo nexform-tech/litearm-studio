@@ -17,7 +17,8 @@
     "unsupported": "仅 Linux 系统",
     "unsupportedShort": "夹爪仅支持 Linux 系统，当前不可用。",
     "unsupportedWhy": "夹爪 SDK 依赖 Linux SocketCAN（PF_CAN），Windows 版无法加载。",
-    "connectHint": "连接夹爪（与机械臂共用同一条 CAN 总线）"
+    "connectHint": "连接夹爪（与机械臂共用同一条 CAN 总线）",
+    "disconnectHint": "断开夹爪会话（不会断开机械臂）"
   },
   "source": {
     "label": "标定来源",
