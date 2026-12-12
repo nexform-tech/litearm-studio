@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useSoloState } from './useSoloState'
 import { PreviewPanel } from './PreviewPanel'
@@ -7,12 +8,22 @@ import { ControlBar } from './ControlBar'
 import { JointSpacePanel } from './JointSpacePanel'
 import { CartesianPanel } from './CartesianPanel'
 import { GripperPanel } from './GripperPanel'
+import { SegmentedControl, type SegItem } from '../../components/SegmentedControl'
 import { StopButton } from '../../components/StopButton'
 import { ROW_OVERFLOW, SCROLL_COLUMN, SIDE_COL_WIDE } from '../../lib/responsive'
 
+type JogMode = 'joint' | 'cartesian'
+
 export function SoloConsole() {
   const vm = useSoloState()
+  const { t } = useTranslation(['common', 'solo'])
   const simMode = vm.simMode
+  const [jogMode, setJogMode] = useState<JogMode>('joint')
+  const [showMetrics, setShowMetrics] = useState(true)
+  const jogTabs: SegItem[] = [
+    { key: 'joint', label: t('solo:submodes.joint'), active: jogMode === 'joint', onClick: () => setJogMode('joint') },
+    { key: 'cartesian', label: t('solo:submodes.cartesian'), active: jogMode === 'cartesian', onClick: () => setJogMode('cartesian') },
+  ]
 
   return (
     <div style={{ flex: 1, display: 'flex', gap: '0.875rem', padding: '0.875rem', minHeight: '0rem', ...ROW_OVERFLOW }}>
@@ -28,6 +39,8 @@ export function SoloConsole() {
         />
         <MetricsPanel
           compact
+          collapsed={!showMetrics}
+          onToggleCollapsed={() => setShowMetrics((v) => !v)}
           metrics={vm.metricSeries}
           activeMetric={vm.activeMetric}
           selectMetric={vm.selectMetric}
@@ -64,35 +77,52 @@ export function SoloConsole() {
             各行），窗口不够高时保持内容高度、绝不压缩 —— 否则这里的 flex:1 会把
             关节卡片挤到内容高度以下，再被卡片的 overflow-hidden 裁掉，中列反而不滚。 */}
         <div style={{ flex: '1 0 auto', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-          <JointSpacePanel
-            joints={vm.joints}
-            releaseOnly={vm.releaseOnly}
-            toggleReleaseOnly={vm.toggleReleaseOnly}
-            disabled={!vm.enabled}
-            onDispatch={vm.dispatchJoint}
-            onDispatchAll={vm.dispatchJoints}
-            radOfPct={vm.radOfPct}
-          />
-          <CartesianPanel
-            simMode={simMode}
-            connected={vm.realConnected}
-            enabled={vm.enabled}
-            cartUnsupported={vm.cartUnsupported}
-            cartProbeSilent={vm.cartProbeSilent}
-            frames={vm.frames}
-            transCells={vm.transCells}
-            rotCells={vm.rotCells}
-            onJogPress={vm.onJogPress}
-            onJogRelease={vm.onJogRelease}
-            transSteps={vm.transSteps}
-            rotSteps={vm.rotSteps}
-            transStep={vm.transStep}
-            rotStep={vm.rotStep}
-            setTransStep={vm.setTransStep}
-            setRotStep={vm.setRotStep}
-            onMovelTarget={vm.movelTarget}
-            onSyncCurrentPose={vm.syncCurrentTcpPose}
-          />
+          {/* 关节与笛卡尔共用一块操作区：模式只决定下面渲染哪一组控件，不再上下各占一块。 */}
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-[0.875rem] border border-line bg-card px-3 py-2">
+            <div className="text-[0.8125rem] font-semibold text-ink-strong">{t('solo:jog.title')}</div>
+            <SegmentedControl
+              items={jogTabs}
+              ariaLabel={t('solo:jog.title')}
+              containerStyle={{ display: 'flex', gap: '0.1875rem', background: 'var(--line-soft)', borderRadius: '0.5625rem', padding: '0.1875rem' }}
+              itemStyle={{ padding: '0.25rem 0.75rem', borderRadius: '0.4375rem', fontSize: '0.75rem', color: 'var(--ink-subtle)', fontWeight: 500 }}
+              activeItemStyle={{ background: 'var(--seg-active)', color: 'var(--ink)', fontWeight: 650, boxShadow: '0 0.0625rem 0.125rem rgba(16,24,40,.1)' }}
+            />
+          </div>
+
+          {jogMode === 'joint' ? (
+            <JointSpacePanel
+              joints={vm.joints}
+              releaseOnly={vm.releaseOnly}
+              toggleReleaseOnly={vm.toggleReleaseOnly}
+              disabled={!vm.enabled}
+              onDispatch={vm.dispatchJoint}
+              onDispatchAll={vm.dispatchJoints}
+              radOfPct={vm.radOfPct}
+              onJogStart={vm.startJointJog}
+              onJogEnd={vm.stopJointJog}
+            />
+          ) : (
+            <CartesianPanel
+              simMode={simMode}
+              connected={vm.realConnected}
+              enabled={vm.enabled}
+              cartUnsupported={vm.cartUnsupported}
+              cartProbeSilent={vm.cartProbeSilent}
+              frames={vm.frames}
+              transCells={vm.transCells}
+              rotCells={vm.rotCells}
+              onJogPress={vm.onJogPress}
+              onJogRelease={vm.onJogRelease}
+              transSteps={vm.transSteps}
+              rotSteps={vm.rotSteps}
+              transStep={vm.transStep}
+              rotStep={vm.rotStep}
+              setTransStep={vm.setTransStep}
+              setRotStep={vm.setRotStep}
+              onMovelTarget={vm.movelTarget}
+              onSyncCurrentPose={vm.syncCurrentTcpPose}
+            />
+          )}
         </div>
       </div>
 

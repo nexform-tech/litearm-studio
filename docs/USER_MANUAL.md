@@ -158,7 +158,7 @@ Shows one real-time waveform at a time; you pick which metric it plots:
 
 ![Telemetry Curve](images/en/06_solo_telemetry.png)
 
-- Placement: the panel sits under "Current Pose" in the left column at a fixed height (about 10rem, scaling with the window's font size), enough for one readable chart;
+- Placement: the panel sits under "Current Pose" in the left column at a fixed height (about 10rem, scaling with the window's font size), enough for one readable chart. The `Hide joint metrics / Show joint metrics` control at the right end of the title row collapses it to the title row;
 - Metric Tabs: Switch between Temperature (°C), Velocity (rad/s), and Torque (Nm). The panel draws only the selected metric; the tabs are how you look at the others, instead of squeezing three charts together. The three tabs share the title row with the title and "Pause/Resume".
 - Remembered Choice: The selected metric is restored the next time you open the control page; temperature is the default.
 - Channel Filters: The joint list has its own row under the title row, one checkbox per joint. Tick a box to plot that joint, clear it to hide the curve; the checkbox accent matches the curve colour. "Select All" closes the row on the right.
@@ -197,8 +197,10 @@ The first row of the control bar holds six buttons ordered by kind: the two stat
 
 ### 3.5 Joint Space Control
 
+- Joint / Cartesian mode switch: the top of the jog area switches between the two control sets; only the selected set is shown, instead of stacking both blocks;
+- Joint direction jog: each of J1–J7 has a `−` / `+` pair, 14 buttons total. Hold to move continuously; release to stop. The hold speed is the lower of the global slider and 10% of rated speed, so even a 100% slider cannot exceed 10%; a short tap moves about 0.5%;
 - J1–J7 Independent Sliders: Mapped to the joint limits. While a move is in flight the slider shows the **commanded target** (percentage and radians), while the Status card keeps showing the **measured** joint angle; once the move lands the slider follows the measurement again;
-- Nudge Buttons: Single-step micro adjustments (`◀` / `▶`) per joint;
+- Nudge Buttons: `−` / `+` single-step 1% adjustments per joint;
 - Send on Release:
   - Checked (default): Command is issued immediately when releasing the slider; the "Send" button in the panel header is greyed out but stays in place;
   - Unchecked: Staging mode; adjust multiple sliders and click "Send" to execute a coordinated multi-joint motion.
@@ -217,7 +219,7 @@ Supports spatial pose adjustments referenced to the end-effector tool:
   - Base: Grounded to the robot mounting base;
   - Tool: Dynamic reference aligned with tool TCP orientation;
 - Translation Pad (a cross): the top pair is `Z+ / Z−` (up/down), the vertical axis is `X+ / X−` (forward/back) and the horizontal axis is `Y+ / Y−` (left/right). Long-press for continuous linear moves; stop on release. Step size 1 / 5 / 10 / 25 / 50 mm, chosen on the title row;
-- Rotation Pad (the same cross): the top pair is `RZ+ / RZ−`, the vertical axis is `RY− / RY+` and the horizontal axis is `RX+ / RX−`. Long-press to rotate around the TCP; stop on release. Step size 1 / 5 / 10 / 15 / 30°;
+- Rotation Pad (the same cross): the top pair is `RZ+ / RZ−`, the vertical axis is `RY− / RY+` and the horizontal axis is `RX+ / RX−`. Long-press to rotate around the TCP; stop on release. Step size 0.2 / 1 / 5 / 10 / 15 / 30°;
 - Two cards side by side: the end-effector trim card on the left holds the jog pads and the linear-motion card on the right holds the absolute pose inputs, with no sub-mode tabs to switch between;
 - Reference frame: `Base Frame / Tool Frame` lives on the title row and already says which frame is in use, so the separate origin badge is gone.
 

@@ -72,7 +72,9 @@
     "noLiveData": "Disconnected · No real-time data",
     "selectAll": "Select All",
     "pause": "Pause",
-    "resume": "Resume"
+    "resume": "Resume",
+    "show": "Show joint metrics",
+    "hide": "Hide joint metrics"
   },
   "render": {
     "webglUnsupported": "WebGL is unavailable in this environment, so the arm model cannot be shown. Check the graphics driver, or use a browser that supports WebGL.",

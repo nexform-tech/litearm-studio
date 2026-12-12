@@ -60,7 +60,13 @@ export function jointRangeLabel(count: number): string {
 }
 
 export const TRANS_STEPS = ['1 mm', '5 mm', '10 mm', '25 mm', '50 mm']
-export const ROT_STEPS = ['1 °', '5 °', '10 °', '15 °', '30 °']
+export const ROT_STEPS = ['0.2 °', '1 °', '5 °', '10 °', '15 °', '30 °']
+
+/** 关节长按点动的轨迹倍率上限：无论全局滑条多高，点动都不超过额定速度的 10%。 */
+export const JOINT_JOG_SPEED = 0.1
+/** 长按点动的重复周期与每拍步进（百分比量程）。0.5% × 8.3 Hz ≈ 4.2%/s。 */
+export const JOINT_JOG_INTERVAL_MS = 120
+export const JOINT_JOG_STEP_PCT = 0.5
 
 // 笛卡尔点动路点数：首段单步为 1 个 step（单击精确单步），续段长按为连续点动。
 export const FIRST_SEGMENT_POINTS = 1
