@@ -118,6 +118,9 @@ export function GripperPanel() {
   const busyText = vm.busy.busy ? vm.busy.what || t('gripper:busy.label') : ''
   const probing = vm.calib != null && vm.calib.phase !== 'done' && vm.calib.phase !== 'failed'
   const positionText = state?.positionMm == null ? t('gripper:aperture.unknown') : state.positionMm.toFixed(1)
+  // `fresh` is false both when disabled and when the link stops; only the second case is
+  // a warning worth showing. A disabled gripper already says so in the action button.
+  const staleReadout = state != null && !state.fresh && vm.enabled
 
   return (
     /* 撑满右列剩余高度：卡片吃掉余量，多出来的空间由 `justify-between` 均分到
@@ -478,12 +481,12 @@ export function GripperPanel() {
             <span
               className={cn(
                 'flex items-center justify-center gap-0.5 text-[0.59375rem] font-medium',
-                state && !state.fresh ? 'text-warn' : 'text-muted-foreground',
+                staleReadout ? 'text-warn' : 'text-muted-foreground',
               )}
-              title={state && !state.fresh ? t('gripper:readout.stale') : undefined}
+              title={staleReadout ? t('gripper:readout.stale') : undefined}
             >
               <Thermometer size="0.5625rem" />
-              {state && !state.fresh
+              {staleReadout
                 ? `${t('gripper:readout.temperature')} · ${t('gripper:readout.staleShort')}`
                 : t('gripper:readout.temperature')}
             </span>
