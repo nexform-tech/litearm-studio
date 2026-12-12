@@ -360,7 +360,7 @@ STATE_SAMPLE: Final[str] = "state.sample"
 #: show them, but a JSONL file that records every 10 Hz read is not a log, it is
 #: a packet capture. Failures are always INFO-or-worse, so nothing is lost.
 NOTABLE_COMMANDS: Final[frozenset] = frozenset({
-    "enable", "disable", "estop", "home", "movej", "movej_sync", "movel", "reset",
+    "enable", "disable", "estop", "home", "movej", "movej_sync", "movel", "move_path", "reset",
     "clear_faults", "save_params", "reset_factory_params", "zero_g_start",
     "zero_g_stop", "activate", "firmware_upgrade", "firmware_cancel",
 })

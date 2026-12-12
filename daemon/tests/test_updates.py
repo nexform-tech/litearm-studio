@@ -35,6 +35,11 @@ def test_required_update_blocks_the_synchronized_motion_command() -> None:
     assert "movej_sync" in updates.REQUIRED_UPDATE_BLOCKED_COMMANDS
 
 
+def test_required_update_blocks_the_cartesian_path_command() -> None:
+    """`move_path` moves the arm just like `movel`; a required update must gate it."""
+    assert "move_path" in updates.REQUIRED_UPDATE_BLOCKED_COMMANDS
+
+
 def _manifest(**overrides) -> dict:
     """一份合法的 Windows 便携清单; 覆盖字段来构造坏形状。"""
     doc = {

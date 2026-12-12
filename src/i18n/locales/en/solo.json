@@ -32,6 +32,7 @@
     "cartesianJog": "Cartesian jog",
     "stopJog": "Stop jog",
     "cartesianMovel": "Cartesian linear move (movel)",
+    "cartesianPath": "Cartesian waypoint path",
     "jointMotion": "Joint {{n}} motion",
     "jointMotionAll": "Joint motion",
     "readTcpPose": "Read current TCP pose"
@@ -83,6 +84,23 @@
     "syncCurrentPose": "Sync Current Pose",
     "movelBtn": "Move to target pose",
     "movelMoving": "Moving...",
+    "waypoints": {
+      "title": "Waypoint list",
+      "record": "Record current",
+      "replace": "Replace selected",
+      "run": "Run waypoints",
+      "runBusy": "Running...",
+      "empty": "No waypoints yet: jog to a target, then click Record current.",
+      "hint": "Up to 32 points, executed in list order; clear the path before running.",
+      "clear": "Clear",
+      "remove": "Remove",
+      "up": "Move up",
+      "down": "Move down",
+      "load": "Load",
+      "count": "{{count}}/32",
+      "emptyWarning": "Record at least one waypoint first",
+      "limitWarning": "A path can contain at most 32 waypoints"
+    },
     "pad": {
       "fwd": "Forward",
       "back": "Back",

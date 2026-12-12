@@ -633,8 +633,8 @@ def test_energy_down_set_is_exactly_estop_and_disable() -> None:
     assert ENERGY_DOWN_COMMANDS == frozenset({"estop", "disable"})
 
 
-def test_motion_commands_set_is_exactly_the_four_motion_entries() -> None:
-    assert MOTION_COMMANDS == frozenset({"home", "movej", "movej_sync", "movel"})
+def test_motion_commands_set_is_exactly_the_five_motion_entries() -> None:
+    assert MOTION_COMMANDS == frozenset({"home", "movej", "movej_sync", "movel", "move_path"})
 
 
 def test_motion_flag_returns_to_false_after_a_real_fake_move(
@@ -651,6 +651,27 @@ def test_movej_sync_dispatches_to_the_sdk(fake_session: Session) -> None:
     assert _wait(lambda: (fake_session.state() or {}).get("q", [None])[0]
                  == pytest.approx(0.1, abs=1e-3)), fake_session.state()
     assert fake_session.motion_in_flight() is False
+
+
+def test_move_path_dispatches_to_the_sdk(fake_session: Session) -> None:
+    """`move_path` must reach `Arm.move_path` and return its CartPlan summary."""
+    fake_session.execute("enable", {})
+    result = fake_session.execute("move_path", {
+        "poses": [POSE, [0.31, 0.0, 0.40, 3.1416, 0.0, 0.0]], "speed": 0.3,
+    })
+    assert result is not None
+    assert fake_session.motion_in_flight() is False
+
+
+@pytest.mark.parametrize("poses", [
+    [],
+    [POSE[:3]],
+    [[0.1, 0.2, 0.3, 0.0, 0.0, "x"]],
+    [POSE] * 33,
+])
+def test_move_path_rejects_bad_pose_lists(fake_session: Session, poses: list) -> None:
+    with pytest.raises(ValueError):
+        fake_session.execute("move_path", {"poses": poses})
 
 
 def test_superseding_movej_sync_is_accepted_while_a_motion_is_in_flight(
