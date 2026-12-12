@@ -76,6 +76,8 @@
     "torque": "Torque",
     "velocity": "Velocity",
     "temperature": "Temperature",
+    "mosCoil": "MOS/Coil",
+    "mosCoilTitle": "MOSFET driver temperature / motor coil temperature",
     "state": "State",
     "errorCode": "Error code",
     "stale": "No gripper status frame arrived in the last 200 ms; the readings may not be live",
