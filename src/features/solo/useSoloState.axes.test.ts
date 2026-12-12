@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   getTcpPose: vi.fn(),
   movel: vi.fn(),
   movej: vi.fn(),
+  movejSync: vi.fn(),
   home: vi.fn(),
   setSpeed: vi.fn(),
   toastWarning: vi.fn(),
@@ -34,6 +35,7 @@ vi.mock('@/lib/arm', () => ({
     getTcpPose: mocks.getTcpPose,
     movel: mocks.movel,
     movej: mocks.movej,
+    movejSync: mocks.movejSync,
     home: mocks.home,
     setSpeed: mocks.setSpeed,
   },
@@ -89,6 +91,7 @@ describe('useSoloState axis count', () => {
     mocks.getTcpPose.mockReset().mockResolvedValue([0.32, 0, 0.45, 0, 1.57, 0])
     mocks.movel.mockReset().mockResolvedValue(null)
     mocks.movej.mockReset().mockResolvedValue(null)
+    mocks.movejSync.mockReset().mockResolvedValue(null)
     mocks.home.mockReset().mockResolvedValue(null)
     mocks.setSpeed.mockReset().mockResolvedValue(null)
     mocks.toastWarning.mockReset()
@@ -157,7 +160,7 @@ describe('useSoloState axis count', () => {
       await Promise.resolve()
     })
 
-    const [target] = mocks.movej.mock.calls[0]
+    const [target] = mocks.movejSync.mock.calls[0]
     expect(target).toEqual([0]) // HOME_JOINTS[0] = 0，第 2..7 轴不再跟着下发
   })
 
@@ -172,7 +175,7 @@ describe('useSoloState axis count', () => {
       await Promise.resolve()
     })
 
-    const [target] = mocks.movej.mock.calls[0]
+    const [target] = mocks.movejSync.mock.calls[0]
     expect(target).toEqual([0, 0.5, 0, -1, 0, 0.6, 0])
   })
 
