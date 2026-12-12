@@ -285,8 +285,9 @@ describe('GripperPanel', () => {
     render(<GripperPanel />)
     expect(screen.queryByTestId('gripper-gate')).toBeNull()
     expect(screen.queryByText(/No usable calibration|没有可用标定/)).toBeNull()
-    // "未连接" 仍然由禁用原因说清楚，不是把这个提示也一并吞掉。
-    expect(screen.getByTestId('gripper-disabled-reason').textContent).toMatch(/Disconnected|未连接/)
+    // "未连接" 由右上角状态徽标说清楚；连接/使能下面的原因行不再重复同一句。
+    expect(screen.getByTestId('gripper-status').textContent).toMatch(/Disconnected|未连接/)
+    expect(screen.queryByTestId('gripper-disabled-reason')).toBeNull()
   })
 
   it('keeps the stop reachable while a move is running, and offers reset once latched', () => {

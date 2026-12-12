@@ -237,7 +237,7 @@ Supports spatial pose adjustments referenced to the end-effector tool:
 The LiteGrip two-finger parallel gripper shares the arm's CAN bus and fills the control page's right column below the E-stop. It is available in the Linux build only: its SDK needs Linux SocketCAN (`PF_CAN`), which the Windows build cannot load. On Windows the panel stays in place, disabled and labelled **Linux only**; the rest of the page is unchanged. It has its own connection, enable and stop controls; the CAN channel, mounting, calibration and travel are configured in **Settings → Gripper & bus** (§5.4), and the panel repeats the channel and CAN ID as one line of monospace text at the bottom.
 
 - Connect / Disconnect: open or close the gripper session. **Connect** is available only when the daemon runs a gripper session. The Windows build never has one; on Linux, start without `--no-gripper` and with the `litegrip` SDK installed;
-- Enable / Disable: energise or release the gripper drive. Opening, closing and calibration need the drive enabled;
+- Connect / Enable: each is a single toggle; the label says what the next press does (Connect ↔ Disconnect, Enable ↔ Disable). Opening, closing and calibration need the drive enabled;
 - Opening: the slider sets the target opening in millimetres and sends it on release; the live reading sits next to the panel title;
 - Open / Close: drive to the open or closed mechanical stop;
 - Grasp: close with the **target force** limit, so a fragile part is not crushed;
@@ -248,7 +248,7 @@ The LiteGrip two-finger parallel gripper shares the arm's CAN bus and fills the 
 
 ### 3.8 Taught trajectories
 
-The **Taught trajectories** card on the control page records a zero-gravity drag as a replayable joint trajectory.
+The **Taught trajectories** card in the right column, below the gripper, records a zero-gravity drag as a replayable joint trajectory. Gripper parameters and calibration are collapsed by default; the right column fits without scrolling at 1440×900.
 
 - Start recording: enter zero gravity, support the arm, then click **Start recording**. The button area shows the live point count and elapsed time;
 - Stop recording: click **Stop recording**. A take with fewer than 2 samples is discarded; the rest is reduced to at most 50 points;

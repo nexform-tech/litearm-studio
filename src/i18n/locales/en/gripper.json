@@ -17,7 +17,8 @@
     "unsupported": "Linux only",
     "unsupportedShort": "The gripper is Linux-only and cannot be used here.",
     "unsupportedWhy": "The gripper SDK needs Linux SocketCAN (PF_CAN); the Windows build cannot load it.",
-    "connectHint": "Connect the gripper (it shares the arm's CAN bus)"
+    "connectHint": "Connect the gripper (it shares the arm's CAN bus)",
+    "disconnectHint": "Close the gripper session (the arm connection stays open)"
   },
   "source": {
     "label": "Calibration",
