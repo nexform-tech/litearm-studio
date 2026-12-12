@@ -192,7 +192,14 @@ export class MotionSupersededError extends Error {
 }
 
 export function isMotionSuperseded(err: unknown): boolean {
-  return !!err && typeof err === 'object' && (err as { superseded?: unknown }).superseded === true
+  if (!!err && typeof err === 'object' && (err as { superseded?: unknown }).superseded === true) {
+    return true
+  }
+  // daemon 的接管队列用 `MotionSupersededError` 结算**被替换的排队命令** ——
+  // 它同样不是操作员要看的失败。这里认 `err.kind` 而不是本地序号：多客户端
+  // 或"最新那条恰好被替换"时，序号可能还是当前这条（issue #281）。
+  return !!err && typeof err === 'object' &&
+    (err as CommandError).err?.kind === 'MotionSupersededError'
 }
 
 /**
@@ -922,10 +929,12 @@ export class ArmClient {
       }
       return value
     } catch (err) {
-      // 接管后旧命令的失败 (典型: 15s 后 `未到位`) 不是操作员要看的错误。
+      // 接管后旧命令的失败 (典型: 15s 后 `未到位`) 不是操作员要看的错误；
+      // daemon 明确回的 `MotionSupersededError`（排队时被替换）同样如此。
       if (this._activeMotionSeq !== seq && this._activeMotionSeq !== 0) {
         throw new MotionSupersededError()
       }
+      if (isMotionSuperseded(err)) throw new MotionSupersededError()
       throw err
     } finally {
       // 只有最新那条运动落地才释放互斥；旧命令的 finally 不许抢。

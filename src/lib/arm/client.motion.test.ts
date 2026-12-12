@@ -226,6 +226,23 @@ describe('ArmClient motion mutex and notify throttle', () => {
     expect(isMotionSuperseded(oldError)).toBe(true)
   })
 
+  it('treats a daemon-reported superseded replacement as superseded', async () => {
+    const { client, ws } = connectedClient()
+
+    // daemon 的接管队列在排队时把这条替换掉了 —— 即使它是本客户端"最新"的一条，
+    // 也不该把一句 "已被更新的目标接管" 当成操作员错误弹出来 (issue #281)。
+    const move = client.movej([0.4], 0.5, { supersede: true })
+    const frame = ws.frames().filter((f) => f.m === 'movej').at(-1)!
+    ws.receive({
+      t: 'res', id: frame.id, ok: false,
+      err: { kind: 'MotionSupersededError', msg: '这条关节运动已被更新的目标接管' },
+    })
+
+    const err = await move.then(() => null, (e) => e)
+    expect(isMotionSuperseded(err)).toBe(true)
+    expect(client.motionBusy).toBe(false)
+  })
+
   it('walks the reconnect backoff up to the 30s clamp', async () => {
     vi.useFakeTimers()
     const { client, ws } = connectedClient()
