@@ -161,7 +161,7 @@ FLASH_STALL_GRACE_S = 12.0
 #: 运动类命令 —— 这四条在途时, 新的运动命令立刻被拒 (计划 2 节原则 3)。
 #: ⚠ `estop`/`disable`/`zero_g_stop` **不在此列**: 降能量方向的动作永远可达,
 #: 这正是原则 4 要的 (急停不能因为"运动互斥"而被挡住)。
-MOTION_COMMANDS = frozenset({"home", "movej", "movej_sync", "movel"})
+MOTION_COMMANDS = frozenset({"home", "movej", "movej_sync", "movel", "move_path"})
 
 #: 只读、可运动并行的查询 —— 走 `_read_executor`, 不排在在途运动后面。
 #:
@@ -253,6 +253,7 @@ COMMANDS: Dict[str, str] = {
     "movej": "关节运动 (arm.movej)",
     "movej_sync": "同步关节运动: 全关节同一拍到达 (arm.movej_sync)",
     "movel": "笛卡尔直线 (arm.move_l)",
+    "move_path": "笛卡尔多路点 (arm.move_path, 1..32 个位姿)",
     "stop_jog": "受控停止点动: movej 到最近一帧状态的关节角 (作废在途笛卡尔规划)",
     "set_speed": "全局调速 0-100 (arm.set_speed)",
     "get_tcp": "当前末端位姿 (arm.get_tcp)",
@@ -1715,6 +1716,10 @@ class Session:
                 # `get_tcp`, 不能与只读通道的位姿轮询并发 (见 `_tcp_gate`)。
                 with self._tcp_gate:
                     return statemap.jsonable(arm.move_l(_pose(p), _speed(p)))
+            if m == "move_path":
+                # 多路点同样由固件规划；SDK 在收尾时也会读 TCP，故共用 `_tcp_gate`。
+                with self._tcp_gate:
+                    return statemap.jsonable(arm.move_path(_poses(p), _speed(p)))
             if m == "stop_jog":
                 # 受控停止：目标 = 最近一帧状态的关节角。固件收到新的 movej 会先
                 # 作废在途笛卡尔规划，再从当前状态收口；与在途 movel 并行是安全的
@@ -2427,6 +2432,23 @@ def _pose(p: dict) -> List[float]:
     if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in pose):
         raise ValueError("位姿必须是 6 个数值")
     return [float(v) for v in pose]
+
+
+def _poses(p: dict) -> List[List[float]]:
+    """多路点参数：1..32 个 6 元组。上限与固件 `CART_MAX_GOAL` 一致。"""
+    poses = p.get("poses")
+    if not isinstance(poses, (list, tuple)) or not poses:
+        raise ValueError("move_path 需要 poses: [[x,y,z,rx,ry,rz], …]")
+    if len(poses) > 32:
+        raise ValueError("move_path 最多 32 个路点")
+    out: List[List[float]] = []
+    for i, pose in enumerate(poses):
+        if not isinstance(pose, (list, tuple)) or len(pose) != 6:
+            raise ValueError(f"poses[{i}] 需 6 元组 [x, y, z, rx, ry, rz]")
+        if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in pose):
+            raise ValueError(f"poses[{i}] 必须是 6 个数值")
+        out.append([float(v) for v in pose])
+    return out
 
 
 def _speed(p: dict) -> float:

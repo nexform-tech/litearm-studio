@@ -606,6 +606,12 @@ export class ArmClient {
     return this._guardMotion(() => this._sendCmd('movel', speed == null ? { pose } : { pose, speed }))
   }
 
+  /** 笛卡尔多路点运动：1..32 个 6 元组位姿，由固件依次规划。 */
+  movePath(poses: Pose6[], speed?: number): Promise<unknown> {
+    const params = speed == null ? { poses } : { poses, speed }
+    return this._guardMotion(() => this._sendCmd('move_path', params))
+  }
+
   /**
    * 受控停止点动：让 daemon 发一条 `movej` 到最近一帧状态的关节角。
    *

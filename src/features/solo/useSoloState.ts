@@ -853,6 +853,31 @@ export function useSoloState() {
         reportError('solo:ops.cartesianMovel', err)
       }
     },
+    movePath: async (poses: Pose6[]) => {
+      if (!ensureRealConnected()) return
+      if (cartHintKey) {
+        toast.warning(t(cartHintKey), { id: 'solo-cart-unsupported' })
+        return
+      }
+      if (!enableOn) {
+        toast.warning(t('common:errors.notEnabled'), { id: 'solo-not-enabled' })
+        return
+      }
+      if (poses.length === 0) {
+        toast.warning(t('solo:cartesian.waypoints.emptyWarning'), { id: 'solo-path-empty' })
+        return
+      }
+      if (poses.length > 32) {
+        toast.warning(t('solo:cartesian.waypoints.limitWarning'), { id: 'solo-path-limit' })
+        return
+      }
+      try {
+        await armClient.movePath(poses, s.speed / 100)
+        setLastError(null)
+      } catch (err) {
+        reportError('solo:ops.cartesianPath', err)
+      }
+    },
     syncCurrentTcpPose: async () => {
       if (!ensureRealConnected()) return null
       try {

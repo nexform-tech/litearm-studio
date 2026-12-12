@@ -6,7 +6,19 @@ import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { MoveRight, RefreshCw, Compass } from 'lucide-react'
+import {
+  ArrowDown,
+  ArrowUp,
+  Compass,
+  ListOrdered,
+  MoveRight,
+  Play,
+  Plus,
+  RefreshCw,
+  Trash2,
+} from 'lucide-react'
+import { cn } from '@/lib/utils'
+import type { Pose6 } from '@/lib/arm'
 import { cartUnsupportedHintKey } from './soloUtils'
 
 /** 步长选择器：标题行右侧的「平移: 10 mm / 旋转: 5 °」。 */
@@ -100,6 +112,7 @@ export function CartesianPanel({
   setRotStep,
   onMovelTarget,
   onSyncCurrentPose,
+  onMovePath,
 }: {
   simMode?: boolean
   connected?: boolean
@@ -119,6 +132,8 @@ export function CartesianPanel({
   setRotStep: (v: string) => void
   onMovelTarget?: (pos: [number, number, number], rpy: [number, number, number]) => Promise<void>
   onSyncCurrentPose?: () => Promise<{ pos: [number, number, number]; rpy: [number, number, number] } | null>
+  /** 依次执行已记录的多点路点（固件 `move_path`）。 */
+  onMovePath?: (poses: Pose6[]) => Promise<void>
 }) {
   const { t } = useTranslation(['common', 'solo'])
   const [targetX, setTargetX] = useState<number>(0.32)
@@ -129,6 +144,10 @@ export function CartesianPanel({
   const [targetYaw, setTargetYaw] = useState<number>(0)
   const [syncing, setSyncing] = useState(false)
   const [moving, setMoving] = useState(false)
+  const [waypoints, setWaypoints] = useState<Pose6[]>([])
+  const [selected, setSelected] = useState<number | null>(null)
+  const [recordingPoint, setRecordingPoint] = useState(false)
+  const [movingPath, setMovingPath] = useState(false)
 
   // 面板不可用的四种原因：仿真模式（不下发指令）、未连接、未使能、固件缺少笛卡尔规划。
   // 未使能必须在这里挡住：固件对每条 movel 回 `ERR [3A,3]`，现场会变成一串
@@ -164,6 +183,75 @@ export function CartesianPanel({
       setMoving(false)
     }
   }
+
+  const currentPose = (): Pose6 => [
+    targetX, targetY, targetZ, targetRoll, targetPitch, targetYaw,
+  ]
+
+  const recordCurrentPoint = async () => {
+    if (!onSyncCurrentPose || waypoints.length >= 32) return
+    setRecordingPoint(true)
+    try {
+      const res = await onSyncCurrentPose()
+      if (!res) return
+      setWaypoints((prev) =>
+        prev.length >= 32 ? prev : [...prev, [...res.pos, ...res.rpy] as Pose6],
+      )
+    } finally {
+      setRecordingPoint(false)
+    }
+  }
+
+  const loadWaypoint = (index: number) => {
+    const p = waypoints[index]
+    if (!p) return
+    setSelected(index)
+    setTargetX(p[0])
+    setTargetY(p[1])
+    setTargetZ(p[2])
+    setTargetRoll(p[3])
+    setTargetPitch(p[4])
+    setTargetYaw(p[5])
+  }
+
+  const replaceSelected = () => {
+    if (selected == null) return
+    setWaypoints((prev) => prev.map((p, i) => (i === selected ? currentPose() : p)))
+  }
+
+  const removeWaypoint = (index: number) => {
+    setWaypoints((prev) => prev.filter((_, i) => i !== index))
+    setSelected((prev) => {
+      if (prev == null) return prev
+      if (prev === index) return null
+      return prev > index ? prev - 1 : prev
+    })
+  }
+
+  const moveWaypoint = (index: number, delta: -1 | 1) => {
+    const target = index + delta
+    if (target < 0 || target >= waypoints.length) return
+    setWaypoints((prev) => {
+      const next = [...prev]
+      ;[next[index], next[target]] = [next[target], next[index]]
+      return next
+    })
+    setSelected((prev) => (prev === index ? target : prev === target ? index : prev))
+  }
+
+  const runPath = async () => {
+    if (!onMovePath || waypoints.length === 0) return
+    setMovingPath(true)
+    try {
+      await onMovePath(waypoints)
+    } finally {
+      setMovingPath(false)
+    }
+  }
+
+  const formatWaypoint = (p: Pose6) =>
+    `X ${p[0].toFixed(3)}  Y ${p[1].toFixed(3)}  Z ${p[2].toFixed(3)}  ` +
+    `RX ${p[3].toFixed(2)}  RY ${p[4].toFixed(2)}  RZ ${p[5].toFixed(2)}`
 
   return (
     /* 左右两张卡：右卡在同一行时固定 18rem，左卡吃掉其余宽度。卡片给一个明确的
@@ -262,6 +350,142 @@ export function CartesianPanel({
           <MoveRight className="size-3.5 shrink-0" />
           {moving ? t('solo:cartesian.movelMoving') : t('solo:cartesian.movelBtn')}
         </Button>
+      </Card>
+
+      {/* 多点路点：记录当前 TCP、排序、删除，然后交给固件 move_path 依次执行。 */}
+      <Card
+        data-testid="waypoint-panel"
+        className="flex w-full flex-none flex-col gap-2 rounded-[0.875rem] px-3.5 py-3"
+      >
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b pb-2">
+          <div className="flex items-center gap-1.5 text-[0.90625rem] font-semibold text-foreground">
+            <ListOrdered className="size-4 text-primary" />
+            {t('solo:cartesian.waypoints.title')}
+          </div>
+          <span className="font-mono text-[0.6875rem] text-muted-foreground">
+            {t('solo:cartesian.waypoints.count', { count: waypoints.length })}
+          </span>
+          <div className="ml-auto flex flex-wrap items-center gap-1.5">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="waypoint-add"
+              onClick={() => void recordCurrentPoint()}
+              disabled={recordingPoint || inactive || waypoints.length >= 32 || !onSyncCurrentPose}
+              className="h-auto gap-1 px-2 py-1 text-[0.75rem]"
+            >
+              <Plus className="size-3.5" />
+              {t('solo:cartesian.waypoints.record')}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={replaceSelected}
+              disabled={selected == null || inactive}
+              className="h-auto gap-1 px-2 py-1 text-[0.75rem]"
+            >
+              {t('solo:cartesian.waypoints.replace')}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              data-testid="waypoint-run"
+              onClick={() => void runPath()}
+              disabled={movingPath || inactive || waypoints.length === 0 || !onMovePath}
+              className="h-auto gap-1 px-2 py-1 text-[0.75rem]"
+            >
+              <Play className="size-3.5" />
+              {movingPath ? t('solo:cartesian.waypoints.runBusy') : t('solo:cartesian.waypoints.run')}
+            </Button>
+          </div>
+        </div>
+
+        <div className="text-[0.6875rem] leading-tight text-muted-foreground">
+          {t('solo:cartesian.waypoints.hint')}
+        </div>
+
+        {waypoints.length === 0 ? (
+          <div className="rounded-[0.5625rem] border border-dashed px-3 py-4 text-center text-[0.75rem] text-muted-foreground">
+            {t('solo:cartesian.waypoints.empty')}
+          </div>
+        ) : (
+          <div className="flex flex-col divide-y rounded-[0.5625rem] border border-line-soft">
+            {waypoints.map((p, i) => (
+              <div
+                key={i}
+                data-testid={`waypoint-${i}`}
+                className={cn(
+                  'flex items-center gap-1 px-1.5 py-1',
+                  selected === i && 'bg-muted/40',
+                )}
+              >
+                <button
+                  type="button"
+                  onClick={() => loadWaypoint(i)}
+                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                  title={t('solo:cartesian.waypoints.load')}
+                >
+                  <span className="w-5 flex-none font-mono text-[0.6875rem] font-semibold text-ink-strong">
+                    #{i + 1}
+                  </span>
+                  <span className="truncate font-mono text-[0.625rem] text-muted-foreground">
+                    {formatWaypoint(p)}
+                  </span>
+                </button>
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  aria-label={t('solo:cartesian.waypoints.up')}
+                  onClick={() => moveWaypoint(i, -1)}
+                  disabled={i === 0}
+                  className="size-6 text-muted-foreground"
+                >
+                  <ArrowUp className="size-3.5" />
+                </Button>
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  aria-label={t('solo:cartesian.waypoints.down')}
+                  onClick={() => moveWaypoint(i, 1)}
+                  disabled={i === waypoints.length - 1}
+                  className="size-6 text-muted-foreground"
+                >
+                  <ArrowDown className="size-3.5" />
+                </Button>
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  aria-label={t('solo:cartesian.waypoints.remove')}
+                  onClick={() => removeWaypoint(i)}
+                  className="size-6 text-muted-foreground hover:text-danger"
+                >
+                  <Trash2 className="size-3.5" />
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="flex items-center justify-end">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              setWaypoints([])
+              setSelected(null)
+            }}
+            disabled={waypoints.length === 0}
+            className="h-auto px-1.5 py-0.5 text-[0.71875rem] text-muted-foreground"
+          >
+            {t('solo:cartesian.waypoints.clear')}
+          </Button>
+        </div>
       </Card>
     </div>
   )

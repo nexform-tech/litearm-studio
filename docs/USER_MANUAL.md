@@ -230,6 +230,13 @@ Supports spatial pose adjustments referenced to the end-effector tool:
 - Execute: the end effector travels the **straight line** from its start to the target (firmware `0x3A`, a Cartesian straight move) and the orientation is interpolated along the shortest arc; the start is the live measured TCP, not the values in the fields;
 - ⚠ The firmware accepting the command does not mean the arm stopped on the target: a later motion can supersede the trajectory, so read the live TCP in the Status card for the real landing point.
 
+#### Multi-point waypoints
+
+- Record current: append the live TCP pose to the waypoint list;
+- List: shows the index and pose; click a row to load it into the target fields, then use Replace selected to edit it; `↑` / `↓` reorder and the remove button deletes;
+- Run waypoints: the firmware plans `move_path` through the list in order; up to 32 points. Confirm the path is clear before running;
+- Clear: remove every waypoint. Waypoints live only in the current page session and are lost on refresh or navigation.
+
 ---
 
 ### 3.7 LiteGrip Gripper

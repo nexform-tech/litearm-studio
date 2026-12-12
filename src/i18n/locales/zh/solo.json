@@ -32,6 +32,7 @@
     "cartesianJog": "笛卡尔点动",
     "stopJog": "停止点动",
     "cartesianMovel": "笛卡尔直线运动 movel",
+    "cartesianPath": "执行笛卡尔路点",
     "jointMotion": "关节 {{n}} 运动",
     "jointMotionAll": "关节运动",
     "readTcpPose": "获取当前 TCP 位姿"
@@ -83,6 +84,23 @@
     "syncCurrentPose": "同步当前位姿",
     "movelBtn": "运动到目标位姿",
     "movelMoving": "正在移动...",
+    "waypoints": {
+      "title": "路点列表",
+      "record": "记录当前点",
+      "replace": "替换选中",
+      "run": "执行路点",
+      "runBusy": "正在执行…",
+      "empty": "还没有路点：点动到目标后点「记录当前点」。",
+      "hint": "最多 32 个点，按列表顺序执行；执行前确认路径无障碍。",
+      "clear": "清空",
+      "remove": "删除",
+      "up": "上移",
+      "down": "下移",
+      "load": "载入",
+      "count": "{{count}}/32",
+      "emptyWarning": "请先记录至少一个路点",
+      "limitWarning": "一条路径最多 32 个路点"
+    },
     "pad": {
       "fwd": "前",
       "back": "后",
