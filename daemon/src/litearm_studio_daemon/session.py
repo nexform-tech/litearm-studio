@@ -34,7 +34,7 @@ import secrets
 import struct
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import litearm
@@ -390,6 +390,102 @@ def build_fake_transport_factory(*, activated: bool = True):
     return factory
 
 
+class _LatestWinsExecutor:
+    """单线程、单槽位的"最新目标胜出"执行器 (接管 `movej` 专用)。
+
+    为什么不用 `ThreadPoolExecutor(max_workers=2)`:
+
+    * SDK 对正向运动本身是串行的 (`Arm._motion_serial`), 同时提交两条 `movej`
+      只会让第二条在 SDK 锁上排队 —— 多开 worker 不会让运动更快, 只会把排队
+      藏进执行器里, 而且在这段时间里看起来像"有两条运动在飞"。
+    * 接管命令是**目标**语义: 新目标到了, 还在排队的那条已经没有执行价值。
+      FIFO 队列会让第 3..N 条一直等下去 —— issue #281 里 8 条并发 span、最长
+      50s 的延迟就是这样堆出来的。这里只保留**一条在跑 + 一条在等**, 新目标
+      到达时把在等的那条直接判为 superseded, 让它的 RPC 立刻落地。
+    """
+
+    def __init__(self, thread_name: str):
+        self._thread_name = thread_name
+        self._lock = threading.Lock()
+        self._idle = threading.Condition(self._lock)
+        self._pending: Optional[Tuple[Future, Callable[[], Any]]] = None
+        self._running = False
+        self._closed = False
+
+    @property
+    def pending(self) -> bool:
+        """是否有一条排队中的接管命令 (测试与诊断用)。"""
+        with self._lock:
+            return self._pending is not None
+
+    def submit(self, fn: Callable[..., Any], *args: Any,
+               **kwargs: Any) -> Future:
+        """提交一条任务; 排队中的旧任务会被判为 superseded。"""
+
+        def job() -> Any:
+            return fn(*args, **kwargs)
+
+        fut: Future = Future()
+        replaced: Optional[Future] = None
+        closed = False
+        with self._lock:
+            if self._closed:
+                closed = True
+            else:
+                if self._pending is not None:
+                    replaced = self._pending[0]
+                self._pending = (fut, job)
+                if not self._running:
+                    self._running = True
+                    threading.Thread(target=self._work, name=self._thread_name,
+                                     daemon=True).start()
+        # 在锁外结算: `Future.set_exception` 会同步跑 done 回调, 回调里若再
+        # 提交任务, 持锁结算会把自己锁死。
+        if closed:
+            fut.set_exception(RuntimeError("接管执行器已关闭"))
+        elif replaced is not None and not replaced.done():
+            replaced.set_exception(litearm.MotionSupersededError(
+                "这条关节运动已被更新的目标接管"))
+        return fut
+
+    def _work(self) -> None:
+        while True:
+            with self._lock:
+                if self._pending is None:
+                    self._running = False
+                    self._idle.notify_all()
+                    return
+                fut, job = self._pending
+                self._pending = None
+            if not fut.set_running_or_notify_cancel():
+                continue
+            try:
+                value = job()
+            except BaseException as exc:  # noqa: BLE001 - 原样交给等结果的线程
+                if not fut.done():
+                    fut.set_exception(exc)
+            else:
+                if not fut.done():
+                    fut.set_result(value)
+
+    def shutdown(self, wait: bool = True) -> None:
+        """关闭; 排队中的任务判为 superseded, 在跑的那条按 `wait` 等完。"""
+        pending: Optional[Future] = None
+        with self._lock:
+            self._closed = True
+            if self._pending is not None:
+                pending = self._pending[0]
+                self._pending = None
+            running = self._running
+        # 在锁外结算, 理由同 `submit`。
+        if pending is not None and not pending.done():
+            pending.set_exception(litearm.MotionSupersededError(
+                "守护进程正在关闭, 排队中的关节运动已取消"))
+        if wait and running:
+            with self._lock:
+                self._idle.wait_for(lambda: not self._running)
+
+
 class Session:
     """单臂会话 —— 线程安全 (状态用一把 `RLock` 圈住)。"""
 
@@ -548,12 +644,11 @@ class Session:
         self._takeover_executor = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="litearm-takeover")
         #: 受控接管的 `movej` 专用 —— 它与在途运动**必须并行**, 所以不能挤在
-        #: `_executor` 的单线程里。2 条 worker 是刻意的上限: 旧命令被接管后不会
-        #: 立即返回 (SDK 的 `_arrive` 要等满 `move_timeout` 才知道自己的目标没到),
-        #: 每条会占住一个 worker 最多 15s; 开得更多只会放大这个滞留。
-        #: ⚠ 第 3 条接管命令会在这个执行器的队列里等, 而不是被拒 —— 这是保守的一侧。
-        self._supersede_executor = ThreadPoolExecutor(
-            max_workers=2, thread_name_prefix="litearm-supersede")
+        #: `_executor` 的单线程里。但它与别的**接管**命令之间只保留一条在跑、
+        #: 一条在等: 新目标到达时把排队的那条判为 superseded (见 issue #281)。
+        #: 旧实现用 2 条 worker 的 FIFO 队列, 连发几条就会堆出 50s 的延迟,
+        #: 而排队中的命令其实一条都不会被执行价值 —— 后一条已经把它取代了。
+        self._supersede_executor = _LatestWinsExecutor("litearm-supersede")
         #: 降能量方向的安全命令专用 (见 `ENERGY_DOWN_COMMANDS`) —— 单线程保证两条急停
         #: 之间仍串行, 但它**不排队等运动**: 这是「永远可达」的实现点。
         self._safety_executor = ThreadPoolExecutor(max_workers=1,
@@ -1589,6 +1684,9 @@ class Session:
 
         #: 本次运动是否以"等不到到位"收场 —— 收场时 `finally` 要把它记成结果未知。
         motion_timed_out = False
+        #: 这条接管命令是否**根本没跑** (在排队时被更新的目标替换)。这种收场
+        #: 不能当作"接管成功"去清掉上一条的结果未知状态 —— 臂可能还在走。
+        motion_superseded = False
         try:
             if m == "activate":
                 # ⚠ 激活**不占**命令执行器等网络, 见 `_activate` 的两段式说明。
@@ -1622,6 +1720,12 @@ class Session:
             try:
                 return executor.submit(self._run_command, arm, m, params,
                                        on_event).result()
+            except litearm.MotionSupersededError:
+                # 排队时被更新的目标替换 —— 这条命令没有下发给臂, 也没有
+                # "接管成功"可言。让调用方拿到明确的 superseded, 而不是
+                # 等到 15s 超时。
+                motion_superseded = True
+                raise
             except litearm.MotionTimeoutError:
                 # 超时 = 停止等待, **不是**叫停机械臂。臂可能还在走, 交给
                 # `_mark_motion_unknown_locked` 继续按在飞对待, 直到看见静止帧。
@@ -1636,8 +1740,8 @@ class Session:
                     self._motion_count = max(0, self._motion_count - 1)
                     if motion_timed_out:
                         self._mark_motion_unknown_locked()
-                    elif supersede:
-                        # 接管 movej 成功到位 ⇒ 旧的"结果未知"已经被这一条覆盖。
+                    elif supersede and not motion_superseded:
+                        # 接管 movej 真的跑完 ⇒ 旧的"结果未知"已经被这一条覆盖。
                         self._clear_motion_unknown_locked()
 
     def _note_command(self, m: str, params: dict, value: Any,

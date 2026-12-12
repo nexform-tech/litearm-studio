@@ -44,6 +44,37 @@ export function fitJointPct(values: number[], count: number): number[] {
   return fitJoints(values, count, 0).map((v, i) => (i < values.length ? v : seed[i]))
 }
 
+/** 判定一根轴"已经到位"的实测/目标差（百分点）。 */
+export const JOINT_SETTLED_TOL_PCT = 1
+
+/**
+ * 单根滑条松手时，其余轴该带进新命令的目标。
+ *
+ * `sent` 是最近一条**成功落地**的目标（在途时就是手臂正在朝它走的那组值）。
+ * 已经到位的轴（实测与目标相差 ≤ {@link JOINT_SETTLED_TOL_PCT}）取实测值 ——
+ * 否则一条没走到的旧目标会被下一次单轴拖动原样带上，变成"只动一根手腕却整臂
+ * 大挪"（issue #281）；仍在动或广播还没跟上的轴必须保留 `sent`，不然新命令会把
+ * 它们半路停下，再被下一段拉回去。
+ *
+ * 调用方在上一命**失败/超时/被接管**后应把 `sent` 置空（见 `useSoloState` 的
+ * `runJointDispatch`）：那条目标没有落地，不能再当作"正在走"的基准，否则一个
+ * 到不了的端点会被下一条命令继承、再卡满一次 15 s。
+ *
+ * `sent == null` 时全部取实测值。
+ */
+export function jointTargetFrom(
+  measured: number[],
+  sent: number[] | null,
+  key: number,
+  value: number,
+): number[] {
+  return measured.map((m, i) => {
+    if (i === key) return value
+    if (!sent || i >= sent.length) return m
+    return Math.abs(sent[i] - m) <= JOINT_SETTLED_TOL_PCT ? m : sent[i]
+  })
+}
+
 /**
  * 关节空间副标题里的轴区间：7 轴写 `J1–J7`，**只有一根轴时不写成 `J1–J1`**。
  * 该串与语言无关（中英文都是 J1–J7），所以不走 i18n。
