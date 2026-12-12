@@ -469,7 +469,8 @@ describe('useSoloState joint dispatch', () => {
 
     act(() => result.current.dispatchJoint(6, 70))
     act(() => result.current.dispatchJoint(6, 80))
-    expect(mocks.movej).toHaveBeenCalledTimes(2)
+    // 滑条连续松手只保留最新目标：第一条在途中，80% 先排队，不抢发第二条。
+    expect(mocks.movej).toHaveBeenCalledTimes(1)
     expectJointPct(result, [50, 50, 50, 50, 50, 50, 80])
 
     // 被接管的旧命令晚到的失败不是操作员要的结果：它既不该报错，也不许
@@ -477,6 +478,9 @@ describe('useSoloState joint dispatch', () => {
     // 生产里是 MotionSupersededError（`superseded = true`），按同一个形状造。
     first.reject(Object.assign(new Error('superseded by a newer motion'), { superseded: true }))
     await settle()
+    expect(mocks.movej).toHaveBeenCalledTimes(2)
+    // 第二条真的带上了最新目标 80%。
+    expect(mocks.movej.mock.calls[1][0][6]).toBeCloseTo(0.6, 10)
     expectJointPct(result, [50, 50, 50, 50, 50, 50, 80])
     expect(mocks.toastError).not.toHaveBeenCalled()
 
@@ -521,6 +525,47 @@ describe('useSoloState joint dispatch', () => {
     const [target] = mocks.movej.mock.calls[0]
     expect(target).toHaveLength(7)
     expect(target[6]).toBeCloseTo(0, 10)
+  })
+
+  it('keeps the in-flight target for an axis that is still travelling', async () => {
+    mocks.armState = enabledArm({ q: [-0.8, -0.4, 0, 0.2, 0.4, 0.6, 0.8] })
+    const { result, rerender } = await renderSolo()
+    const first = deferred<unknown>()
+    mocks.movej.mockReset().mockReturnValueOnce(first.promise).mockResolvedValue(null)
+
+    // J1 从 10% 拖到 60%，命令在途；广播还没起步。
+    act(() => result.current.dispatchJoint(0, 60))
+    mocks.armState = enabledArm({ q: [-0.8, -0.4, 0, 0.2, 0.4, 0.6, 0.8] })
+    act(() => rerender())
+
+    // 再拖 J6：J1 仍在动，新目标必须继续把它送到 60%，不能按实测 10% 半路停下。
+    act(() => result.current.dispatchJoint(6, 70))
+    first.resolve(null)
+    await settle()
+
+    const [target] = mocks.movej.mock.calls[1]
+    expect(target[0]).toBeCloseTo(0.2, 10)
+    expect(target[6]).toBeCloseTo(0.4, 10)
+  })
+
+  it('uses the measured value for an axis that has already arrived', async () => {
+    mocks.armState = enabledArm({ q: [-0.8, -0.4, 0, 0.2, 0.4, 0.6, 0.8] })
+    const { result, rerender } = await renderSolo()
+    const first = deferred<unknown>()
+    mocks.movej.mockReset().mockReturnValueOnce(first.promise).mockResolvedValue(null)
+
+    act(() => result.current.dispatchJoint(0, 60))
+    // 手臂已经到位（实测 59.5%，在 1% 容差内）。再拖 J6 时不能把没走到的 60%
+    // 旧目标原样带上 —— 那正是 issue #281 里"只动手腕、整臂大挪"的来源。
+    mocks.armState = enabledArm({ q: [0.19, -0.4, 0, 0.2, 0.4, 0.6, 0.8] })
+    act(() => rerender())
+    act(() => result.current.dispatchJoint(6, 70))
+    first.resolve(null)
+    await settle()
+
+    const [target] = mocks.movej.mock.calls[1]
+    expect(target[0]).toBeCloseTo(0.19, 10)
+    expect(target[6]).toBeCloseTo(0.4, 10)
   })
 
   it('holds the ready-pose target until its move lands', async () => {
