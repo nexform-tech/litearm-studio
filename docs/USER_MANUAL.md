@@ -246,6 +246,17 @@ The LiteGrip two-finger parallel gripper shares the arm's CAN bus and fills the 
 - Gripper parameters (collapsed by default): **target force** (0–40 N) and **move speed** (5–150 mm/s);
 - Calibration: the panel names the calibration in effect — a measured file, or a nominal template — and warns when the numbers are the program's own bundled default. With the nominal template it refuses millimetre targets until you run the zero calibration.
 
+### 3.8 Taught trajectories
+
+The **Taught trajectories** card on the control page records a zero-gravity drag as a replayable joint trajectory.
+
+- Start recording: enter zero gravity, support the arm, then click **Start recording**. The button area shows the live point count and elapsed time;
+- Stop recording: click **Stop recording**. A take with fewer than 2 samples is discarded; the rest is reduced to at most 50 points;
+- Name and save: enter a name and click **Save**. The library holds up to 10 trajectories in local browser storage and survives a refresh;
+- Replay: click the play button on a trajectory row. The arm follows it at the current speed factor, capped at 50%. Click the same button again to stop; STOP, disable, or a lost connection also stops it;
+- Rename / delete: the pencil renames, the trash button deletes;
+- ⚠ Recording is only allowed in zero gravity; leaving the mode discards the current take. Confirm the path is clear and keep STOP reachable before replaying.
+
 ## 4. Logs
 
 The Logs page carries two kinds of record, one tab each: **Log Records** (the daemon's structured event log) and **Samples** (motion telemetry).

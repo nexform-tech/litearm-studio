@@ -6,6 +6,7 @@ import { MetricsPanel } from './MetricsPanel'
 import { ControlBar } from './ControlBar'
 import { JointSpacePanel } from './JointSpacePanel'
 import { CartesianPanel } from './CartesianPanel'
+import { TrajectoryPanel } from './TrajectoryPanel'
 import { GripperPanel } from './GripperPanel'
 import { StopButton } from '../../components/StopButton'
 import { ROW_OVERFLOW, SCROLL_COLUMN, SIDE_COL_WIDE } from '../../lib/responsive'
@@ -94,6 +95,14 @@ export function SoloConsole() {
             onSyncCurrentPose={vm.syncCurrentTcpPose}
           />
         </div>
+
+        <TrajectoryPanel
+          zeroGravity={vm.zeroGravity}
+          enabled={vm.enabled}
+          connected={vm.realConnected}
+          simMode={simMode}
+          speed={vm.speed}
+        />
       </div>
 
       {/* RIGHT: 任务（急停常驻）+ 夹爪 —— 夹爪顶掉原来曲线占的那一整块高度 */}
