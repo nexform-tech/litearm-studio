@@ -76,6 +76,8 @@
     "torque": "力矩",
     "velocity": "速度",
     "temperature": "温度",
+    "mosCoil": "MOS/线圈",
+    "mosCoilTitle": "MOS 管温度 / 电机线圈温度",
     "state": "状态",
     "errorCode": "错误码",
     "stale": "最近 200 ms 没有收到夹爪状态帧，读数可能不是实时值",

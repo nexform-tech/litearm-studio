@@ -147,7 +147,8 @@ describe('GripperPanel', () => {
     render(<GripperPanel />)
     expect(screen.getByTestId('gripper-panel')).toBeTruthy()
     expect(screen.getByTestId('gripper-position').textContent).toContain('41.2')
-    expect(screen.getByTestId('gripper-temps').textContent).toContain('MOS 31')
+    expect(screen.getByTestId('gripper-temps').textContent).toContain('31/34°C')
+    expect(screen.getByText(i18n.t('gripper:readout.mosCoil'))).toBeTruthy()
     expect(screen.getByTestId('gripper-source').textContent).toMatch(/Measured|实测/)
     expect(screen.getByTestId('gripper-gate').textContent).toMatch(/Ready|就绪/)
     // 标定卡片显示的是**具体数字**，不是一句"已标定"。
