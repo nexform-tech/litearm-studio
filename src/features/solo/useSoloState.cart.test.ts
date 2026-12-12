@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   getTcpPose: vi.fn(),
   movel: vi.fn(),
   movej: vi.fn(),
+  movejSync: vi.fn(),
   // 连接时的调速器归一化（issue #236）会走这条；缺了 effect 里会抛 `not a function`。
   setSpeed: vi.fn(),
   toastWarning: vi.fn(),
@@ -35,6 +36,7 @@ vi.mock('@/lib/arm', () => ({
     getTcpPose: mocks.getTcpPose,
     movel: mocks.movel,
     movej: mocks.movej,
+    movejSync: mocks.movejSync,
     setSpeed: mocks.setSpeed,
   },
   formatArmError: (e: unknown) => (e instanceof Error ? e.message : String(e)),
@@ -296,6 +298,7 @@ describe('useSoloState unavailable feedback', () => {
     mocks.getTcpPose.mockReset().mockResolvedValue([0.32, 0, 0.45, 0, 1.57, 0])
     mocks.movel.mockReset().mockResolvedValue(null)
     mocks.movej.mockReset().mockResolvedValue(null)
+    mocks.movejSync.mockReset().mockResolvedValue(null)
     mocks.setSpeed.mockReset().mockResolvedValue(null)
     mocks.toastWarning.mockReset()
     mocks.toastError.mockReset()
@@ -321,6 +324,7 @@ describe('useSoloState unavailable feedback', () => {
 
     // 没有下发任何东西，但每类操作都给出了「未连接」提示；关节滑条也不该被拨动。
     expect(mocks.movej).not.toHaveBeenCalled()
+    expect(mocks.movejSync).not.toHaveBeenCalled()
     expect(mocks.movel).not.toHaveBeenCalled()
     expect(mocks.getTcpPose).not.toHaveBeenCalled()
     expect(mocks.toastWarning).toHaveBeenCalled()
@@ -336,6 +340,7 @@ describe('useSoloState unavailable feedback', () => {
     })
 
     expect(mocks.movej).not.toHaveBeenCalled()
+    expect(mocks.movejSync).not.toHaveBeenCalled()
     expect(mocks.toastWarning).toHaveBeenCalledWith(
       expect.stringContaining('使能'),
       { id: 'solo-not-enabled' },

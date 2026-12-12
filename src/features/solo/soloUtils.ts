@@ -24,6 +24,13 @@ export function readStoredSpeed(): number {
 export const HOME_JOINTS = [0, 0.5, 0, -1, 0, 0.6, 0]
 export const ZERO_JOINTS = [0, 0, 0, 0, 0, 0, 0]
 
+/**
+ * 同步回零的轨迹倍率。10% 额定速度 ≈ 0.314 rad/s（J1–J4）；最坏 π rad 行程约 10 s，
+ * 落在 SDK `_arrive` 的 15 s 预算内。不要直接沿用固件 `home` 的 0.10 rad/s ——
+ * `movej_sync` 没有 travel-based timeout，速度再低就会把正常回零误报成超时。
+ */
+export const HOME_SYNC_SPEED = 0.1
+
 /** 关节滑条的初始百分比（按轴取用，臂比它短时取前 n 个）。 */
 export const SEED_JOINT_PCT = [50, 42, 55, 83, 48, 61, 49]
 
@@ -181,6 +188,15 @@ export const JOINT_LIMITS: JointLimits[] = [
   { min: -1.553547, max: 1.553547 },
   { min: -1.553547, max: 1.553547 },
 ]
+
+/** 当前实测关节角是否越出软限位。用于回零：`movej_sync` 可能不接受越限起点，
+ *  此时必须退回固件 `home`（它明确允许从越软限/贴端发起）。 */
+export function isOutsideJointLimits(q: readonly number[], limits: JointLimits[] | null): boolean {
+  return q.some((v, i) => {
+    const lim = limits?.[i] ?? JOINT_LIMITS[i]
+    return !!lim && (v < lim.min || v > lim.max)
+  })
+}
 
 /** 把关节限位归一化成 {min,max}[]；兼容 daemon get_joint_params 的
  *  `[{q_min,q_max}, …]`、旧形状的 `{min,max}` / `[min,max]`，以及 `{limits:[…]}` 包装。 */

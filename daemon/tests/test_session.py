@@ -633,8 +633,8 @@ def test_energy_down_set_is_exactly_estop_and_disable() -> None:
     assert ENERGY_DOWN_COMMANDS == frozenset({"estop", "disable"})
 
 
-def test_motion_commands_set_is_exactly_the_three_motion_entries() -> None:
-    assert MOTION_COMMANDS == frozenset({"home", "movej", "movel"})
+def test_motion_commands_set_is_exactly_the_four_motion_entries() -> None:
+    assert MOTION_COMMANDS == frozenset({"home", "movej", "movej_sync", "movel"})
 
 
 def test_motion_flag_returns_to_false_after_a_real_fake_move(
@@ -642,6 +642,37 @@ def test_motion_flag_returns_to_false_after_a_real_fake_move(
     fake_session.execute("enable", {})
     fake_session.execute("movej", {"q": Q7, "speed": 0.3})
     assert fake_session.motion_in_flight() is False
+
+
+def test_movej_sync_dispatches_to_the_sdk(fake_session: Session) -> None:
+    """`movej_sync` must reach `Arm.movej_sync`, not fall through to `movej`."""
+    fake_session.execute("enable", {})
+    fake_session.execute("movej_sync", {"q": Q7, "speed": 0.3})
+    assert _wait(lambda: (fake_session.state() or {}).get("q", [None])[0]
+                 == pytest.approx(0.1, abs=1e-3)), fake_session.state()
+    assert fake_session.motion_in_flight() is False
+
+
+def test_superseding_movej_sync_is_accepted_while_a_motion_is_in_flight(
+        fake_session: Session) -> None:
+    """Ready Pose sends `movej_sync` with supersede; it must not be refused as busy."""
+    arm = fake_session._arm
+    seen: list[float] = []
+
+    def fake_movej_sync(q, speed=1.0):
+        seen.append(speed)
+
+    arm.movej_sync = fake_movej_sync  # type: ignore[method-assign]
+    fake_session._motion_count = 1
+    try:
+        with pytest.raises(MotionBusyError):
+            fake_session.execute("movej_sync", {"q": Q7})
+        fake_session.execute("movej_sync", {
+            "q": Q7, "speed": 0.4, "supersede": True,
+        })
+        assert seen == [0.4]
+    finally:
+        fake_session._motion_count = 0
 
 
 # ------------------------------------------------------------------ 参数校验

@@ -158,10 +158,10 @@ FLASH_STALL_COMMANDS = frozenset({"save_params", "reset_factory_params"})
 #: `TransportError` 都会当场判死, 见 `execute`) —— 而擦写要求失能态, 静默 12s 不危险。
 FLASH_STALL_GRACE_S = 12.0
 
-#: 运动类命令 —— 这三条在途时, 新的运动命令立刻被拒 (计划 2 节原则 3)。
+#: 运动类命令 —— 这四条在途时, 新的运动命令立刻被拒 (计划 2 节原则 3)。
 #: ⚠ `estop`/`disable`/`zero_g_stop` **不在此列**: 降能量方向的动作永远可达,
 #: 这正是原则 4 要的 (急停不能因为"运动互斥"而被挡住)。
-MOTION_COMMANDS = frozenset({"home", "movej", "movel"})
+MOTION_COMMANDS = frozenset({"home", "movej", "movej_sync", "movel"})
 
 #: 只读、可运动并行的查询 —— 走 `_read_executor`, 不排在在途运动后面。
 #:
@@ -251,6 +251,7 @@ COMMANDS: Dict[str, str] = {
     "reset": "复位 (arm.reset)",
     "home": "固件低速度回零 (arm.home)",
     "movej": "关节运动 (arm.movej)",
+    "movej_sync": "同步关节运动: 全关节同一拍到达 (arm.movej_sync)",
     "movel": "笛卡尔直线 (arm.move_l)",
     "stop_jog": "受控停止点动: movej 到最近一帧状态的关节角 (作废在途笛卡尔规划)",
     "set_speed": "全局调速 0-100 (arm.set_speed)",
@@ -1559,10 +1560,11 @@ class Session:
                     self._no_session_message(present),
                     reason=(NOT_CONNECTED_DFU_PRESENT if present
                             else NOT_CONNECTED_NO_SESSION))
-        #: 只有 `movej` 带显式的 `supersede` 才允许接管在途运动 —— 固件收到新的
-        #: `movej` 会先作废在途笛卡尔规划, 再从当前状态收口 (SDK 称为受控接管)。
-        #: `movel`/`home` 仍受运动互斥, 不许无提示地抢占。
-        supersede = m == "movej" and params.get("supersede") is True
+        #: 只有 `movej` / `movej_sync` 带显式的 `supersede` 才允许接管在途运动 ——
+        #: 固件收到新的关节目标会先作废在途笛卡尔规划, 再从当前状态收口 (SDK 称为
+        #: 受控接管)。`movel`/`home` 仍受运动互斥, 不许无提示地抢占。
+        #: `movej_sync` 是就绪姿态用的同步 PTP; 回零**不**带 supersede, 运动中必须被拒。
+        supersede = m in ("movej", "movej_sync") and params.get("supersede") is True
         with self._lock:
             if m not in COMMANDS:
                 raise UnknownCommandError(m, sorted(COMMANDS))
@@ -1704,6 +1706,9 @@ class Session:
                 return _state_result(arm.home(timeout=_home_timeout_s(state)))
             if m == "movej":
                 return _state_result(arm.movej(_q(p), _speed(p)))
+            if m == "movej_sync":
+                # 同步 PTP: 全关节由同一条路径标量驱动, 同一拍到达。用于回零/就绪姿态。
+                return _state_result(arm.movej_sync(_q(p), _speed(p)))
             if m == "movel":
                 # 位姿统一用 SDK 原生的 6 元组 `[x, y, z, rx, ry, rz]` (计划 3.4)。
                 # ⚠ 整条 `move_l` 持 `_tcp_gate`: 它收尾时的 `_tcp_reached` 会调

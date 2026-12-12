@@ -30,6 +30,11 @@ FIXED_NOW = datetime(2026, 12, 9, 8, 0, 0, tzinfo=timezone.utc)
 SHA = "a" * 64
 
 
+def test_required_update_blocks_the_synchronized_motion_command() -> None:
+    """`movej_sync` moves the arm just like `movej`; a required update must gate it."""
+    assert "movej_sync" in updates.REQUIRED_UPDATE_BLOCKED_COMMANDS
+
+
 def _manifest(**overrides) -> dict:
     """一份合法的 Windows 便携清单; 覆盖字段来构造坏形状。"""
     doc = {
