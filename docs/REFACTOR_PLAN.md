@@ -112,6 +112,7 @@ litearm-python  ──USB CDC (1d50:606f @921600)──>  STM32  ──CAN──
 | `clear_faults` / `reset` | 同名 | |
 | `home` | `arm.home` | 固件低速度回零 |
 | `movej` | `arm.movej(q, speed)` | 关节运动 |
+| `movej_sync` | `arm.movej_sync(q, speed)` | 同步关节运动（全关节同一拍到达） |
 | `movel` | `arm.move_l(pose, speed)` | 笛卡尔直线（固件规划） |
 | `set_speed` | `arm.set_speed(percent)` | 全局调速 0–100 |
 | `get_tcp` | `arm.get_tcp().value` | 当前末端位姿 |

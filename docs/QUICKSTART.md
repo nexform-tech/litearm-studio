@@ -125,7 +125,7 @@ When the panel reads **Activated**, you can enable the arm. If the panel says "n
 > Clear the working envelope of people and obstacles before enabling or commanding motion. **STOP** issues an emergency stop and stays reachable while the arm is moving.
 
 1. **Jog**: pick J1, set speed to 10–20 %, and nudge with the slider; verify a smooth response.
-2. **Home**: click the zero/home action to run the firmware's low-speed homing.
+2. **Home**: click the zero/home action to run a synchronized low-speed homing; all joints arrive together.
 3. **STOP**: press it once and confirm the arm drops energy immediately.
 
 ### Step 4 — Telemetry

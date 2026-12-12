@@ -10,6 +10,7 @@ import {
   ARM_OPERATIONAL_STATES,
   FIRST_SEGMENT_POINTS,
   HOME_JOINTS,
+  HOME_SYNC_SPEED,
   JOINT_LIMITS,
   MODE_INTENT_TIMEOUT_MS,
   ROT_STEPS,
@@ -21,6 +22,7 @@ import {
   describeArmFault,
   fitJointPct,
   fitJoints,
+  isOutsideJointLimits,
   nextSegmentPoints,
   normalizeLimits,
   parseJog,
@@ -741,7 +743,7 @@ export function useSoloState() {
       // 回零/就绪姿态顺手写它会让之后的滑条被一个看不见的上限夹住（issue #236）。
       dispatchJointTarget(
         target.map((rad, i) => toPct(rad, i)),
-        () => armClient.movej(target, s.speed / 100, { supersede: true }),
+        () => armClient.movejSync(target, s.speed / 100, { supersede: true }),
         'solo:controlBar.readyPose',
       )
     },
@@ -751,21 +753,34 @@ export function useSoloState() {
         toast.warning(t('common:errors.notEnabled'), { id: 'solo-not-enabled' })
         return
       }
-      // 直立零位 Zero [0, 0, 0, 0, 0, 0, 0]（固件低速度回零）
+      // 直立零位 Zero [0, 0, 0, 0, 0, 0, 0]。用同步 PTP 保证全关节同一拍到达；
+      // 速度写死 10%，不跟全局滑条走（回零是低速安全动作，issue #236 的调速器另算）。
       const target = fitJoints(ZERO_JOINTS, jointCount)
-      // 回零走固件自己的低速曲线；同样**不**写全局调速器（issue #236）。
-      // `home` 没有 supersede，运动在途时会被客户端/daemon 拒绝。此时不能先把
-      // 滑条目标清掉：那会把操作员刚拖的目标从界面上抹掉，而手臂还在往那走。
+      // 回零**不带** supersede：运动在途时必须被拒。此时不能先把滑条目标清掉 ——
+      // 那会把操作员刚拖的目标从界面上抹掉，而手臂还在往那走。
       if (pendingJoints || motionBusy) {
         armClient
-          .home()
+          .movejSync(target, HOME_SYNC_SPEED)
           .then(() => setLastError(null))
           .catch((err) => reportError('solo:controlBar.home', err))
         return
       }
+      // `movej_sync` 从越软限/贴端姿态起步时可能被固件拒；`home` 明确允许这种起点。
+      // 先判实测角，越限就退回固件的低速回零（非同步），并在界面上说明原因 ——
+      // 不能让操作员在“异常越界脱困”这条路上只看到一条拒绝。
+      const measured = armState?.q?.slice(0, jointCount) ?? []
+      if (measured.length > 0 && isOutsideJointLimits(measured, jointLimits)) {
+        toast.info(t('solo:controlBar.homeOutOfLimits'), { id: 'solo-home-out-of-limits' })
+        dispatchJointTarget(
+          target.map((rad, i) => toPct(rad, i)),
+          () => armClient.home(),
+          'solo:controlBar.home',
+        )
+        return
+      }
       dispatchJointTarget(
         target.map((rad, i) => toPct(rad, i)),
-        () => armClient.home(),
+        () => armClient.movejSync(target, HOME_SYNC_SPEED),
         'solo:controlBar.home',
       )
     },

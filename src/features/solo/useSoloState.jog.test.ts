@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   getTcpPose: vi.fn(),
   movel: vi.fn(),
   movej: vi.fn(),
+  movejSync: vi.fn(),
   stopJog: vi.fn(),
   // 连接时的调速器归一化（issue #236）会走这条；缺了 effect 里会抛 `not a function`。
   setSpeed: vi.fn(),
@@ -41,6 +42,7 @@ vi.mock('@/lib/arm', () => ({
     getTcpPose: mocks.getTcpPose,
     movel: mocks.movel,
     movej: mocks.movej,
+    movejSync: mocks.movejSync,
     stopJog: mocks.stopJog,
     setSpeed: mocks.setSpeed,
     zeroGStart: mocks.zeroGStart,
@@ -161,6 +163,7 @@ beforeEach(async () => {
   mocks.getTcpPose.mockReset().mockResolvedValue(POSE)
   mocks.movel.mockReset().mockResolvedValue(null)
   mocks.movej.mockReset().mockResolvedValue(null)
+  mocks.movejSync.mockReset().mockResolvedValue(null)
   mocks.stopJog.mockReset().mockResolvedValue(null)
   mocks.setSpeed.mockReset().mockResolvedValue(null)
   mocks.zeroGStart.mockReset().mockResolvedValue(null)
@@ -527,11 +530,11 @@ describe('useSoloState joint dispatch', () => {
     mocks.armState = enabledArm({ q: [-0.8, 0, 0, 0, 0, 0, 0] })
     const { result } = await renderSolo()
     const move = deferred<unknown>()
-    mocks.movej.mockReset().mockReturnValue(move.promise)
+    mocks.movejSync.mockReset().mockReturnValue(move.promise)
 
     act(() => result.current.homeJoints())
 
-    const [target] = mocks.movej.mock.calls[0]
+    const [target] = mocks.movejSync.mock.calls[0]
     expect(target).toEqual([0, 0.5, 0, -1, 0, 0.6, 0])
     // J1 实测 10%，就绪姿态目标 50%：滑条显示目标，状态卡仍显示实测。
     expect(result.current.joints[0].pct).toBeCloseTo(50, 6)
@@ -548,12 +551,12 @@ describe('useSoloState joint dispatch', () => {
     expectJointPct(result, [50, 50, 50, 50, 50, 50, 70])
 
     mocks.motionBusy = true
-    mocks.home.mockReset().mockRejectedValueOnce(new Error('busy'))
+    mocks.movejSync.mockReset().mockRejectedValueOnce(new Error('busy'))
     act(() => result.current.zeroJoints())
     await settle()
 
-    // home 没有 supersede，会被拒；被拒不能把操作员正在走的那个目标抹掉。
-    expect(mocks.home).toHaveBeenCalledTimes(1)
+    // 同步回零没有 supersede，会被拒；被拒不能把操作员正在走的那个目标抹掉。
+    expect(mocks.movejSync).toHaveBeenCalledTimes(1)
     expectJointPct(result, [50, 50, 50, 50, 50, 50, 70])
     expect(mocks.toastError).toHaveBeenCalled()
     consoleError.mockRestore()

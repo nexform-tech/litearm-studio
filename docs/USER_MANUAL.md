@@ -181,8 +181,8 @@ The first row of the control bar holds six buttons ordered by kind: the two stat
 - Zero Gravity: Press once to enter zero gravity (the button turns blue), press again to leave it and return to position mode. Support the arm before entering; on exit it re-locks the current pose at high stiffness;
 - Reset: Resets the controller (firmware `0x14 reset`) — clears latched faults and re-anchors the trajectory reference to the current measured pose. It is not a full reboot, and it does not also send Clear Fault;
 - Clear Fault: Clears the latched fault bits in each drive's RAM (firmware `0x13 clear_faults`: overcurrent, overtemperature, overvoltage, undervoltage). It does not write flash. Press it first once the obstruction or overheating is resolved and the drives have cooled;
-- Go Home: Smoothly moves all axes to the upright zero point (all joints at 0 rad), typically used for initial calibration or recovery;
-- Ready Pose: Smoothly moves all axes to the default operating configuration, serving as an ideal baseline for operations;
+- Go Home: Moves all axes to the upright zero point (all joints at 0 rad) together, at a fixed low synchronized speed. Typically used for initial calibration or recovery. If the current pose is outside the soft limits, it falls back to the firmware's low-speed home (not synchronized) and explains why on screen;
+- Ready Pose: Moves all axes to the default operating configuration together (synchronized), serving as an ideal baseline for operations;
 - STOP (Emergency Stop): Immediately aborts all ongoing motions and locks the arm in place. In case of personnel danger or equipment collision, cut main power immediately.
 
 **Do not** use Reset or Clear Fault as a stop button: the firmware counts both `0x13` and `0x14` as commands that discard the in-flight Cartesian plan (`cart_invalidate_before_motion()`), so pressing either silently drops the linear move that is currently running. Use STOP to stop; the two fault commands only exist to clear a latched alarm after its cause is gone.
@@ -191,7 +191,7 @@ The first row of the control bar holds six buttons ordered by kind: the two stat
 
 - Position Mode: Standard closed-loop servo control mode, high-stiffness position hold, precisely executing joint micro-stepping or Cartesian trajectory commands. This is the mode whenever zero gravity is off;
 - Zero Gravity Mode: Enables dynamic gravity compensation and zero-force teaching algorithms; motors cancel arm gravity in real time, allowing smooth manual lead-through by hand. The control bar's Zero Gravity button toggles it, and the badge at the bottom-left of the 3D preview shows the active mode (for example "Zero Gravity · Real");
-- Speed: Its own row; the `−` / `+` stepper at the right end of the slider nudges it by 1%. Range 1%–100%; it sets the speed factor of each motion command. Go Home follows the firmware's own low-speed profile and ignores it.
+- Speed: Its own row; the `−` / `+` stepper at the right end of the slider nudges it by 1%. Range 1%–100%; it sets the speed factor of each motion command. Go Home uses a fixed low synchronized profile and ignores it.
 
 ---
 

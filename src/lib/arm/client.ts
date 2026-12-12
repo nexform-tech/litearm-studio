@@ -586,6 +586,21 @@ export class ArmClient {
     )
   }
 
+  /**
+   * 同步关节运动：所有关节由同一条路径标量驱动，同一拍到达。
+   *
+   * 与 {@link movej} 的区别只在轨迹形状：`movej` 每轴一条独立 S 曲线，先到先停；
+   * `movej_sync` 用最慢轴定速，保证全关节同时到位。回零点与就绪姿态需要这个保证。
+   * 默认仍受运动互斥；`supersede: true` 与 `movej` 一样走接管通道。
+   */
+  movejSync(q: number[], speed?: number, opts?: { supersede?: boolean }): Promise<unknown> {
+    const params = speed == null ? { q } : { q, speed }
+    return this._guardMotion(
+      () => this._sendCmd('movej_sync', opts?.supersede ? { ...params, supersede: true } : params),
+      opts?.supersede === true,
+    )
+  }
+
   /** 笛卡尔直线运动（6 元组位姿），运动中禁止再次发起。 */
   movel(pose: Pose6, speed?: number): Promise<unknown> {
     return this._guardMotion(() => this._sendCmd('movel', speed == null ? { pose } : { pose, speed }))

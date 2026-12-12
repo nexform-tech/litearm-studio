@@ -997,6 +997,8 @@ def test_ws_superseding_movej_does_not_wait_for_the_old_movej() -> None:
 
 @pytest.mark.parametrize("raw,expected", [
     ('{"t":"cmd","id":1,"m":"movej","p":{"q":[0.1],"supersede":true}}', True),
+    ('{"t":"cmd","id":1,"m":"movej_sync","p":{"q":[0.1],"supersede":true}}', True),
+    ('{"t":"cmd","id":1,"m":"movej_sync","p":{"q":[0.1]}}', False),
     ('{"t":"cmd","id":1,"m":"movej","p":{"q":[0.1]}}', False),
     ('{"t":"cmd","id":1,"m":"movel","p":{"pose":[0,0,0,0,0,0],"supersede":true}}', False),
     ('{"t":"cmd","id":1,"m":"movej"}', False),
