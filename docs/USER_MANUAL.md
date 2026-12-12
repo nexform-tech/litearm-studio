@@ -139,7 +139,7 @@ The Solo Control page provides real-time 3D pose monitoring, state readouts, joi
 - Motion Indicator: While the real arm is moving, a "Moving" badge appears at the top-right of the viewport and a pulsing dot appears before the top bar's run state; both disappear when the arm stops;
 - Navigation Controls: Left-drag to rotate view 360°, scroll wheel to zoom, right-drag to pan;
 - Toolbar Actions (on the title row, next to the Real/Sim switch):
-  - Axes: Toggle coordinate frames on joints and base;
+  - Axes: Toggle the axis overlay; the adjacent `Base / Joint` switch chooses between the base and end-effector XYZ axes or the J1–J7 rotation axes with their `+` / `−` directions;
   - Focus: Recenter camera on the robot;
   - Top View: Jump to top-down orthographic view;
   - Fullscreen: Open enlarged high-resolution viewport dialog.
