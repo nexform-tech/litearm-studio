@@ -224,7 +224,7 @@ apply 请求到达时 daemon 会再次检查闸门。daemon **先**占住安装�
 
 安装被接受之后，闸门不会停在请求边界：在进程重启之前，daemon 会以 `UpdateInProgressError` 拒绝运动、升能量、会被重启掐断的写操作（`activate`、`firmware_upgrade`、`save_params`、`reset_factory_params`），以及在待重启的臂上改变控制参数的写操作（`set_payload`、`set_gravity_*`、`set_inertia_scale`、`set_joint_param`、`set_joint_limits`）。这在 `.deb` 路径上最要紧：`pkexec`/`apt-get` 可能开着几分钟，这期间发起的运动会在安装完成、窗口关闭时被切断。`estop`、`disable`、`stop_jog` 与只读命令仍然可用。
 
-**强制更新（`minimumVersion`）。** 当前版本低于清单的 `minimumVersion` 时，`/api/update` 报 `required: true`。daemon 随后拒绝 `enable`、`home`、`movej`、`movel`、`reset`、`zero_g_start` 以及夹爪的运动/升能量命令，错误类型是 `UpdateRequiredError`。`estop`、`disable`、`stop_jog`、`zero_g_stop`、只读命令和全部固件命令仍然可用，操作员总能先把机器安全收尾再更新。界面会在 banner、对话框和设置页显示强制更新提示。
+**强制更新（`minimumVersion`）。** 当前版本低于清单的 `minimumVersion` 时，`/api/update` 报 `required: true`。daemon 随后拒绝 `enable`、`home`、`movej`、`movej_sync`、`movel`、`reset`、`zero_g_start` 以及夹爪的运动/升能量命令，错误类型是 `UpdateRequiredError`。`estop`、`disable`、`stop_jog`、`zero_g_stop`、只读命令和全部固件命令仍然可用，操作员总能先把机器安全收尾再更新。界面会在 banner、对话框和设置页显示强制更新提示。
 
 ### 3.4 UI 改动
 

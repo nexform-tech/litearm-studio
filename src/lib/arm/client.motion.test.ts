@@ -111,6 +111,33 @@ describe('ArmClient motion mutex and notify throttle', () => {
     expect(client.motionBusy).toBe(false)
   })
 
+  it('sends movej_sync and releases the mutex on its reply', async () => {
+    const { client, ws } = connectedClient()
+    const inFlight = client.movejSync([0.1, 0, 0, 0, 0, 0, 0], 0.1)
+    expect(client.motionBusy).toBe(true)
+
+    const frame = ws.lastFrame('cmd')!
+    expect(frame).toMatchObject({
+      m: 'movej_sync',
+      p: { q: [0.1, 0, 0, 0, 0, 0, 0], speed: 0.1 },
+    })
+    ws.receive({ t: 'res', id: frame.id, ok: true, v: null })
+    await inFlight
+    expect(client.motionBusy).toBe(false)
+  })
+
+  it('lets a superseding movej_sync carry the takeover flag', async () => {
+    const { client, ws } = connectedClient()
+    const inFlight = client.movejSync([0.2], 0.4, { supersede: true })
+    const frame = ws.lastFrame('cmd')!
+    expect(frame).toMatchObject({
+      m: 'movej_sync',
+      p: { q: [0.2], speed: 0.4, supersede: true },
+    })
+    ws.receive({ t: 'res', id: frame.id, ok: true, v: null })
+    await inFlight
+  })
+
   it('releases the motion mutex when the socket drops mid-motion', async () => {
     vi.useFakeTimers()
     const { client, ws } = connectedClient()

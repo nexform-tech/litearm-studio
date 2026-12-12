@@ -202,7 +202,7 @@ def _is_parallel_frame(raw: str) -> bool:
 
 
 def _is_supersede_frame(raw: str) -> bool:
-    """显式标记为受控接管的 `movej` —— 它必须绕开有序队列。
+    """显式标记为受控接管的 `movej` / `movej_sync` —— 它必须绕开有序队列。
 
     否则一条 15s 的 `movej` 正被 worker `await` 时, 后面的接管帧根本取不出来,
     "允许接管"就只剩 daemon 里的准入判定, 传输层仍然把它排在旧命令后面。
@@ -213,7 +213,7 @@ def _is_supersede_frame(raw: str) -> bool:
         return False
     if not isinstance(msg, dict) or msg.get("t") != "cmd":
         return False
-    if msg.get("m") != "movej":
+    if msg.get("m") not in ("movej", "movej_sync"):
         return False
     params = msg.get("p")
     return isinstance(params, dict) and params.get("supersede") is True
