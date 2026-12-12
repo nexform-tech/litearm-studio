@@ -117,6 +117,8 @@
   "preview": {
     "title": "3D Live Preview",
     "axes": "Axes",
+    "baseAxes": "Base",
+    "jointAxes": "Joint",
     "focus": "Focus",
     "topView": "Top View",
     "expand": "Expand",
