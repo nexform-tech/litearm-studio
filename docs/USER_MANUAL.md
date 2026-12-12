@@ -237,7 +237,7 @@ Supports spatial pose adjustments referenced to the end-effector tool:
 The LiteGrip two-finger parallel gripper shares the arm's CAN bus and fills the control page's right column below the E-stop. It is available in the Linux build only: its SDK needs Linux SocketCAN (`PF_CAN`), which the Windows build cannot load. On Windows the panel stays in place, disabled and labelled **Linux only**; the rest of the page is unchanged. It has its own connection, enable and stop controls; the CAN channel, mounting, calibration and travel are configured in **Settings → Gripper & bus** (§5.4), and the panel repeats the channel and CAN ID as one line of monospace text at the bottom.
 
 - Connect / Disconnect: open or close the gripper session. **Connect** is available only when the daemon runs a gripper session. The Windows build never has one; on Linux, start without `--no-gripper` and with the `litegrip` SDK installed;
-- Enable / Disable: energise or release the gripper drive. Opening, closing and calibration need the drive enabled;
+- Connect / Enable: each is a single toggle; the label says what the next press does (Connect ↔ Disconnect, Enable ↔ Disable). Opening, closing and calibration need the drive enabled;
 - Opening: the slider sets the target opening in millimetres and sends it on release; the live reading sits next to the panel title;
 - Open / Close: drive to the open or closed mechanical stop;
 - Grasp: close with the **target force** limit, so a fragile part is not crushed;
@@ -245,6 +245,17 @@ The LiteGrip two-finger parallel gripper shares the arm's CAN bus and fills the 
 - Stop / Release Stop / Clear Fault: stop immediately, release a latched stop, and clear a drive fault;
 - Gripper parameters (collapsed by default): **target force** (0–40 N) and **move speed** (5–150 mm/s);
 - Calibration: the panel names the calibration in effect — a measured file, or a nominal template — and warns when the numbers are the program's own bundled default. With the nominal template it refuses millimetre targets until you run the zero calibration.
+
+### 3.8 Taught trajectories
+
+The **Taught trajectories** card in the right column, below the gripper, records a zero-gravity drag as a replayable joint trajectory. Gripper parameters and calibration are collapsed by default; the right column fits without scrolling at 1440×900.
+
+- Start recording: enter zero gravity, support the arm, then click **Start recording**. The button area shows the live point count and elapsed time;
+- Stop recording: click **Stop recording**. A take with fewer than 2 samples is discarded; the rest is reduced to at most 50 points;
+- Name and save: enter a name and click **Save**. The library holds up to 10 trajectories in local browser storage and survives a refresh;
+- Replay: click the play button on a trajectory row. The arm follows it at the current speed factor, capped at 50%. Click the same button again to stop; STOP, disable, or a lost connection also stops it;
+- Rename / delete: the pencil renames, the trash button deletes;
+- ⚠ Recording is only allowed in zero gravity; leaving the mode discards the current take. Confirm the path is clear and keep STOP reachable before replaying.
 
 ## 4. Logs
 

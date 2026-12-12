@@ -147,7 +147,8 @@ describe('GripperPanel', () => {
     render(<GripperPanel />)
     expect(screen.getByTestId('gripper-panel')).toBeTruthy()
     expect(screen.getByTestId('gripper-position').textContent).toContain('41.2')
-    expect(screen.getByTestId('gripper-temps').textContent).toContain('MOS 31')
+    expect(screen.getByTestId('gripper-temps').textContent).toContain('31/34°C')
+    expect(screen.getByText(i18n.t('gripper:readout.mosCoil'))).toBeTruthy()
     expect(screen.getByTestId('gripper-source').textContent).toMatch(/Measured|实测/)
     expect(screen.getByTestId('gripper-gate').textContent).toMatch(/Ready|就绪/)
     // 标定卡片显示的是**具体数字**，不是一句"已标定"。
@@ -285,8 +286,9 @@ describe('GripperPanel', () => {
     render(<GripperPanel />)
     expect(screen.queryByTestId('gripper-gate')).toBeNull()
     expect(screen.queryByText(/No usable calibration|没有可用标定/)).toBeNull()
-    // "未连接" 仍然由禁用原因说清楚，不是把这个提示也一并吞掉。
-    expect(screen.getByTestId('gripper-disabled-reason').textContent).toMatch(/Disconnected|未连接/)
+    // "未连接" 由右上角状态徽标说清楚；连接/使能下面的原因行不再重复同一句。
+    expect(screen.getByTestId('gripper-status').textContent).toMatch(/Disconnected|未连接/)
+    expect(screen.queryByTestId('gripper-disabled-reason')).toBeNull()
   })
 
   it('keeps the stop reachable while a move is running, and offers reset once latched', () => {

@@ -6,6 +6,7 @@ import { MetricsPanel } from './MetricsPanel'
 import { ControlBar } from './ControlBar'
 import { JointSpacePanel } from './JointSpacePanel'
 import { CartesianPanel } from './CartesianPanel'
+import { TrajectoryPanel } from './TrajectoryPanel'
 import { GripperPanel } from './GripperPanel'
 import { StopButton } from '../../components/StopButton'
 import { ROW_OVERFLOW, SCROLL_COLUMN, SIDE_COL_WIDE } from '../../lib/responsive'
@@ -96,11 +97,18 @@ export function SoloConsole() {
         </div>
       </div>
 
-      {/* RIGHT: 任务（急停常驻）+ 夹爪 —— 夹爪顶掉原来曲线占的那一整块高度 */}
+      {/* RIGHT: 任务（急停常驻）+ 夹爪 + 示教轨迹 */}
       <div style={{ ...SCROLL_COLUMN, flex: '0 1 clamp(20.5rem, 25vw, 28rem)', minWidth: '20.5rem', gap: '0.75rem' }}>
         <StopButton inert={simMode} />
         {/* 夹爪和机械臂共用一条总线，操作它不该离开这一页。 */}
         <GripperPanel />
+        <TrajectoryPanel
+          zeroGravity={vm.zeroGravity}
+          enabled={vm.enabled}
+          connected={vm.realConnected}
+          simMode={simMode}
+          speed={vm.speed}
+        />
       </div>
     </div>
   )
