@@ -31,6 +31,7 @@ from litearm_studio_daemon.session import (
     READ_COMMANDS,
     TAKEOVER_COMMANDS,
     Session,
+    _LatestWinsExecutor,
     _home_timeout_s,
     build_fake_transport_factory,
 )
@@ -540,6 +541,112 @@ def test_superseding_movej_runs_while_the_old_movej_is_still_in_flight(
     finally:
         released.set()
         mover.join()
+
+
+def test_latest_wins_executor_replaces_a_pending_job() -> None:
+    """排队中的接管命令只保留最新一条 —— 旧的那条立刻判 superseded。
+
+    #281 的 50s 延迟来自 FIFO: 8 条并发 span 里只有 2 条在跑, 其余在等前面
+    那条 15s 超时。接管是**目标**语义, 排队中的旧目标没有执行价值。
+    """
+    executor = _LatestWinsExecutor("test-latest-wins")
+    started = threading.Event()
+    release = threading.Event()
+    calls: list[str] = []
+
+    def first() -> str:
+        calls.append("first")
+        started.set()
+        assert release.wait(5.0)
+        return "first"
+
+    a = executor.submit(first)
+    assert started.wait(5.0)
+    b = executor.submit(lambda: calls.append("second") or "second")
+    assert executor.pending is True
+    c = executor.submit(lambda: calls.append("third") or "third")
+
+    with pytest.raises(litearm.MotionSupersededError):
+        b.result(timeout=1.0)
+
+    release.set()
+    assert a.result(timeout=2.0) == "first"
+    assert c.result(timeout=2.0) == "third"
+    assert calls == ["first", "third"]
+    executor.shutdown(wait=True)
+
+
+def test_latest_wins_executor_drops_pending_jobs_on_shutdown() -> None:
+    executor = _LatestWinsExecutor("test-latest-wins-close")
+    started = threading.Event()
+    release = threading.Event()
+
+    def first() -> str:
+        started.set()
+        assert release.wait(5.0)
+        return "first"
+
+    a = executor.submit(first)
+    assert started.wait(5.0)
+    b = executor.submit(lambda: "second")
+
+    executor.shutdown(wait=False)
+    with pytest.raises(litearm.MotionSupersededError):
+        b.result(timeout=1.0)
+
+    release.set()
+    assert a.result(timeout=2.0) == "first"
+
+
+def test_superseding_movejs_keep_only_the_latest_queued(
+        fake_session: Session) -> None:
+    """连发三条接管 movej: 中间那条在排队时被替换, 只有第一条和最后一条下发。"""
+    arm = fake_session._arm
+    started = threading.Event()
+    release = threading.Event()
+    second_done = threading.Event()
+    ran: list[float] = []
+    failures: list[BaseException] = []
+
+    def fake_movej(_q, speed=1.0):
+        ran.append(speed)
+        if len(ran) == 1:
+            started.set()
+            assert release.wait(5.0)
+
+    def run(speed: float) -> None:
+        try:
+            fake_session.execute("movej", {"q": Q7, "speed": speed,
+                                           "supersede": True})
+        except BaseException as exc:  # noqa: BLE001 - 用例要断言异常类型
+            failures.append(exc)
+        finally:
+            if speed == 0.4:
+                second_done.set()
+
+    arm.movej = fake_movej  # type: ignore[method-assign]
+    first = threading.Thread(target=run, args=(0.3,))
+    first.start()
+    try:
+        assert started.wait(5.0), "第一条接管 movej 没跑起来 —— 用例前提不成立"
+        second = threading.Thread(target=run, args=(0.4,))
+        second.start()
+        assert _wait(lambda: fake_session._supersede_executor.pending, 2.0), \
+            "第二条没有排进接管执行器"
+        third = threading.Thread(target=run, args=(0.5,))
+        third.start()
+        assert second_done.wait(2.0), "被替换的第二条没有立刻落地"
+        assert len(failures) == 1
+        assert isinstance(failures[0], litearm.MotionSupersededError)
+    finally:
+        release.set()
+    first.join(5.0)
+    second.join(5.0)
+    third.join(5.0)
+    assert not first.is_alive() and not second.is_alive() and not third.is_alive()
+    # FIFO 会跑 0.4; 最新目标胜出只跑 0.3 和 0.5。
+    assert ran == [0.3, 0.5]
+    assert fake_session.motion_in_flight() is False
 
 
 def test_stop_jog_runs_while_a_motion_is_still_in_flight(
