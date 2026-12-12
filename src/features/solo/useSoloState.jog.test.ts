@@ -568,6 +568,36 @@ describe('useSoloState joint dispatch', () => {
     expect(target[6]).toBeCloseTo(0.4, 10)
   })
 
+  it('rebuilds a queued target from the measured pose after the in-flight move times out', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { result, rerender } = await renderSolo()
+    const first = deferred<unknown>()
+    mocks.movej.mockReset().mockReturnValueOnce(first.promise).mockResolvedValue(null)
+
+    // 操作员把 J5 拖到 100%（软限位端点）。真机上这条到不了，会耗满 15 s 超时。
+    act(() => result.current.dispatchJoint(4, 100))
+    expect(mocks.movej).toHaveBeenCalledTimes(1)
+    expect(mocks.movej.mock.calls[0][0][4]).toBeCloseTo(1, 10)
+
+    // 它还在途时又松了一次 J7：这条目标先排队，不能立刻发第二条。
+    act(() => result.current.dispatchJoint(6, 70))
+    expect(mocks.movej).toHaveBeenCalledTimes(1)
+
+    // 第一条超时；广播报的是 J5 实际停下的位置（95%，够不到 100% 端点）。
+    mocks.armState = enabledArm({ q: [0, 0, 0, 0, 0.9, 0, 0] })
+    act(() => rerender())
+    first.reject(new Error('MotionTimeoutError: 未到位, 超时 15.0s'))
+    await settle()
+
+    expect(mocks.movej).toHaveBeenCalledTimes(2)
+    const [target] = mocks.movej.mock.calls[1]
+    // 第二条只该动 J7。J5 必须按实测停位重发，不能继承那条到不了的 100% 端点
+    // —— 真机上它会让第二条也卡满 15 s（PR #283 的追加真机测试）。
+    expect(target[4]).toBeCloseTo(0.9, 10)
+    expect(target[6]).toBeCloseTo(0.4, 10)
+    consoleError.mockRestore()
+  })
+
   it('holds the ready-pose target until its move lands', async () => {
     mocks.armState = enabledArm({ q: [-0.8, 0, 0, 0, 0, 0, 0] })
     const { result } = await renderSolo()
