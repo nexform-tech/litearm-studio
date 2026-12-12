@@ -487,16 +487,16 @@ export function GripperPanel() {
             >
               <Thermometer size="0.5625rem" />
               {staleReadout
-                ? `${t('gripper:readout.temperature')} · ${t('gripper:readout.staleShort')}`
-                : t('gripper:readout.temperature')}
+                ? `${t('gripper:readout.mosCoil')} · ${t('gripper:readout.staleShort')}`
+                : t('gripper:readout.mosCoil')}
             </span>
             <span
               id="gripper-temps"
               data-testid="gripper-temps"
-              className="font-mono text-[0.6875rem] font-bold text-foreground"
-              title={t('gripper:readout.temperature')}
+              className="font-mono text-[0.75rem] font-bold text-foreground"
+              title={t('gripper:readout.mosCoilTitle')}
             >
-              MOS {state?.temps.mosTemp ?? '—'}/{state?.temps.coilTemp ?? '—'}°C
+              {state?.temps.mosTemp ?? '—'}/{state?.temps.coilTemp ?? '—'}°C
             </span>
           </div>
         </div>
