@@ -116,3 +116,33 @@ describe('ControlBar action row', () => {
     expect(props.zeroJoints).toHaveBeenCalledTimes(1)
   })
 })
+
+describe('ControlBar speed units', () => {
+  it('shows the concrete joint speed caps for the current percentage', () => {
+    renderBar({ speed: 50 })
+
+    const label = screen.getByText(/J1–J4/)
+    expect(label.textContent).toContain('90')
+    expect(label.textContent).toContain('112.5')
+  })
+
+  it('converts a J1–J4 speed in °/s back to a percentage on blur', () => {
+    const { props } = renderBar({ speed: 50 })
+    const input = screen.getByLabelText(i18n.t('solo:controlBar.speedUnit'))
+
+    fireEvent.change(input, { target: { value: '180' } })
+    fireEvent.blur(input)
+
+    expect(props.setSpeed).toHaveBeenCalledWith(100)
+  })
+
+  it('clamps a unit input to the safe percentage range', () => {
+    const { props } = renderBar({ speed: 50 })
+    const input = screen.getByLabelText(i18n.t('solo:controlBar.speedUnit'))
+
+    fireEvent.change(input, { target: { value: '1' } })
+    fireEvent.blur(input)
+
+    expect(props.setSpeed).toHaveBeenCalledWith(1)
+  })
+})
