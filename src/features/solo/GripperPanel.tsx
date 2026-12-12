@@ -475,9 +475,17 @@ export function GripperPanel() {
             </span>
           </div>
           <div className="flex flex-col px-0.5">
-            <span className="flex items-center justify-center gap-0.5 text-[0.59375rem] font-medium text-muted-foreground">
+            <span
+              className={cn(
+                'flex items-center justify-center gap-0.5 text-[0.59375rem] font-medium',
+                state && !state.fresh ? 'text-warn' : 'text-muted-foreground',
+              )}
+              title={state && !state.fresh ? t('gripper:readout.stale') : undefined}
+            >
               <Thermometer size="0.5625rem" />
-              {t('gripper:readout.temperature')}
+              {state && !state.fresh
+                ? `${t('gripper:readout.temperature')} · ${t('gripper:readout.staleShort')}`
+                : t('gripper:readout.temperature')}
             </span>
             <span
               id="gripper-temps"
@@ -490,9 +498,6 @@ export function GripperPanel() {
           </div>
         </div>
 
-        {state && !state.fresh ? (
-          <div className="mt-1 text-[0.59375rem] text-warn">{t('gripper:readout.stale')}</div>
-        ) : null}
         {state && state.errorCode !== 0 && state.errorCode !== 1 ? (
           <div className="mt-1 font-mono text-[0.59375rem] text-destructive">
             {t('gripper:readout.errorCode')}: 0x{state.errorCode.toString(16).toUpperCase()}

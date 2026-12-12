@@ -78,7 +78,8 @@
     "temperature": "温度",
     "state": "状态",
     "errorCode": "错误码",
-    "stale": "状态帧已陈旧",
+    "stale": "状态帧已陈旧：夹爪未使能，或最近 200 ms 没有收到状态帧；读数可能不是实时值",
+    "staleShort": "陈旧",
     "unknown": "--"
   },
   "state": {

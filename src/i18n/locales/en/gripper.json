@@ -78,7 +78,8 @@
     "temperature": "Temperature",
     "state": "State",
     "errorCode": "Error code",
-    "stale": "Status frames are stale",
+    "stale": "Status frames are stale: the gripper is disabled, or no frame arrived in the last 200 ms; the readings may not be live",
+    "staleShort": "Stale",
     "unknown": "--"
   },
   "state": {
