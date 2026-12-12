@@ -375,7 +375,7 @@ reads remain reachable.
 
 **Forced updates (`minimumVersion`).** When the running version is below the
 manifest's `minimumVersion`, `/api/update` reports `required: true`. The daemon
-then refuses `enable`, `home`, `movej`, `movej_sync`, `movel`, `reset`, `zero_g_start`, and
+then refuses `enable`, `home`, `movej`, `movej_sync`, `movel`, `move_path`, `reset`, `zero_g_start`, and
 the gripper motion/energy commands with `UpdateRequiredError`. `estop`,
 `disable`, `stop_jog`, `zero_g_stop`, reads, and every firmware command remain
 available, so an operator can always safe the machine before updating. The UI
