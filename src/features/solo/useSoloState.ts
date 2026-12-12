@@ -21,6 +21,7 @@ import {
   describeArmFault,
   fitJointPct,
   fitJoints,
+  jointTargetFrom,
   nextSegmentPoints,
   normalizeLimits,
   parseJog,
@@ -34,6 +35,15 @@ export { HOME_JOINTS, JOINT_LIMITS, ZERO_JOINTS, normalizeLimits, pctToRad, pctT
 
 type Frame = 'base' | 'tool'
 type ArmMode = '位置' | '零重力'
+
+/** 一条关节目标下发任务（滑条松手 / 就绪姿态 / 回零）。 */
+type JointDispatchJob = {
+  seq: number
+  next: number[]
+  send: () => Promise<unknown>
+  errorKey: string
+  vars?: Record<string, unknown>
+}
 
 export type { SeriesSample }
 
@@ -135,6 +145,16 @@ export function useSoloState() {
   // 状态卡与 3D 预览照常显示真实姿态。
   const [pendingJoints, setPendingJoints] = useState<{ pct: number[]; seq: number } | null>(null)
   const jointDispatchSeq = useRef(0)
+  //: 已经真正发上链路的关节目标（不是"排队中"的目标）。滑条松手时用它区分
+  //: "还在动的轴"和"已经到位的轴"（见 `jointTargetFrom`）。
+  const jointSent = useRef<number[] | null>(null)
+  //: 滑条松手的**最新**目标。同一条命令在途时只保留一条待发目标，避免连发
+  //: 十几条接管 movej 把 daemon 的队列塞满（issue #281）。
+  const jointQueued = useRef<JointDispatchJob | null>(null)
+  const jointPumpRunning = useRef(false)
+  //: 作废代号。reset/disable 之后旧命令可能还挂在链路上，新的目标不能等它 ——
+  //: 清目标时把泵的代数推进一格，旧泵收尾时看到代数变了就不再碰状态。
+  const jointQueueEpoch = useRef(0)
   const displayPct = useMemo(
     () => (pendingJoints ? fitJointPct(pendingJoints.pct, jointCount) : jointPct),
     [pendingJoints, jointCount, jointPct],
@@ -226,32 +246,81 @@ export function useSoloState() {
   }, [t])
 
   /**
-   * 关节目标统一下发：先把目标挂到滑条上，再发命令；命令落地（到位 / 失败 /
-   * 超时）后才让滑条回到广播的测量值。被新目标接管的旧命令晚些也会落地，
-   * 但它的序号已经不是最新的，不许清掉新目标。
+   * 真正发一条关节目标。`jointSent` 只在这里写：它是"已经上链路的目标"，与
+   * 排队中的 `jointQueued` 不是一回事（见 `dispatchJoint` 的基准选择）。
    */
-  const dispatchJointTarget = useCallback(
-    (next: number[], send: () => Promise<unknown>, errorKey: string, vars?: Record<string, unknown>) => {
-      const seq = ++jointDispatchSeq.current
-      setPendingJoints({ pct: next, seq })
-      void send()
+  const runJointDispatch = useCallback(
+    (job: JointDispatchJob) => {
+      jointSent.current = job.next
+      return job.send()
         .then(() => {
           setLastError(null)
           // RPC 落地可能早于下一帧 20 Hz 广播。先把实测数组钉到目标上，再撤保持，
           // 否则这一帧会显示广播里还没跟上的旧角度，滑块闪一下再回去。
-          setS((p) => ({ ...p, jointPct: next }))
+          setS((p) => ({ ...p, jointPct: job.next }))
         })
-        .catch((err) => reportError(errorKey, err, vars))
+        .catch((err) => reportError(job.errorKey, err, job.vars))
         .finally(() => {
-          if (jointDispatchSeq.current === seq) setPendingJoints(null)
+          if (jointDispatchSeq.current === job.seq) {
+            setPendingJoints(null)
+            jointSent.current = null
+          }
         })
     },
     [reportError],
   )
 
-  /** 作废滑条上的在途目标，并让旧命令晚到的结算失效。 */
+  /** 串行泵：一条在途时只保留最新一条待发目标（滑条松手用，见 issue #281）。 */
+  const pumpJointQueue = useCallback(() => {
+    if (jointPumpRunning.current) return
+    jointPumpRunning.current = true
+    const epoch = jointQueueEpoch.current
+    void (async () => {
+      try {
+        while (jointQueued.current && jointQueueEpoch.current === epoch) {
+          const job = jointQueued.current
+          jointQueued.current = null
+          await runJointDispatch(job)
+        }
+      } finally {
+        // 清目标已经开了一条新泵：旧泵收尾不许把它标志位抹掉。
+        if (jointQueueEpoch.current === epoch) jointPumpRunning.current = false
+      }
+    })()
+  }, [runJointDispatch])
+
+  /**
+   * 关节目标统一下发：先把目标挂到滑条上，再发命令；命令落地（到位 / 失败 /
+   * 超时）后才让滑条回到广播的测量值。被新目标接管的旧命令晚些也会落地，
+   * 但它的序号已经不是最新的，不许清掉新目标。
+   *
+   * `coalesce` 只给滑条松手用：连续拖动时旧目标还没发出去就被新目标替换，
+   * 既省 RPC，也让 daemon 的接管队列不会堆起来。显式按钮（就绪姿态/回零）
+   * 仍立即下发。
+   */
+  const dispatchJointTarget = useCallback(
+    (next: number[], send: () => Promise<unknown>, errorKey: string,
+     vars?: Record<string, unknown>, coalesce = false) => {
+      const seq = ++jointDispatchSeq.current
+      setPendingJoints({ pct: next, seq })
+      const job: JointDispatchJob = { seq, next, send, errorKey, vars }
+      if (!coalesce) {
+        void runJointDispatch(job)
+        return
+      }
+      jointQueued.current = job
+      pumpJointQueue()
+    },
+    [pumpJointQueue, runJointDispatch],
+  )
+
+  /** 作废滑条上的在途目标与排队中的目标，并让旧命令晚到的结算失效。 */
   const clearJointTarget = useCallback(() => {
     jointDispatchSeq.current += 1
+    jointQueueEpoch.current += 1
+    jointQueued.current = null
+    jointPumpRunning.current = false
+    jointSent.current = null
     setPendingJoints(null)
   }, [])
 
@@ -782,9 +851,9 @@ export function useSoloState() {
     dispatchJoint: (key: number, pct: number) => {
       const clamped = Math.min(100, Math.max(0, pct))
       // 只认界面当前这根滑条：目标长度 = 这台臂的轴数，不再多发内置 7 轴的残余。
-      // 基准取 `displayPct`：在途目标的其余轴保持上一次下发的值，不会因为广播里
-      // 还没走到而把它们拽回旧角度。
-      const next = displayPct.map((v, i) => (i === key ? clamped : v))
+      // 其余轴取实测还是取在途目标由 `jointTargetFrom` 决定：已经到位的不把旧目标
+      // 带进新命令，还在动的继续朝它在途目标走（issue #281）。
+      const next = jointTargetFrom(jointPct, jointSent.current, key, clamped)
       if (connected && s.real) {
         const target = next.map((v, i) => toRad(v, i))
         dispatchJointTarget(
@@ -793,6 +862,8 @@ export function useSoloState() {
           // 运动成功即清掉旧错误：被"正在运动"拦下后，下一次成功运动要让提示消失。
           'solo:ops.jointMotion',
           { n: key + 1 },
+          // 连续松手只保留最新目标；没发出去的中间目标没有执行价值。
+          true,
         )
       } else {
         // 仿真/未连接：只更新虚拟姿态（纯前端），不向真机下发任何指令。
