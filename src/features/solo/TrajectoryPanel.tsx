@@ -232,7 +232,7 @@ export function TrajectoryPanel({
   return (
     <Card
       data-testid="trajectory-panel"
-      className="flex flex-none flex-col gap-2 rounded-[0.875rem] px-3.5 py-3"
+      className="flex min-h-[9rem] flex-1 flex-col gap-2 rounded-[0.875rem] px-3.5 py-3"
     >
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b pb-2">
         <div className="flex items-center gap-1.5 text-[0.90625rem] font-semibold text-foreground">
@@ -330,11 +330,11 @@ export function TrajectoryPanel({
       ) : null}
 
       {library.length === 0 ? (
-        <div className="rounded-[0.5625rem] border border-dashed px-3 py-3 text-center text-[0.75rem] text-muted-foreground">
+        <div className="flex flex-1 items-center justify-center rounded-[0.5625rem] border border-dashed px-3 py-3 text-center text-[0.75rem] text-muted-foreground">
           {t('trajectory.empty')}
         </div>
       ) : (
-        <div className="flex flex-col divide-y rounded-[0.5625rem] border border-line-soft">
+        <div className="flex min-h-0 flex-1 flex-col divide-y overflow-y-auto rounded-[0.5625rem] border border-line-soft">
           {library.map((trajectory) => (
             <div key={trajectory.id} className="flex items-center gap-1 px-1.5 py-1">
               <div className="min-w-0 flex-1">
