@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Check, X, Send, SlidersHorizontal } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -17,6 +17,8 @@ export function JointSpacePanel({
   onDispatch,
   onDispatchAll,
   radOfPct,
+  onJogStart,
+  onJogEnd,
 }: {
   joints: Joint[]
   releaseOnly: boolean
@@ -25,6 +27,10 @@ export function JointSpacePanel({
   onDispatch: (key: number, pct: number) => void
   onDispatchAll: (targetPct: number[]) => void
   radOfPct: (pct: number, joint: number) => string
+  /** 按住关节方向按钮：开始连续点动。缺省时不渲染方向点动区。 */
+  onJogStart?: (key: number, sign: 1 | -1) => void
+  /** 松开/取消：停止连续点动。 */
+  onJogEnd?: () => void
 }) {
   const { t } = useTranslation('solo')
   // “松手即下发”关闭时，各关节滑条调整后的暂存值（以关节 key 为索引）
@@ -62,6 +68,11 @@ export function JointSpacePanel({
     onDispatchAll(target)
     setStaged({})
   }
+
+  // 切模式/离开页面时，按钮可能收不到 pointerup；在这里兜底停止连续点动。
+  const onJogEndRef = useRef(onJogEnd)
+  onJogEndRef.current = onJogEnd
+  useEffect(() => () => onJogEndRef.current?.(), [])
 
   return (
     /* 吃掉中列剩余高度：关节列表是这一列唯一能自然拉长的一块（多出来的空间
@@ -109,6 +120,14 @@ export function JointSpacePanel({
           </button>
         </div>
       </div>
+      {onJogStart ? (
+        <JointJogPad
+          joints={joints}
+          disabled={disabled}
+          onStart={onJogStart}
+          onEnd={onJogEnd}
+        />
+      ) : null}
       <div className="flex flex-1 flex-col justify-between gap-0.5">
         {joints.map((j) => (
           <JointRow
@@ -188,5 +207,100 @@ function JointRow({
         {radOfPct(shown, joint.key)}
       </div>
     </div>
+  )
+}
+
+/**
+ * 七关节方向点动：每关节一对 `−` / `+`，共 14 颗。按住开始连续点动，松开停止。
+ * 单击（按下后立即松开）走同一入口，相当于一个 0.5% 的微小步进。
+ */
+function JointJogPad({
+  joints,
+  disabled,
+  onStart,
+  onEnd,
+}: {
+  joints: Joint[]
+  disabled: boolean
+  onStart: (key: number, sign: 1 | -1) => void
+  onEnd?: () => void
+}) {
+  const { t } = useTranslation('solo')
+
+  return (
+    <div data-testid="joint-jog-pad" className="rounded-[0.5625rem] border border-line-soft bg-muted/20 p-1.5">
+      <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 px-0.5 pb-1">
+        <span className="text-[0.75rem] font-semibold text-ink-strong">{t('jointSpace.jogTitle')}</span>
+        <span className="text-[0.65625rem] text-muted-foreground">{t('jointSpace.jogHint')}</span>
+      </div>
+      <div className="grid grid-cols-2 gap-1">
+        {joints.map((j) => (
+          <div
+            key={j.key}
+            className="flex min-w-0 items-center gap-1 rounded-md border border-line-soft bg-background/60 px-1 py-0.5"
+          >
+            <span className="w-6 flex-none font-mono text-[0.6875rem] font-semibold text-ink-strong">
+              J{j.key + 1}
+            </span>
+            <JogButton joint={j} sign={-1} disabled={disabled} onStart={onStart} onEnd={onEnd} />
+            <JogButton joint={j} sign={1} disabled={disabled} onStart={onStart} onEnd={onEnd} />
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+function JogButton({
+  joint,
+  sign,
+  disabled,
+  onStart,
+  onEnd,
+}: {
+  joint: Joint
+  sign: 1 | -1
+  disabled: boolean
+  onStart: (key: number, sign: 1 | -1) => void
+  onEnd?: () => void
+}) {
+  const { t } = useTranslation('solo')
+  const holding = useRef(false)
+  const label = `J${joint.key + 1}`
+
+  const stop = () => {
+    if (!holding.current) return
+    holding.current = false
+    onEnd?.()
+  }
+
+  const begin = (e: PointerEvent<HTMLButtonElement>) => {
+    if (disabled) return
+    e.preventDefault()
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId)
+    } catch {
+      // jsdom / 旧浏览器没有 pointer capture；松开仍然由 pointerup/cancel 兜住。
+    }
+    holding.current = true
+    onStart(joint.key, sign)
+  }
+
+  return (
+    <button
+      type="button"
+      disabled={disabled}
+      aria-label={t(sign === 1 ? 'jointSpace.jogPlus' : 'jointSpace.jogMinus', { joint: label })}
+      title={t(sign === 1 ? 'jointSpace.jogPlus' : 'jointSpace.jogMinus', { joint: joint.name })}
+      onPointerDown={begin}
+      onPointerUp={stop}
+      onPointerCancel={stop}
+      onLostPointerCapture={stop}
+      onContextMenu={(e) => e.preventDefault()}
+      style={{ touchAction: 'none' }}
+      className="h-6 min-w-0 flex-1 cursor-pointer rounded border border-line-strong bg-background font-mono text-[0.8125rem] leading-none text-ink-strong transition-colors hover:bg-[var(--hover)] disabled:cursor-not-allowed disabled:opacity-45"
+    >
+      {sign === 1 ? '+' : '−'}
+    </button>
   )
 }

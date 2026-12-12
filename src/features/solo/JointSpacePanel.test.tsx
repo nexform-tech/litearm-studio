@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { JointSpacePanel } from './JointSpacePanel'
 // 取 i18n 实例而不是写死标题：jsdom 的 navigator 语言决定了这里的默认语言，
@@ -61,6 +61,37 @@ describe('JointSpacePanel axis range', () => {
     expect(screen.getByText(i18n.t('solo:jointSpace.title'))).toBeDefined()
     expect(screen.getAllByRole('slider')).toHaveLength(7)
     expect(screen.getByText('J1–J7')).toBeDefined()
+  })
+})
+
+describe('JointSpacePanel direction pad', () => {
+  it('renders fourteen hold buttons and reports press/release', () => {
+    const onJogStart = vi.fn()
+    const onJogEnd = vi.fn()
+    render(
+      <JointSpacePanel
+        joints={joints(7)}
+        releaseOnly
+        toggleReleaseOnly={vi.fn()}
+        disabled={false}
+        onDispatch={vi.fn()}
+        onDispatchAll={vi.fn()}
+        radOfPct={() => '0.000'}
+        onJogStart={onJogStart}
+        onJogEnd={onJogEnd}
+      />,
+    )
+
+    const pad = screen.getByTestId('joint-jog-pad')
+    expect(within(pad).getAllByRole('button')).toHaveLength(14)
+
+    const plus = screen.getByRole('button', {
+      name: i18n.t('solo:jointSpace.jogPlus', { joint: 'J1' }),
+    })
+    fireEvent.pointerDown(plus, { pointerId: 1 })
+    expect(onJogStart).toHaveBeenCalledWith(0, 1)
+    fireEvent.pointerUp(plus, { pointerId: 1 })
+    expect(onJogEnd).toHaveBeenCalledTimes(1)
   })
 })
 
