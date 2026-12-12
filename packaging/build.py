@@ -253,8 +253,14 @@ def arm_build_args() -> list[str]:
             f"找不到 SDK {', '.join(missing)} —— 发布出来的产物**连不上机械臂**。"
             "它随本仓的 submodule 一起来（`sdk/litearm-python`）：\n"
             "    make sdk        # 或 git submodule update --init --recursive")
-    print("[package] 收集机械臂 SDK litearm（含 pyserial）")
-    return ["--collect-all", "litearm", "--collect-all", "serial"]
+    print("[package] 收集机械臂 SDK litearm（含 pyserial；不含可选的 URDF/网格）")
+    # v1.4.0 起 litearm 随包附带约 61 MB 的 URDF/STL，供其可选的本地运动学与
+    # 自碰撞入口使用；Studio 只走固件侧的 IK/运动命令，不碰这两个入口，收进来
+    # 只会让每次发布（.deb 与便携包）平白多背约 20 MB 压缩体积。
+    # `--collect-submodules` 保证所有 Python 子模块进包，但跳过 package data。
+    # 若 Studio 以后要用 `arm.kinematics` / `CollisionModel`，改回 `--collect-all`
+    # 并确认 litearm 的 assets 一并进入产物。
+    return ["--collect-submodules", "litearm", "--collect-all", "serial"]
 
 
 def gripper_build_args() -> list[str]:
