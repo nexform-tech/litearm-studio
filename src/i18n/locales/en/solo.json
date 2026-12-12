@@ -57,7 +57,11 @@
     "readyPoseTitle": "Move to recommended ready pose Home",
     "speed": "Speed",
     "speedDown": "Decrease speed",
-    "speedUp": "Increase speed"
+    "speedUp": "Increase speed",
+    "speedHint": "The percentage is a per-motion multiplier (the speed argument to movej/movel), not the global governor. Joint speeds are shown against the rated J1–J4 180°/s and J5–J7 225°/s; TCP speed depends on the pose and cannot be represented by one fixed number.",
+    "speedRated": "J1–J4 ≤ {{j14}} °/s · J5–J7 ≤ {{j57}} °/s",
+    "speedUnit": "J1–J4 speed (°/s)",
+    "speedUnitTitle": "Enter a J1–J4 angular speed; it is converted against the 180°/s rating. J5–J7 have a higher rating."
   },
   "cartesian": {
     "title": "End-effector Trim",

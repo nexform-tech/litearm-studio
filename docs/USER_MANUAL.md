@@ -191,7 +191,7 @@ The first row of the control bar holds six buttons ordered by kind: the two stat
 
 - Position Mode: Standard closed-loop servo control mode, high-stiffness position hold, precisely executing joint micro-stepping or Cartesian trajectory commands. This is the mode whenever zero gravity is off;
 - Zero Gravity Mode: Enables dynamic gravity compensation and zero-force teaching algorithms; motors cancel arm gravity in real time, allowing smooth manual lead-through by hand. The control bar's Zero Gravity button toggles it, and the badge at the bottom-left of the 3D preview shows the active mode (for example "Zero Gravity · Real");
-- Speed: Its own row; the `−` / `+` stepper at the right end of the slider nudges it by 1%. Range 1%–100%; it sets the speed factor of each motion command. Go Home follows the firmware's own low-speed profile and ignores it.
+- Speed: Its own row; the `−` / `+` stepper at the right end of the slider nudges it by 1%. Range 1%–100%; it sets the speed factor of each motion command. It is a **per-motion** multiplier, not the global governor. The line below converts the current factor into concrete joint speeds (rated J1–J4 180°/s and J5–J7 225°/s), and the °/s field writes the percentage back against the J1–J4 rating. TCP speed depends on the pose, so the UI does not show a fixed mm/s value. Go Home follows the firmware's own low-speed profile and ignores it.
 
 ---
 
