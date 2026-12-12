@@ -45,6 +45,69 @@ function isDarkTheme() {
   return document.documentElement.classList.contains('dark')
 }
 
+/** A cheap vertical gradient for the viewport background. No scene geometry cost. */
+function makeGradientTexture(top: string, bottom: string): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas')
+  canvas.width = 2
+  canvas.height = 256
+  const ctx = canvas.getContext('2d')
+  // jsdom/headless tests stub the canvas context; a blank texture is enough there.
+  if (!ctx || typeof ctx.createLinearGradient !== 'function') {
+    return new THREE.CanvasTexture(canvas)
+  }
+  const gradient = ctx.createLinearGradient(0, 0, 0, 256)
+  gradient.addColorStop(0, top)
+  gradient.addColorStop(1, bottom)
+  ctx.fillStyle = gradient
+  ctx.fillRect(0, 0, 2, 256)
+  const texture = new THREE.CanvasTexture(canvas)
+  texture.colorSpace = THREE.SRGBColorSpace
+  texture.needsUpdate = true
+  return texture
+}
+
+/** A soft radial floor: bright under the arm, fading into the background at the edges. */
+function makeGroundTexture(inner: string, outer: string): THREE.CanvasTexture {
+  const size = 512
+  const canvas = document.createElement('canvas')
+  canvas.width = size
+  canvas.height = size
+  const ctx = canvas.getContext('2d')
+  if (!ctx || typeof ctx.createRadialGradient !== 'function') {
+    return new THREE.CanvasTexture(canvas)
+  }
+  const gradient = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2)
+  gradient.addColorStop(0, inner)
+  gradient.addColorStop(1, outer)
+  ctx.fillStyle = gradient
+  ctx.fillRect(0, 0, size, size)
+  const texture = new THREE.CanvasTexture(canvas)
+  texture.colorSpace = THREE.SRGBColorSpace
+  texture.needsUpdate = true
+  return texture
+}
+
+/** A black radial sprite used as a cheap contact shadow (no shadow-map cost). */
+function makeShadowTexture(): THREE.CanvasTexture {
+  const size = 256
+  const canvas = document.createElement('canvas')
+  canvas.width = size
+  canvas.height = size
+  const ctx = canvas.getContext('2d')
+  if (!ctx || typeof ctx.createRadialGradient !== 'function') {
+    return new THREE.CanvasTexture(canvas)
+  }
+  const gradient = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2)
+  gradient.addColorStop(0, 'rgba(0,0,0,0.55)')
+  gradient.addColorStop(0.55, 'rgba(0,0,0,0.22)')
+  gradient.addColorStop(1, 'rgba(0,0,0,0)')
+  ctx.fillStyle = gradient
+  ctx.fillRect(0, 0, size, size)
+  const texture = new THREE.CanvasTexture(canvas)
+  texture.needsUpdate = true
+  return texture
+}
+
 const createAxisLabelSprite = (text: string, hexColor: number, pos: THREE.Vector3, spriteScale: number) => {
   // 关节标签是 `J1+` / `J1−` 这种 3 字符；128px 画布放大字号会裁字，直接换更高分辨率。
   const res = text.length > 2 ? 256 : 128
@@ -312,6 +375,9 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
     })
     container.appendChild(renderer.domElement)
     rendererRef.current = renderer
+    // ACES keeps the highlights on the light-gray shell from clipping into flat white.
+    renderer.toneMapping = THREE.ACESFilmicToneMapping
+    renderer.toneMappingExposure = 1.05
 
     const ambient = new THREE.AmbientLight(0xf4f7ff, 0.72)
     scene.add(ambient)
@@ -335,7 +401,7 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
 
     const groundPlane = new THREE.Mesh(
       new THREE.PlaneGeometry(30, 30),
-      new THREE.MeshPhongMaterial({ color: 0xdce0e0, side: THREE.DoubleSide, transparent: true, opacity: 0.8 }),
+      new THREE.MeshPhongMaterial({ color: 0xffffff, side: THREE.DoubleSide, transparent: true, opacity: 0.95 }),
     )
     groundPlane.rotation.x = -Math.PI / 2
     groundPlane.position.y = -0.0001
@@ -344,30 +410,65 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
     scene.add(groundPlane)
     scene.add(gridHelper)
 
+    // Cheap contact shadow: a radial sprite on the floor, not a shadow map. It keeps
+    // the model grounded without adding a second render pass on software GL.
+    const shadowTexture = makeShadowTexture()
+    const contactShadow = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.8, 0.8),
+      new THREE.MeshBasicMaterial({
+        map: shadowTexture,
+        transparent: true,
+        depthWrite: false,
+        opacity: 0.32,
+      }),
+    )
+    contactShadow.rotation.x = -Math.PI / 2
+    contactShadow.position.y = 0.001
+    contactShadow.renderOrder = 3
+    scene.add(contactShadow)
+
+    let backgroundTexture: THREE.Texture | null = null
+    let groundTexture: THREE.Texture | null = null
+
     const applyTheme = (dark: boolean) => {
-      scene.background = new THREE.Color(dark ? 0x041622 : 0x9cd8f0)
+      backgroundTexture?.dispose()
+      groundTexture?.dispose()
+      backgroundTexture = makeGradientTexture(
+        dark ? '#0b2c3d' : '#bfe6ff',
+        dark ? '#04111b' : '#eaf7ff',
+      )
+      groundTexture = makeGroundTexture(
+        dark ? '#12364a' : '#e8f1f2',
+        dark ? '#071c27' : '#c7dde2',
+      )
+      scene.background = backgroundTexture
+      scene.fog = new THREE.Fog(dark ? 0x071c27 : 0xc7dde2, 4, 16)
+
       ambient.color.setHex(dark ? 0xdfeeff : 0xf4f7ff)
-      ambient.intensity = dark ? 1.2 : 0.72
+      ambient.intensity = dark ? 0.85 : 0.52
       dir.color.setHex(dark ? 0xf0f8ff : 0xffffff)
-      dir.intensity = dark ? 1.0 : 0.6
+      dir.intensity = dark ? 1.15 : 0.9
       rim.color.setHex(dark ? 0x7fbaff : 0x9fb9ff)
-      rim.intensity = dark ? 0.9 : 0.45
+      rim.intensity = dark ? 0.85 : 0.55
       hemi.color.setHex(dark ? 0xdfeeff : 0xe7f0ff)
       hemi.groundColor = new THREE.Color(0x131a26)
-      hemi.intensity = dark ? 0.6 : 0.45
+      hemi.intensity = dark ? 0.55 : 0.42
 
       if (groundPlane.material instanceof THREE.MeshPhongMaterial) {
-        groundPlane.material.color.setHex(dark ? 0x0b2733 : 0xdce0e0)
-        groundPlane.material.opacity = dark ? 0.88 : 0.8
-        groundPlane.material.emissive = new THREE.Color(dark ? 0x031016 : 0x000000)
-        groundPlane.material.emissiveIntensity = dark ? 0.12 : 0
+        groundPlane.material.map = groundTexture
+        groundPlane.material.color.setHex(0xffffff)
+        groundPlane.material.opacity = 1
+        groundPlane.material.emissive = new THREE.Color(0x000000)
+        groundPlane.material.emissiveIntensity = 0
+        groundPlane.material.needsUpdate = true
         groundPlane.receiveShadow = true
       }
+      ;(contactShadow.material as THREE.MeshBasicMaterial).opacity = dark ? 0.42 : 0.28
 
       const gridMat = gridHelper.material as THREE.LineBasicMaterial
       gridMat.color.setHex(dark ? 0x0fb7a4 : 0xffffff)
       gridMat.transparent = true
-      gridMat.opacity = dark ? 0.28 : 0.8
+      gridMat.opacity = dark ? 0.22 : 0.55
       gridMat.depthWrite = false
 
     }
@@ -474,6 +575,26 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
     }
     renderer.domElement.addEventListener('webglcontextlost', onContextLost, false)
     renderer.domElement.addEventListener('webglcontextrestored', onContextRestored, false)
+
+    /** Lift the shell out of flat gray: a little specular/roughness without changing colors. */
+    const tuneMaterials = (root: THREE.Object3D) => {
+      root.traverse((obj) => {
+        const mesh = obj as THREE.Mesh
+        if (!mesh.isMesh) return
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material]
+        for (const mat of mats) {
+          if (mat instanceof THREE.MeshPhongMaterial) {
+            mat.shininess = Math.max(mat.shininess, 28)
+            mat.specular = new THREE.Color(0x22262b)
+            mat.needsUpdate = true
+          } else if (mat instanceof THREE.MeshStandardMaterial) {
+            mat.roughness = Math.min(mat.roughness, 0.62)
+            mat.metalness = Math.max(mat.metalness, 0.08)
+            mat.needsUpdate = true
+          }
+        }
+      })
+    }
 
     const addBaseAxes = (root: THREE.Object3D) => {
       const target = (root as URDFRobot).links?.['base_link'] ?? root.getObjectByName('base_link') ?? root
@@ -627,6 +748,7 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
     const onModelLoad = (robot: URDFRobot) => {
       if (disposed) return
       robot.rotation.x = -Math.PI / 2
+      tuneMaterials(robot)
       addEndEffectorAxes(robot)
       addBaseAxes(robot)
       addJointAxes(robot)
@@ -707,6 +829,9 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
       resizeObserver.disconnect()
       themeObserver.disconnect()
       controls.dispose()
+      backgroundTexture?.dispose()
+      groundTexture?.dispose()
+      shadowTexture.dispose()
       disposeSceneResources(scene)
       renderer.dispose()
       if (renderer.domElement.parentElement === container) {
