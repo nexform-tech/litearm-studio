@@ -11,6 +11,9 @@ import {
   FIRST_SEGMENT_POINTS,
   HOME_JOINTS,
   HOME_SYNC_SPEED,
+  JOINT_JOG_INTERVAL_MS,
+  JOINT_JOG_SPEED,
+  JOINT_JOG_STEP_PCT,
   JOINT_LIMITS,
   MODE_INTENT_TIMEOUT_MS,
   ROT_STEPS,
@@ -137,6 +140,8 @@ export function useSoloState() {
   // 状态卡与 3D 预览照常显示真实姿态。
   const [pendingJoints, setPendingJoints] = useState<{ pct: number[]; seq: number } | null>(null)
   const jointDispatchSeq = useRef(0)
+  /** 关节长按点动的重复定时器；同一时刻只允许一个方向在跑。 */
+  const jointJogTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const displayPct = useMemo(
     () => (pendingJoints ? fitJointPct(pendingJoints.pct, jointCount) : jointPct),
     [pendingJoints, jointCount, jointPct],
@@ -471,6 +476,79 @@ export function useSoloState() {
     if (!realEnabled || realJointFault) setPendingJoints(null)
   }, [realEnabled, realJointFault, pendingJoints])
 
+  /** 停止关节长按点动。重复定时器只存在于一次按住期间，松开/失能/卸载都要清掉。 */
+  const stopJointJog = useCallback(() => {
+    if (jointJogTimerRef.current !== null) {
+      clearInterval(jointJogTimerRef.current)
+      jointJogTimerRef.current = null
+    }
+  }, [])
+
+  /**
+   * 关节长按点动：按住期间按固定节拍把同一关节的目标推进 0.5%，每条 movej 都带
+   * `supersede` 接管上一条。速度取全局滑条与 10% 的较小值，所以无论滑条拉多高，
+   * 点动都不会超过额定速度的 10%。
+   *
+   * 仿真模式只推进前端虚拟姿态，不下发任何指令。
+   */
+  const startJointJog = useCallback((key: number, sign: 1 | -1) => {
+    stopJointJog()
+
+    if (!s.real) {
+      let current = [...jointPct]
+      const tick = () => {
+        const next = current.map((v, i) =>
+          i === key ? Math.min(100, Math.max(0, v + sign * JOINT_JOG_STEP_PCT)) : v,
+        )
+        if (next[key] === current[key]) {
+          stopJointJog()
+          return
+        }
+        current = next
+        setS((p) => ({ ...p, jointPct: next }))
+      }
+      tick()
+      jointJogTimerRef.current = setInterval(tick, JOINT_JOG_INTERVAL_MS)
+      return
+    }
+
+    if (!connected) {
+      toast.warning(t('common:errors.notConnected'), { id: 'solo-not-connected' })
+      return
+    }
+    if (!enableOn) {
+      toast.warning(t('common:errors.notEnabled'), { id: 'solo-not-enabled' })
+      return
+    }
+
+    let current = [...displayPct]
+    const speed = Math.min(JOINT_JOG_SPEED, s.speed / 100)
+    const tick = () => {
+      const next = current.map((v, i) =>
+        i === key ? Math.min(100, Math.max(0, v + sign * JOINT_JOG_STEP_PCT)) : v,
+      )
+      if (next[key] === current[key]) {
+        stopJointJog()
+        return
+      }
+      current = next
+      dispatchJointTarget(
+        next,
+        () => armClient.movej(next.map((v, i) => toRad(v, i)), speed, { supersede: true }),
+        'solo:ops.jointJog',
+        { n: key + 1 },
+      )
+    }
+    tick()
+    jointJogTimerRef.current = setInterval(tick, JOINT_JOG_INTERVAL_MS)
+  }, [s.real, s.speed, connected, enableOn, displayPct, jointPct, dispatchJointTarget, t, toRad, stopJointJog])
+
+  // 失能/断线/故障时不许继续按住；组件卸载也要清掉定时器。
+  useEffect(() => {
+    if (!enableOn) stopJointJog()
+  }, [enableOn, stopJointJog])
+  useEffect(() => () => stopJointJog(), [stopJointJog])
+
   // 实机模式以广播的真实状态为准（zero_gravity ⇔ 零重力），避免 UI 与实际不符；
   // 切换指令在途时先按意图显示（modeIntent），仿真/未连接时退回本地选择。
   const realMode: ArmMode = s.modeIntent ?? broadcastMode ?? s.mode
@@ -793,6 +871,8 @@ export function useSoloState() {
     joints,
     releaseOnly: s.releaseOnly,
     toggleReleaseOnly: () => update({ releaseOnly: !s.releaseOnly }),
+    startJointJog,
+    stopJointJog,
     radOfPct: (pct: number, i: number) => toRad(pct, i).toFixed(3),
     dispatchJoint: (key: number, pct: number) => {
       const clamped = Math.min(100, Math.max(0, pct))

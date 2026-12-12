@@ -7,6 +7,9 @@
     "joint": "关节",
     "cartesian": "笛卡尔"
   },
+  "jog": {
+    "title": "点动"
+  },
   "simBanner": "仿真模式 · 纯前端临时模拟：指令不会下发到真机，切回实机后仿真状态全部丢弃",
   "fault": {
     "listSeparator": "；",
@@ -33,6 +36,7 @@
     "stopJog": "停止点动",
     "cartesianMovel": "笛卡尔直线运动 movel",
     "jointMotion": "关节 {{n}} 运动",
+    "jointJog": "关节 {{n}} 连续点动",
     "jointMotionAll": "关节运动",
     "readTcpPose": "获取当前 TCP 位姿"
   },
@@ -110,6 +114,10 @@
     "sendTitle": "发送运动命令",
     "releaseOnly": "松手即下发",
     "releaseOnlyTitle": "松开滑条立即下发指令，无需再点「发送」",
+    "jogTitle": "关节方向点动",
+    "jogHint": "按住连续运动，松开停止（不超过 10% 额定速度）",
+    "jogPlus": "{{joint}} 正方向",
+    "jogMinus": "{{joint}} 负方向",
     "dotOk": "正常",
     "dotMoving": "运动中",
     "dotFault": "故障",

@@ -692,3 +692,77 @@ describe('useSoloState mode-intent reconciliation', () => {
     expect(mocks.zeroGStop).not.toHaveBeenCalled()
   })
 })
+
+describe('joint hold-to-jog', () => {
+  it('advances one joint at the 10% cap and stops on release', async () => {
+    const { result } = await renderSolo()
+    mocks.movej.mockClear()
+
+    act(() => result.current.startJointJog(0, 1))
+
+    expect(mocks.movej).toHaveBeenCalledTimes(1)
+    const [firstTarget, firstSpeed, firstOpts] = mocks.movej.mock.calls[0] as [
+      number[],
+      number,
+      { supersede?: boolean },
+    ]
+    expect(firstTarget).toHaveLength(7)
+    expect(firstTarget[0]).toBeGreaterThan(-1)
+    expect(firstSpeed).toBeCloseTo(0.1, 6)
+    expect(firstOpts).toEqual({ supersede: true })
+    expect(result.current.joints[0].pct).toBeGreaterThan(50)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300)
+    })
+    expect(mocks.movej.mock.calls.length).toBeGreaterThanOrEqual(2)
+
+    act(() => result.current.stopJointJog())
+    const callsAtRelease = mocks.movej.mock.calls.length
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500)
+    })
+    expect(mocks.movej.mock.calls.length).toBe(callsAtRelease)
+  })
+
+  it('never exceeds the global speed when the slider is lower than 10%', async () => {
+    const { result } = await renderSolo()
+    act(() => result.current.setSpeed(5))
+    mocks.movej.mockClear()
+
+    act(() => result.current.startJointJog(0, 1))
+
+    const [, speed] = mocks.movej.mock.calls[0] as [number[], number]
+    expect(speed).toBeCloseTo(0.05, 6)
+    act(() => result.current.stopJointJog())
+  })
+
+  it('does not send a motion when the arm is not enabled', async () => {
+    mocks.armState = enabledArm({ enabled: false, state: 'disabled' })
+    const { result } = await renderSolo()
+    mocks.movej.mockClear()
+
+    act(() => result.current.startJointJog(0, 1))
+
+    expect(mocks.movej).not.toHaveBeenCalled()
+    expect(mocks.toastWarning).toHaveBeenCalledWith(
+      expect.stringContaining('使能'),
+      { id: 'solo-not-enabled' },
+    )
+  })
+
+  it('moves the virtual pose in simulation without sending a command', async () => {
+    const { result } = await renderSolo()
+    act(() => result.current.viewTabs.find((tab) => tab.key === 'sim')!.onClick())
+    mocks.movej.mockClear()
+
+    act(() => result.current.startJointJog(0, 1))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300)
+    })
+    act(() => result.current.stopJointJog())
+
+    expect(mocks.movej).not.toHaveBeenCalled()
+    expect(result.current.joints[0].pct).toBeGreaterThan(50)
+  })
+})
