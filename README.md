@@ -319,11 +319,3 @@ env -u PYTHONPATH python -m pytest daemon/tests -q
 ```
 
 `-p no:launch_testing` is **not** enough: the `launch_ros` entry point gets loaded anyway.
-
----
-
-## License
-
-Licensed under the **Apache License 2.0** — see [LICENSE](LICENSE).
-
-Copyright © 2026 NexForm / YuDao. All rights reserved.
