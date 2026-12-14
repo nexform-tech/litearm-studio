@@ -286,11 +286,3 @@ env -u PYTHONPATH python -m pytest daemon/tests -q
 ```
 
 `-p no:launch_testing` **不够**：`launch_ros` 那个入口照样会被加载。
-
----
-
-## 授权许可
-
-本项目采用 **Apache License 2.0** 开源授权协议 - 详见 [LICENSE](LICENSE) 文件。
-
-Copyright © 2026 语道科技 / YuDao. All rights reserved.
