@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import * as THREE from 'three'
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import URDFLoader from 'urdf-loader'
-import type { URDFRobot } from 'urdf-loader'
+import type { URDFJoint, URDFRobot } from 'urdf-loader'
 import { defaultPreviewView, fitFrameDistance } from './previewCamera'
 import { END_EFFECTOR_LINK, JOINT_NAMES, MODEL_URL, WORKING_PATH } from './robotModel'
 
@@ -20,8 +20,10 @@ export interface RobotViewportHandle {
 }
 
 interface RobotViewportProps {
-  /** 是否显示基座与末端坐标轴 */
+  /** 是否显示坐标轴辅助线 */
   showAxes?: boolean
+  /** `base` = 基座 + 末端 XYZ；`joint` = J1–J7 各自的转轴与正负方向。 */
+  axesMode?: 'base' | 'joint'
   /** 暂停渲染（例如全屏弹窗打开时隐藏在下层的视口），恢复后自动补一帧 */
   paused?: boolean
   className?: string
@@ -44,12 +46,14 @@ function isDarkTheme() {
 }
 
 const createAxisLabelSprite = (text: string, hexColor: number, pos: THREE.Vector3, spriteScale: number) => {
-  const res = 128
+  // 关节标签是 `J1+` / `J1−` 这种 3 字符；128px 画布放大字号会裁字，直接换更高分辨率。
+  const res = text.length > 2 ? 256 : 128
   const canvas = document.createElement('canvas')
   canvas.width = res
   canvas.height = res
   const ctx = canvas.getContext('2d')!
-  ctx.font = 'bold 80px Arial'
+  const fontPx = text.length >= 4 ? 64 : 80
+  ctx.font = `bold ${fontPx}px Arial`
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
   ctx.strokeStyle = 'rgba(0,0,0,0.55)'
@@ -67,6 +71,9 @@ const createAxisLabelSprite = (text: string, hexColor: number, pos: THREE.Vector
   sprite.renderOrder = 11
   return sprite
 }
+
+/** J1–J7 的转轴颜色；同一关节的 `+` 与 `−` 共用一种颜色，靠标签区分方向。 */
+const JOINT_AXIS_COLORS = [0xff6b6b, 0xffa94d, 0xffd43b, 0x51cf66, 0x22b8cf, 0x4dabf7, 0xcc5de8]
 
 const createLabeledAxes = (axisLength: number, groupName: string) => {
   const group = new THREE.Group()
@@ -170,7 +177,7 @@ const frameRobot = (
 }
 
 export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>(function RobotViewport(
-  { showAxes = true, paused = false, className },
+  { showAxes = true, axesMode = 'base', paused = false, className },
   ref,
 ) {
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -188,6 +195,7 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
   const robotRef = useRef<URDFRobot | null>(null)
   const baseAxesRef = useRef<THREE.Group | null>(null)
   const endEffectorAxesRef = useRef<THREE.Group | null>(null)
+  const jointAxesRef = useRef<THREE.Group[]>([])
   const groundPlaneRef = useRef<THREE.Mesh | null>(null)
   const gridHelperRef = useRef<THREE.GridHelper | null>(null)
   const lightsRef = useRef<{
@@ -199,6 +207,8 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
 
   const showAxesRef = useRef(showAxes)
   showAxesRef.current = showAxes
+  const axesModeRef = useRef(axesMode)
+  axesModeRef.current = axesMode
   const pausedRef = useRef(paused)
   pausedRef.current = paused
   // 由挂载 effect 内部赋值：paused 变化时取消/恢复渲染帧
@@ -209,10 +219,14 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
   }, [paused])
 
   useEffect(() => {
-    if (baseAxesRef.current) baseAxesRef.current.visible = showAxes
-    if (endEffectorAxesRef.current) endEffectorAxesRef.current.visible = showAxes
+    const baseVisible = showAxes && axesMode === 'base'
+    if (baseAxesRef.current) baseAxesRef.current.visible = baseVisible
+    if (endEffectorAxesRef.current) endEffectorAxesRef.current.visible = baseVisible
+    for (const group of jointAxesRef.current) {
+      group.visible = showAxes && axesMode === 'joint'
+    }
     scheduleRenderRef.current()
-  }, [showAxes])
+  }, [showAxes, axesMode])
 
   useImperativeHandle(ref, () => ({
     refresh: () => {
@@ -465,7 +479,7 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
       const target = (root as URDFRobot).links?.['base_link'] ?? root.getObjectByName('base_link') ?? root
       if (!target || target.getObjectByName('__base_axes')) return
       const group = createLabeledAxes(0.12, '__base_axes')
-      group.visible = showAxesRef.current
+      group.visible = showAxesRef.current && axesModeRef.current === 'base'
       baseAxesRef.current = group
       target.add(group)
     }
@@ -474,9 +488,49 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
       const target = root.links?.[END_EFFECTOR_LINK] ?? root.getObjectByName(END_EFFECTOR_LINK)
       if (!target || target.getObjectByName('__end_effector_axes')) return
       const group = createLabeledAxes(0.08, '__end_effector_axes')
-      group.visible = showAxesRef.current
+      group.visible = showAxesRef.current && axesModeRef.current === 'base'
       endEffectorAxesRef.current = group
       target.add(group)
+    }
+
+    /** 每个关节的转轴画成双向箭头，两端标 `J{n}+` / `J{n}−`；挂在关节上随姿态旋转。 */
+    const addJointAxes = (root: URDFRobot) => {
+      JOINT_NAMES.forEach((name, i) => {
+        const joint = root.joints?.[name] as URDFJoint | undefined
+        if (!joint || joint.jointType === 'fixed' || joint.getObjectByName('__joint_axes')) return
+        const axis = joint.axis?.clone()
+        if (!axis || axis.lengthSq() < 1e-12) return
+        axis.normalize()
+
+        const length = 0.1
+        const color = JOINT_AXIS_COLORS[i % JOINT_AXIS_COLORS.length]
+        const group = new THREE.Group()
+        group.name = '__joint_axes'
+
+        const addArrow = (dir: THREE.Vector3) => {
+          const arrow = new THREE.ArrowHelper(
+            dir, new THREE.Vector3(0, 0, 0), length, color, length * 0.22, length * 0.09,
+          )
+          arrow.renderOrder = 10
+          ;(arrow.line.material as THREE.LineBasicMaterial).depthTest = false
+          ;(arrow.cone.material as THREE.MeshBasicMaterial).depthTest = false
+          group.add(arrow)
+        }
+        addArrow(axis.clone())
+        addArrow(axis.clone().negate())
+
+        const labelScale = length * 0.75
+        group.add(createAxisLabelSprite(
+          `J${i + 1}+`, color, axis.clone().multiplyScalar(length * 1.2), labelScale,
+        ))
+        group.add(createAxisLabelSprite(
+          `J${i + 1}−`, color, axis.clone().multiplyScalar(-length * 1.2), labelScale,
+        ))
+
+        group.visible = showAxesRef.current && axesModeRef.current === 'joint'
+        joint.add(group)
+        jointAxesRef.current.push(group)
+      })
     }
 
     // 取景必须等**加载器自己**报告完成，而不是数网格 + 猜时间。
@@ -575,6 +629,7 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
       robot.rotation.x = -Math.PI / 2
       addEndEffectorAxes(robot)
       addBaseAxes(robot)
+      addJointAxes(robot)
       scene.add(robot)
       robotRef.current = robot
       // 网格的 itemStart 在 parse 里已经全部发出；从这里开始计时。

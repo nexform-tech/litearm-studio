@@ -25,7 +25,12 @@ export function PreviewPanel(vm: {
 }) {
   const { t } = useTranslation(['common', 'solo'])
   const [showAxes, setShowAxes] = useState(true)
+  const [axesMode, setAxesMode] = useState<'base' | 'joint'>('base')
   const [expanded, setExpanded] = useState(false)
+  const axesTabs: SegItem[] = [
+    { key: 'base', label: t('solo:preview.baseAxes'), active: axesMode === 'base', onClick: () => setAxesMode('base') },
+    { key: 'joint', label: t('solo:preview.jointAxes'), active: axesMode === 'joint', onClick: () => setAxesMode('joint') },
+  ]
   const miniRef = useRef<RobotViewportHandle>(null)
   const expandedRef = useRef<RobotViewportHandle>(null)
 
@@ -132,6 +137,13 @@ export function PreviewPanel(vm: {
             <Axis3d size="0.75rem" />
             {t('solo:preview.axes')}
           </Button>
+          <SegmentedControl
+            items={axesTabs}
+            ariaLabel={t('solo:preview.axes')}
+            containerStyle={{ display: 'flex', gap: '0.1875rem', background: 'var(--line-soft)', borderRadius: '0.4375rem', padding: '0.1875rem' }}
+            itemStyle={{ padding: '0.25rem 0.5rem', borderRadius: '0.3125rem', fontSize: '0.71875rem', color: 'var(--ink-subtle)', fontWeight: 500 }}
+            activeItemStyle={{ background: 'var(--seg-active)', color: 'var(--ink)', fontWeight: 650, boxShadow: '0 0.0625rem 0.125rem rgba(16,24,40,.1)' }}
+          />
           <Button
             type="button"
             variant="outline"
@@ -170,6 +182,7 @@ export function PreviewPanel(vm: {
         // 免得同一个运动状态出现两个 testid / 两个 role=status。
         moving={vm.moving && !expanded}
         showAxes={showAxes}
+        axesMode={axesMode}
         paused={expanded}
         hidden={expanded}
       />
@@ -180,7 +193,7 @@ export function PreviewPanel(vm: {
             <Box size="1rem" /> {t('solo:preview.title')}
           </DialogTitle>
           <div className="min-h-0 flex-1">
-            <PreviewViewport ref={expandedRef} viewBadge={vm.viewBadge} moving={vm.moving} showAxes={showAxes} fill />
+            <PreviewViewport ref={expandedRef} viewBadge={vm.viewBadge} moving={vm.moving} showAxes={showAxes} axesMode={axesMode} fill />
           </div>
         </DialogContent>
       </Dialog>
@@ -194,11 +207,12 @@ const PreviewViewport = forwardRef<
     viewBadge: string
     moving: boolean
     showAxes: boolean
+    axesMode: 'base' | 'joint'
     fill?: boolean
     paused?: boolean
     hidden?: boolean
   }
->(function PreviewViewport({ viewBadge, moving, showAxes, fill, paused, hidden }, ref) {
+>(function PreviewViewport({ viewBadge, moving, showAxes, axesMode, fill, paused, hidden }, ref) {
   const { t } = useTranslation(['common', 'solo'])
   const baseStyle: CSSProperties = fill
     ? {
@@ -238,7 +252,7 @@ const PreviewViewport = forwardRef<
           </div>
         }
       >
-        <RobotViewport ref={ref} showAxes={showAxes} paused={paused} />
+        <RobotViewport ref={ref} showAxes={showAxes} axesMode={axesMode} paused={paused} />
       </Suspense>
       <div
         style={{

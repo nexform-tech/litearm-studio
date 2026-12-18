@@ -117,6 +117,8 @@
   "preview": {
     "title": "3D 实时预览",
     "axes": "坐标系",
+    "baseAxes": "基座",
+    "jointAxes": "关节",
     "focus": "聚焦",
     "topView": "俯视",
     "expand": "放大",
