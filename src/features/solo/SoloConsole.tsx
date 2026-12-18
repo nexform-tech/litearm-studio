@@ -73,10 +73,11 @@ export function SoloConsole() {
 
         {simMode ? <SimModeBanner /> : null}
 
-        {/* 关节 + 笛卡尔的整块内容：窗口够高时吃掉中列剩余高度（关节列表把余量分给
-            各行），窗口不够高时保持内容高度、绝不压缩 —— 否则这里的 flex:1 会把
-            关节卡片挤到内容高度以下，再被卡片的 overflow-hidden 裁掉，中列反而不滚。 */}
-        <div style={{ flex: '1 0 auto', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+        {/* 关节 + 笛卡尔的整块内容：用有界高度（flex-basis 0 + min-height 0）吃掉中列剩余
+            高度，底部的路点列表 / 示教轨迹列表才能在自己的 overflow-y-auto 里滚动，而不会
+            被列表内容撑高整列。窗口不够高时各卡片保持自己的最小高度并溢出本容器，由中列
+            的 overflow-y-auto 滚动兜底（不把卡片压缩到裁掉内容）。 */}
+        <div style={{ flex: '1 1 0%', minHeight: '0rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
           {/* 运动模式切换与速度左右分成两张卡片 */}
           <div className="flex items-stretch gap-2">
             {/* 关节与笛卡尔共用一块操作区：模式只决定下面渲染哪一组控件，不再上下各占一块。 */}
@@ -95,28 +96,31 @@ export function SoloConsole() {
           </div>
 
           {jogMode === 'joint' ? (
-            <>
-              <JointSpacePanel
-                joints={vm.joints}
-                releaseOnly={vm.releaseOnly}
-                toggleReleaseOnly={vm.toggleReleaseOnly}
-                disabled={!vm.enabled}
-                onDispatch={vm.dispatchJoint}
-                onDispatchAll={vm.dispatchJoints}
-                radOfPct={vm.radOfPct}
-                onJogStart={vm.startJointJog}
-                onJogEnd={vm.stopJointJog}
-              />
-              {/* 关节模式底部显示示教轨迹（关节空间录制/回放），由它吃掉剩余高度。 */}
-              <TrajectoryPanel
-                zeroGravity={vm.zeroGravity}
-                enabled={vm.enabled}
-                connected={vm.realConnected}
-                simMode={simMode}
-                speed={vm.speed}
-              />
-            </>
+            <JointSpacePanel
+              joints={vm.joints}
+              releaseOnly={vm.releaseOnly}
+              toggleReleaseOnly={vm.toggleReleaseOnly}
+              disabled={!vm.enabled}
+              onDispatch={vm.dispatchJoint}
+              onDispatchAll={vm.dispatchJoints}
+              radOfPct={vm.radOfPct}
+              onJogStart={vm.startJointJog}
+              onJogEnd={vm.stopJointJog}
+            />
           ) : null}
+          {/* 示教轨迹面板常挂、只切换显隐：切到笛卡尔时 display:none 隐藏而不卸载，
+              正在录制/回放的轨迹不会丢；关节模式下 display:contents 让它仍是中列的
+              直接 flex 子项，吃掉剩余高度。 */}
+          <div className={jogMode === 'joint' ? 'contents' : 'hidden'}>
+            <TrajectoryPanel
+              zeroGravity={vm.zeroGravity}
+              enabled={vm.enabled}
+              connected={vm.realConnected}
+              fault={vm.fault}
+              simMode={simMode}
+              speed={vm.speed}
+            />
+          </div>
           {/* 笛卡尔面板常挂、只切换显隐：Joint 模式用 display:none 隐藏，
               切回笛卡尔时 React 不卸载它，目标位姿与多点路点列表不会丢；
               显示时 display:contents 让卡片与路点列表仍是中列的直接 flex 子项。 */}

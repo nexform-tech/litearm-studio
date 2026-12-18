@@ -15,6 +15,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Replace,
   Trash2,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
@@ -476,7 +477,7 @@ export function CartesianPanel({
               data-testid="waypoint-add"
               onClick={() => void recordCurrentPoint()}
               disabled={recordingPoint || inactive || waypoints.length >= 32 || !onSyncCurrentPose}
-              className="h-auto gap-1 px-2 py-1 text-[0.75rem]"
+              className="h-auto cursor-pointer gap-1 px-2 py-1 text-[0.75rem] disabled:cursor-not-allowed"
             >
               <Plus className="size-3.5" />
               {t('solo:cartesian.waypoints.record')}
@@ -487,8 +488,10 @@ export function CartesianPanel({
               variant="outline"
               onClick={replaceSelected}
               disabled={selected == null || inactive}
-              className="h-auto gap-1 px-2 py-1 text-[0.75rem]"
+              title={t('solo:cartesian.waypoints.replaceHint')}
+              className="h-auto cursor-pointer gap-1 px-2 py-1 text-[0.75rem] disabled:cursor-not-allowed"
             >
+              <Replace className="size-3.5" />
               {t('solo:cartesian.waypoints.replace')}
             </Button>
             <Button
@@ -497,16 +500,12 @@ export function CartesianPanel({
               data-testid="waypoint-run"
               onClick={() => void runPath()}
               disabled={movingPath || inactive || waypoints.length === 0 || !onMovePath}
-              className="h-auto gap-1 px-2 py-1 text-[0.75rem]"
+              className="h-auto cursor-pointer gap-1 px-2 py-1 text-[0.75rem] disabled:cursor-not-allowed"
             >
               <Play className="size-3.5" />
               {movingPath ? t('solo:cartesian.waypoints.runBusy') : t('solo:cartesian.waypoints.run')}
             </Button>
           </div>
-        </div>
-
-        <div className="text-[0.6875rem] leading-tight text-muted-foreground">
-          {t('solo:cartesian.waypoints.hint')}
         </div>
 
         {waypoints.length === 0 ? (
@@ -519,21 +518,30 @@ export function CartesianPanel({
               <div
                 key={i}
                 data-testid={`waypoint-${i}`}
+                onClick={() => loadWaypoint(i)}
                 className={cn(
-                  'flex items-center gap-1 px-1.5 py-1',
-                  selected === i && 'bg-muted/40',
+                  'flex cursor-pointer items-center gap-1 px-1.5 py-1 transition-colors hover:bg-[var(--hover)]',
+                  selected === i && 'bg-info-soft ring-1 ring-inset ring-[color:var(--info-line)]',
                 )}
               >
                 <button
                   type="button"
-                  onClick={() => loadWaypoint(i)}
-                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    loadWaypoint(i)
+                  }}
+                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left"
                   title={t('solo:cartesian.waypoints.load')}
                 >
                   <span className="w-5 flex-none font-mono text-[0.6875rem] font-semibold text-ink-strong">
                     #{i + 1}
                   </span>
-                  <span className="truncate font-mono text-[0.625rem] text-muted-foreground">
+                  <span
+                    className={cn(
+                      'truncate font-mono text-[0.625rem]',
+                      selected === i ? 'text-ink-strong' : 'text-muted-foreground',
+                    )}
+                  >
                     {formatWaypoint(p)}
                   </span>
                 </button>
@@ -542,9 +550,12 @@ export function CartesianPanel({
                   size="icon"
                   variant="ghost"
                   aria-label={t('solo:cartesian.waypoints.up')}
-                  onClick={() => moveWaypoint(i, -1)}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    moveWaypoint(i, -1)
+                  }}
                   disabled={i === 0}
-                  className="size-6 text-muted-foreground"
+                  className="size-6 cursor-pointer text-muted-foreground disabled:cursor-not-allowed"
                 >
                   <ArrowUp className="size-3.5" />
                 </Button>
@@ -553,9 +564,12 @@ export function CartesianPanel({
                   size="icon"
                   variant="ghost"
                   aria-label={t('solo:cartesian.waypoints.down')}
-                  onClick={() => moveWaypoint(i, 1)}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    moveWaypoint(i, 1)
+                  }}
                   disabled={i === waypoints.length - 1}
-                  className="size-6 text-muted-foreground"
+                  className="size-6 cursor-pointer text-muted-foreground disabled:cursor-not-allowed"
                 >
                   <ArrowDown className="size-3.5" />
                 </Button>
@@ -564,8 +578,11 @@ export function CartesianPanel({
                   size="icon"
                   variant="ghost"
                   aria-label={t('solo:cartesian.waypoints.remove')}
-                  onClick={() => removeWaypoint(i)}
-                  className="size-6 text-muted-foreground hover:text-danger"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    removeWaypoint(i)
+                  }}
+                  className="size-6 cursor-pointer text-muted-foreground hover:text-danger"
                 >
                   <Trash2 className="size-3.5" />
                 </Button>
@@ -584,7 +601,7 @@ export function CartesianPanel({
               setSelected(null)
             }}
             disabled={waypoints.length === 0}
-            className="h-auto px-1.5 py-0.5 text-[0.71875rem] text-muted-foreground"
+            className="h-auto cursor-pointer px-1.5 py-0.5 text-[0.71875rem] text-muted-foreground disabled:cursor-not-allowed"
           >
             {t('solo:cartesian.waypoints.clear')}
           </Button>

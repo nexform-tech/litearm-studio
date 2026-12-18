@@ -256,13 +256,13 @@ The LiteGrip two-finger parallel gripper shares the arm's CAN bus and fills the 
 
 ### 3.8 Taught trajectories
 
-The **Taught trajectories** card at the bottom of the control area, below the joint card (shown in Joint mode; Cartesian mode shows the waypoint list in the same slot), records a zero-gravity drag as a replayable joint trajectory.
+The **Taught trajectories** card at the bottom of the control area, below the joint card (shown in Joint mode; Cartesian mode shows the waypoint list in the same slot), records a zero-gravity drag as a replayable joint trajectory. Each row shows its sequence number, name, point count, duration and creation date.
 
-- Start recording: enter zero gravity, support the arm, then click **Start recording**. The button area shows the live point count and elapsed time;
+- Start recording: enter zero gravity, support the arm, then click **Start recording**. The header shows a live recording indicator with the point count and elapsed time;
 - Stop recording: click **Stop recording**. A take with fewer than 2 samples is discarded; the rest is reduced to at most 50 points;
-- Name and save: enter a name and click **Save**. The library holds up to 10 trajectories in local browser storage and survives a refresh;
-- Replay: click the play button on a trajectory row. The arm follows it at the current speed factor, capped at 50%. Click the same button again to stop; STOP, disable, or a lost connection also stops it;
-- Rename / delete: the pencil renames, the trash button deletes;
+- Name and save: enter a name and click **Save**. The library holds up to 10 trajectories in local browser storage and survives a refresh; when it is full, saving is refused with a notice and the take stays pending until you delete one;
+- Replay: leave zero gravity first, then click the play button on a trajectory row. A confirmation dialog explains that the arm will first move to the trajectory's start point and then replay the recorded points sequentially at the current speed factor, capped at 50%. A progress bar tracks the completed points. Click the stop button on the row to cancel; STOP, disable, a fault, entering zero gravity, or a lost connection also stops it;
+- Rename / delete: the pencil opens a rename dialog; the trash button asks for confirmation before deleting;
 - ⚠ Recording is only allowed in zero gravity; leaving the mode discards the current take. Confirm the path is clear and keep STOP reachable before replaying.
 
 ## 4. Logs
