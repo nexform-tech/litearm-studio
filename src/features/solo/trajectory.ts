@@ -36,16 +36,24 @@ export function downsampleTrajectory(points: number[][], max = MAX_TRAJECTORY_PO
 function isTrajectory(value: unknown): value is Trajectory {
   if (!value || typeof value !== 'object') return false
   const t = value as Record<string, unknown>
-  return (
-    typeof t.id === 'string' &&
-    typeof t.name === 'string' &&
-    typeof t.createdAt === 'number' &&
-    typeof t.durationMs === 'number' &&
-    Array.isArray(t.points) &&
-    t.points.length > 0 &&
-    t.points.every(
-      (p) => Array.isArray(p) && p.length > 0 && p.every((v) => typeof v === 'number' && Number.isFinite(v)),
-    )
+  if (
+    typeof t.id !== 'string' ||
+    typeof t.name !== 'string' ||
+    typeof t.createdAt !== 'number' ||
+    typeof t.durationMs !== 'number' ||
+    !Array.isArray(t.points) ||
+    t.points.length === 0 ||
+    t.points.length > MAX_TRAJECTORY_POINTS
+  ) {
+    return false
+  }
+  const first = t.points[0]
+  if (!Array.isArray(first) || first.length === 0) return false
+  return t.points.every(
+    (p) =>
+      Array.isArray(p) &&
+      p.length === first.length &&
+      p.every((v) => typeof v === 'number' && Number.isFinite(v)),
   )
 }
 
@@ -79,8 +87,12 @@ export function saveTrajectories(
   }
 }
 
+export function canAddTrajectory(list: Trajectory[]): boolean {
+  return list.length < MAX_TRAJECTORIES
+}
+
 export function addTrajectory(list: Trajectory[], trajectory: Trajectory): Trajectory[] {
-  return [trajectory, ...list].slice(0, MAX_TRAJECTORIES)
+  return [trajectory, ...list]
 }
 
 export function removeTrajectory(list: Trajectory[], id: string): Trajectory[] {
@@ -105,4 +117,19 @@ export function formatDuration(ms: number): string {
   const minutes = Math.floor(total / 60)
   const seconds = total % 60
   return minutes > 0 ? `${minutes}:${String(seconds).padStart(2, '0')}` : `${seconds}s`
+}
+
+export function formatTimestamp(ms: number): string {
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return '—'
+  const date = new Date(ms)
+  if (Number.isNaN(date.getTime())) return '—'
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+export function buildReplaySchedule(points: number[][], durationMs: number): number[] {
+  if (points.length <= 1) return [0]
+  if (!Number.isFinite(durationMs) || durationMs <= 0) return points.map(() => 0)
+  const last = points.length - 1
+  return points.map((_, i) => (i === 0 ? 0 : Math.round((i * durationMs) / last)))
 }
