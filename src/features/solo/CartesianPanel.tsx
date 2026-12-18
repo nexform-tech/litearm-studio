@@ -349,7 +349,8 @@ export function CartesianPanel({
        不够宽时这个 100% 宽度本身就会把右卡挤到下一行（两档之间没有悬空区间）。
        注：根字号是流式的 clamp(13px, 1.522vh, 36px)，所以 18rem 在 900px 高的
        窗口下约 246px，不是 288px。 */
-    <div className="@container flex flex-none flex-wrap items-stretch gap-3">
+    <div className="@container flex min-h-0 flex-1 flex-col gap-3">
+      <div className="flex flex-none flex-wrap items-stretch gap-3">
       {/* 左：方向点动 */}
       <Card className="flex-[1_1_20rem] gap-3 rounded-[0.875rem] px-4 py-3.5 min-h-[23rem]">
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2 border-b pb-2.5">
@@ -451,11 +452,13 @@ export function CartesianPanel({
           {moving ? t('solo:cartesian.movelMoving') : t('solo:cartesian.movelBtn')}
         </Button>
       </Card>
+      </div>
 
-      {/* 多点路点：记录当前 TCP、排序、删除，然后交给固件 move_path 依次执行。 */}
+      {/* 多点路点：记录当前 TCP、排序、删除，然后交给固件 move_path 依次执行。
+          只在笛卡尔模式显示，接在两张控制卡下面，吃掉控制区的剩余高度。 */}
       <Card
         data-testid="waypoint-panel"
-        className="flex w-full flex-none flex-col gap-2 rounded-[0.875rem] px-3.5 py-3"
+        className="flex min-h-[10rem] w-full flex-1 flex-col gap-2 rounded-[0.875rem] px-3.5 py-3"
       >
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b pb-2">
           <div className="flex items-center gap-1.5 text-[0.90625rem] font-semibold text-foreground">
@@ -507,11 +510,11 @@ export function CartesianPanel({
         </div>
 
         {waypoints.length === 0 ? (
-          <div className="rounded-[0.5625rem] border border-dashed px-3 py-4 text-center text-[0.75rem] text-muted-foreground">
+          <div className="flex flex-1 items-center justify-center rounded-[0.5625rem] border border-dashed px-3 py-4 text-center text-[0.75rem] text-muted-foreground">
             {t('solo:cartesian.waypoints.empty')}
           </div>
         ) : (
-          <div className="flex flex-col divide-y rounded-[0.5625rem] border border-line-soft">
+          <div className="flex min-h-0 flex-1 flex-col divide-y overflow-y-auto rounded-[0.5625rem] border border-line-soft">
             {waypoints.map((p, i) => (
               <div
                 key={i}

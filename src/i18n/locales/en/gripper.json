@@ -17,8 +17,7 @@
     "unsupported": "Linux only",
     "unsupportedShort": "The gripper is Linux-only and cannot be used here.",
     "unsupportedWhy": "The gripper SDK needs Linux SocketCAN (PF_CAN); the Windows build cannot load it.",
-    "connectHint": "Connect the gripper (it shares the arm's CAN bus)",
-    "disconnectHint": "Close the gripper session (the arm connection stays open)"
+    "connectHint": "Connect the gripper (it shares the arm's CAN bus)"
   },
   "source": {
     "label": "Calibration",
@@ -76,12 +75,9 @@
     "torque": "Torque",
     "velocity": "Velocity",
     "temperature": "Temperature",
-    "mosCoil": "MOS/Coil",
-    "mosCoilTitle": "MOSFET driver temperature / motor coil temperature",
     "state": "State",
     "errorCode": "Error code",
-    "stale": "No gripper status frame arrived in the last 200 ms; the readings may not be live",
-    "staleShort": "Stale",
+    "stale": "Status frames are stale",
     "unknown": "--"
   },
   "state": {
