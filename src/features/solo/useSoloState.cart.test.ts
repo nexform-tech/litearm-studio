@@ -396,3 +396,153 @@ describe('useSoloState unavailable feedback', () => {
     )
   })
 })
+
+describe('useSoloState waypoint execution and cartesian input validation', () => {
+  const POSE: [number, number, number, number, number, number] = [0.3, 0, 0.4, 0, 1.57, 0]
+
+  beforeEach(async () => {
+    await i18n.changeLanguage('zh')
+    mocks.getJointParams.mockReset().mockResolvedValue(LIMITS)
+    mocks.getTcpPose.mockReset().mockResolvedValue(POSE)
+    mocks.movel.mockReset().mockResolvedValue(null)
+    mocks.movePath.mockReset().mockResolvedValue(null)
+    mocks.movej.mockReset().mockResolvedValue(null)
+    mocks.movejSync.mockReset().mockResolvedValue(null)
+    mocks.setSpeed.mockReset().mockResolvedValue(null)
+    mocks.toastWarning.mockReset()
+    mocks.toastError.mockReset()
+    mocks.status = 'connected'
+    mocks.conn = { cart: true }
+    mocks.armState = ENABLED_ARM
+  })
+
+  it('returns settled true for settled, absent and null plans', async () => {
+    const { result } = await renderSolo()
+
+    for (const plan of [{ ok: true, settled: true, n_wp: 1 }, { ok: true, n_wp: 1 }, null]) {
+      mocks.movePath.mockResolvedValueOnce(plan)
+      let out: { ok: boolean; settled: boolean } | null = null
+      await act(async () => {
+        out = await result.current.movePath([POSE])
+      })
+      expect(out).toEqual({ ok: true, settled: true })
+    }
+    expect(mocks.toastWarning).not.toHaveBeenCalled()
+    expect(result.current.faultReason).toBeNull()
+  })
+
+  it('warns and records the fault when the path was planned but not settled', async () => {
+    const { result } = await renderSolo()
+    mocks.movePath.mockResolvedValueOnce({ ok: true, settled: false, n_wp: 1 })
+
+    let out: { ok: boolean; settled: boolean } | null = null
+    await act(async () => {
+      out = await result.current.movePath([POSE])
+    })
+
+    expect(out).toEqual({ ok: true, settled: false })
+    expect(mocks.toastWarning).toHaveBeenCalledWith(
+      i18n.t('solo:cartesian.waypoints.notSettled'),
+      { id: 'solo-path-not-settled' },
+    )
+    expect(mocks.toastError).not.toHaveBeenCalled()
+    expect(result.current.faultReason).toContain(i18n.t('solo:cartesian.waypoints.notSettled'))
+    expect(result.current.faultReason).toContain(i18n.t('solo:ops.cartesianPath'))
+
+    // 下一次到位成功必须把这条提示清掉。
+    mocks.movePath.mockResolvedValueOnce({ ok: true, settled: true })
+    await act(async () => {
+      out = await result.current.movePath([POSE])
+    })
+    expect(out).toEqual({ ok: true, settled: true })
+    expect(result.current.faultReason).toBeNull()
+  })
+
+  it('returns null and reports a thrown movePath error', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { result } = await renderSolo()
+    mocks.movePath.mockRejectedValueOnce(new Error('规划失败'))
+
+    let out: { ok: boolean; settled: boolean } | null = null
+    await act(async () => {
+      out = await result.current.movePath([POSE])
+    })
+
+    expect(out).toBeNull()
+    expect(result.current.faultReason).toContain('规划失败')
+    expect(mocks.toastError).toHaveBeenCalled()
+    consoleError.mockRestore()
+  })
+
+  it('refuses to run a path while in zero gravity', async () => {
+    mocks.armState = { ...ENABLED_ARM, state: 'zero_gravity' }
+    const { result } = await renderSolo()
+
+    let out: { ok: boolean; settled: boolean } | null = null
+    await act(async () => {
+      out = await result.current.movePath([POSE])
+    })
+
+    expect(out).toBeNull()
+    expect(mocks.movePath).not.toHaveBeenCalled()
+    expect(mocks.toastWarning).toHaveBeenCalledWith(
+      i18n.t('solo:cartesian.waypoints.needExitZeroGravity'),
+      { id: 'solo-path-zero-g' },
+    )
+  })
+
+  it('rejects non-finite waypoints before sending', async () => {
+    const { result } = await renderSolo()
+    const badPoses: [number, number, number, number, number, number][][] = [
+      [[0.3, Number.NaN, 0.4, 0, 1.57, 0]],
+      [[0.3, 0, 0.4, 0, Number.POSITIVE_INFINITY, 0]],
+    ]
+
+    for (const poses of badPoses) {
+      let out: { ok: boolean; settled: boolean } | null = null
+      await act(async () => {
+        out = await result.current.movePath(poses)
+      })
+      expect(out).toBeNull()
+    }
+
+    expect(mocks.movePath).not.toHaveBeenCalled()
+    expect(mocks.toastWarning).toHaveBeenCalledWith(
+      i18n.t('solo:cartesian.waypoints.invalidPose'),
+      { id: 'solo-path-invalid-pose' },
+    )
+  })
+
+  it('refuses syncCurrentTcpPose when the firmware has no Cartesian planner', async () => {
+    mocks.conn = { cart: false }
+    const { result } = await renderSolo()
+    mocks.getTcpPose.mockClear()
+
+    let out: unknown = 'not-null'
+    await act(async () => {
+      out = await result.current.syncCurrentTcpPose()
+    })
+
+    expect(out).toBeNull()
+    expect(mocks.getTcpPose).not.toHaveBeenCalled()
+    expect(mocks.toastWarning).toHaveBeenCalledWith(
+      expect.stringContaining('笛卡尔'),
+      { id: 'solo-cart-unsupported' },
+    )
+  })
+
+  it('rejects non-finite movel targets instead of sending NaN', async () => {
+    const { result } = await renderSolo()
+
+    await act(async () => {
+      await result.current.movelTarget([0.3, Number.NaN, 0.4], [0, 1.57, 0])
+      await result.current.movelTarget([0.3, 0, 0.4], [0, Number.POSITIVE_INFINITY, 0])
+    })
+
+    expect(mocks.movel).not.toHaveBeenCalled()
+    expect(mocks.toastWarning).toHaveBeenCalledWith(
+      i18n.t('solo:cartesian.waypoints.invalidPose'),
+      { id: 'solo-movel-invalid-pose' },
+    )
+  })
+})

@@ -30,6 +30,7 @@ from __future__ import annotations
 import base64
 import binascii
 import logging
+import math
 import secrets
 import struct
 import threading
@@ -107,9 +108,17 @@ RECONNECT_PERIOD_S = 1.0
 #: 清零会让顶栏报 ready、并放行下一条运动 —— 与物理事实相反。
 #: 处理: 超时后继续按"运动中"对待, 直到**连续观察到静止帧**或本窗口耗尽。
 MOTION_UNKNOWN_MAX_S = 30.0
-#: 判"真的停了"的连续帧数与帧间位置差 (rad) —— 与 SDK `_arrive` 的口径一致。
-MOTION_UNKNOWN_SETTLE_FRAMES = 3
-MOTION_UNKNOWN_STEP_RAD = 0.001
+#: 判"真的停了"的连续静止采样数与最短观察时长 (秒)。
+#: ⚠ 旧值 3 拍 = 60ms 太短: 慢速段上三拍的位置差可以刚好落在阈值内, 于是
+#: "结果未知"被提前清掉、下一条运动在臂还在走时放行。至少 5 拍 (~100ms) 才清。
+MOTION_UNKNOWN_SETTLE_FRAMES = 5
+MOTION_UNKNOWN_MIN_STILL_S = 0.1
+#: 静止判据的速度阈值 (rad/s) —— 与 SDK `_arrive`/`_wait_settled` 的 `dq_tol`
+#: (0.10 rad/s) 同口径; 每拍位移阈值 = 速度 × 实际采样间隔 dt。不能用固定
+#: 0.001 rad: 那是按 SDK 100Hz 帧周期算的, 而这里轮询是 50Hz 且会被调度拖慢。
+MOTION_UNKNOWN_SPEED_RAD_S = 0.10
+#: 速度判据的额外容差 (rad): 吸收浮点误差与轮询节拍抖动。
+MOTION_UNKNOWN_STEP_TOL_RAD = 5e-4
 RECONNECT_WINDOW_S = 60.0
 
 #: 固件 `home` 的关节速度是写死的 **0.10 rad/s**（SDK `Arm.home` 的文档）。
@@ -122,6 +131,26 @@ HOME_TIMEOUT_MIN_S = 15.0
 HOME_TIMEOUT_MAX_S = 60.0
 #: 到位判据要连续静止若干帧，另给启停/调度留余量。
 HOME_TIMEOUT_MARGIN_S = 5.0
+
+#: `move_path` 等待预算的下限 (秒)。SDK 的 `Arm.move_path` 用 `arm.move_timeout`
+#: (默认 15s) 同时等 `0x4E` 应答与 `_wait_settled` 停稳: 32 个路点在 50% 速度下
+#: 可以明显超过 15s, 固定 15s 会把一次正常运动误报成 `MotionTimeoutError`
+#: (进而落进"结果未知")。调用期间临时把 `arm.move_timeout` 抬到至少这个值,
+#: 结束时 (finally) 恢复。与 server 的 `MOVE_PATH_COMMAND_TIMEOUT_S` (180s) 配套。
+MOVE_PATH_TIMEOUT_MIN_S = 120.0
+
+
+def _move_path_timeout_s(current: Any) -> float:
+    """`move_path` 期间给 SDK 的等待预算 —— 至少 :data:`MOVE_PATH_TIMEOUT_MIN_S`。
+
+    `current` 是 `arm.move_timeout` 的当前值 (缺省/非法时按 0 处理)。只升不降:
+    调用方如果自己把 `move_timeout` 设得更大, 尊重它。
+    """
+    try:
+        base = float(current)
+    except (TypeError, ValueError):
+        base = 0.0
+    return max(base, MOVE_PATH_TIMEOUT_MIN_S)
 
 
 def _home_timeout_s(state: Any) -> float:
@@ -600,7 +629,12 @@ class Session:
         self._motion_unknown = False
         self._motion_unknown_deadline = 0.0
         self._motion_unknown_prev_q: Optional[List[float]] = None
+        #: 上一次采样的单调时刻 —— 静止阈值按 `0.1 rad/s × dt` 算 (见
+        #: `_observe_motion_unknown_locked`)。
+        self._motion_unknown_prev_t = 0.0
         self._motion_unknown_still = 0
+        #: 当前这段"连续静止"从哪一拍开始 (单调时刻); 用于要求最短观察窗口。
+        self._motion_unknown_still_since = 0.0
         #: 固件擦写停滞的让路截止时刻 (见 `FLASH_STALL_GRACE_S`); 0.0 = 没在让路。
         self._flash_grace_until = 0.0
         #: 断线自愈在途 (`_recover_link`) —— `disconnect()` 靠它把"取消了一次自愈"
@@ -763,52 +797,93 @@ class Session:
         return self._motion_count > 0 or self._motion_unknown
 
     def _mark_motion_unknown_locked(self) -> None:
-        """运动命令超时 —— 臂可能还在走, 先按"在飞"对待, 等静止观察或窗口耗尽。
+        """运动命令超时/结局未知 —— 臂可能还在走, 先按"在飞"对待, 等静止观察或窗口耗尽。
 
         **调用方须持 `self._lock`**。强制下一拍推一条状态 (状态串可能从 ready 变
         moving, 或反之), 否则页面要等下一个内容变化才看见。
         """
         self._motion_unknown = True
-        self._motion_unknown_deadline = time.monotonic() + MOTION_UNKNOWN_MAX_S
+        now = time.monotonic()
+        self._motion_unknown_deadline = now + MOTION_UNKNOWN_MAX_S
         q = getattr(self._state, "q", None) if self._state is not None else None
         self._motion_unknown_prev_q = list(q) if q else None
+        self._motion_unknown_prev_t = now
         self._motion_unknown_still = 0
+        self._motion_unknown_still_since = 0.0
         self._last_emit_key = None
 
     def _observe_motion_unknown_locked(self, state: Any, now: float) -> bool:
-        """观察超时后的静止窗口; 真的停了 (或窗口耗尽) 就清掉 unknown。
+        """观察结局未知后的静止窗口; 真的停了 (或窗口耗尽) 就清掉 unknown。
 
-        **调用方须持 `self._lock`**。判据与 SDK `_arrive` 同款: 连续
-        `MOTION_UNKNOWN_SETTLE_FRAMES` 帧的逐轴位置差 < `MOTION_UNKNOWN_STEP_RAD`。
+        **调用方须持 `self._lock`**。三条判据 (缺一不可):
+
+        * `cart_busy` 为真 ⇒ 固件说笛卡尔规划/播放仍在进行, 无论 q 变化多慢都
+          不许清 (慢速段每拍位移可能很小);
+        * 相邻两次采样的逐轴位置差 < `0.10 rad/s × dt + 容差` (dt 是实际采样
+          间隔, 不是固定帧周期);
+        * 连续静止至少 `MOTION_UNKNOWN_SETTLE_FRAMES` 拍且持续
+          `MOTION_UNKNOWN_MIN_STILL_S`。
+
+        窗口耗尽时: 新鲜状态帧仍报 `cart_busy` ⇒ **不清** (臂还在动, 清了就等于
+        放行下一条运动); 状态缺失/链路已断 (`state is None`) 或不再 busy ⇒ 清掉。
+        链路断开的常规清理走 `_note_link_lost`, 这里的 None 分支是给截止边界兜底。
         """
         if not self._motion_unknown:
             return False
-        cleared = False
+        cart_busy = (bool(getattr(state, "cart_busy", False))
+                     if state is not None else False)
         if now >= self._motion_unknown_deadline:
-            cleared = True
-        else:
-            q = list(getattr(state, "q", []) or [])
-            prev = self._motion_unknown_prev_q
-            if (q and prev and len(prev) == len(q)
-                    and max(abs(a - b) for a, b in zip(q, prev))
-                    < MOTION_UNKNOWN_STEP_RAD):
-                self._motion_unknown_still += 1
-                if self._motion_unknown_still >= MOTION_UNKNOWN_SETTLE_FRAMES:
-                    cleared = True
-            else:
-                self._motion_unknown_still = 0
-                if q:
-                    self._motion_unknown_prev_q = q
-        if cleared:
+            if state is not None and cart_busy:
+                return False
             self._clear_motion_unknown_locked()
-        return cleared
+            return True
+        q_raw = getattr(state, "q", None) if state is not None else None
+        q = [float(v) for v in q_raw] if q_raw else []
+        if cart_busy:
+            # 规划/播放仍在进行: 就算 q 几乎不动也不能算停稳。
+            self._motion_unknown_still = 0
+            self._motion_unknown_still_since = 0.0
+            if q:
+                self._motion_unknown_prev_q = q
+            self._motion_unknown_prev_t = now
+            return False
+        if not q:
+            # 没有可比较的帧: 无法证明静止, 保持 unknown。
+            return False
+        prev = self._motion_unknown_prev_q
+        prev_t = self._motion_unknown_prev_t
+        if prev is None or len(prev) != len(q) or prev_t <= 0.0:
+            self._motion_unknown_prev_q = q
+            self._motion_unknown_prev_t = now
+            self._motion_unknown_still = 0
+            self._motion_unknown_still_since = 0.0
+            return False
+        dt = max(0.0, now - prev_t)
+        step = MOTION_UNKNOWN_SPEED_RAD_S * dt + MOTION_UNKNOWN_STEP_TOL_RAD
+        if max(abs(a - b) for a, b in zip(q, prev)) < step:
+            if self._motion_unknown_still == 0:
+                self._motion_unknown_still_since = prev_t
+            self._motion_unknown_still += 1
+        else:
+            self._motion_unknown_still = 0
+            self._motion_unknown_still_since = 0.0
+        self._motion_unknown_prev_q = q
+        self._motion_unknown_prev_t = now
+        if (self._motion_unknown_still >= MOTION_UNKNOWN_SETTLE_FRAMES
+                and (now - self._motion_unknown_still_since)
+                >= MOTION_UNKNOWN_MIN_STILL_S - 1e-9):
+            self._clear_motion_unknown_locked()
+            return True
+        return False
 
     def _clear_motion_unknown_locked(self) -> None:
         """**调用方须持 `self._lock`**。"""
         self._motion_unknown = False
         self._motion_unknown_deadline = 0.0
         self._motion_unknown_prev_q = None
+        self._motion_unknown_prev_t = 0.0
         self._motion_unknown_still = 0
+        self._motion_unknown_still_since = 0.0
         self._last_emit_key = None
 
     def arm_info(self) -> dict:
@@ -1036,10 +1111,7 @@ class Session:
                 self._resolved_port = target
                 self._connected_at = time.monotonic()
                 # 新链路 = 新会话账目; 上一条链路留下的"结果未知"不许带过来。
-                self._motion_unknown = False
-                self._motion_unknown_deadline = 0.0
-                self._motion_unknown_prev_q = None
-                self._motion_unknown_still = 0
+                self._clear_motion_unknown_locked()
         if stale:
             # 握手/自愈期间用户按了「断开」(或进程在收尾) —— 这个会话没人要了。
             # ⚠ 必须在这里把它关掉: 否则串口被一个「已断开」的会话占着。
@@ -1722,6 +1794,8 @@ class Session:
         #: 这条接管命令是否**根本没跑** (在排队时被更新的目标替换)。这种收场
         #: 不能当作"接管成功"去清掉上一条的结果未知状态 —— 臂可能还在走。
         motion_superseded = False
+        #: 运动命令是否成功返回 —— 只有成功的接管才能清掉旧的"结果未知"。
+        motion_succeeded = False
         try:
             if m == "activate":
                 # ⚠ 激活**不占**命令执行器等网络, 见 `_activate` 的两段式说明。
@@ -1754,19 +1828,24 @@ class Session:
                 executor = self._executor
             try:
                 if supersede:
-                    return executor.submit(self._run_command, arm, m, params,
-                                           on_event, seq=supersede_seq).result()
-                return executor.submit(self._run_command, arm, m, params,
-                                       on_event).result()
+                    result = executor.submit(self._run_command, arm, m, params,
+                                             on_event, seq=supersede_seq).result()
+                else:
+                    result = executor.submit(self._run_command, arm, m, params,
+                                             on_event).result()
+                motion_succeeded = True
+                return result
             except litearm.MotionSupersededError:
                 # 排队时被更新的目标替换 —— 这条命令没有下发给臂, 也没有
                 # "接管成功"可言。让调用方拿到明确的 superseded, 而不是
                 # 等到 15s 超时。
                 motion_superseded = True
                 raise
-            except litearm.MotionTimeoutError:
-                # 超时 = 停止等待, **不是**叫停机械臂。臂可能还在走, 交给
-                # `_mark_motion_unknown_locked` 继续按在飞对待, 直到看见静止帧。
+            except (litearm.MotionTimeoutError, litearm.CartReplyLostError):
+                # 超时 / `0x4E` 应答丢失 = 停止等待, **不是**叫停机械臂。臂可能还在走,
+                # 交给 `_mark_motion_unknown_locked` 继续按在飞对待, 直到看见静止帧。
+                # ⚠ `CartReplyLostError` 的语义就是"结局未知, 不可当失败重发"
+                # (SDK errors.py E-11) —— 与超时同一条处置。
                 motion_timed_out = True
                 raise
             except litearm.TransportError as e:
@@ -1776,11 +1855,19 @@ class Session:
             if m in MOTION_COMMANDS:
                 with self._lock:
                     self._motion_count = max(0, self._motion_count - 1)
+                    # ⚠ 只有这条命令所面对的仍是同一个已连接会话才记账:
+                    # `disconnect()` 可能在命令阻塞期间清掉 `_arm` 与 unknown,
+                    # 这里若无条件重标 unknown, `/api/health` 的 motionInFlight
+                    # 会永远卡在 true (再没有轮询线程来观察静止)。
+                    same_link = self._arm is arm and self._status == "connected"
                     if motion_timed_out:
-                        self._mark_motion_unknown_locked()
-                    elif supersede and not motion_superseded:
-                        # 接管 movej 真的跑完 ⇒ 旧的"结果未知"已经被这一条覆盖。
-                        self._clear_motion_unknown_locked()
+                        if same_link:
+                            self._mark_motion_unknown_locked()
+                    elif supersede and motion_succeeded and not motion_superseded:
+                        # 接管 movej **成功**到位 (没被替换) ⇒ 旧的"结果未知"已经被这一条覆盖。
+                        # 失败/被拒/被替换的接管不能清: 臂可能仍在走旧轨迹。
+                        if same_link:
+                            self._clear_motion_unknown_locked()
 
     def _note_command(self, m: str, params: dict, value: Any,
                       exc: Optional[BaseException], *, duration_ms: float,
@@ -1871,8 +1958,37 @@ class Session:
                     return statemap.jsonable(arm.move_l(_pose(p), _speed(p)))
             if m == "move_path":
                 # 多路点同样由固件规划；SDK 在收尾时也会读 TCP，故共用 `_tcp_gate`。
+                # ⚠ SDK 的 `Arm.move_path` 用 `arm.move_timeout` (默认 15s) 同时当
+                # `0x4E` 应答等待与 `_wait_settled` 停稳等待; 32 路点 / 50% 速度
+                # 可以超过 15s, 固定值会把正常运动误报成 `MotionTimeoutError`。
+                # 临时把 `move_timeout` 抬到 `MOVE_PATH_TIMEOUT_MIN_S`, 在 finally
+                # 恢复原值 (异常路径也恢复)。
+                # 线程安全: 正向运动在 SDK 侧由 `_motion_serial` 串行 (move_path /
+                # movej / move_l / home 都持它), daemon 侧普通命令也串行在
+                # `_executor`; 并行的 `estop`/`disable` 不读 `move_timeout`,
+                # `get_tcp` 读路径也不读。故不会与另一条运动交错读写这个属性。
+                # ⚠ SDK 文档提示 `_CartPending` 的吸收额度是建链时对 move_timeout
+                # 的快照, 调大它会让"等待窗 > 吸收窗" (仅迟到应答的边缘风险);
+                # 恢复后即回到原状, 且比误报超时/结果未知更可接受。
+                poses = _poses(p)
+                speed = _speed(p)
                 with self._tcp_gate:
-                    return statemap.jsonable(arm.move_path(_poses(p), _speed(p)))
+                    had_timeout = hasattr(arm, "move_timeout")
+                    prev_timeout = getattr(arm, "move_timeout", None)
+                    budget = _move_path_timeout_s(prev_timeout)
+                    try:
+                        current = float(prev_timeout)
+                    except (TypeError, ValueError):
+                        current = 0.0
+                    if budget > current:
+                        arm.move_timeout = budget
+                    try:
+                        return statemap.jsonable(arm.move_path(poses, speed))
+                    finally:
+                        if had_timeout:
+                            arm.move_timeout = prev_timeout
+                        elif hasattr(arm, "move_timeout"):
+                            delattr(arm, "move_timeout")
             if m == "stop_jog":
                 # 受控停止：目标 = 最近一帧状态的关节角。固件收到新的 movej 会先
                 # 作废在途笛卡尔规划，再从当前状态收口；与在途 movel 并行是安全的
@@ -2578,13 +2694,31 @@ def _q(p: dict) -> List[float]:
     return [float(v) for v in q]
 
 
+#: float32 可表示的最大有限值 —— SDK 下发位姿用 `struct.pack("<f", …)`，
+#: 超过它会在 BEGIN/参数打包时抛 OverflowError（此时命令可能已经发出前半段）。
+_FLOAT32_MAX = 3.4028234663852886e38
+
+
+def _pose_numbers(values: Any, label: str) -> List[float]:
+    """校验 6 元位姿里的数值：有限、且在 float32 范围内。"""
+    out: List[float] = []
+    for v in values:
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            raise ValueError(f"{label} 必须是 6 个数值")
+        f = float(v)
+        if not math.isfinite(f):
+            raise ValueError(f"{label} 不能包含 NaN/Infinity (需有限数值)")
+        if abs(f) > _FLOAT32_MAX:
+            raise ValueError(f"{label} 数值超出 float32 范围: {f!r}")
+        out.append(f)
+    return out
+
+
 def _pose(p: dict) -> List[float]:
     pose = p.get("pose")
     if not isinstance(pose, (list, tuple)) or len(pose) != 6:
         raise ValueError("位姿需 6 元组 [x, y, z, rx, ry, rz]")
-    if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in pose):
-        raise ValueError("位姿必须是 6 个数值")
-    return [float(v) for v in pose]
+    return _pose_numbers(pose, "位姿")
 
 
 def _poses(p: dict) -> List[List[float]]:
@@ -2598,17 +2732,17 @@ def _poses(p: dict) -> List[List[float]]:
     for i, pose in enumerate(poses):
         if not isinstance(pose, (list, tuple)) or len(pose) != 6:
             raise ValueError(f"poses[{i}] 需 6 元组 [x, y, z, rx, ry, rz]")
-        if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in pose):
-            raise ValueError(f"poses[{i}] 必须是 6 个数值")
-        out.append([float(v) for v in pose])
+        out.append(_pose_numbers(pose, f"poses[{i}]"))
     return out
 
 
 def _speed(p: dict) -> float:
-    """速度 —— 缺省时**不填**, 让 SDK 用自己的默认值 (`movej`/`move_l` 的 `speed=1.0`)。
+    """速度 —— 缺省时回 1.0，与 SDK `movej`/`move_l` 的默认值一致。
 
     ⚠ `move_l` 的 `speed` 是**单条轨迹倍率** 0..1; 全局调速是另一条命令
     (`set_speed`, 整数百分比 0..100 —— `set_speed(1)` 是 1% 速度)。
+    ⚠ `speed=0` 按 SDK `_as_speed` 的 0..1 口径仍被接受 (未收紧): 是否该拒绝
+    0 倍率需要先确认固件对 0 的处理, 这里保持既有契约。
     """
     if "speed" not in p or p["speed"] is None:
         return 1.0

@@ -1,21 +1,34 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { useEffect } from 'react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { useEffect, useState } from 'react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
 import { SimModeBanner, SoloConsole } from './SoloConsole'
 
 const trajectoryMounts = vi.hoisted(() => ({ mounts: 0, unmounts: 0 }))
+const cartesianProps = vi.hoisted(() => ({
+  latest: null as Record<string, unknown> | null,
+}))
+const soloState = vi.hoisted(() => ({ speed: 50, setSpeed: vi.fn() }))
 
 vi.mock('./useSoloState', () => ({
-  useSoloState: () => ({
-    simMode: true,
-    speed: 50,
-    setSpeed: vi.fn(),
-    enabled: true,
-    zeroGravity: true,
-    fault: false,
-    realConnected: true,
-  }),
+  useSoloState: () => {
+    const [speed, setSpeedState] = useState(soloState.speed)
+    const setSpeed = (v: number) => {
+      soloState.speed = v
+      soloState.setSpeed(v)
+      setSpeedState(v)
+    }
+    return {
+      simMode: true,
+      speed,
+      setSpeed,
+      enabled: true,
+      zeroGravity: true,
+      cartesianZeroGravityBlocked: true,
+      fault: false,
+      realConnected: true,
+    }
+  },
 }))
 
 vi.mock('./PreviewPanel', () => ({ PreviewPanel: () => null }))
@@ -23,7 +36,12 @@ vi.mock('./PosePanel', () => ({ PosePanel: () => null }))
 vi.mock('./MetricsPanel', () => ({ MetricsPanel: () => null }))
 vi.mock('./ControlBar', () => ({ ControlBar: () => null }))
 vi.mock('./JointSpacePanel', () => ({ JointSpacePanel: () => null }))
-vi.mock('./CartesianPanel', () => ({ CartesianPanel: () => null }))
+vi.mock('./CartesianPanel', () => ({
+  CartesianPanel: (props: Record<string, unknown>) => {
+    cartesianProps.latest = props
+    return null
+  },
+}))
 vi.mock('./GripperPanel', () => ({ GripperPanel: () => null }))
 vi.mock('../../components/StopButton', () => ({ StopButton: () => null }))
 vi.mock('@/components/ui/slider', () => ({ Slider: () => null }))
@@ -54,6 +72,11 @@ vi.mock('../../components/SegmentedControl', () => ({
   ),
 }))
 
+beforeEach(() => {
+  soloState.speed = 50
+  soloState.setSpeed.mockClear()
+})
+
 afterEach(cleanup)
 
 // 横幅从前手写了一段中英二选一的三元，英文那句还漏了"切回实机后仿真状态全部丢弃"。
@@ -78,6 +101,20 @@ describe('SimModeBanner', () => {
     render(<SimModeBanner />)
 
     expect(screen.getByText(i18n.t('solo:simBanner'))).toBeTruthy()
+  })
+})
+
+// 笛卡尔面板需要全局零重力/故障/速度来门禁路点操作并在确认框里展示速度。
+describe('SoloConsole cartesian props', () => {
+  it('passes zeroGravity, fault and speed to the Cartesian panel', async () => {
+    await i18n.changeLanguage('zh')
+    cartesianProps.latest = null
+    render(<SoloConsole />)
+
+    const latest = cartesianProps.latest as Record<string, unknown> | null
+    expect(latest?.zeroGravity).toBe(true)
+    expect(latest?.fault).toBe(false)
+    expect(latest?.speed).toBe(50)
   })
 })
 
@@ -107,5 +144,189 @@ describe('SoloConsole jog mode switching', () => {
     expect(panel.parentElement?.className).toBe('contents')
     expect(trajectoryMounts.mounts).toBe(1)
     expect(trajectoryMounts.unmounts).toBe(0)
+  })
+})
+
+describe('SoloConsole speed stepper', () => {
+  const speedUp = () => screen.getByRole('button', { name: i18n.t('solo:controlBar.speedUp') })
+  const speedDown = () => screen.getByRole('button', { name: i18n.t('solo:controlBar.speedDown') })
+
+  beforeEach(async () => {
+    await i18n.changeLanguage('zh')
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('single click adjusts speed by 1', () => {
+    render(<SoloConsole />)
+
+    fireEvent.click(speedUp())
+    expect(screen.getByText('51%')).toBeTruthy()
+    fireEvent.click(speedDown())
+    expect(screen.getByText('50%')).toBeTruthy()
+  })
+
+  it('keyboard activation (click with detail 0) steps once', () => {
+    render(<SoloConsole />)
+
+    fireEvent.click(speedUp(), { detail: 0 })
+    expect(screen.getByText('51%')).toBeTruthy()
+    fireEvent.click(speedUp(), { detail: 0 })
+    expect(screen.getByText('52%')).toBeTruthy()
+    expect(soloState.setSpeed).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not double-step when a native click follows a pointerdown', () => {
+    render(<SoloConsole />)
+
+    fireEvent.pointerDown(speedUp())
+    fireEvent.pointerUp(speedUp())
+    fireEvent.click(speedUp(), { detail: 1 })
+
+    expect(screen.getByText('51%')).toBeTruthy()
+    expect(soloState.setSpeed).toHaveBeenCalledTimes(1)
+  })
+
+  it('holding + steps immediately, repeats after the delay, and stops on pointerup', () => {
+    vi.useFakeTimers()
+    render(<SoloConsole />)
+    const up = speedUp()
+
+    fireEvent.pointerDown(up)
+    expect(screen.getByText('51%')).toBeTruthy()
+
+    act(() => {
+      vi.advanceTimersByTime(349)
+    })
+    expect(screen.getByText('51%')).toBeTruthy()
+
+    act(() => {
+      vi.advanceTimersByTime(1)
+    })
+    // 延时刚结束还没到第一次重复间隔
+    expect(screen.getByText('51%')).toBeTruthy()
+
+    act(() => {
+      vi.advanceTimersByTime(70)
+    })
+    expect(screen.getByText('52%')).toBeTruthy()
+
+    act(() => {
+      vi.advanceTimersByTime(140)
+    })
+    expect(screen.getByText('54%')).toBeTruthy()
+
+    fireEvent.pointerUp(up)
+    act(() => {
+      vi.advanceTimersByTime(700)
+    })
+    expect(screen.getByText('54%')).toBeTruthy()
+  })
+
+  it('holding − steps immediately, repeats after the delay, and stops on pointerup', () => {
+    vi.useFakeTimers()
+    render(<SoloConsole />)
+    const down = speedDown()
+
+    fireEvent.pointerDown(down)
+    expect(screen.getByText('49%')).toBeTruthy()
+
+    act(() => {
+      vi.advanceTimersByTime(350 + 70)
+    })
+    expect(screen.getByText('48%')).toBeTruthy()
+
+    fireEvent.pointerUp(down)
+    act(() => {
+      vi.advanceTimersByTime(700)
+    })
+    expect(screen.getByText('48%')).toBeTruthy()
+  })
+
+  it('stops repeating at the 100 clamp', () => {
+    vi.useFakeTimers()
+    soloState.speed = 99
+    render(<SoloConsole />)
+    const up = speedUp()
+
+    fireEvent.pointerDown(up)
+    expect(screen.getByText('100%')).toBeTruthy()
+
+    act(() => {
+      vi.advanceTimersByTime(350 + 70 * 5)
+    })
+    expect(screen.getByText('100%')).toBeTruthy()
+    expect(soloState.setSpeed).toHaveBeenCalledTimes(1)
+    expect(soloState.setSpeed).toHaveBeenLastCalledWith(100)
+
+    fireEvent.pointerUp(up)
+    act(() => {
+      vi.advanceTimersByTime(700)
+    })
+    expect(soloState.setSpeed).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops repeating at the 1 clamp', () => {
+    vi.useFakeTimers()
+    soloState.speed = 2
+    render(<SoloConsole />)
+    const down = speedDown()
+
+    fireEvent.pointerDown(down)
+    expect(screen.getByText('1%')).toBeTruthy()
+
+    act(() => {
+      vi.advanceTimersByTime(350 + 70 * 5)
+    })
+    expect(screen.getByText('1%')).toBeTruthy()
+    expect(soloState.setSpeed).toHaveBeenCalledTimes(1)
+    expect(soloState.setSpeed).toHaveBeenLastCalledWith(1)
+
+    fireEvent.pointerUp(down)
+    act(() => {
+      vi.advanceTimersByTime(700)
+    })
+    expect(soloState.setSpeed).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops repeating on window blur', () => {
+    vi.useFakeTimers()
+    render(<SoloConsole />)
+    const up = speedUp()
+
+    fireEvent.pointerDown(up)
+    act(() => {
+      vi.advanceTimersByTime(350 + 70)
+    })
+    expect(screen.getByText('52%')).toBeTruthy()
+
+    act(() => {
+      window.dispatchEvent(new Event('blur'))
+    })
+    act(() => {
+      vi.advanceTimersByTime(700)
+    })
+    expect(screen.getByText('52%')).toBeTruthy()
+    expect(soloState.setSpeed).toHaveBeenCalledTimes(2)
+  })
+
+  it('stops repeating on unmount', () => {
+    vi.useFakeTimers()
+    const { unmount } = render(<SoloConsole />)
+    const up = speedUp()
+
+    fireEvent.pointerDown(up)
+    act(() => {
+      vi.advanceTimersByTime(350 + 70)
+    })
+    expect(screen.getByText('52%')).toBeTruthy()
+
+    unmount()
+    act(() => {
+      vi.advanceTimersByTime(700)
+    })
+    expect(soloState.setSpeed).toHaveBeenCalledTimes(2)
   })
 })

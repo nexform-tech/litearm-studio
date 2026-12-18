@@ -133,6 +133,7 @@ export function SoloConsole() {
               cartProbeSilent={vm.cartProbeSilent}
               zeroGravity={vm.cartesianZeroGravityBlocked}
               fault={vm.fault}
+              speed={vm.speed}
               frames={vm.frames}
               transCells={vm.transCells}
               rotCells={vm.rotCells}

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { SegmentedControl, type SegItem } from '../../components/SegmentedControl'
 import { DirectionPad, type PadCell } from '../../components/DirectionPad'
@@ -7,8 +7,18 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
+  CheckCircle2,
   Compass,
   ListOrdered,
   MoveRight,
@@ -22,22 +32,47 @@ import { cn } from '@/lib/utils'
 import type { Pose6 } from '@/lib/arm'
 import { cartUnsupportedHintKey } from './soloUtils'
 
+/** Result of `onMovePath`: null means blocked/failed (the hook already reported it). */
+export type MovePathResult = { ok: boolean; settled: boolean }
+
+type NoticeTone = 'warn' | 'danger' | 'ok'
+
+type NoticeState = {
+  text: string
+  tone: NoticeTone
+}
+
+const NOTICE_CLASS: Record<NoticeTone, string> = {
+  warn: 'border-warn-line bg-warn-soft text-warn',
+  danger: 'border-danger-line bg-danger-soft text-danger',
+  ok: 'border-ok-line bg-ok-soft text-ok',
+}
+
+const round4 = (v: number) => Number(v.toFixed(4))
+
+/** 六个值必须都是有限数：空串、NaN、Infinity 都不能进入运动指令。 */
+function isFinitePose(pose: readonly number[]): boolean {
+  return pose.length === 6 && pose.every((v) => Number.isFinite(v))
+}
+
 /** 步长选择器：标题行右侧的「平移: 10 mm / 旋转: 5 °」。 */
 function StepPicker({
   label,
   value,
   options,
   onChange,
+  disabled = false,
 }: {
   label: string
   value: string
   options: readonly string[]
   onChange: (v: string) => void
+  disabled?: boolean
 }) {
   return (
     <div className="flex items-center gap-1">
       <span className="text-[0.75rem] text-muted-foreground">{label}:</span>
-      <Select value={value} onValueChange={onChange}>
+      <Select value={value} onValueChange={onChange} disabled={disabled}>
         <SelectTrigger size="sm" className="h-7 font-mono text-[0.8125rem] font-semibold">
           <SelectValue />
         </SelectTrigger>
@@ -53,26 +88,51 @@ function StepPicker({
   )
 }
 
-/** 目标位姿的一个数字输入：标签在上、输入在下，窄栏里两列也放得下。 */
+/** 目标位姿的一个数字输入：标签在上、输入在下，窄栏里两列也放得下。
+ *
+ * 输入框保留本地草稿，允许用户先清空或输入「-」「1.」再继续补全；只有非空且
+ * 是有限数时才回调 `onChange`，空串不会被当成 0，非法文本也不会变成 NaN。 */
 function PoseField({
   label,
   value,
   step,
   onChange,
+  disabled = false,
 }: {
   label: string
   value: number
   step: string
   onChange: (v: number) => void
+  disabled?: boolean
 }) {
+  const [draft, setDraft] = useState(() => String(value))
+
+  useEffect(() => {
+    setDraft((prev) => {
+      const trimmed = prev.trim()
+      if (trimmed !== '' && Number(trimmed) === value) return prev
+      return String(value)
+    })
+  }, [value])
+
   return (
     <label className="flex min-w-0 flex-col gap-1">
       <span className="truncate font-mono text-[0.6875rem] text-muted-foreground">{label}</span>
       <Input
         type="number"
         step={step}
-        value={value}
-        onChange={(e) => onChange(Number(e.target.value))}
+        value={draft}
+        disabled={disabled}
+        onChange={(e) => {
+          const raw = e.target.value
+          setDraft(raw)
+          const trimmed = raw.trim()
+          if (trimmed === '') return
+          const parsed = Number(trimmed)
+          if (!Number.isFinite(parsed)) return
+          onChange(parsed)
+        }}
+        onBlur={() => setDraft(String(value))}
         className="h-8 font-mono"
       />
     </label>
@@ -100,10 +160,12 @@ export function CartesianPanel({
   cartUnsupported = false,
   /** 不可用的成因是"探测没答上来"而非"固件确报不支持" —— 只影响那句提示怎么说。 */
   cartProbeSilent = false,
-  /** 零重力模式：位置控制关闭，固件拒绝 movel，点动与直线运动都不可用。 */
+  /** 零重力模式：位置控制关闭，固件拒绝 movel，点动、直线运动与路点都不可用。 */
   zeroGravity = false,
-  /** 控制器或驱动故障：固件会拒绝运动，点动与直线运动都不可用。 */
+  /** 控制器或驱动故障：固件会拒绝运动，点动、直线运动与路点都不可用。 */
   fault = false,
+  /** 全局速度百分比；执行路点确认框里展示，实际倍率由 hook 下发给固件。 */
+  speed = 50,
   frames,
   transCells,
   rotCells,
@@ -126,6 +188,7 @@ export function CartesianPanel({
   cartProbeSilent?: boolean
   zeroGravity?: boolean
   fault?: boolean
+  speed?: number
   frames: SegItem[]
   transCells: PadCell[]
   rotCells: PadCell[]
@@ -140,7 +203,7 @@ export function CartesianPanel({
   onMovelTarget?: (pos: [number, number, number], rpy: [number, number, number]) => Promise<void>
   onSyncCurrentPose?: () => Promise<{ pos: [number, number, number]; rpy: [number, number, number] } | null>
   /** 依次执行已记录的多点路点（固件 `move_path`）。 */
-  onMovePath?: (poses: Pose6[]) => Promise<void>
+  onMovePath?: (poses: Pose6[]) => Promise<MovePathResult | null>
 }) {
   const { t } = useTranslation(['common', 'solo'])
   const [targetX, setTargetX] = useState<number>(0.32)
@@ -155,6 +218,17 @@ export function CartesianPanel({
   const [selected, setSelected] = useState<number | null>(null)
   const [recordingPoint, setRecordingPoint] = useState(false)
   const [movingPath, setMovingPath] = useState(false)
+  const [notice, setNotice] = useState<NoticeState | null>(null)
+  const [runConfirmOpen, setRunConfirmOpen] = useState(false)
+  const [clearConfirmOpen, setClearConfirmOpen] = useState(false)
+  const [deleteTarget, setDeleteTarget] = useState<number | null>(null)
+
+  // 路点列表的修改代数：记录当前点是异步读 TCP 的，等待期间若列表被清空/删除/重排/
+  // 替换，迟到的读数不能复活旧列表或插进已被修改的列表。
+  const waypointsGenRef = useRef(0)
+  const bumpWaypointsGen = () => {
+    waypointsGenRef.current += 1
+  }
 
   // 面板不可用的原因：仿真模式（不下发指令）、未连接、未使能、固件缺少笛卡尔规划、
   // 零重力模式（固件拒绝 movel，零重力下臂还会继续下垂）、故障（固件拒绝运动）。
@@ -162,20 +236,48 @@ export function CartesianPanel({
   // "未使能"报错（笛卡尔面板从前只看 connected，因而在使能前仍可点动）。
   // 头部控件仍然可点，便于在不可用时查看坐标系/步长设置。
   const inactive = simMode || cartUnsupported || !connected || !enabled || zeroGravity || fault
-  const disabledStyle = inactive ? { opacity: 0.45, pointerEvents: 'none' as const } : undefined
+  const armReady = !inactive && !fault
+  // 路点执行期间锁定所有编辑与运动控件，避免与在途的 move_path 冲突。
+  const lockedStyle =
+    inactive || movingPath ? { opacity: 0.45, pointerEvents: 'none' as const } : undefined
+  const runningText = t('solo:cartesian.waypoints.running', { total: waypoints.length })
+
+  const waypointGateTitle = (extra?: string) => {
+    if (zeroGravity) return t('solo:cartesian.waypoints.needExitZeroGravity')
+    if (!armReady) return t('solo:cartesian.waypoints.needEnabled')
+    if (movingPath) return runningText
+    return extra
+  }
+
+  const frameItems: SegItem[] = movingPath
+    ? frames.map((f) => ({
+        ...f,
+        disabled: true,
+        disabledTitle: f.disabled ? f.disabledTitle : runningText,
+      }))
+    : frames
+
+  const currentPose = (): Pose6 => [
+    targetX, targetY, targetZ, targetRoll, targetPitch, targetYaw,
+  ]
 
   const handleSyncPose = async () => {
-    if (!onSyncCurrentPose) return
+    if (!onSyncCurrentPose || movingPath) return
     setSyncing(true)
     try {
       const res = await onSyncCurrentPose()
       if (res) {
-        setTargetX(Number(res.pos[0].toFixed(4)))
-        setTargetY(Number(res.pos[1].toFixed(4)))
-        setTargetZ(Number(res.pos[2].toFixed(4)))
-        setTargetRoll(Number(res.rpy[0].toFixed(4)))
-        setTargetPitch(Number(res.rpy[1].toFixed(4)))
-        setTargetYaw(Number(res.rpy[2].toFixed(4)))
+        const pose = [...res.pos, ...res.rpy] as Pose6
+        if (!isFinitePose(pose)) {
+          setNotice({ text: t('solo:cartesian.waypoints.invalidPose'), tone: 'danger' })
+          return
+        }
+        setTargetX(round4(res.pos[0]))
+        setTargetY(round4(res.pos[1]))
+        setTargetZ(round4(res.pos[2]))
+        setTargetRoll(round4(res.rpy[0]))
+        setTargetPitch(round4(res.rpy[1]))
+        setTargetYaw(round4(res.rpy[2]))
       }
     } finally {
       setSyncing(false)
@@ -183,27 +285,37 @@ export function CartesianPanel({
   }
 
   const handleMovel = async () => {
-    if (!onMovelTarget) return
+    if (!onMovelTarget || movingPath) return
+    const pose = currentPose()
+    if (!isFinitePose(pose)) {
+      setNotice({ text: t('solo:cartesian.waypoints.invalidPose'), tone: 'danger' })
+      return
+    }
     setMoving(true)
     try {
-      await onMovelTarget([targetX, targetY, targetZ], [targetRoll, targetPitch, targetYaw])
+      await onMovelTarget([pose[0], pose[1], pose[2]], [pose[3], pose[4], pose[5]])
     } finally {
       setMoving(false)
     }
   }
 
-  const currentPose = (): Pose6 => [
-    targetX, targetY, targetZ, targetRoll, targetPitch, targetYaw,
-  ]
-
   const recordCurrentPoint = async () => {
-    if (!onSyncCurrentPose || waypoints.length >= 32) return
+    if (!onSyncCurrentPose || waypoints.length >= 32 || movingPath || recordingPoint) return
+    const gen = waypointsGenRef.current
     setRecordingPoint(true)
     try {
       const res = await onSyncCurrentPose()
       if (!res) return
+      const pose = [...res.pos, ...res.rpy] as Pose6
+      if (!isFinitePose(pose)) {
+        setNotice({ text: t('solo:cartesian.waypoints.invalidPose'), tone: 'danger' })
+        return
+      }
+      // 列表在读取期间被改动：丢弃这次迟到的读数。
+      if (waypointsGenRef.current !== gen) return
+      setNotice(null)
       setWaypoints((prev) =>
-        prev.length >= 32 ? prev : [...prev, [...res.pos, ...res.rpy] as Pose6],
+        prev.length >= 32 ? prev : [...prev, pose],
       )
     } finally {
       setRecordingPoint(false)
@@ -211,23 +323,35 @@ export function CartesianPanel({
   }
 
   const loadWaypoint = (index: number) => {
+    if (movingPath) return
     const p = waypoints[index]
     if (!p) return
     setSelected(index)
-    setTargetX(p[0])
-    setTargetY(p[1])
-    setTargetZ(p[2])
-    setTargetRoll(p[3])
-    setTargetPitch(p[4])
-    setTargetYaw(p[5])
+    setTargetX(round4(p[0]))
+    setTargetY(round4(p[1]))
+    setTargetZ(round4(p[2]))
+    setTargetRoll(round4(p[3]))
+    setTargetPitch(round4(p[4]))
+    setTargetYaw(round4(p[5]))
   }
 
   const replaceSelected = () => {
-    if (selected == null) return
-    setWaypoints((prev) => prev.map((p, i) => (i === selected ? currentPose() : p)))
+    if (movingPath) return
+    if (selected == null || selected < 0 || selected >= waypoints.length) return
+    const pose = currentPose()
+    if (!isFinitePose(pose)) {
+      setNotice({ text: t('solo:cartesian.waypoints.invalidPose'), tone: 'danger' })
+      return
+    }
+    bumpWaypointsGen()
+    setNotice(null)
+    setWaypoints((prev) => prev.map((p, i) => (i === selected ? pose : p)))
   }
 
   const removeWaypoint = (index: number) => {
+    if (movingPath) return
+    if (index < 0 || index >= waypoints.length) return
+    bumpWaypointsGen()
     setWaypoints((prev) => prev.filter((_, i) => i !== index))
     setSelected((prev) => {
       if (prev == null) return prev
@@ -237,8 +361,10 @@ export function CartesianPanel({
   }
 
   const moveWaypoint = (index: number, delta: -1 | 1) => {
+    if (movingPath) return
     const target = index + delta
     if (target < 0 || target >= waypoints.length) return
+    bumpWaypointsGen()
     setWaypoints((prev) => {
       const next = [...prev]
       ;[next[index], next[target]] = [next[target], next[index]]
@@ -247,19 +373,119 @@ export function CartesianPanel({
     setSelected((prev) => (prev === index ? target : prev === target ? index : prev))
   }
 
+  const clearWaypoints = () => {
+    if (movingPath) return
+    bumpWaypointsGen()
+    setWaypoints([])
+    setSelected(null)
+    setNotice(null)
+  }
+
+  const requestRun = () => {
+    if (!onMovePath || movingPath || recordingPoint || waypoints.length === 0) return
+    if (zeroGravity) {
+      setNotice({ text: t('solo:cartesian.waypoints.needExitZeroGravity'), tone: 'warn' })
+      return
+    }
+    if (!armReady) {
+      setNotice({ text: t('solo:cartesian.waypoints.needEnabled'), tone: 'warn' })
+      return
+    }
+    if (waypoints.some((p) => !isFinitePose(p))) {
+      setNotice({ text: t('solo:cartesian.waypoints.invalidPose'), tone: 'danger' })
+      return
+    }
+    setNotice(null)
+    setRunConfirmOpen(true)
+  }
+
   const runPath = async () => {
-    if (!onMovePath || waypoints.length === 0) return
+    if (!onMovePath || movingPath || waypoints.length === 0) return
+    if (waypoints.some((p) => !isFinitePose(p))) {
+      setNotice({ text: t('solo:cartesian.waypoints.invalidPose'), tone: 'danger' })
+      return
+    }
+    // 快照：交给固件的顺序/数值不随后续任何状态更新变化。
+    const snapshot = waypoints.map((p) => [...p] as Pose6)
+    setNotice(null)
     setMovingPath(true)
     try {
-      await onMovePath(waypoints)
+      const result = await onMovePath(snapshot)
+      if (!result || !result.ok) {
+        setNotice({ text: t('solo:cartesian.waypoints.pathFailed'), tone: 'danger' })
+      } else if (!result.settled) {
+        setNotice({ text: t('solo:cartesian.waypoints.notSettled'), tone: 'warn' })
+      } else {
+        setNotice({ text: t('solo:cartesian.waypoints.pathDone'), tone: 'ok' })
+      }
+    } catch {
+      setNotice({ text: t('solo:cartesian.waypoints.pathFailed'), tone: 'danger' })
     } finally {
       setMovingPath(false)
     }
   }
 
+  const confirmRun = () => {
+    setRunConfirmOpen(false)
+    if (zeroGravity) {
+      setNotice({ text: t('solo:cartesian.waypoints.needExitZeroGravity'), tone: 'warn' })
+      return
+    }
+    if (!armReady) {
+      setNotice({ text: t('solo:cartesian.waypoints.needEnabled'), tone: 'warn' })
+      return
+    }
+    if (movingPath || recordingPoint) return
+    void runPath()
+  }
+
+  const requestClear = () => {
+    if (movingPath || recordingPoint || waypoints.length === 0) return
+    setClearConfirmOpen(true)
+  }
+
+  const confirmClear = () => {
+    setClearConfirmOpen(false)
+    clearWaypoints()
+  }
+
+  const requestDelete = (index: number) => {
+    if (movingPath) return
+    if (index < 0 || index >= waypoints.length) return
+    setDeleteTarget(index)
+  }
+
+  const confirmDelete = () => {
+    const index = deleteTarget
+    setDeleteTarget(null)
+    if (index == null) return
+    removeWaypoint(index)
+  }
+
   const formatWaypoint = (p: Pose6) =>
     `X ${p[0].toFixed(3)}  Y ${p[1].toFixed(3)}  Z ${p[2].toFixed(3)}  ` +
-    `RX ${p[3].toFixed(2)}  RY ${p[4].toFixed(2)}  RZ ${p[5].toFixed(2)}`
+    `Roll ${p[3].toFixed(2)}  Pitch ${p[4].toFixed(2)}  Yaw ${p[5].toFixed(2)}`
+
+  const formatWaypointFull = (p: Pose6) =>
+    `X ${p[0].toFixed(4)}  Y ${p[1].toFixed(4)}  Z ${p[2].toFixed(4)}  ` +
+    `Roll ${p[3].toFixed(4)}  Pitch ${p[4].toFixed(4)}  Yaw ${p[5].toFixed(4)}`
+
+  const recordDisabled =
+    movingPath || recordingPoint || zeroGravity || !armReady || waypoints.length >= 32 || !onSyncCurrentPose
+  const replaceDisabled =
+    movingPath || zeroGravity || !armReady || selected == null || selected >= waypoints.length
+  const runDisabled =
+    movingPath || recordingPoint || zeroGravity || !armReady || waypoints.length === 0 || !onMovePath
+  const clearDisabled = movingPath || recordingPoint || waypoints.length === 0
+
+  const recordTitle = waypointGateTitle(
+    waypoints.length >= 32 ? t('solo:cartesian.waypoints.atLimit') : undefined,
+  )
+  const replaceTitle = waypointGateTitle(t('solo:cartesian.waypoints.replaceHint'))
+  const runTitle = waypointGateTitle(
+    waypoints.length === 0 ? t('solo:cartesian.waypoints.empty') : undefined,
+  )
+  const clearTitle = movingPath ? runningText : undefined
 
   return (
     /* 左右两张卡：右卡在同一行时固定 18rem，左卡吃掉其余宽度。卡片给一个明确的
@@ -309,28 +535,43 @@ export function CartesianPanel({
           <div className="flex-1" />
 
           <SegmentedControl
-            items={frames}
+            items={frameItems}
             containerStyle={{ display: 'flex', gap: '0.1875rem', background: 'var(--line-soft)', borderRadius: '0.5625rem', padding: '0.1875rem' }}
             itemStyle={{ padding: '0.25rem 0.625rem', borderRadius: '0.4375rem', fontSize: '0.75rem', color: 'var(--ink-subtle)', fontWeight: 500 }}
             activeItemStyle={{ background: 'var(--seg-active)', color: 'var(--ink)', fontWeight: 600, boxShadow: '0 0.0625rem 0.125rem rgba(16,24,40,.08)' }}
           />
           <div className="h-5 w-px bg-line" />
           <div className="flex items-center gap-x-2.5">
-            <StepPicker label={t('solo:cartesian.transTitle')} value={transStep} options={transSteps} onChange={setTransStep} />
-            <StepPicker label={t('solo:cartesian.rotTitle')} value={rotStep} options={rotSteps} onChange={setRotStep} />
+            <StepPicker label={t('solo:cartesian.transTitle')} value={transStep} options={transSteps} onChange={setTransStep} disabled={movingPath} />
+            <StepPicker label={t('solo:cartesian.rotTitle')} value={rotStep} options={rotSteps} onChange={setRotStep} disabled={movingPath} />
           </div>
         </div>
 
         <div
           data-testid="cartesian-jog-pads"
+          aria-disabled={inactive || movingPath ? true : undefined}
           className="flex min-h-0 flex-1 items-stretch justify-center gap-12 px-2 py-1"
-          style={disabledStyle}
+          style={lockedStyle}
         >
           <div className="min-w-0 max-w-[12rem] flex-1">
-            <DirectionPad cells={transCells} onPress={onJogPress} onRelease={onJogRelease} />
+            <DirectionPad
+              cells={transCells}
+              onPress={(label) => {
+                if (inactive || movingPath) return
+                onJogPress(label)
+              }}
+              onRelease={onJogRelease}
+            />
           </div>
           <div className="min-w-0 max-w-[12rem] flex-1">
-            <DirectionPad cells={rotCells} onPress={onJogPress} onRelease={onJogRelease} />
+            <DirectionPad
+              cells={rotCells}
+              onPress={(label) => {
+                if (inactive || movingPath) return
+                onJogPress(label)
+              }}
+              onRelease={onJogRelease}
+            />
           </div>
         </div>
       </Card>
@@ -347,7 +588,8 @@ export function CartesianPanel({
           variant="outline"
           size="sm"
           onClick={handleSyncPose}
-          disabled={syncing || inactive}
+          disabled={syncing || inactive || movingPath}
+          title={movingPath ? runningText : undefined}
           className="w-full gap-1.5"
         >
           <RefreshCw className={`size-3 ${syncing ? 'animate-spin' : ''}`} />
@@ -355,19 +597,20 @@ export function CartesianPanel({
         </Button>
 
         {/* 输入组在两段之间居中：上边是标题与同步、下边是 movel 动作 */}
-        <div className="my-auto grid grid-cols-2 gap-x-2.5 gap-y-2.5" style={disabledStyle}>
-          <PoseField label="X (m)" value={targetX} step="0.005" onChange={setTargetX} />
-          <PoseField label="Y (m)" value={targetY} step="0.005" onChange={setTargetY} />
-          <PoseField label="Z (m)" value={targetZ} step="0.005" onChange={setTargetZ} />
-          <PoseField label="Roll (rad)" value={targetRoll} step="0.05" onChange={setTargetRoll} />
-          <PoseField label="Pitch (rad)" value={targetPitch} step="0.05" onChange={setTargetPitch} />
-          <PoseField label="Yaw (rad)" value={targetYaw} step="0.05" onChange={setTargetYaw} />
+        <div className="my-auto grid grid-cols-2 gap-x-2.5 gap-y-2.5" style={lockedStyle}>
+          <PoseField label="X (m)" value={targetX} step="0.005" onChange={setTargetX} disabled={inactive || movingPath} />
+          <PoseField label="Y (m)" value={targetY} step="0.005" onChange={setTargetY} disabled={inactive || movingPath} />
+          <PoseField label="Z (m)" value={targetZ} step="0.005" onChange={setTargetZ} disabled={inactive || movingPath} />
+          <PoseField label="Roll (rad)" value={targetRoll} step="0.05" onChange={setTargetRoll} disabled={inactive || movingPath} />
+          <PoseField label="Pitch (rad)" value={targetPitch} step="0.05" onChange={setTargetPitch} disabled={inactive || movingPath} />
+          <PoseField label="Yaw (rad)" value={targetYaw} step="0.05" onChange={setTargetYaw} disabled={inactive || movingPath} />
         </div>
 
         <Button
           type="button"
           onClick={handleMovel}
-          disabled={moving || inactive}
+          disabled={moving || inactive || movingPath}
+          title={movingPath ? runningText : undefined}
           className="mt-auto h-auto w-full gap-1.5 py-1.5 text-sm leading-tight whitespace-normal"
         >
           <MoveRight className="size-3.5 shrink-0" />
@@ -387,7 +630,10 @@ export function CartesianPanel({
             <ListOrdered className="size-4 text-primary" />
             {t('solo:cartesian.waypoints.title')}
           </div>
-          <span className="font-mono text-[0.6875rem] text-muted-foreground">
+          <span
+            data-testid="waypoint-count"
+            className="rounded-full bg-muted px-1.5 py-0.5 font-mono text-[0.625rem] font-medium text-muted-foreground"
+          >
             {t('solo:cartesian.waypoints.count', { count: waypoints.length })}
           </span>
           <div className="ml-auto flex flex-wrap items-center gap-1.5">
@@ -397,7 +643,8 @@ export function CartesianPanel({
               variant="outline"
               data-testid="waypoint-add"
               onClick={() => void recordCurrentPoint()}
-              disabled={recordingPoint || inactive || waypoints.length >= 32 || !onSyncCurrentPose}
+              disabled={recordDisabled}
+              title={recordTitle}
               className="h-auto cursor-pointer gap-1 px-2 py-1 text-[0.75rem] disabled:cursor-not-allowed"
             >
               <Plus className="size-3.5" />
@@ -407,9 +654,10 @@ export function CartesianPanel({
               type="button"
               size="sm"
               variant="outline"
+              data-testid="waypoint-replace"
               onClick={replaceSelected}
-              disabled={selected == null || inactive}
-              title={t('solo:cartesian.waypoints.replaceHint')}
+              disabled={replaceDisabled}
+              title={replaceTitle}
               className="h-auto cursor-pointer gap-1 px-2 py-1 text-[0.75rem] disabled:cursor-not-allowed"
             >
               <Replace className="size-3.5" />
@@ -419,19 +667,67 @@ export function CartesianPanel({
               type="button"
               size="sm"
               data-testid="waypoint-run"
-              onClick={() => void runPath()}
-              disabled={movingPath || inactive || waypoints.length === 0 || !onMovePath}
+              onClick={requestRun}
+              disabled={runDisabled}
+              title={runTitle}
               className="h-auto cursor-pointer gap-1 px-2 py-1 text-[0.75rem] disabled:cursor-not-allowed"
             >
               <Play className="size-3.5" />
-              {movingPath ? t('solo:cartesian.waypoints.runBusy') : t('solo:cartesian.waypoints.run')}
+              {movingPath ? runningText : t('solo:cartesian.waypoints.run')}
             </Button>
           </div>
         </div>
 
+        {movingPath ? (
+          <div
+            data-testid="waypoint-progress"
+            role="progressbar"
+            aria-label={runningText}
+            aria-valuetext={runningText}
+            className="flex flex-col gap-1.5 rounded-[0.5625rem] border border-info-line bg-info-soft px-2.5 py-2 text-[0.71875rem] text-[var(--info)]"
+          >
+            <div className="flex items-center gap-2">
+              <span className="relative flex size-2 flex-none">
+                <span className="absolute inline-flex size-full animate-ping rounded-full bg-[var(--info)] opacity-60" />
+                <span className="relative inline-flex size-2 rounded-full bg-[var(--info)]" />
+              </span>
+              <span className="font-medium">{runningText}</span>
+            </div>
+            {/* 固件的 move_path 是单条阻塞指令，没有逐点进度：只显示不确定进度条。 */}
+            <style>{'@keyframes waypoint-indeterminate { 0% { transform: translateX(-100%); } 100% { transform: translateX(300%); } }'}</style>
+            <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-[color-mix(in_oklch,var(--info),transparent_82%)]">
+              <div
+                className="absolute inset-y-0 left-0 w-1/3 rounded-full bg-[var(--info)]"
+                style={{ animation: 'waypoint-indeterminate 1.2s ease-in-out infinite' }}
+              />
+            </div>
+          </div>
+        ) : null}
+
+        {notice ? (
+          <div
+            role="status"
+            data-testid="waypoint-notice"
+            className={cn(
+              'flex items-start gap-1.5 rounded-[0.5rem] border px-2 py-1.5 text-[0.71875rem] leading-snug',
+              NOTICE_CLASS[notice.tone],
+            )}
+          >
+            {notice.tone === 'ok' ? (
+              <CheckCircle2 className="mt-px size-3.5 flex-none" />
+            ) : (
+              <AlertTriangle className="mt-px size-3.5 flex-none" />
+            )}
+            <span className="min-w-0 flex-1 break-words">{notice.text}</span>
+          </div>
+        ) : null}
+
         {waypoints.length === 0 ? (
-          <div className="flex flex-1 items-center justify-center rounded-[0.5625rem] border border-dashed px-3 py-4 text-center text-[0.75rem] text-muted-foreground">
-            {t('solo:cartesian.waypoints.empty')}
+          <div className="flex flex-1 flex-col items-center justify-center gap-1 rounded-[0.5625rem] border border-dashed border-line-soft bg-muted/10 px-3 py-4 text-center">
+            <ListOrdered className="size-5 text-muted-foreground opacity-60" />
+            <div className="text-[0.75rem] leading-snug text-muted-foreground">
+              {t('solo:cartesian.waypoints.empty')}
+            </div>
           </div>
         ) : (
           <div className="flex min-h-0 flex-1 flex-col divide-y overflow-y-auto rounded-[0.5625rem] border border-line-soft">
@@ -440,8 +736,11 @@ export function CartesianPanel({
                 key={i}
                 data-testid={`waypoint-${i}`}
                 onClick={() => loadWaypoint(i)}
+                title={formatWaypointFull(p)}
+                aria-current={selected === i ? 'true' : undefined}
                 className={cn(
-                  'flex cursor-pointer items-center gap-1 px-1.5 py-1 transition-colors hover:bg-[var(--hover)]',
+                  'flex items-center gap-1 px-1.5 py-1 transition-colors hover:bg-[var(--hover)]',
+                  movingPath ? 'cursor-not-allowed' : 'cursor-pointer',
                   selected === i && 'bg-info-soft ring-1 ring-inset ring-[color:var(--info-line)]',
                 )}
               >
@@ -451,8 +750,11 @@ export function CartesianPanel({
                     e.stopPropagation()
                     loadWaypoint(i)
                   }}
-                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left"
-                  title={t('solo:cartesian.waypoints.load')}
+                  disabled={movingPath}
+                  aria-label={`${t('solo:cartesian.waypoints.load')} #${i + 1}`}
+                  aria-current={selected === i ? 'true' : undefined}
+                  title={formatWaypointFull(p)}
+                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left disabled:cursor-not-allowed"
                 >
                   <span className="w-5 flex-none font-mono text-[0.6875rem] font-semibold text-ink-strong">
                     #{i + 1}
@@ -471,11 +773,12 @@ export function CartesianPanel({
                   size="icon"
                   variant="ghost"
                   aria-label={t('solo:cartesian.waypoints.up')}
+                  title={movingPath ? runningText : t('solo:cartesian.waypoints.up')}
                   onClick={(e) => {
                     e.stopPropagation()
                     moveWaypoint(i, -1)
                   }}
-                  disabled={i === 0}
+                  disabled={movingPath || i === 0}
                   className="size-6 cursor-pointer text-muted-foreground disabled:cursor-not-allowed"
                 >
                   <ArrowUp className="size-3.5" />
@@ -485,11 +788,12 @@ export function CartesianPanel({
                   size="icon"
                   variant="ghost"
                   aria-label={t('solo:cartesian.waypoints.down')}
+                  title={movingPath ? runningText : t('solo:cartesian.waypoints.down')}
                   onClick={(e) => {
                     e.stopPropagation()
                     moveWaypoint(i, 1)
                   }}
-                  disabled={i === waypoints.length - 1}
+                  disabled={movingPath || i === waypoints.length - 1}
                   className="size-6 cursor-pointer text-muted-foreground disabled:cursor-not-allowed"
                 >
                   <ArrowDown className="size-3.5" />
@@ -499,11 +803,13 @@ export function CartesianPanel({
                   size="icon"
                   variant="ghost"
                   aria-label={t('solo:cartesian.waypoints.remove')}
+                  title={movingPath ? runningText : t('solo:cartesian.waypoints.remove')}
                   onClick={(e) => {
                     e.stopPropagation()
-                    removeWaypoint(i)
+                    requestDelete(i)
                   }}
-                  className="size-6 cursor-pointer text-muted-foreground hover:text-danger"
+                  disabled={movingPath}
+                  className="size-6 cursor-pointer text-muted-foreground hover:text-danger disabled:cursor-not-allowed"
                 >
                   <Trash2 className="size-3.5" />
                 </Button>
@@ -517,17 +823,130 @@ export function CartesianPanel({
             type="button"
             variant="ghost"
             size="sm"
-            onClick={() => {
-              setWaypoints([])
-              setSelected(null)
-            }}
-            disabled={waypoints.length === 0}
+            data-testid="waypoint-clear"
+            onClick={requestClear}
+            disabled={clearDisabled}
+            title={clearTitle}
             className="h-auto cursor-pointer px-1.5 py-0.5 text-[0.71875rem] text-muted-foreground disabled:cursor-not-allowed"
           >
             {t('solo:cartesian.waypoints.clear')}
           </Button>
         </div>
       </Card>
+
+      <Dialog
+        open={runConfirmOpen}
+        onOpenChange={(open) => {
+          if (!open) setRunConfirmOpen(false)
+        }}
+      >
+        <DialogContent data-testid="waypoint-run-dialog">
+          <DialogHeader>
+            <DialogTitle>{t('solo:cartesian.waypoints.runConfirmTitle')}</DialogTitle>
+            <DialogDescription>
+              {t('solo:cartesian.waypoints.runConfirmBody', {
+                count: waypoints.length,
+                speed,
+              })}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="waypoint-run-cancel"
+              onClick={() => setRunConfirmOpen(false)}
+            >
+              {t('common:cancel')}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              data-testid="waypoint-run-confirm"
+              onClick={confirmRun}
+              className="gap-1.5"
+            >
+              <Play className="size-3.5" />
+              {t('solo:cartesian.waypoints.runConfirmAction')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={clearConfirmOpen}
+        onOpenChange={(open) => {
+          if (!open) setClearConfirmOpen(false)
+        }}
+      >
+        <DialogContent data-testid="waypoint-clear-dialog">
+          <DialogHeader>
+            <DialogTitle>{t('solo:cartesian.waypoints.clearConfirmTitle')}</DialogTitle>
+            <DialogDescription>
+              {t('solo:cartesian.waypoints.clearConfirmBody', { count: waypoints.length })}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="waypoint-clear-cancel"
+              onClick={() => setClearConfirmOpen(false)}
+            >
+              {t('common:cancel')}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="destructive"
+              data-testid="waypoint-clear-confirm"
+              onClick={confirmClear}
+            >
+              {t('solo:cartesian.waypoints.clearConfirmAction')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setDeleteTarget(null)
+        }}
+      >
+        <DialogContent data-testid="waypoint-delete-dialog">
+          <DialogHeader>
+            <DialogTitle>{t('solo:cartesian.waypoints.deleteConfirmTitle')}</DialogTitle>
+            <DialogDescription>
+              {t('solo:cartesian.waypoints.deleteConfirmBody', {
+                index: deleteTarget != null ? deleteTarget + 1 : 0,
+              })}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="waypoint-delete-cancel"
+              onClick={() => setDeleteTarget(null)}
+            >
+              {t('common:cancel')}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="destructive"
+              data-testid="waypoint-delete-confirm"
+              onClick={confirmDelete}
+            >
+              {t('solo:cartesian.waypoints.deleteConfirmAction')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

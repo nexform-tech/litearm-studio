@@ -6,6 +6,7 @@ import contextlib
 import json
 import socket
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -16,7 +17,9 @@ from fastapi.testclient import TestClient
 from litearm_studio_daemon.__main__ import build_parser, main
 from litearm_studio_daemon.dfu import fake as fake_engine
 from litearm_studio_daemon.server import (
+    COMMAND_TIMEOUT_S,
     HTTP_PORT_TRIES,
+    MOVE_PATH_COMMAND_TIMEOUT_S,
     Daemon,
     _Client,
     _is_energy_down_frame,
@@ -24,6 +27,7 @@ from litearm_studio_daemon.server import (
     _is_loopback,
     _is_parallel_frame,
     _is_supersede_frame,
+    command_timeout_s,
     create_app,
     origin_allowed,
     pick_free_http_port,
@@ -852,6 +856,50 @@ def test_ws_command_requires_the_m_field() -> None:
                 assert res["id"] == 8
                 assert res["err"]["kind"] == "BadMessage"
     finally:
+        session.close()
+
+
+def test_command_timeout_is_method_aware() -> None:
+    """`move_path` 的等待上限必须大于通用 60s (32 路点 + ACK 重试 + 停稳)。"""
+    assert command_timeout_s("move_path") == MOVE_PATH_COMMAND_TIMEOUT_S
+    assert command_timeout_s("movej") == COMMAND_TIMEOUT_S
+    assert command_timeout_s("enable") == COMMAND_TIMEOUT_S
+    assert MOVE_PATH_COMMAND_TIMEOUT_S > COMMAND_TIMEOUT_S
+
+
+def test_ws_move_path_uses_the_longer_command_timeout(monkeypatch) -> None:
+    """传输层对 `move_path` 必须套更长的预算, 不能按 60s 超时先回失败。"""
+    import litearm_studio_daemon.server as server_mod
+
+    session, app = _client()
+    release = threading.Event()
+    try:
+        monkeypatch.setattr(server_mod, "MOVE_PATH_COMMAND_TIMEOUT_S", 0.05)
+
+        def fake_execute(m, p=None, *, on_event=None, trace=None):
+            if m == "move_path":
+                release.wait(2.0)
+            return None
+
+        session.execute = fake_execute  # type: ignore[method-assign]
+        with TestClient(app) as client:
+            with client.websocket_connect("/ws") as ws:
+                ws.receive_json()               # hello
+                ws.receive_json()               # conn
+                ws.receive_json()               # log_meta
+                ws.send_json({"t": "cmd", "id": 3, "m": "move_path",
+                              "p": {"poses": [[0.3, 0.0, 0.4, 0.0, 0.0, 0.0]]}})
+                try:
+                    res = await_response(ws)
+                    assert res["id"] == 3
+                    assert res["ok"] is False
+                    assert res["err"]["kind"] == "CommandTimeoutError"
+                    assert res["err"]["method"] == "move_path"
+                finally:
+                    # 放掉仍在后台线程里等着的假 execute, 免得事件循环收尾时陪等。
+                    release.set()
+    finally:
+        release.set()
         session.close()
 
 
