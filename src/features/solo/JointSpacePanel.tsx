@@ -120,12 +120,6 @@ export function JointSpacePanel({
           </button>
         </div>
       </div>
-      {/* 行内 ± 同时承担“单击 1%”和“按住连续”：说明放在这里，不再单独占一块点动区。 */}
-      {onJogStart ? (
-        <div className="text-[0.6875rem] text-muted-foreground">
-          {t(releaseOnly ? 'jointSpace.jogHint' : 'jointSpace.jogHintStaged')}
-        </div>
-      ) : null}
       <div className="flex flex-col gap-0.5">
         {joints.map((j) => (
           <JointRow
