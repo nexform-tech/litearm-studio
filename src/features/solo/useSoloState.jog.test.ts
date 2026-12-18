@@ -598,6 +598,64 @@ describe('useSoloState joint dispatch', () => {
     consoleError.mockRestore()
   })
 
+  it('drops a queued slider target when Ready Pose is sent explicitly', async () => {
+    const { result } = await renderSolo()
+    const first = deferred<unknown>()
+    const ready = deferred<unknown>()
+    mocks.movej
+      .mockReset()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(ready.promise)
+
+    // 滑条连松两次：第一条在途，第二条排队。
+    act(() => result.current.dispatchJoint(0, 60))
+    act(() => result.current.dispatchJoint(6, 70))
+    expect(mocks.movej).toHaveBeenCalledTimes(1)
+
+    // 排队期间点 Ready Pose：显式命令是最新目标，排队的滑条目标必须作废，
+    // 否则第一条落地后泵会把它发出去，覆盖掉 Ready Pose（PR #283 review）。
+    act(() => result.current.homeJoints())
+    expect(mocks.movej).toHaveBeenCalledTimes(2)
+    expect(mocks.movej.mock.calls[1][0]).toEqual([0, 0.5, 0, -1, 0, 0.6, 0])
+    expectJointPct(result, [50, 75, 50, 0, 50, 80, 50])
+
+    // 第一条接管命令落地后不得再发那条排队的滑条目标。
+    first.reject(Object.assign(new Error('superseded by a newer motion'), { superseded: true }))
+    await settle()
+    expect(mocks.movej).toHaveBeenCalledTimes(2)
+    expectJointPct(result, [50, 75, 50, 0, 50, 80, 50])
+
+    ready.resolve(null)
+    await settle()
+    expect(mocks.toastError).not.toHaveBeenCalled()
+  })
+
+  it('drops a queued slider target when Go Home succeeds from the busy branch', async () => {
+    const { result } = await renderSolo()
+    const first = deferred<unknown>()
+    mocks.movej.mockReset().mockReturnValueOnce(first.promise)
+    mocks.home.mockReset().mockResolvedValue(null)
+
+    // 一条滑条命令在途，第二条排队。
+    act(() => result.current.dispatchJoint(0, 60))
+    act(() => result.current.dispatchJoint(6, 70))
+    expect(mocks.movej).toHaveBeenCalledTimes(1)
+
+    // 界面以为还在途，但这条 home 恰好被接受并成功：回零已经落地，
+    // 排队的滑条目标不能再发出去把臂带回滑条位置。
+    mocks.motionBusy = true
+    act(() => result.current.zeroJoints())
+    await settle()
+    expect(mocks.home).toHaveBeenCalledTimes(1)
+
+    // 在途的滑条命令被 home 接管（真实客户端会把它落成 superseded）。
+    first.reject(Object.assign(new Error('superseded by a newer motion'), { superseded: true }))
+    await settle()
+    expect(mocks.movej).toHaveBeenCalledTimes(1)
+    expectJointPct(result, [50, 50, 50, 50, 50, 50, 50])
+    expect(mocks.toastError).not.toHaveBeenCalled()
+  })
+
   it('holds the ready-pose target until its move lands', async () => {
     mocks.armState = enabledArm({ q: [-0.8, 0, 0, 0, 0, 0, 0] })
     const { result } = await renderSolo()

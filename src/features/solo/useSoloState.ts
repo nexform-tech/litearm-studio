@@ -316,6 +316,9 @@ export function useSoloState() {
         while (jointQueued.current && jointQueueEpoch.current === epoch) {
           const job = jointQueued.current
           jointQueued.current = null
+          // 排队期间若又下发了更新的显式目标（就绪姿态/批量发送/回零），
+          // 这条滑条目标已经作废，不能排在显式命令后面再把它覆盖掉。
+          if (job.seq < jointDispatchSeq.current) continue
           await runJointDispatch(job)
         }
       } finally {
@@ -334,6 +337,9 @@ export function useSoloState() {
    * 既省 RPC，也让 daemon 的接管队列不会堆起来。显式按钮（就绪姿态/回零）
    * 仍立即下发。
    *
+   * 显式下发是**最新的关节目标**：排队中的滑条目标必须当场作废，否则在途的
+   * 滑条命令一落地，泵就会把那条旧目标发出去，覆盖刚点的 Ready Pose/批量发送。
+   *
    * `resolve` 同样只给滑条松手用：真正发送时再按当时的实测/在途目标重建一次。
    */
   const dispatchJointTarget = useCallback(
@@ -344,6 +350,9 @@ export function useSoloState() {
       setPendingJoints({ pct: next, seq })
       const job: JointDispatchJob = { seq, next, resolve, send, errorKey, vars }
       if (!coalesce) {
+        // 不推进 `jointQueueEpoch`：在途的滑条命令仍由原来那个泵等它落地，
+        // 旧泵收尾时还要把 `jointPumpRunning` 复位；只把排队的那条丢掉。
+        jointQueued.current = null
         void runJointDispatch(job)
         return
       }
@@ -872,7 +881,13 @@ export function useSoloState() {
       if (pendingJoints || motionBusy) {
         armClient
           .home()
-          .then(() => setLastError(null))
+          .then(() => {
+            setLastError(null)
+            // 界面以为还在途，但这条 `home` 恰好被接受了：臂已经回零，
+            // 排队中的滑条目标和在途目标都已失效，不能等它们回来再覆盖回零。
+            // 被拒（绝大多数情况）时上面那个目标保留不动。
+            clearJointTarget()
+          })
           .catch((err) => reportError('solo:controlBar.home', err))
         return
       }
