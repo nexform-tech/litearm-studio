@@ -200,6 +200,20 @@ const disposeSceneResources = (root: THREE.Object3D) => {
 }
 
 /**
+ * 接触阴影贴着底座放：`frameRobot` 按整臂包围盒中心居中，姿态伸展后
+ * `base_link` 的世界位置会离开场景原点；阴影若固定在原点就不再位于底座下方。
+ * 只取底座的 x/z，y 仍贴着地面。
+ */
+const placeContactShadow = (object: THREE.Object3D, shadow: THREE.Object3D) => {
+  object.updateMatrixWorld(true)
+  const base =
+    (object as URDFRobot).links?.['base_link'] ?? object.getObjectByName('base_link') ?? object
+  const world = base.getWorldPosition(new THREE.Vector3())
+  shadow.position.x = world.x
+  shadow.position.z = world.z
+}
+
+/**
  * 取景：把机械臂摆到原点（x/z 居中、底座贴地），然后以机械臂真实中心为
  * 观察/旋转中心，从一个固定的近距视角拍摄。初始加载和“聚焦”按钮共用同一
  * 套逻辑，保证进入页面与点击聚焦后的视角完全一致。
@@ -211,6 +225,7 @@ const frameRobot = (
   object: THREE.Object3D,
   camera: THREE.PerspectiveCamera | null,
   controls: OrbitControls | null,
+  contactShadow?: THREE.Object3D | null,
 ) => {
   if (!camera || !controls) return
   // 网格是异步挂进场景的，此时 matrixWorld 可能还是旧值；先强制刷新整条
@@ -225,6 +240,8 @@ const frameRobot = (
   object.position.x -= center.x
   object.position.z -= center.z
   object.position.y -= box.min.y
+  // 平移之后底座的 world position 才定下来，阴影必须跟着它。
+  if (contactShadow) placeContactShadow(object, contactShadow)
 
   // 取景距离按**视锥**解出来（见 previewCamera 的 fitFrameDistance）：固定的
   // 「包络最大边 × 1.72」在俯视 16° 的机位下会把机械臂顶端切掉，而且窄视口还
@@ -260,6 +277,7 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
   const endEffectorAxesRef = useRef<THREE.Group | null>(null)
   const jointAxesRef = useRef<THREE.Group[]>([])
   const groundPlaneRef = useRef<THREE.Mesh | null>(null)
+  const contactShadowRef = useRef<THREE.Mesh | null>(null)
   const gridHelperRef = useRef<THREE.GridHelper | null>(null)
   const lightsRef = useRef<{
     ambient: THREE.AmbientLight | null
@@ -295,12 +313,12 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
     refresh: () => {
       const robot = robotRef.current
       if (!robot) return
-      frameRobot(robot, cameraRef.current, controlsRef.current)
+      frameRobot(robot, cameraRef.current, controlsRef.current, contactShadowRef.current)
     },
     focus: () => {
       const robot = robotRef.current
       if (!robot) return
-      frameRobot(robot, cameraRef.current, controlsRef.current)
+      frameRobot(robot, cameraRef.current, controlsRef.current, contactShadowRef.current)
     },
     topView: () => {
       const camera = cameraRef.current
@@ -425,6 +443,7 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
     contactShadow.rotation.x = -Math.PI / 2
     contactShadow.position.y = 0.001
     contactShadow.renderOrder = 3
+    contactShadowRef.current = contactShadow
     scene.add(contactShadow)
 
     let backgroundTexture: THREE.Texture | null = null
@@ -691,7 +710,7 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
     const frame = () => {
       const robot = robotRef.current
       if (!robot) return
-      frameRobot(robot, camera, controls)
+      frameRobot(robot, camera, controls, contactShadow)
       scheduleRender()
     }
     const clearWatchdog = () => {
@@ -768,7 +787,7 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
       group.add(base)
       group.add(arm)
       group.rotation.x = -Math.PI / 2
-      frameRobot(group, camera, controls)
+      frameRobot(group, camera, controls, contactShadow)
       addBaseAxes(group)
       scene.add(group)
       framed = true
@@ -844,6 +863,7 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
       robotRef.current = null
       baseAxesRef.current = null
       endEffectorAxesRef.current = null
+      contactShadowRef.current = null
     }
   }, [])
 
