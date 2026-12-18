@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import contextlib
 import logging
 import math
 import secrets
@@ -138,6 +139,96 @@ HOME_TIMEOUT_MARGIN_S = 5.0
 #: (进而落进"结果未知")。调用期间临时把 `arm.move_timeout` 抬到至少这个值,
 #: 结束时 (finally) 恢复。与 server 的 `MOVE_PATH_COMMAND_TIMEOUT_S` (180s) 配套。
 MOVE_PATH_TIMEOUT_MIN_S = 120.0
+
+#: 固件关节速度上限（1.12.3 的 `speed_limit`：J1/J2=2.0、J3/J4=1.75、
+#: J5–J7=2.0 rad/s）里的最小值。`movej_sync` 由最慢轴决定整条轨迹时长，
+#: `movej` 的最慢轴同样是耗时上界；统一按 1.75 rad/s 估只会偏大、不会偏小。
+#: 10% 倍率下 J4 从 -3.07 到 0 的 3.07 rad 行程约 17.5s，已超过 SDK 默认的
+#: `move_timeout=15s`；就绪姿态走全局滑条（最低 1%）时更长。
+MOVEJ_SPEED_LIMIT_RAD_S = 1.75
+#: 关节运动等待预算的启停/调度余量（秒）。
+MOVEJ_TIMEOUT_MARGIN_S = 5.0
+
+
+def joint_move_timeout_s(current: Any, target: Any, current_q: Any,
+                         speed: Any) -> float:
+    """`movej` / `movej_sync` 的 SDK 等待预算 —— 按最大关节行程与倍率算。
+
+    `current` 是 `arm.move_timeout` 的当前值（缺省/非法时按 0 处理）；只升不降，
+    尊重调用方设得更大的值。`current_q` 与 `target` 轴数不一致（或还没收到状态帧）
+    时按“起点可能在目标反方向 π 之外”保守估计。速度非法或为 0 时不抬高预算，
+    保持原有行为（SDK 会自己校验或等待默认值）。
+    """
+    try:
+        base = float(current)
+    except (TypeError, ValueError):
+        base = 0.0
+    if not math.isfinite(base):
+        base = 0.0
+    try:
+        v = float(speed)
+    except (TypeError, ValueError):
+        v = 0.0
+    if not math.isfinite(v) or v <= 0.0:
+        return base
+    try:
+        tgt = [float(x) for x in target]
+    except (TypeError, ValueError):
+        return base
+    if not tgt:
+        return base
+    try:
+        cur = [float(x) for x in current_q] if current_q is not None else []
+    except (TypeError, ValueError):
+        cur = []
+    if len(cur) == len(tgt):
+        travel = max(abs(a - b) for a, b in zip(tgt, cur))
+    else:
+        travel = max(abs(a) for a in tgt) + math.pi
+    needed = travel / (v * MOVEJ_SPEED_LIMIT_RAD_S) + MOVEJ_TIMEOUT_MARGIN_S
+    return max(base, needed)
+
+
+def _sdk_motion_lock(arm: Any) -> Any:
+    """SDK 正向运动锁（`Arm._motion_serial`，RLock）；没有就退化为空上下文。
+
+    SDK 的 `movej`/`movej_sync`/`move_l`/`move_path`/`home` 都用
+    `_serialize_positive_motion` 持这把 RLock 包住整条运动（含 `_arrive`）。
+    我们在这里再取一次同一把锁有两个目的:
+
+    * 在途运动结束后再采样当前 q / 计算等待预算，而不是拿按下瞬间的旧值；
+    * 临时抬高 `arm.move_timeout` 的窗口与 SDK 调用互斥，避免并发改写。
+
+    ⚠ 必须是 RLock（SDK 里就是）: 持锁后调 `arm.movej()` 会再次进入同一把锁。
+    """
+    lock = getattr(arm, "_motion_serial", None)
+    if lock is not None and isinstance(lock, type(threading.RLock())):
+        return lock
+    return contextlib.nullcontext()
+
+
+def _call_with_move_timeout(arm: Any, budget: float,
+                            fn: Callable[[], Any]) -> Any:
+    """在 `arm.move_timeout` 至少为 `budget` 的情况下调用 `fn`，结束恢复原值。
+
+    调用方须持有 :func:`_sdk_motion_lock`（同一把 SDK 运动锁），否则并发的
+    运动调用会在等待窗口上互相覆盖。
+    """
+    had_timeout = hasattr(arm, "move_timeout")
+    prev_timeout = getattr(arm, "move_timeout", None)
+    try:
+        current = float(prev_timeout)
+    except (TypeError, ValueError):
+        current = 0.0
+    if budget > current:
+        arm.move_timeout = budget
+    try:
+        return fn()
+    finally:
+        if had_timeout:
+            arm.move_timeout = prev_timeout
+        elif hasattr(arm, "move_timeout"):
+            delattr(arm, "move_timeout")
 
 
 def _move_path_timeout_s(current: Any) -> float:
@@ -422,7 +513,7 @@ def build_fake_transport_factory(*, activated: bool = True):
 
 
 class _LatestWinsExecutor:
-    """单线程、单槽位的"最新目标胜出"执行器 (接管 `movej` 专用)。
+    """单线程、单槽位的"最新目标胜出"执行器 (接管 `movej`/`movej_sync` 专用)。
 
     为什么不用 `ThreadPoolExecutor(max_workers=2)`:
 
@@ -619,7 +710,8 @@ class Session:
         #: 运动在飞计数 (不是 bool: 同一瞬间可能既有在途、又有刚提交的)
         self._motion_count = 0
         #: 接管 `movej` 的单调序号 —— 在准入锁内分配, 传给 `_LatestWinsExecutor`
-        #: 决定新旧, 不依赖锁外 `submit()` 的到达顺序 (PR #283 review)。
+        #: 决定新旧, 不依赖锁外 `submit()` 的到达顺序 (PR #283 review); 也用来
+        #: 判断一条超时的旧接管是否已被更新的目标取代（见 `execute` 的 finally）。
         self._motion_seq = 0
         #: 更新安装闸门 —— 由守护进程在构造后注入 (见 `set_command_gate`)。它在
         #: **命令准入的同一临界区**里被调用, 关掉"命令已通过服务层检查、但还没
@@ -702,9 +794,9 @@ class Session:
         #: 一条几百毫秒的停止 movej 后面 (「永远可达」优先于「松手即停」)。
         self._takeover_executor = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="litearm-takeover")
-        #: 受控接管的 `movej` 专用 —— 它与在途运动**必须并行**, 所以不能挤在
-        #: `_executor` 的单线程里。但它与别的**接管**命令之间只保留一条在跑、
-        #: 一条在等: 新目标到达时把排队的那条判为 superseded (见 issue #281)。
+        #: 受控接管的 `movej`/`movej_sync` 专用 —— 它与在途运动**必须并行**, 所以
+        #: 不能挤在 `_executor` 的单线程里。但它与别的**接管**命令之间只保留一条
+        #: 在跑、一条在等: 新目标到达时把排队的那条判为 superseded (见 issue #281)。
         #: 旧实现用 2 条 worker 的 FIFO 队列, 连发几条就会堆出 50s 的延迟,
         #: 而排队中的命令其实一条都不会被执行价值 —— 后一条已经把它取代了。
         self._supersede_executor = _LatestWinsExecutor("litearm-supersede")
@@ -825,20 +917,45 @@ class Session:
           `MOTION_UNKNOWN_MIN_STILL_S`。
 
         窗口耗尽时: 新鲜状态帧仍报 `cart_busy` ⇒ **不清** (臂还在动, 清了就等于
-        放行下一条运动); 状态缺失/链路已断 (`state is None`) 或不再 busy ⇒ 清掉。
-        链路断开的常规清理走 `_note_link_lost`, 这里的 None 分支是给截止边界兜底。
+        放行下一条运动); 对关节运动 (`cart_busy=False`) 同样要求 q 已经静止 ——
+        低速 `movej`/`movej_sync` 可能超过窗口仍在走, 此时保持 unknown 并继续
+        跟踪 prev_q, 等它真的停下再清。只有状态缺失/链路已断 (`state is None`)
+        才在截止边界兜底清掉 (链路断开的常规清理走 `_note_link_lost`)。
         """
         if not self._motion_unknown:
             return False
         cart_busy = (bool(getattr(state, "cart_busy", False))
                      if state is not None else False)
+        q_raw = getattr(state, "q", None) if state is not None else None
+        q = [float(v) for v in q_raw] if q_raw else []
         if now >= self._motion_unknown_deadline:
-            if state is not None and cart_busy:
+            if state is None:
+                self._clear_motion_unknown_locked()
+                return True
+            if cart_busy:
+                return False
+            if not q:
+                # 有状态帧却读不到关节角: 无法证明静止, 保持 unknown。
+                return False
+            prev = self._motion_unknown_prev_q
+            prev_t = self._motion_unknown_prev_t
+            if prev is None or len(prev) != len(q) or prev_t <= 0.0:
+                # 第一帧无法比较: 记下来, 下一拍再判。
+                self._motion_unknown_prev_q = q
+                self._motion_unknown_prev_t = now
+                return False
+            dt = max(0.0, now - prev_t)
+            step = MOTION_UNKNOWN_SPEED_RAD_S * dt + MOTION_UNKNOWN_STEP_TOL_RAD
+            if max(abs(a - b) for a, b in zip(q, prev)) >= step:
+                # 臂仍在走 (低速关节运动可超过窗口): 保持 unknown, 更新 prev_q
+                # 以便停稳后的下一拍能判出静止。
+                self._motion_unknown_prev_q = q
+                self._motion_unknown_prev_t = now
+                self._motion_unknown_still = 0
+                self._motion_unknown_still_since = 0.0
                 return False
             self._clear_motion_unknown_locked()
             return True
-        q_raw = getattr(state, "q", None) if state is not None else None
-        q = [float(v) for v in q_raw] if q_raw else []
         if cart_busy:
             # 规划/播放仍在进行: 就算 q 几乎不动也不能算停稳。
             self._motion_unknown_still = 0
@@ -1758,7 +1875,9 @@ class Session:
         #: 受控接管)。`movel`/`home` 仍受运动互斥, 不许无提示地抢占。
         #: `movej_sync` 是就绪姿态用的同步 PTP; 回零**不**带 supersede, 运动中必须被拒。
         supersede = m in ("movej", "movej_sync") and params.get("supersede") is True
-        #: 接管命令在准入锁内取得的单调序号 (见 `_LatestWinsExecutor`)。
+        #: 接管命令在准入锁内取得的单调序号 (见 `_LatestWinsExecutor`) ——
+        #: `finally` 也用它判断这条命令超时时是否已被更新的接管取代
+        #: （被取代的旧超时不能把 unknown 标回去）。
         supersede_seq: Optional[int] = None
         with self._lock:
             if m not in COMMANDS:
@@ -1819,6 +1938,8 @@ class Session:
                 executor = self._safety_executor
             elif supersede:
                 # 接管命令必须与在途 `movej` 并行 —— 在 `_executor` 上会排在它后面。
+                # latest-wins 合并由 `_LatestWinsExecutor` 负责：在途时只保留最新
+                # 一条目标，不把每 120ms 的点动拍子都排到 SDK 锁上。
                 executor = self._supersede_executor
             elif m in TAKEOVER_COMMANDS:
                 executor = self._takeover_executor
@@ -1861,7 +1982,11 @@ class Session:
                     # 会永远卡在 true (再没有轮询线程来观察静止)。
                     same_link = self._arm is arm and self._status == "connected"
                     if motion_timed_out:
-                        if same_link:
+                        # 被更新的接管顶掉的旧命令晚到的超时不是当前结局：
+                        # 新命令仍在跑（或已成功），不能让旧超时把 unknown 标回去。
+                        stale = (supersede_seq is not None
+                                 and supersede_seq < self._motion_seq)
+                        if same_link and not stale:
                             self._mark_motion_unknown_locked()
                     elif supersede and motion_succeeded and not motion_superseded:
                         # 接管 movej **成功**到位 (没被替换) ⇒ 旧的"结果未知"已经被这一条覆盖。
@@ -1946,10 +2071,31 @@ class Session:
                     state = self._state
                 return _state_result(arm.home(timeout=_home_timeout_s(state)))
             if m == "movej":
-                return _state_result(arm.movej(_q(p), _speed(p)))
+                q = _q(p)
+                speed = _speed(p)
+                with _sdk_motion_lock(arm):
+                    with self._lock:
+                        state = self._state
+                    budget = joint_move_timeout_s(
+                        getattr(arm, "move_timeout", None), q,
+                        getattr(state, "q", None) if state is not None else None,
+                        speed)
+                    return _state_result(_call_with_move_timeout(
+                        arm, budget, lambda: arm.movej(q, speed)))
             if m == "movej_sync":
                 # 同步 PTP: 全关节由同一条路径标量驱动, 同一拍到达。用于回零/就绪姿态。
-                return _state_result(arm.movej_sync(_q(p), _speed(p)))
+                # 低速/大行程可能超过 SDK 默认 15s: 按行程与倍率临时抬高等待预算。
+                q = _q(p)
+                speed = _speed(p)
+                with _sdk_motion_lock(arm):
+                    with self._lock:
+                        state = self._state
+                    budget = joint_move_timeout_s(
+                        getattr(arm, "move_timeout", None), q,
+                        getattr(state, "q", None) if state is not None else None,
+                        speed)
+                    return _state_result(_call_with_move_timeout(
+                        arm, budget, lambda: arm.movej_sync(q, speed)))
             if m == "movel":
                 # 位姿统一用 SDK 原生的 6 元组 `[x, y, z, rx, ry, rz]` (计划 3.4)。
                 # ⚠ 整条 `move_l` 持 `_tcp_gate`: 它收尾时的 `_tcp_reached` 会调
@@ -1972,38 +2118,29 @@ class Session:
                 # 恢复后即回到原状, 且比误报超时/结果未知更可接受。
                 poses = _poses(p)
                 speed = _speed(p)
-                with self._tcp_gate:
-                    had_timeout = hasattr(arm, "move_timeout")
-                    prev_timeout = getattr(arm, "move_timeout", None)
-                    budget = _move_path_timeout_s(prev_timeout)
-                    try:
-                        current = float(prev_timeout)
-                    except (TypeError, ValueError):
-                        current = 0.0
-                    if budget > current:
-                        arm.move_timeout = budget
-                    try:
-                        return statemap.jsonable(arm.move_path(poses, speed))
-                    finally:
-                        if had_timeout:
-                            arm.move_timeout = prev_timeout
-                        elif hasattr(arm, "move_timeout"):
-                            delattr(arm, "move_timeout")
+                with self._tcp_gate, _sdk_motion_lock(arm):
+                    budget = _move_path_timeout_s(
+                        getattr(arm, "move_timeout", None))
+                    return statemap.jsonable(_call_with_move_timeout(
+                        arm, budget, lambda: arm.move_path(poses, speed)))
             if m == "stop_jog":
-                # 受控停止：目标 = 最近一帧状态的关节角。固件收到新的 movej 会先
-                # 作废在途笛卡尔规划，再从当前状态收口；与在途 movel 并行是安全的
-                # (SDK 明确把 movej 称为"受控接管")。
-                with self._lock:
-                    state = self._state
-                q = None if state is None else list(getattr(state, "q", []) or [])
-                if not q:
-                    raise ValueError("尚未收到状态帧 —— 无法确定点动停止目标")
-                if len(q) != int(getattr(arm, "n", len(q))):
-                    raise ValueError(
-                        f"停止目标关节数 {len(q)} 与当前会话 {arm.n} 不一致")
-                # 没给速度时用 0.5：这是"停住"，不是一条新轨迹，别用默认 1.0 猛停。
-                speed = _speed(p) if p.get("speed") is not None else 0.5
-                arm.movej([float(v) for v in q], speed)
+                # 受控停止：目标 = 拿到 SDK 运动锁之后的当前关节角。固件收到新的
+                # movej 会先作废在途笛卡尔规划，再从当前状态收口。
+                # ⚠ 必须在锁内采样 q：在途 movej 持 `_motion_serial` 直到到位，
+                # 锁外先读到的 `_state` 是按下瞬间的旧值，等锁再发 movej 会把臂
+                # 拉回旧姿态（回弹）；锁内采样才能停在臂真正停下的位置。
+                with _sdk_motion_lock(arm):
+                    with self._lock:
+                        state = self._state
+                    q = None if state is None else list(getattr(state, "q", []) or [])
+                    if not q:
+                        raise ValueError("尚未收到状态帧 —— 无法确定点动停止目标")
+                    if len(q) != int(getattr(arm, "n", len(q))):
+                        raise ValueError(
+                            f"停止目标关节数 {len(q)} 与当前会话 {arm.n} 不一致")
+                    # 没给速度时用 0.5：这是"停住"，不是一条新轨迹，别用默认 1.0 猛停。
+                    speed = _speed(p) if p.get("speed") is not None else 0.5
+                    arm.movej([float(v) for v in q], speed)
                 return None
             if m == "set_speed":
                 arm.set_speed(_percent(p))

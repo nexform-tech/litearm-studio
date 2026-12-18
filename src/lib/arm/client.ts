@@ -1,5 +1,5 @@
 import type { CommandError } from './socket'
-import { DaemonSocket } from './socket'
+import { DaemonSocket, REQUEST_TIMEOUT_MS } from './socket'
 import { formatArmError } from './errors'
 import i18n from '@/i18n'
 import {
@@ -178,6 +178,44 @@ export type JointParams = {
 }
 
 type Listener = () => void
+
+/** 固件关节速度上限的最小值（1.12.3：J1/J2/J5–J7=2.0，J3/J4=1.75 rad/s）。 */
+const JOINT_SPEED_LIMIT_RAD_S = 1.75
+const JOINT_MOVE_TIMEOUT_MARGIN_MS = 5_000
+/** daemon 给传输层的余量（与 server 的 `COMMAND_TIMEOUT_HEADROOM_S` 对齐）。 */
+const COMMAND_TIMEOUT_HEADROOM_MS = 15_000
+/** 客户端 socket 兜底再比 daemon 的应答晚 15s（与默认 60s → 75s 同口径）。 */
+const REQUEST_TIMEOUT_HEADROOM_MS = 15_000
+
+/**
+ * `movej`/`movej_sync` 的请求兜底超时（毫秒）：按最大关节行程与倍率估算，与
+ * daemon 的 `joint_move_timeout_s` 同口径。低于默认值时仍用 `REQUEST_TIMEOUT_MS`。
+ */
+export function jointMoveTimeoutMs(
+  q: unknown,
+  currentQ: unknown,
+  speed: unknown,
+): number {
+  if (!Array.isArray(q) || q.length === 0) return REQUEST_TIMEOUT_MS
+  const target = q.map(Number)
+  if (target.some((v) => !Number.isFinite(v))) return REQUEST_TIMEOUT_MS
+  const v = speed == null ? 1 : Number(speed)
+  if (!Number.isFinite(v) || v <= 0) return REQUEST_TIMEOUT_MS
+  const current =
+    Array.isArray(currentQ) && currentQ.length === target.length
+      ? currentQ.map(Number)
+      : null
+  const travel =
+    current && current.every((x) => Number.isFinite(x))
+      ? Math.max(...target.map((t, i) => Math.abs(t - current[i])))
+      : Math.max(...target.map((t) => Math.abs(t))) + Math.PI
+  const needed =
+    (travel / (v * JOINT_SPEED_LIMIT_RAD_S)) * 1000 +
+    JOINT_MOVE_TIMEOUT_MARGIN_MS +
+    COMMAND_TIMEOUT_HEADROOM_MS +
+    REQUEST_TIMEOUT_HEADROOM_MS
+  return Math.max(REQUEST_TIMEOUT_MS, Math.ceil(needed))
+}
 
 function arraysEqual(a: number[] | undefined, b: number[] | undefined) {
   if (a === b) return true
@@ -659,8 +697,13 @@ export class ArmClient {
    */
   movej(q: number[], speed?: number, opts?: { supersede?: boolean }): Promise<unknown> {
     const params = speed == null ? { q } : { q, speed }
+    const timeoutMs = jointMoveTimeoutMs(q, this._state?.q, speed ?? 1)
     return this._guardMotion(
-      () => this._sendCmd('movej', opts?.supersede ? { ...params, supersede: true } : params),
+      () => this._sendCmd(
+        'movej',
+        opts?.supersede ? { ...params, supersede: true } : params,
+        timeoutMs,
+      ),
       opts?.supersede === true,
     )
   }
@@ -674,8 +717,13 @@ export class ArmClient {
    */
   movejSync(q: number[], speed?: number, opts?: { supersede?: boolean }): Promise<unknown> {
     const params = speed == null ? { q } : { q, speed }
+    const timeoutMs = jointMoveTimeoutMs(q, this._state?.q, speed ?? 1)
     return this._guardMotion(
-      () => this._sendCmd('movej_sync', opts?.supersede ? { ...params, supersede: true } : params),
+      () => this._sendCmd(
+        'movej_sync',
+        opts?.supersede ? { ...params, supersede: true } : params,
+        timeoutMs,
+      ),
       opts?.supersede === true,
     )
   }
@@ -982,8 +1030,9 @@ export class ArmClient {
     }
   }
 
-  private _sendCmd(m: string, p?: Record<string, unknown>): Promise<unknown> {
-    return this.socket.sendCmd(m, p)
+  private _sendCmd(m: string, p?: Record<string, unknown>,
+                   timeoutMs?: number): Promise<unknown> {
+    return this.socket.sendCmd(m, p, timeoutMs)
   }
 
   private _clearState() {

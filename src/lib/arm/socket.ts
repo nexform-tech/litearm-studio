@@ -126,9 +126,15 @@ export class DaemonSocket {
     this._setStatus('disconnected')
   }
 
-  /** 发送一条 `cmd` 帧并等待同 id 的 `res`。socket 未开时立即拒绝。 */
-  sendCmd(m: string, p?: Record<string, unknown>): Promise<unknown> {
-    return this.sendRequest({ t: 'cmd', m, p: p ?? {} })
+  /**
+   * 发送一条 `cmd` 帧并等待同 id 的 `res`。socket 未开时立即拒绝。
+   *
+   * `timeoutMs` 默认是全局兜底 `REQUEST_TIMEOUT_MS`；慢速关节运动
+   * (`movej`/`movej_sync`) 会按行程传更大的值，与 daemon 的等待预算对齐。
+   */
+  sendCmd(m: string, p?: Record<string, unknown>,
+          timeoutMs: number = REQUEST_TIMEOUT_MS): Promise<unknown> {
+    return this.sendRequest({ t: 'cmd', m, p: p ?? {} }, timeoutMs)
   }
 
   /**
@@ -138,7 +144,8 @@ export class DaemonSocket {
    * `res`（不会再有 `conn` 帧），不接住这条应答，操作员看到的就是"点了没反应"。
    * socket 未开时立即拒绝。
    */
-  sendRequest(frame: Record<string, unknown>): Promise<unknown> {
+  sendRequest(frame: Record<string, unknown>,
+              timeoutMs: number = REQUEST_TIMEOUT_MS): Promise<unknown> {
     const ws = this.socket
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       return Promise.reject(new Error(i18n.t('common:transport.notConnected')))
@@ -147,7 +154,7 @@ export class DaemonSocket {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id)
-        const seconds = REQUEST_TIMEOUT_MS / 1000
+        const seconds = timeoutMs / 1000
         // 方法名要不要带上看这一刻有没有 —— 两个词条各说一遍，好过在英文句子里留一对
         // 中文全角括号。
         const method = typeof frame.m === 'string' ? frame.m : ''
@@ -156,7 +163,7 @@ export class DaemonSocket {
             ? i18n.t('common:transport.noReplyMethod', { seconds, method })
             : i18n.t('common:transport.noReply', { seconds }),
         ))
-      }, REQUEST_TIMEOUT_MS)
+      }, timeoutMs)
       this.pending.set(id, {
         resolve: (v) => {
           clearTimeout(timer)

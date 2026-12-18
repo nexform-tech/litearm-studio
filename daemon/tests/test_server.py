@@ -867,6 +867,17 @@ def test_command_timeout_is_method_aware() -> None:
     assert MOVE_PATH_COMMAND_TIMEOUT_S > COMMAND_TIMEOUT_S
 
 
+def test_command_timeout_covers_a_slow_movej_sync() -> None:
+    """低速就绪姿态/回零的 SDK 预算远超 60s 时, 传输层必须更晚超时。"""
+    params = {"q": [-3.0] + [0.0] * 6, "speed": 0.01}
+    timeout = command_timeout_s("movej_sync", params, {"q": [0.0] * 7})
+    sdk_budget = 3.0 / (0.01 * 1.75) + 5.0
+    assert timeout > sdk_budget
+    assert timeout > COMMAND_TIMEOUT_S
+    # 没有参数时保持默认兜底。
+    assert command_timeout_s("movej_sync") == COMMAND_TIMEOUT_S
+
+
 def test_ws_move_path_uses_the_longer_command_timeout(monkeypatch) -> None:
     """传输层对 `move_path` 必须套更长的预算, 不能按 60s 超时先回失败。"""
     import litearm_studio_daemon.server as server_mod
