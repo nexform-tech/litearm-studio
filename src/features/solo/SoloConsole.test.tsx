@@ -178,23 +178,23 @@ describe('SoloConsole speed stepper', () => {
     expect(soloState.setSpeed).toHaveBeenCalledTimes(2)
   })
 
-  it('does not double-step when a native click follows a pointerdown', () => {
+  it('does not double-step when a native click follows a mousedown', () => {
     render(<SoloConsole />)
 
-    fireEvent.pointerDown(speedUp())
-    fireEvent.pointerUp(speedUp())
+    fireEvent.mouseDown(speedUp(), { button: 0 })
+    fireEvent.mouseUp(speedUp())
     fireEvent.click(speedUp(), { detail: 1 })
 
     expect(screen.getByText('51%')).toBeTruthy()
     expect(soloState.setSpeed).toHaveBeenCalledTimes(1)
   })
 
-  it('holding + steps immediately, repeats after the delay, and stops on pointerup', () => {
+  it('holding + steps immediately, repeats after the delay, and stops on mouseup', () => {
     vi.useFakeTimers()
     render(<SoloConsole />)
     const up = speedUp()
 
-    fireEvent.pointerDown(up)
+    fireEvent.mouseDown(up, { button: 0 })
     expect(screen.getByText('51%')).toBeTruthy()
 
     act(() => {
@@ -218,19 +218,19 @@ describe('SoloConsole speed stepper', () => {
     })
     expect(screen.getByText('54%')).toBeTruthy()
 
-    fireEvent.pointerUp(up)
+    fireEvent.mouseUp(up)
     act(() => {
       vi.advanceTimersByTime(700)
     })
     expect(screen.getByText('54%')).toBeTruthy()
   })
 
-  it('holding − steps immediately, repeats after the delay, and stops on pointerup', () => {
+  it('holding − steps immediately, repeats after the delay, and stops on mouseup', () => {
     vi.useFakeTimers()
     render(<SoloConsole />)
     const down = speedDown()
 
-    fireEvent.pointerDown(down)
+    fireEvent.mouseDown(down, { button: 0 })
     expect(screen.getByText('49%')).toBeTruthy()
 
     act(() => {
@@ -238,7 +238,7 @@ describe('SoloConsole speed stepper', () => {
     })
     expect(screen.getByText('48%')).toBeTruthy()
 
-    fireEvent.pointerUp(down)
+    fireEvent.mouseUp(down)
     act(() => {
       vi.advanceTimersByTime(700)
     })
@@ -251,7 +251,7 @@ describe('SoloConsole speed stepper', () => {
     render(<SoloConsole />)
     const up = speedUp()
 
-    fireEvent.pointerDown(up)
+    fireEvent.mouseDown(up, { button: 0 })
     expect(screen.getByText('100%')).toBeTruthy()
 
     act(() => {
@@ -261,7 +261,7 @@ describe('SoloConsole speed stepper', () => {
     expect(soloState.setSpeed).toHaveBeenCalledTimes(1)
     expect(soloState.setSpeed).toHaveBeenLastCalledWith(100)
 
-    fireEvent.pointerUp(up)
+    fireEvent.mouseUp(up)
     act(() => {
       vi.advanceTimersByTime(700)
     })
@@ -274,7 +274,7 @@ describe('SoloConsole speed stepper', () => {
     render(<SoloConsole />)
     const down = speedDown()
 
-    fireEvent.pointerDown(down)
+    fireEvent.mouseDown(down, { button: 0 })
     expect(screen.getByText('1%')).toBeTruthy()
 
     act(() => {
@@ -284,7 +284,7 @@ describe('SoloConsole speed stepper', () => {
     expect(soloState.setSpeed).toHaveBeenCalledTimes(1)
     expect(soloState.setSpeed).toHaveBeenLastCalledWith(1)
 
-    fireEvent.pointerUp(down)
+    fireEvent.mouseUp(down)
     act(() => {
       vi.advanceTimersByTime(700)
     })
@@ -296,7 +296,7 @@ describe('SoloConsole speed stepper', () => {
     render(<SoloConsole />)
     const up = speedUp()
 
-    fireEvent.pointerDown(up)
+    fireEvent.mouseDown(up, { button: 0 })
     act(() => {
       vi.advanceTimersByTime(350 + 70)
     })
@@ -317,7 +317,7 @@ describe('SoloConsole speed stepper', () => {
     const { unmount } = render(<SoloConsole />)
     const up = speedUp()
 
-    fireEvent.pointerDown(up)
+    fireEvent.mouseDown(up, { button: 0 })
     act(() => {
       vi.advanceTimersByTime(350 + 70)
     })

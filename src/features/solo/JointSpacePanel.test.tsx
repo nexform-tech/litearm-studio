@@ -107,10 +107,10 @@ describe('JointSpacePanel inline direction buttons', () => {
     const { onDispatch, onJogStart } = renderJogPanel()
 
     const plus = direction('J1', 'plus')
-    fireEvent.pointerDown(plus, { pointerId: 1 })
+    fireEvent.mouseDown(plus, { button: 0 })
     expect(onDispatch).toHaveBeenCalledWith(0, 51)
 
-    fireEvent.pointerUp(plus, { pointerId: 1 })
+    fireEvent.mouseUp(plus)
     act(() => {
       vi.advanceTimersByTime(500)
     })
@@ -122,7 +122,7 @@ describe('JointSpacePanel inline direction buttons', () => {
     const { onDispatch, onJogStart, onJogEnd } = renderJogPanel()
 
     const plus = direction('J1', 'plus')
-    fireEvent.pointerDown(plus, { pointerId: 1 })
+    fireEvent.mouseDown(plus, { button: 0 })
     expect(onDispatch).toHaveBeenCalledWith(0, 51)
     expect(onJogStart).not.toHaveBeenCalled()
 
@@ -131,7 +131,7 @@ describe('JointSpacePanel inline direction buttons', () => {
     })
     expect(onJogStart).toHaveBeenCalledWith(0, 1)
 
-    fireEvent.pointerUp(plus, { pointerId: 1 })
+    fireEvent.mouseUp(plus)
     expect(onJogEnd).toHaveBeenCalledTimes(1)
   })
 
@@ -140,7 +140,7 @@ describe('JointSpacePanel inline direction buttons', () => {
     const { onDispatch, onJogStart } = renderJogPanel({ releaseOnly: false })
 
     const plus = direction('J1', 'plus')
-    fireEvent.pointerDown(plus, { pointerId: 1 })
+    fireEvent.mouseDown(plus, { button: 0 })
     expect(screen.getByText('51%')).toBeDefined()
 
     act(() => {
@@ -150,21 +150,21 @@ describe('JointSpacePanel inline direction buttons', () => {
     expect(onJogStart).not.toHaveBeenCalled()
     expect(onDispatch).not.toHaveBeenCalled()
 
-    fireEvent.pointerUp(plus, { pointerId: 1 })
+    fireEvent.mouseUp(plus)
   })
 
-  it('stops a held jog on pointer cancel', () => {
+  it('stops a held jog when released outside the button', () => {
     vi.useFakeTimers()
     const { onJogStart, onJogEnd } = renderJogPanel()
 
     const plus = direction('J1', 'plus')
-    fireEvent.pointerDown(plus, { pointerId: 1 })
+    fireEvent.mouseDown(plus, { button: 0 })
     act(() => {
       vi.advanceTimersByTime(300)
     })
     expect(onJogStart).toHaveBeenCalledTimes(1)
 
-    fireEvent.pointerCancel(plus, { pointerId: 1 })
+    fireEvent.mouseUp(window)
     expect(onJogEnd).toHaveBeenCalledTimes(1)
   })
 
@@ -173,7 +173,7 @@ describe('JointSpacePanel inline direction buttons', () => {
     const { onJogStart, onJogEnd } = renderJogPanel()
 
     const plus = direction('J1', 'plus')
-    fireEvent.pointerDown(plus, { pointerId: 1 })
+    fireEvent.mouseDown(plus, { button: 0 })
     act(() => {
       vi.advanceTimersByTime(300)
     })
@@ -191,7 +191,7 @@ describe('JointSpacePanel inline direction buttons', () => {
 
     const plus = direction('J1', 'plus') as HTMLButtonElement
     expect(plus.disabled).toBe(true)
-    fireEvent.pointerDown(plus, { pointerId: 1 })
+    fireEvent.mouseDown(plus, { button: 0 })
     act(() => {
       vi.advanceTimersByTime(500)
     })
