@@ -1602,7 +1602,9 @@ class Session:
         ⚠ **一条命令一条记录** (issue #79 第 3、4 点): 这里是"方法发出 / 值或异常返回"的
         唯一漏斗, 所以 SDK 交互的台账记在这里, 而不是在每个命令实现里各补一次。
         `arm.command.succeeded` 对读操作是 DEBUG (10Hz 的 `get_tcp` 不该写进文件),
-        对真正改变机器的命令是 INFO; 失败一律 ERROR。参数经 `obs` 脱敏后才落盘。
+        对真正改变机器的命令是 INFO; 失败一律 ERROR; 排队时被更新目标接管的命令
+        (正常滑条连发就会发生) 记为 DEBUG 的 `arm.command.superseded`, 不算失败。
+        参数经 `obs` 脱敏后才落盘。
         """
         params = dict(p or {})
         span = obs.new_span_id()
@@ -1754,9 +1756,13 @@ class Session:
         这里的 `fields` 就是它唯一的入口。会话无关的命令 (`firmware_inspect` 等) 同样
         走这里 —— 它们的参数是**最**需要脱敏的一类。
         """
+        # 排队时被更新目标替换的接管命令根本没下发给臂, 不是操作员可见的失败:
+        # 滑条连发是正常操作, 每条被替换的排队目标都记 ERROR 会淹没真正的失败。
+        superseded = isinstance(exc, litearm.MotionSupersededError)
         fields: Dict[str, Any] = {
             "method": m,
-            "outcome": "ok" if exc is None else "error",
+            "outcome": ("superseded" if superseded
+                        else "ok" if exc is None else "error"),
             "duration_ms": round(float(duration_ms), 1),
             "span_id": span,
             "args": obs.redact_command_arguments(m, params),
@@ -1765,14 +1771,24 @@ class Session:
             fields["error_kind"] = type(exc).__name__
         else:
             fields["result"] = obs.describe_value(value)
-        event = obs.COMMAND_SUCCEEDED if exc is None else obs.COMMAND_FAILED
-        notable = (m in obs.NOTABLE_COMMANDS) or exc is not None
-        body = (f"命令 {m} 完成 ({fields['duration_ms']:.0f}ms)" if exc is None
-                else f"命令 {m} 失败: {type(exc).__name__}: {exc}")
+        if exc is None:
+            event = obs.COMMAND_SUCCEEDED
+        elif superseded:
+            event = obs.COMMAND_SUPERSEDED
+        else:
+            event = obs.COMMAND_FAILED
+        notable = (m in obs.NOTABLE_COMMANDS) or (exc is not None and not superseded)
+        if exc is None:
+            body = f"命令 {m} 完成 ({fields['duration_ms']:.0f}ms)"
+        elif superseded:
+            body = f"命令 {m} 已被更新的目标取代: {exc}"
+        else:
+            body = f"命令 {m} 失败: {type(exc).__name__}: {exc}"
         # ⚠ `trace` 的默认值是哨兵而不是 `None`: "调用方明确给了没有 trace" 与
         # "调用方没表态" 是两件事 —— 后者要回落到**当前上下文**里的 trace (浏览器
         # 那条连接绑定的), 否则从 WS 来的命令会丢掉自己的 trace_id。
-        obs.emit(event, body=body, fields=fields, exception=exc,
+        obs.emit(event, body=body, fields=fields,
+                 exception=None if superseded else exc,
                  severity=None if notable else "DEBUG",
                  level=None if notable else "DEBUG", span_id=span,
                  trace_id=obs.current_trace() if trace is _TRACE_UNSET else trace)

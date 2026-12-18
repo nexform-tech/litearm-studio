@@ -58,6 +58,7 @@ from .schema import (  # re-exported: emitters use `obs.CONNECT_STARTED`
     ACTIVATE_SUCCEEDED,
     COMMAND_FAILED,
     COMMAND_SUCCEEDED,
+    COMMAND_SUPERSEDED,
     COMMAND_TIMEOUT,
     CONNECT_DISCARDED,
     CONNECT_FAILED,

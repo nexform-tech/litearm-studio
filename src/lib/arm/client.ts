@@ -583,7 +583,13 @@ export class ArmClient {
 
   /**
    * 关节运动。默认仍受运动互斥；`supersede: true` 表示**这条目标要接管在途运动**
-   * （滑块松手/就绪姿态），daemon 会把它发到独立的接管通道，固件从当前状态收口。
+   * （滑块松手/就绪姿态/轨迹回放），daemon 会把它发到独立的接管通道，固件从当前
+   * 状态收口。
+   *
+   * `supersede` 是**最新目标胜出**的契约，不是点流队列：daemon 只保留一条在途 +
+   * 一条最新排队目标，更新目标到达时排队中的旧目标会立刻以 `MotionSupersededError`
+   * 落地，不会执行。需要逐点按序执行的调用方（如轨迹回放）必须 await 每个点，
+   * 不能不等前一条就连续提交。
    */
   movej(q: number[], speed?: number, opts?: { supersede?: boolean }): Promise<unknown> {
     const params = speed == null ? { q } : { q, speed }

@@ -19,9 +19,11 @@ The two promises that matter most here:
 from __future__ import annotations
 
 import json
+import threading
 import time
 from pathlib import Path
 
+import litearm
 import pytest
 
 from litearm_studio_daemon import obs
@@ -177,6 +179,62 @@ def test_a_failed_command_is_an_error_record(logging_daemon) -> None:
     assert failed[0]["fields"]["method"] == "set_speed"
     assert "error_kind" in failed[0]["fields"]
     assert failed[0]["fields"]["exception"]["message"]
+
+
+def test_a_superseded_movej_is_debug_not_an_error(logging_daemon) -> None:
+    """排队时被更新目标替换的 movej 不是失败, 不能以 ERROR 落盘（PR #283 review）。"""
+    session, tmp_path = logging_daemon
+    arm = session._arm
+    started = threading.Event()
+    release = threading.Event()
+    ran: list[float] = []
+    failures: list[BaseException] = []
+
+    def fake_movej(_q, speed=1.0):
+        ran.append(speed)
+        if len(ran) == 1:
+            started.set()
+            assert release.wait(5.0)
+
+    def run(speed: float) -> None:
+        try:
+            session.execute("movej", {"q": [0.0] * 7, "speed": speed,
+                                      "supersede": True})
+        except BaseException as exc:  # noqa: BLE001 - 用例要断言异常类型
+            failures.append(exc)
+
+    arm.movej = fake_movej  # type: ignore[method-assign]
+    first = threading.Thread(target=run, args=(0.3,))
+    first.start()
+    try:
+        assert started.wait(5.0), "第一条接管 movej 没跑起来 —— 用例前提不成立"
+        second = threading.Thread(target=run, args=(0.4,))
+        second.start()
+        assert _wait(lambda: session._supersede_executor.pending, 2.0), \
+            "第二条没有排进接管执行器"
+        third = threading.Thread(target=run, args=(0.5,))
+        third.start()
+        assert _wait(lambda: len(failures) == 1, 2.0), "被替换的第二条没有立刻落地"
+    finally:
+        release.set()
+    for thread in (first, second, third):
+        thread.join(5.0)
+
+    assert [type(exc) for exc in failures] == [litearm.MotionSupersededError]
+    obs.flush()
+    rows = records(tmp_path)
+    superseded = [row for row in rows if row["event"] == obs.COMMAND_SUPERSEDED]
+    assert superseded, [row["event"] for row in rows]
+    assert superseded[0]["severity"] == "DEBUG"
+    assert superseded[0]["fields"]["method"] == "movej"
+    assert superseded[0]["fields"]["outcome"] == "superseded"
+    assert superseded[0]["fields"]["error_kind"] == "MotionSupersededError"
+    # 正常滑条连发不该在日志页留下操作员可见的 ERROR / arm.command.failed。
+    movej_errors = [row for row in rows
+                    if row["fields"].get("method") == "movej"
+                    and (row["event"] == obs.COMMAND_FAILED
+                         or row["severity"] in ("ERROR", "FATAL"))]
+    assert movej_errors == [], [row["event"] for row in movej_errors]
 
 
 def test_state_polling_does_not_flood_the_file(logging_daemon) -> None:
