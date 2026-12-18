@@ -91,18 +91,32 @@ export function SoloConsole() {
           </div>
 
           {jogMode === 'joint' ? (
-            <JointSpacePanel
-              joints={vm.joints}
-              releaseOnly={vm.releaseOnly}
-              toggleReleaseOnly={vm.toggleReleaseOnly}
-              disabled={!vm.enabled}
-              onDispatch={vm.dispatchJoint}
-              onDispatchAll={vm.dispatchJoints}
-              radOfPct={vm.radOfPct}
-              onJogStart={vm.startJointJog}
-              onJogEnd={vm.stopJointJog}
-            />
-          ) : (
+            <>
+              <JointSpacePanel
+                joints={vm.joints}
+                releaseOnly={vm.releaseOnly}
+                toggleReleaseOnly={vm.toggleReleaseOnly}
+                disabled={!vm.enabled}
+                onDispatch={vm.dispatchJoint}
+                onDispatchAll={vm.dispatchJoints}
+                radOfPct={vm.radOfPct}
+                onJogStart={vm.startJointJog}
+                onJogEnd={vm.stopJointJog}
+              />
+              {/* 关节模式底部显示示教轨迹（关节空间录制/回放），由它吃掉剩余高度。 */}
+              <TrajectoryPanel
+                zeroGravity={vm.zeroGravity}
+                enabled={vm.enabled}
+                connected={vm.realConnected}
+                simMode={simMode}
+                speed={vm.speed}
+              />
+            </>
+          ) : null}
+          {/* 笛卡尔面板常挂、只切换显隐：Joint 模式用 display:none 隐藏，
+              切回笛卡尔时 React 不卸载它，目标位姿与多点路点列表不会丢；
+              显示时 display:contents 让卡片与路点列表仍是中列的直接 flex 子项。 */}
+          <div className={jogMode === 'cartesian' ? 'contents' : 'hidden'}>
             <CartesianPanel
               simMode={simMode}
               connected={vm.realConnected}
@@ -126,22 +140,15 @@ export function SoloConsole() {
               onSyncCurrentPose={vm.syncCurrentTcpPose}
               onMovePath={vm.movePath}
             />
-          )}
+          </div>
         </div>
       </div>
 
-      {/* RIGHT: 任务（急停常驻）+ 夹爪 + 示教轨迹 */}
+      {/* RIGHT: 任务（急停常驻）+ 夹爪 */}
       <div style={{ ...SCROLL_COLUMN, flex: '0 1 clamp(20.5rem, 25vw, 28rem)', minWidth: '20.5rem', gap: '0.75rem' }}>
         <StopButton inert={simMode} />
         {/* 夹爪和机械臂共用一条总线，操作它不该离开这一页。 */}
         <GripperPanel />
-        <TrajectoryPanel
-          zeroGravity={vm.zeroGravity}
-          enabled={vm.enabled}
-          connected={vm.realConnected}
-          simMode={simMode}
-          speed={vm.speed}
-        />
       </div>
     </div>
   )

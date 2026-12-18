@@ -195,19 +195,18 @@ The first row of the control bar holds six buttons ordered by kind: the two stat
 
 ---
 
-### 3.5 Joint Space Control
+### 3.5 Joint Motion Control
 
-- Joint / Cartesian mode switch: the top of the jog area switches between the two control sets; only the selected set is shown, instead of stacking both blocks;
-- Joint direction jog: each of J1–J7 has a `−` / `+` pair, 14 buttons total. Hold to move continuously; release to stop. The hold speed is the lower of the global slider and 10% of rated speed, so even a 100% slider cannot exceed 10%; a short tap moves about 0.5%;
+- Joint / Cartesian mode switch: the top of the jog area switches the control set; the bottom of the control area follows the mode — Joint mode shows Taught trajectories and Cartesian mode shows the multi-point waypoint list, each filling the remaining height;
+- Joint direction buttons: each J1–J7 row has its own `−` / `+` pair, 14 buttons total. A click steps that joint by 1%; press and hold to move continuously, and release to stop. The hold speed is the lower of the global slider and 10% of rated speed, so even a 100% slider cannot exceed 10%. In staging mode (Send on Release unchecked), holding only adjusts the staged target quickly; nothing moves until Send;
 - J1–J7 Independent Sliders: Mapped to the joint limits. While a move is in flight the slider shows the **commanded target** (percentage and radians), while the Status card keeps showing the **measured** joint angle; once the move lands the slider follows the measurement again;
-- Nudge Buttons: `−` / `+` single-step 1% adjustments per joint;
 - Send on Release:
   - Checked (default): Command is issued immediately when releasing the slider; the "Send" button in the panel header is greyed out but stays in place;
   - Unchecked: Staging mode; adjust multiple sliders and click "Send" to execute a coordinated multi-joint motion.
 
 ---
 
-### 3.6 End-effector Trim (Cartesian Space)
+### 3.6 Cartesian Motion (Cartesian Space)
 
 Supports spatial pose adjustments referenced to the end-effector tool:
 
@@ -220,7 +219,7 @@ Supports spatial pose adjustments referenced to the end-effector tool:
   - Tool: Dynamic reference aligned with tool TCP orientation;
 - Translation Pad (a cross): the top pair is `Z+ / Z−` (up/down), the vertical axis is `X+ / X−` (forward/back) and the horizontal axis is `Y+ / Y−` (left/right). Long-press for continuous linear moves; stop on release. Step size 1 / 5 / 10 / 25 / 50 mm, chosen on the title row;
 - Rotation Pad (the same cross): the top pair is `RZ+ / RZ−`, the vertical axis is `RY− / RY+` and the horizontal axis is `RX+ / RX−`. Long-press to rotate around the TCP; stop on release. Step size 0.2 / 1 / 5 / 10 / 15 / 30°;
-- Two cards side by side: the end-effector trim card on the left holds the jog pads and the linear-motion card on the right holds the absolute pose inputs, with no sub-mode tabs to switch between;
+- Two cards side by side: the Cartesian Motion card on the left holds the jog pads and the linear-motion card on the right holds the absolute pose inputs, with no sub-mode tabs to switch between;
 - Reference frame: `Base Frame / Tool Frame` lives on the title row and already says which frame is in use, so the separate origin badge is gone.
 
 #### Linear Motion to a Target Pose
@@ -234,7 +233,7 @@ Supports spatial pose adjustments referenced to the end-effector tool:
 
 #### Multi-point waypoints
 
-- Record current: append the live TCP pose to the waypoint list;
+- Record current: append the live TCP pose to the waypoint list at the bottom of the Cartesian control area;
 - List: shows the index and pose; click a row to load it into the target fields, then use Replace selected to edit it; `↑` / `↓` reorder and the remove button deletes;
 - Run waypoints: the firmware plans `move_path` through the list in order; up to 32 points. Confirm the path is clear before running;
 - Clear: remove every waypoint. Waypoints live only in the current page session and are lost on refresh or navigation.
@@ -246,7 +245,7 @@ Supports spatial pose adjustments referenced to the end-effector tool:
 The LiteGrip two-finger parallel gripper shares the arm's CAN bus and fills the control page's right column below the E-stop. It is available in the Linux build only: its SDK needs Linux SocketCAN (`PF_CAN`), which the Windows build cannot load. On Windows the panel stays in place, disabled and labelled **Linux only**; the rest of the page is unchanged. It has its own connection, enable and stop controls; the CAN channel, mounting, calibration and travel are configured in **Settings → Gripper & bus** (§5.4), and the panel repeats the channel and CAN ID as one line of monospace text at the bottom.
 
 - Connect / Disconnect: open or close the gripper session. **Connect** is available only when the daemon runs a gripper session. The Windows build never has one; on Linux, start without `--no-gripper` and with the `litegrip` SDK installed;
-- Connect / Enable: each is a single toggle; the label says what the next press does (Connect ↔ Disconnect, Enable ↔ Disable). Opening, closing and calibration need the drive enabled;
+- Enable / Disable: energise or release the gripper drive. Opening, closing and calibration need the drive enabled;
 - Opening: the slider sets the target opening in millimetres and sends it on release; the live reading sits next to the panel title;
 - Open / Close: drive to the open or closed mechanical stop;
 - Grasp: close with the **target force** limit, so a fragile part is not crushed;
@@ -257,7 +256,7 @@ The LiteGrip two-finger parallel gripper shares the arm's CAN bus and fills the 
 
 ### 3.8 Taught trajectories
 
-The **Taught trajectories** card in the right column, below the gripper, records a zero-gravity drag as a replayable joint trajectory. Gripper parameters and calibration are collapsed by default; the right column fits without scrolling at 1440×900.
+The **Taught trajectories** card at the bottom of the control area, below the joint card (shown in Joint mode; Cartesian mode shows the waypoint list in the same slot), records a zero-gravity drag as a replayable joint trajectory.
 
 - Start recording: enter zero gravity, support the arm, then click **Start recording**. The button area shows the live point count and elapsed time;
 - Stop recording: click **Stop recording**. A take with fewer than 2 samples is discarded; the rest is reduced to at most 50 points;

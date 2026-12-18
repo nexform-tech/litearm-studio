@@ -1,11 +1,14 @@
-import { useEffect, useRef, useState, type PointerEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Check, X, Send, SlidersHorizontal } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Slider } from '@/components/ui/slider'
-import { jointRangeLabel } from './soloUtils'
+import { JOINT_JOG_INTERVAL_MS } from './soloUtils'
+
+/** 按住超过这个时间才从“1% 单击”切到连续，避免正常单击误触发。 */
+const HOLD_DELAY_MS = 300
 
 type Joint = { key: number; name: string; val: string; pct: number; dot: string; dotRing: string; dotTitle: string }
 
@@ -27,7 +30,7 @@ export function JointSpacePanel({
   onDispatch: (key: number, pct: number) => void
   onDispatchAll: (targetPct: number[]) => void
   radOfPct: (pct: number, joint: number) => string
-  /** 按住关节方向按钮：开始连续点动。缺省时不渲染方向点动区。 */
+  /** 按住行内 ± 超过延迟后：开始连续点动。缺省时按住不会产生运动。 */
   onJogStart?: (key: number, sign: 1 | -1) => void
   /** 松开/取消：停止连续点动。 */
   onJogEnd?: () => void
@@ -75,18 +78,15 @@ export function JointSpacePanel({
   useEffect(() => () => onJogEndRef.current?.(), [])
 
   return (
-    /* 吃掉中列剩余高度：关节列表是这一列唯一能自然拉长的一块（多出来的空间
-       分给各行，而不是在笛卡尔卡片里留一片空白）。basis 取 auto 而不是 0、
-       且不参与收缩：窗口矮时这块要按内容高度撑住，让中列滚动，而不是被压扁
-       后裁掉。 */
-    <Card className="flex-[1_0_auto] gap-2.5 rounded-[0.875rem] px-4 py-3.5">
+    /* 内容高度：不吃掉中列剩余高度，下面的面板（关节模式示教轨迹 / 笛卡尔模式
+       路点列表）吃掉剩余空间；关节行保持紧凑，不再被拉出大段空隙。 */
+    <Card className="flex-none gap-2.5 rounded-[0.875rem] px-4 py-3.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-[0.5625rem]">
           <div className="flex items-center gap-1.5 text-[0.90625rem] font-semibold text-foreground">
             <SlidersHorizontal className="size-4 text-primary" />
             {t('jointSpace.title')}
           </div>
-          <div className="text-xs text-muted-foreground">{jointRangeLabel(joints.length)}</div>
         </div>
         <div className="flex flex-wrap items-center gap-[0.5625rem]">
           {/* “松手即下发”开启时没有统一下发的意义，但按钮仍然留在原位（只置灰不隐藏）：
@@ -120,15 +120,13 @@ export function JointSpacePanel({
           </button>
         </div>
       </div>
+      {/* 行内 ± 同时承担“单击 1%”和“按住连续”：说明放在这里，不再单独占一块点动区。 */}
       {onJogStart ? (
-        <JointJogPad
-          joints={joints}
-          disabled={disabled}
-          onStart={onJogStart}
-          onEnd={onJogEnd}
-        />
+        <div className="text-[0.6875rem] text-muted-foreground">
+          {t(releaseOnly ? 'jointSpace.jogHint' : 'jointSpace.jogHintStaged')}
+        </div>
       ) : null}
-      <div className="flex flex-1 flex-col justify-between gap-0.5">
+      <div className="flex flex-col gap-0.5">
         {joints.map((j) => (
           <JointRow
             key={j.key}
@@ -139,6 +137,8 @@ export function JointSpacePanel({
             onStage={(pct) => stage(j.key, pct)}
             onCommit={(pct) => commit(j.key, pct)}
             radOfPct={radOfPct}
+            onJogStart={onJogStart}
+            onJogEnd={onJogEnd}
           />
         ))}
       </div>
@@ -154,6 +154,8 @@ function JointRow({
   onStage,
   onCommit,
   radOfPct,
+  onJogStart,
+  onJogEnd,
 }: {
   joint: Joint
   releaseOnly: boolean
@@ -162,6 +164,8 @@ function JointRow({
   onStage: (pct: number) => void
   onCommit: (pct: number) => void
   radOfPct: (pct: number, joint: number) => string
+  onJogStart?: (key: number, sign: 1 | -1) => void
+  onJogEnd?: () => void
 }) {
   // “松手即下发”开启时拖动/步进直接下发；关闭时数值先暂存，等待右上角“发送”统一下发
   const shown = staged ?? joint.pct
@@ -172,16 +176,17 @@ function JointRow({
         <div className="size-[0.4375rem] flex-none rounded-full" style={{ background: joint.dot, boxShadow: joint.dotRing }} />
         <div className="text-[0.8125rem] font-semibold text-ink-strong">{joint.name}</div>
       </div>
-      <Button
-        type="button"
-        variant="outline"
+      <JointStepButton
+        joint={joint}
+        sign={-1}
         disabled={disabled}
-        size="icon"
-        onClick={() => (releaseOnly ? onCommit(Math.max(0, shown - 1)) : onStage(Math.max(0, shown - 1)))}
-        className="size-[1.375rem] rounded-md text-[0.8125rem] text-muted-foreground disabled:opacity-100"
-      >
-        −
-      </Button>
+        releaseOnly={releaseOnly}
+        shown={shown}
+        onStage={onStage}
+        onCommit={onCommit}
+        onJogStart={onJogStart}
+        onJogEnd={onJogEnd}
+      />
       <Slider
         value={[shown]}
         disabled={disabled}
@@ -189,16 +194,17 @@ function JointRow({
         onValueCommit={([v]) => (releaseOnly ? onCommit(v) : onStage(v))}
         className="flex-1"
       />
-      <Button
-        type="button"
-        variant="outline"
+      <JointStepButton
+        joint={joint}
+        sign={1}
         disabled={disabled}
-        size="icon"
-        onClick={() => (releaseOnly ? onCommit(Math.min(100, shown + 1)) : onStage(Math.min(100, shown + 1)))}
-        className="size-[1.375rem] rounded-md text-[0.8125rem] text-muted-foreground disabled:opacity-100"
-      >
-        +
-      </Button>
+        releaseOnly={releaseOnly}
+        shown={shown}
+        onStage={onStage}
+        onCommit={onCommit}
+        onJogStart={onJogStart}
+        onJogEnd={onJogEnd}
+      />
       {/* 百分比读数：滑条量程是软限位，弧度只说明"现在在哪"，百分比说明"还差多少" */}
       <div className="w-[2.5rem] flex-none text-right font-mono text-[0.75rem] text-muted-foreground">
         {Math.round(shown)}%
@@ -211,67 +217,101 @@ function JointRow({
 }
 
 /**
- * 七关节方向点动：每关节一对 `−` / `+`，共 14 颗。按住开始连续点动，松开停止。
- * 单击（按下后立即松开）走同一入口，相当于一个 0.5% 的微小步进。
+ * 行内关节方向按钮：单击走原来的 1% 步进；按住超过 300 ms 后连续。
+ *
+ * - 松手即下发：进入连续点动（0.5%/120 ms，速度封顶 10%），松开停止；
+ * - 暂存模式：按同样节拍快速调整暂存值，点「发送」前不产生任何运动。
+ *
+ * 两种模式共用一颗按钮，差异由面板上可见的「松手即下发」决定，而不是隐藏手势：
+ * 单击始终等于原来的 1%，按住只是把同一方向的调整连续化。
  */
-function JointJogPad({
-  joints,
-  disabled,
-  onStart,
-  onEnd,
-}: {
-  joints: Joint[]
-  disabled: boolean
-  onStart: (key: number, sign: 1 | -1) => void
-  onEnd?: () => void
-}) {
-  const { t } = useTranslation('solo')
-
-  return (
-    <div data-testid="joint-jog-pad" className="rounded-[0.5625rem] border border-line-soft bg-muted/20 p-1.5">
-      <div className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 px-0.5 pb-1">
-        <span className="text-[0.75rem] font-semibold text-ink-strong">{t('jointSpace.jogTitle')}</span>
-        <span className="text-[0.65625rem] text-muted-foreground">{t('jointSpace.jogHint')}</span>
-      </div>
-      <div className="grid grid-cols-2 gap-1">
-        {joints.map((j) => (
-          <div
-            key={j.key}
-            className="flex min-w-0 items-center gap-1 rounded-md border border-line-soft bg-background/60 px-1 py-0.5"
-          >
-            <span className="w-6 flex-none font-mono text-[0.6875rem] font-semibold text-ink-strong">
-              J{j.key + 1}
-            </span>
-            <JogButton joint={j} sign={-1} disabled={disabled} onStart={onStart} onEnd={onEnd} />
-            <JogButton joint={j} sign={1} disabled={disabled} onStart={onStart} onEnd={onEnd} />
-          </div>
-        ))}
-      </div>
-    </div>
-  )
-}
-
-function JogButton({
+function JointStepButton({
   joint,
   sign,
   disabled,
-  onStart,
-  onEnd,
+  releaseOnly,
+  shown,
+  onStage,
+  onCommit,
+  onJogStart,
+  onJogEnd,
 }: {
   joint: Joint
   sign: 1 | -1
   disabled: boolean
-  onStart: (key: number, sign: 1 | -1) => void
-  onEnd?: () => void
+  releaseOnly: boolean
+  shown: number
+  onStage: (pct: number) => void
+  onCommit: (pct: number) => void
+  onJogStart?: (key: number, sign: 1 | -1) => void
+  onJogEnd?: () => void
 }) {
   const { t } = useTranslation('solo')
-  const holding = useRef(false)
   const label = `J${joint.key + 1}`
+  const shownRef = useRef(shown)
+  shownRef.current = shown
 
-  const stop = () => {
+  const holding = useRef(false)
+  const jogging = useRef(false)
+  const holdTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const repeatTimer = useRef<ReturnType<typeof setInterval> | null>(null)
+
+  // 回调可能因父级重渲染而变化：定时器与 blur 监听必须读到最新的一版。
+  const onJogStartRef = useRef(onJogStart)
+  onJogStartRef.current = onJogStart
+  const onJogEndRef = useRef(onJogEnd)
+  onJogEndRef.current = onJogEnd
+
+  const clearTimers = useCallback(() => {
+    if (holdTimer.current !== null) {
+      clearTimeout(holdTimer.current)
+      holdTimer.current = null
+    }
+    if (repeatTimer.current !== null) {
+      clearInterval(repeatTimer.current)
+      repeatTimer.current = null
+    }
+  }, [])
+
+  const stopRef = useRef<() => void>(() => {})
+  const onWindowBlur = useRef(() => stopRef.current())
+
+  const stop = useCallback(() => {
     if (!holding.current) return
     holding.current = false
-    onEnd?.()
+    clearTimers()
+    window.removeEventListener('blur', onWindowBlur.current)
+    if (jogging.current) {
+      jogging.current = false
+      onJogEndRef.current?.()
+    }
+  }, [clearTimers])
+  stopRef.current = stop
+
+  /** 走一步 1%；到达量程端点时返回 false（连续循环据此停下）。 */
+  const step = useCallback((): boolean => {
+    const current = shownRef.current
+    const next = Math.min(100, Math.max(0, current + sign))
+    if (next === current) return false
+    shownRef.current = next
+    if (releaseOnly) onCommit(next)
+    else onStage(next)
+    return true
+  }, [sign, releaseOnly, onCommit, onStage])
+
+  const startHold = () => {
+    holdTimer.current = null
+    if (!holding.current) return
+    if (releaseOnly) {
+      if (!onJogStartRef.current) return
+      jogging.current = true
+      onJogStartRef.current(joint.key, sign)
+      return
+    }
+    // 暂存模式：按住只把目标值快速往同方向推，不碰机械臂。
+    repeatTimer.current = setInterval(() => {
+      if (!step()) stop()
+    }, JOINT_JOG_INTERVAL_MS)
   }
 
   const begin = (e: PointerEvent<HTMLButtonElement>) => {
@@ -280,16 +320,44 @@ function JogButton({
     try {
       e.currentTarget.setPointerCapture(e.pointerId)
     } catch {
-      // jsdom / 旧浏览器没有 pointer capture；松开仍然由 pointerup/cancel 兜住。
+      // jsdom / 旧浏览器没有 pointer capture；松开仍由 pointerup/cancel 兜住。
     }
     holding.current = true
-    onStart(joint.key, sign)
+    window.addEventListener('blur', onWindowBlur.current)
+    step()
+    holdTimer.current = setTimeout(startHold, HOLD_DELAY_MS)
   }
 
+  // 键盘触发没有 pointer 事件：click 的 detail 为 0 时按单击处理。
+  const onClick = (e: MouseEvent<HTMLButtonElement>) => {
+    if (e.detail === 0) step()
+  }
+
+  // 禁用或切换「松手即下发」时，按住状态立即作废。
+  useEffect(() => {
+    stopRef.current()
+  }, [disabled, releaseOnly])
+
+  // 卸载兜底：清掉定时器、block 监听，并释放可能仍在进行的点动。
+  useEffect(
+    () => () => {
+      holding.current = false
+      clearTimers()
+      window.removeEventListener('blur', onWindowBlur.current)
+      if (jogging.current) {
+        jogging.current = false
+        onJogEndRef.current?.()
+      }
+    },
+    [clearTimers],
+  )
+
   return (
-    <button
+    <Button
       type="button"
+      variant="outline"
       disabled={disabled}
+      size="icon"
       aria-label={t(sign === 1 ? 'jointSpace.jogPlus' : 'jointSpace.jogMinus', { joint: label })}
       title={t(sign === 1 ? 'jointSpace.jogPlus' : 'jointSpace.jogMinus', { joint: joint.name })}
       onPointerDown={begin}
@@ -297,10 +365,11 @@ function JogButton({
       onPointerCancel={stop}
       onLostPointerCapture={stop}
       onContextMenu={(e) => e.preventDefault()}
+      onClick={onClick}
       style={{ touchAction: 'none' }}
-      className="h-6 min-w-0 flex-1 cursor-pointer rounded border border-line-strong bg-background font-mono text-[0.8125rem] leading-none text-ink-strong transition-colors hover:bg-[var(--hover)] disabled:cursor-not-allowed disabled:opacity-45"
+      className="size-[1.375rem] rounded-md text-[0.8125rem] text-muted-foreground disabled:opacity-100"
     >
       {sign === 1 ? '+' : '−'}
-    </button>
+    </Button>
   )
 }

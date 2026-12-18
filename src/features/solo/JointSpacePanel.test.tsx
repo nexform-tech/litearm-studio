@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { JointSpacePanel } from './JointSpacePanel'
 // 取 i18n 实例而不是写死标题：jsdom 的 navigator 语言决定了这里的默认语言，
@@ -7,7 +7,10 @@ import i18n from '@/i18n'
 
 // vitest 未开 globals，RTL 的自动 cleanup 不会注册：不手动挂 afterEach 的话，
 // 上一个用例的 DOM 会留在 document 里，slider 数量会叠加。
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  vi.useRealTimers()
+})
 
 // Radix 的 Slider 会量自己的宽度（`use-size`），jsdom 没有 ResizeObserver。
 // 这里只补这一个测试需要的接口，不去改全局的 vitest setup。
@@ -47,51 +50,161 @@ function renderPanel(count: number, releaseOnly = true) {
 }
 
 describe('JointSpacePanel axis range', () => {
-  it('shows one slider and a single-axis label on a one-axis arm', () => {
+  it('shows one slider on a one-axis arm', () => {
     renderPanel(1)
 
     expect(screen.getAllByRole('slider')).toHaveLength(1)
-    expect(screen.getByText('J1')).toBeDefined()
     expect(screen.queryByText('J1–J1')).toBeNull()
   })
 
-  it('shows the full range and every slider on a seven-axis arm', () => {
+  it('shows the title and every slider on a seven-axis arm without the range subtitle', () => {
     renderPanel(7)
 
     expect(screen.getByText(i18n.t('solo:jointSpace.title'))).toBeDefined()
     expect(screen.getAllByRole('slider')).toHaveLength(7)
-    expect(screen.getByText('J1–J7')).toBeDefined()
+    expect(screen.queryByText('J1–J7')).toBeNull()
   })
 })
 
-describe('JointSpacePanel direction pad', () => {
-  it('renders fourteen hold buttons and reports press/release', () => {
+describe('JointSpacePanel inline direction buttons', () => {
+  function renderJogPanel({ releaseOnly = true, disabled = false, count = 1 } = {}) {
+    const onDispatch = vi.fn()
     const onJogStart = vi.fn()
     const onJogEnd = vi.fn()
     render(
       <JointSpacePanel
-        joints={joints(7)}
-        releaseOnly
+        joints={joints(count)}
+        releaseOnly={releaseOnly}
         toggleReleaseOnly={vi.fn()}
-        disabled={false}
-        onDispatch={vi.fn()}
+        disabled={disabled}
+        onDispatch={onDispatch}
         onDispatchAll={vi.fn()}
         radOfPct={() => '0.000'}
         onJogStart={onJogStart}
         onJogEnd={onJogEnd}
       />,
     )
+    return { onDispatch, onJogStart, onJogEnd }
+  }
 
-    const pad = screen.getByTestId('joint-jog-pad')
-    expect(within(pad).getAllByRole('button')).toHaveLength(14)
-
-    const plus = screen.getByRole('button', {
-      name: i18n.t('solo:jointSpace.jogPlus', { joint: 'J1' }),
+  const direction = (joint: string, sign: 'plus' | 'minus') =>
+    screen.getByRole('button', {
+      name: i18n.t(`solo:jointSpace.jog${sign === 'plus' ? 'Plus' : 'Minus'}`, { joint }),
     })
+
+  it('renders one direction pair per joint, inline with each row', () => {
+    renderJogPanel({ count: 7 })
+
+    for (let i = 1; i <= 7; i++) {
+      expect(direction(`J${i}`, 'plus')).toBeDefined()
+      expect(direction(`J${i}`, 'minus')).toBeDefined()
+    }
+    expect(screen.queryByTestId('joint-jog-pad')).toBeNull()
+  })
+
+  it('steps 1% on a tap and does not start a jog', () => {
+    vi.useFakeTimers()
+    const { onDispatch, onJogStart } = renderJogPanel()
+
+    const plus = direction('J1', 'plus')
     fireEvent.pointerDown(plus, { pointerId: 1 })
+    expect(onDispatch).toHaveBeenCalledWith(0, 51)
+
+    fireEvent.pointerUp(plus, { pointerId: 1 })
+    act(() => {
+      vi.advanceTimersByTime(500)
+    })
+    expect(onJogStart).not.toHaveBeenCalled()
+  })
+
+  it('starts continuous jog after the hold delay and stops on release', () => {
+    vi.useFakeTimers()
+    const { onDispatch, onJogStart, onJogEnd } = renderJogPanel()
+
+    const plus = direction('J1', 'plus')
+    fireEvent.pointerDown(plus, { pointerId: 1 })
+    expect(onDispatch).toHaveBeenCalledWith(0, 51)
+    expect(onJogStart).not.toHaveBeenCalled()
+
+    act(() => {
+      vi.advanceTimersByTime(300)
+    })
     expect(onJogStart).toHaveBeenCalledWith(0, 1)
+
     fireEvent.pointerUp(plus, { pointerId: 1 })
     expect(onJogEnd).toHaveBeenCalledTimes(1)
+  })
+
+  it('repeats the staged step while held in staging mode, without any motion', () => {
+    vi.useFakeTimers()
+    const { onDispatch, onJogStart } = renderJogPanel({ releaseOnly: false })
+
+    const plus = direction('J1', 'plus')
+    fireEvent.pointerDown(plus, { pointerId: 1 })
+    expect(screen.getByText('51%')).toBeDefined()
+
+    act(() => {
+      vi.advanceTimersByTime(300 + 120 * 2)
+    })
+    expect(screen.getByText('53%')).toBeDefined()
+    expect(onJogStart).not.toHaveBeenCalled()
+    expect(onDispatch).not.toHaveBeenCalled()
+
+    fireEvent.pointerUp(plus, { pointerId: 1 })
+  })
+
+  it('stops a held jog on pointer cancel', () => {
+    vi.useFakeTimers()
+    const { onJogStart, onJogEnd } = renderJogPanel()
+
+    const plus = direction('J1', 'plus')
+    fireEvent.pointerDown(plus, { pointerId: 1 })
+    act(() => {
+      vi.advanceTimersByTime(300)
+    })
+    expect(onJogStart).toHaveBeenCalledTimes(1)
+
+    fireEvent.pointerCancel(plus, { pointerId: 1 })
+    expect(onJogEnd).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops a held jog when the window loses focus', () => {
+    vi.useFakeTimers()
+    const { onJogStart, onJogEnd } = renderJogPanel()
+
+    const plus = direction('J1', 'plus')
+    fireEvent.pointerDown(plus, { pointerId: 1 })
+    act(() => {
+      vi.advanceTimersByTime(300)
+    })
+    expect(onJogStart).toHaveBeenCalledTimes(1)
+
+    act(() => {
+      window.dispatchEvent(new Event('blur'))
+    })
+    expect(onJogEnd).toHaveBeenCalledTimes(1)
+  })
+
+  it('does nothing while the arm is disabled', () => {
+    vi.useFakeTimers()
+    const { onDispatch, onJogStart } = renderJogPanel({ disabled: true })
+
+    const plus = direction('J1', 'plus') as HTMLButtonElement
+    expect(plus.disabled).toBe(true)
+    fireEvent.pointerDown(plus, { pointerId: 1 })
+    act(() => {
+      vi.advanceTimersByTime(500)
+    })
+    expect(onDispatch).not.toHaveBeenCalled()
+    expect(onJogStart).not.toHaveBeenCalled()
+  })
+
+  it('steps from the keyboard without starting a jog', () => {
+    const { onDispatch, onJogStart } = renderJogPanel()
+
+    fireEvent.click(direction('J1', 'plus'))
+    expect(onDispatch).toHaveBeenCalledWith(0, 51)
+    expect(onJogStart).not.toHaveBeenCalled()
   })
 })
 
