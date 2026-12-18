@@ -71,6 +71,43 @@ describe('formatArmError (daemon err.kind → i18n)', () => {
     await i18n.changeLanguage('zh')
   })
 
+  it('translates cartesian planning and firmware-guard error kinds in both locales', async () => {
+    const cases: Array<[string, string]> = [
+      ['CartesianPlanError', 'cartesianPlanFailed'],
+      ['IKError', 'ikFailed'],
+      ['CartReplyLostError', 'cartReplyLost'],
+      ['InvalidCommandError', 'invalidCommand'],
+      ['CartInFlightError', 'cartInFlight'],
+      ['ZeroGActiveError', 'zeroGActive'],
+      ['MotionSupersededError', 'motionSuperseded'],
+      ['UnsupportedByFirmwareError', 'unsupportedByFirmware'],
+    ]
+    const raw = 'SDK 原始中文错误信息'
+
+    await i18n.changeLanguage('zh')
+    for (const [kind, key] of cases) {
+      const translated = i18n.t(`common:errors.${key}`)
+      expect(translated).not.toBe(`common:errors.${key}`)
+      expect(translated).not.toBe(raw)
+      const out = formatArmError(daemonErr(kind, raw))
+      expect(out).toBe(translated)
+      // 面向操作员的文案，不许把 SDK 的中文原文透出去。
+      expect(out).not.toContain(raw)
+    }
+
+    await i18n.changeLanguage('en')
+    for (const [kind, key] of cases) {
+      const translated = i18n.t(`common:errors.${key}`)
+      expect(translated).not.toBe(`common:errors.${key}`)
+      expect(translated).not.toBe(raw)
+      const out = formatArmError(daemonErr(kind, raw))
+      expect(out).toBe(translated)
+      expect(out).not.toContain(raw)
+    }
+
+    await i18n.changeLanguage('zh')
+  })
+
   it('names the remedy when the firmware refuses ENABLE because the arm is not activated', async () => {
     // ERR{0x10,0x08}: 固件 `ctrl_enable()` 的第一条判据就是"没激活"。这条错**必须**说清
     // 下一步 —— 只说"控制器拒绝了该命令（错误码 8）"等于没说，而它正是每台未激活的

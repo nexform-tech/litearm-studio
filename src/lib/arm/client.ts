@@ -209,14 +209,18 @@ export class MotionSupersededError extends Error {
 }
 
 export function isMotionSuperseded(err: unknown): boolean {
-  if (!!err && typeof err === 'object' && (err as { superseded?: unknown }).superseded === true) {
-    return true
-  }
+  if (!err || typeof err !== 'object') return false
+  const e = err as { superseded?: unknown; kind?: unknown; err?: unknown }
+  if (e.superseded === true) return true
+  if (e.kind === 'MotionSupersededError') return true
   // daemon 的接管队列用 `MotionSupersededError` 结算**被替换的排队命令** ——
-  // 它同样不是操作员要看的失败。这里认 `err.kind` 而不是本地序号：多客户端
-  // 或"最新那条恰好被替换"时，序号可能还是当前这条（issue #281）。
-  return !!err && typeof err === 'object' &&
-    (err as CommandError).err?.kind === 'MotionSupersededError'
+  // 它同样不是操作员要看的失败 (issue #281)。嵌套的 `err.kind` 是 WS 错误
+  // 信封的形状；`e.kind` 是笛卡尔/直接错误对象的形状。
+  return (
+    !!e.err &&
+    typeof e.err === 'object' &&
+    (e.err as { kind?: unknown }).kind === 'MotionSupersededError'
+  )
 }
 
 /**

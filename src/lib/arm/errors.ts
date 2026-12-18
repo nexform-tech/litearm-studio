@@ -43,6 +43,15 @@ const KIND_KEYS: Record<string, string> = {
   FirmwareUpgradeError: 'firmwareUpgradeRefused',
   ImageError: 'firmwareImageRejected',
   UpgradeError: 'firmwareUpgradeFailed',
+  // 笛卡尔规划与固件命令门禁（SDK 异常类名，见 sdk/litearm-python/src/litearm/errors.py）。
+  CartesianPlanError: 'cartesianPlanFailed',
+  IKError: 'ikFailed',
+  CartReplyLostError: 'cartReplyLost',
+  InvalidCommandError: 'invalidCommand',
+  CartInFlightError: 'cartInFlight',
+  ZeroGActiveError: 'zeroGActive',
+  MotionSupersededError: 'motionSuperseded',
+  UnsupportedByFirmwareError: 'unsupportedByFirmware',
 }
 
 /**
@@ -244,6 +253,17 @@ const FALLBACK_ZH: Record<string, string> = {
   firmwareReconnectFailed:
     '固件已经写入并通过读回校验，但没能重新连上控制器：{{message}}',
   firmwareCancelled: '升级已取消（若已进入烧录相位，取消不再生效）',
+  // ---- 笛卡尔规划与固件命令门禁 ----
+  cartesianPlanFailed:
+    '笛卡尔路径规划失败：路点不可达、越限位或轨迹不成立，机械臂未移动。请调整路点后重试',
+  ikFailed: '逆运动学无解：目标位姿不可达，或相邻路点关节解跳变过大。请调整位姿后重试',
+  cartReplyLost:
+    '笛卡尔运动应答丢失，结局未知：机械臂可能已经移动。请先回读当前位姿确认，不要直接重发',
+  invalidCommand: '命令参数非法：请检查目标值、路点数量与速度范围',
+  cartInFlight: '已有一条笛卡尔运动在途：请等待它结束或先停止，再发起新的运动',
+  zeroGActive: '零重力模式进行中，该运动被拒绝：请先退出零重力再操作',
+  motionSuperseded: '这条运动已被新的运动指令接管（不是故障）',
+  unsupportedByFirmware: '当前固件不支持这条命令：请升级控制器固件',
   unknownError: '操作失败：{{message}}',
 }
 

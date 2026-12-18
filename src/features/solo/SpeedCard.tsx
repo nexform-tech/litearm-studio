@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Input } from '@/components/ui/input'
 import { Slider } from '@/components/ui/slider'
@@ -9,6 +9,108 @@ const RATED_J5_J7_DEG_S = 225
 
 const formatDeg = (v: number) => (Number.isInteger(v) ? String(v) : v.toFixed(1))
 
+const SPEED_HOLD_DELAY_MS = 350
+const SPEED_REPEAT_INTERVAL_MS = 70
+
+/**
+ * 速度步进按钮：单击调整 1%；按住超过 350 ms 后每 70 ms 连续调整，直到量程端点或松手。
+ * 与 JointSpacePanel 的 JointStepButton 同一套 pointer 交互：pointerdown 立即走一步，
+ * 原生 click（detail > 0）不再重复步进，只有键盘触发的 click（detail === 0）单独步进。
+ */
+function SpeedStepButton({
+  sign,
+  label,
+  title,
+  step,
+}: {
+  sign: 1 | -1
+  label: string
+  title: string
+  step: () => boolean
+}) {
+  const stepRef = useRef(step)
+  stepRef.current = step
+
+  const holding = useRef(false)
+  const holdTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const repeatTimer = useRef<ReturnType<typeof setInterval> | null>(null)
+
+  const clearTimers = useCallback(() => {
+    if (holdTimer.current !== null) {
+      clearTimeout(holdTimer.current)
+      holdTimer.current = null
+    }
+    if (repeatTimer.current !== null) {
+      clearInterval(repeatTimer.current)
+      repeatTimer.current = null
+    }
+  }, [])
+
+  const stopRef = useRef<() => void>(() => {})
+  const onWindowBlur = useRef(() => stopRef.current())
+
+  const stop = useCallback(() => {
+    if (!holding.current) return
+    holding.current = false
+    clearTimers()
+    window.removeEventListener('blur', onWindowBlur.current)
+  }, [clearTimers])
+  stopRef.current = stop
+
+  const begin = (e: PointerEvent<HTMLButtonElement>) => {
+    e.preventDefault()
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId)
+    } catch {
+      // jsdom / 旧浏览器没有 pointer capture；松开仍由 pointerup/cancel 兜住。
+    }
+    if (holding.current) stop()
+    if (!stepRef.current()) return
+    holding.current = true
+    window.addEventListener('blur', onWindowBlur.current)
+    holdTimer.current = setTimeout(() => {
+      holdTimer.current = null
+      if (!holding.current) return
+      repeatTimer.current = setInterval(() => {
+        if (!stepRef.current()) stopRef.current()
+      }, SPEED_REPEAT_INTERVAL_MS)
+    }, SPEED_HOLD_DELAY_MS)
+  }
+
+  // 键盘触发没有 pointer 事件：click 的 detail 为 0 时按单击处理。
+  const onClick = (e: MouseEvent<HTMLButtonElement>) => {
+    if (e.detail === 0) stepRef.current()
+  }
+
+  // 卸载兜底：清掉定时器与 blur 监听。
+  useEffect(
+    () => () => {
+      holding.current = false
+      clearTimers()
+      window.removeEventListener('blur', onWindowBlur.current)
+    },
+    [clearTimers],
+  )
+
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={title}
+      onPointerDown={begin}
+      onPointerUp={stop}
+      onPointerCancel={stop}
+      onLostPointerCapture={stop}
+      onContextMenu={(e) => e.preventDefault()}
+      onClick={onClick}
+      style={{ touchAction: 'none', userSelect: 'none' }}
+      className="h-7 w-7 cursor-pointer text-[0.9375rem] leading-none text-muted-foreground transition-colors hover:bg-[var(--hover)] hover:text-foreground"
+    >
+      {sign === 1 ? '+' : '−'}
+    </button>
+  )
+}
+
 /**
  * 速度卡片 —— 与关节 / 笛卡尔模式切换并排的独立卡片：滑条 + 步进器，以及按
  * J1–J4 / J5–J7 额定值换算的角速度与 °/s 反填（issue #272）。
@@ -17,7 +119,17 @@ export function SpeedCard({ speed, setSpeed }: { speed: number; setSpeed: (v: nu
   const { t } = useTranslation('solo')
 
   // 速度滑条只接受 (0,1]：0% 会被服务端拒绝，所以步进器把下限钳在 1。
-  const nudge = (delta: number) => setSpeed(Math.min(100, Math.max(1, speed + delta)))
+  // 用 ref 记住最新速度：连续步进的多次 setSpeed 在同一轮渲染前也不会读到旧值。
+  const speedRef = useRef(speed)
+  speedRef.current = speed
+  const nudge = (delta: number): boolean => {
+    const current = speedRef.current
+    const next = Math.min(100, Math.max(1, current + delta))
+    if (next === current) return false
+    speedRef.current = next
+    setSpeed(next)
+    return true
+  }
 
   // 百分比是单条运动的倍率；这里把它换算成 J1–J4 / J5–J7 的额定角速度。
   // 输入框以 J1–J4 的 180°/s 为基准（最保守的一档），失焦/回车才提交，避免输入
@@ -57,27 +169,21 @@ export function SpeedCard({ speed, setSpeed }: { speed: number; setSpeed: (v: nu
           className="min-w-0 flex-1"
         />
         <div className="flex flex-none items-center overflow-hidden rounded-[0.5625rem] border border-line-strong">
-          <button
-            type="button"
-            aria-label={t('controlBar.speedDown')}
+          <SpeedStepButton
+            sign={-1}
+            label={t('controlBar.speedDown')}
             title={t('controlBar.speedDown')}
-            onClick={() => nudge(-1)}
-            className="h-7 w-7 cursor-pointer text-[0.9375rem] leading-none text-muted-foreground transition-colors hover:bg-[var(--hover)] hover:text-foreground"
-          >
-            −
-          </button>
+            step={() => nudge(-1)}
+          />
           <div className="w-[3rem] text-center font-mono text-[0.8125rem] font-bold text-foreground">
             {speed}%
           </div>
-          <button
-            type="button"
-            aria-label={t('controlBar.speedUp')}
+          <SpeedStepButton
+            sign={1}
+            label={t('controlBar.speedUp')}
             title={t('controlBar.speedUp')}
-            onClick={() => nudge(1)}
-            className="h-7 w-7 cursor-pointer text-[0.9375rem] leading-none text-muted-foreground transition-colors hover:bg-[var(--hover)] hover:text-foreground"
-          >
-            +
-          </button>
+            step={() => nudge(1)}
+          />
         </div>
       </div>
 

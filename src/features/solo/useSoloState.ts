@@ -1132,40 +1132,76 @@ export function useSoloState() {
     movelTarget: async (targetPos: [number, number, number], targetRpy: [number, number, number]) => {
       // 笛卡尔不可用 / 零重力 / 故障 / 未使能都在这里给出明确提示，不静默也不让固件刷报错。
       if (!ensureCartesianMotionAllowed()) return
+      const target = [...targetPos, ...targetRpy]
+      if (target.length !== 6 || target.some((v) => typeof v !== 'number' || !Number.isFinite(v))) {
+        toast.warning(t('solo:cartesian.waypoints.invalidPose'), { id: 'solo-movel-invalid-pose' })
+        return
+      }
       try {
-        await armClient.movel([...targetPos, ...targetRpy] as Pose6, s.speed / 100)
+        await armClient.movel(target as Pose6, s.speed / 100)
         setLastError(null)
       } catch (err) {
         reportError('solo:ops.cartesianMovel', err)
       }
     },
-    movePath: async (poses: Pose6[]) => {
-      if (!ensureRealConnected()) return
+    movePath: async (poses: Pose6[]): Promise<{ ok: boolean; settled: boolean } | null> => {
+      if (!ensureRealConnected()) return null
       if (cartHintKey) {
         toast.warning(t(cartHintKey), { id: 'solo-cart-unsupported' })
-        return
+        return null
       }
       if (!enableOn) {
         toast.warning(t('common:errors.notEnabled'), { id: 'solo-not-enabled' })
-        return
+        return null
+      }
+      // 零重力模式下固件的笛卡尔门禁会拒绝整条路径；先说清下一步（先退出零重力）。
+      if (realMode === '零重力') {
+        toast.warning(t('solo:cartesian.waypoints.needExitZeroGravity'), { id: 'solo-path-zero-g' })
+        return null
       }
       if (poses.length === 0) {
         toast.warning(t('solo:cartesian.waypoints.emptyWarning'), { id: 'solo-path-empty' })
-        return
+        return null
       }
       if (poses.length > 32) {
         toast.warning(t('solo:cartesian.waypoints.limitWarning'), { id: 'solo-path-limit' })
-        return
+        return null
+      }
+      const validPoses = poses.every(
+        (pose) =>
+          Array.isArray(pose) &&
+          pose.length === 6 &&
+          pose.every((v) => typeof v === 'number' && Number.isFinite(v)),
+      )
+      if (!validPoses) {
+        toast.warning(t('solo:cartesian.waypoints.invalidPose'), { id: 'solo-path-invalid-pose' })
+        return null
       }
       try {
-        await armClient.movePath(poses, s.speed / 100)
+        const plan = await armClient.movePath(poses, s.speed / 100)
+        const unsettled =
+          plan != null &&
+          typeof plan === 'object' &&
+          (plan as { settled?: unknown }).settled === false
+        if (unsettled) {
+          const msg = t('solo:cartesian.waypoints.notSettled')
+          toast.warning(msg, { id: 'solo-path-not-settled' })
+          setLastError({ opKey: 'solo:ops.cartesianPath', msg })
+          return { ok: true, settled: false }
+        }
         setLastError(null)
+        return { ok: true, settled: true }
       } catch (err) {
         reportError('solo:ops.cartesianPath', err)
+        return null
       }
     },
     syncCurrentTcpPose: async () => {
       if (!ensureRealConnected()) return null
+      if (cartHintKey) {
+        toast.warning(t(cartHintKey), { id: 'solo-cart-unsupported' })
+        return null
+      }
       try {
         const pose = await armClient.getTcpPose()
         // daemon 在读不到时会回 `null`（短帧）—— 那不是 (0,0,0)，按失败处理。

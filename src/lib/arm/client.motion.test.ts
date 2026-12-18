@@ -286,6 +286,26 @@ describe('ArmClient motion mutex and notify throttle', () => {
     expect(client.motionBusy).toBe(false)
   })
 
+  it('recognizes a daemon MotionSupersededError as superseded, not a failure', async () => {
+    const { client, ws } = connectedClient()
+    const inFlight = client.movePath([[0.3, 0, 0.4, 0, 0, 0]], 0.3)
+    const frame = ws.lastFrame('cmd')!
+    ws.receive({
+      t: 'res', id: frame.id, ok: false,
+      err: { kind: 'MotionSupersededError', msg: '这条笛卡尔请求被固件的另一条请求取代' },
+    })
+    const err = await inFlight.then(() => null, (e) => e)
+    expect(isMotionSuperseded(err)).toBe(true)
+    expect(client.motionBusy).toBe(false)
+
+    // 客户端标记与 daemon 错误对象两种形状都要认；别的错误不能误判。
+    expect(isMotionSuperseded({ superseded: true })).toBe(true)
+    expect(isMotionSuperseded({ kind: 'MotionSupersededError' })).toBe(true)
+    expect(isMotionSuperseded({ err: { kind: 'MotionSupersededError' } })).toBe(true)
+    expect(isMotionSuperseded({ err: { kind: 'MotionBusyError' } })).toBe(false)
+    expect(isMotionSuperseded(null)).toBe(false)
+  })
+
   it('walks the reconnect backoff up to the 30s clamp', async () => {
     vi.useFakeTimers()
     const { client, ws } = connectedClient()

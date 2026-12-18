@@ -64,7 +64,22 @@ DEV_ORIGINS = frozenset({"http://localhost:5173", "http://127.0.0.1:5173"})
 #: 单条命令的等待上限 (秒) —— 兜底, 防止某条 SDK 调用在**命令执行器**上永久卡住
 #: (那样后续所有命令都会陪等)。取 60s: `home`/`movej` 在真机上最坏十几秒
 #: (`move_timeout` 默认 15s), `enable` 的重试上界约 3.3s。
+#: ⚠ `move_path` 不套这个值: daemon 为它把 SDK 等待预算抬到 120s 以上, 见
+#: `MOVE_PATH_COMMAND_TIMEOUT_S` 与 `command_timeout_s`。
 COMMAND_TIMEOUT_S = 60.0
+
+#: `move_path` 的等待上限 (秒) —— 与 daemon 的 `MOVE_PATH_TIMEOUT_MIN_S` (120s)
+#: 配套: 32 个路点 + 每帧 BEGIN/ADD 的 ACK 窗口 + 停稳等待都可能超过 60s。
+#: ⚠ 传输层超时**不会取消**工作线程里的 SDK 调用 (只会先回一条超时应答), 所以
+#: 这里的预算必须大于 SDK 侧的等待上限, 留出规划/收尾余量。
+MOVE_PATH_COMMAND_TIMEOUT_S = 180.0
+
+
+def command_timeout_s(method: str) -> float:
+    """单条命令在传输层的兜底等待上限 —— 目前只有 `move_path` 需要更长预算。"""
+    if method == "move_path":
+        return MOVE_PATH_COMMAND_TIMEOUT_S
+    return COMMAND_TIMEOUT_S
 
 #: 每个客户端**上行**队列的上限, 与下行队列的 256 同一条纪律 (见 `_enqueue_uplink`)。
 UPLINK_QUEUE_MAX = 256
@@ -1015,21 +1030,22 @@ class Daemon:
         # `Session.execute` 内部先做准入判定 (白名单/运动互斥/连接态), 那几步在提交
         # 之前完成 —— 于是"在途时第二条运动命令"是**立刻**被拒, 不是排队后被拒。
         run = execute if execute is not None else self.session.execute
+        timeout = command_timeout_s(method)
         try:
             value = await asyncio.wait_for(
                 asyncio.to_thread(run, method, params,
                                   on_event=self.broadcast_threadsafe),
-                timeout=COMMAND_TIMEOUT_S)
+                timeout=timeout)
         except asyncio.TimeoutError:
             obs.error(obs.COMMAND_TIMEOUT,
-                      body=f"{method} 超过 {COMMAND_TIMEOUT_S:.0f}s 未返回",
-                      fields={"method": method, "timeout_s": COMMAND_TIMEOUT_S,
+                      body=f"{method} 超过 {timeout:.0f}s 未返回",
+                      fields={"method": method, "timeout_s": timeout,
                               "scope": "arm"},
                       trace_id=trace_id)
             await self._send_direct(ws, client, {
                 "t": "res", "id": mid, "ok": False,
                 "err": {"kind": "CommandTimeoutError",
-                        "msg": f"{method} 超过 {COMMAND_TIMEOUT_S:.0f}s 未返回",
+                        "msg": f"{method} 超过 {timeout:.0f}s 未返回",
                         "method": method},
             })
             return
