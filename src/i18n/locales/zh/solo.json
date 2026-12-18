@@ -165,8 +165,6 @@
     "sendTitle": "发送运动命令",
     "releaseOnly": "松手即下发",
     "releaseOnlyTitle": "松开滑条立即下发指令，无需再点「发送」",
-    "jogHint": "单击 ±1%；按住连续运动，松开停止（不超过 10% 额定速度）",
-    "jogHintStaged": "单击 ±1%；按住快速调整，点「发送」前不会动作",
     "jogPlus": "{{joint}} 正方向",
     "jogMinus": "{{joint}} 负方向",
     "dotOk": "正常",

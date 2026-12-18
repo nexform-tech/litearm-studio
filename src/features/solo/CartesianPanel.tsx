@@ -322,13 +322,13 @@ export function CartesianPanel({
 
         <div
           data-testid="cartesian-jog-pads"
-          className="flex min-h-0 flex-1 items-stretch justify-center gap-6 py-1"
+          className="flex min-h-0 flex-1 items-stretch justify-center gap-12 px-2 py-1"
           style={disabledStyle}
         >
-          <div className="w-full min-w-0 max-w-[12rem]">
+          <div className="min-w-0 max-w-[12rem] flex-1">
             <DirectionPad cells={transCells} onPress={onJogPress} onRelease={onJogRelease} />
           </div>
-          <div className="w-full min-w-0 max-w-[12rem]">
+          <div className="min-w-0 max-w-[12rem] flex-1">
             <DirectionPad cells={rotCells} onPress={onJogPress} onRelease={onJogRelease} />
           </div>
         </div>

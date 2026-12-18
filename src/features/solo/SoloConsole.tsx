@@ -9,6 +9,7 @@ import { JointSpacePanel } from './JointSpacePanel'
 import { CartesianPanel } from './CartesianPanel'
 import { TrajectoryPanel } from './TrajectoryPanel'
 import { GripperPanel } from './GripperPanel'
+import { SpeedCard } from './SpeedCard'
 import { SegmentedControl, type SegItem } from '../../components/SegmentedControl'
 import { StopButton } from '../../components/StopButton'
 import { ROW_OVERFLOW, SCROLL_COLUMN, SIDE_COL_WIDE } from '../../lib/responsive'
@@ -61,8 +62,6 @@ export function SoloConsole() {
         <ControlBar
           enabled={vm.enabled}
           toggleEnable={vm.toggleEnable}
-          speed={vm.speed}
-          setSpeed={vm.setSpeed}
           faultReason={vm.faultReason}
           reset={vm.resetArm}
           clearFault={vm.clearFault}
@@ -78,16 +77,21 @@ export function SoloConsole() {
             各行），窗口不够高时保持内容高度、绝不压缩 —— 否则这里的 flex:1 会把
             关节卡片挤到内容高度以下，再被卡片的 overflow-hidden 裁掉，中列反而不滚。 */}
         <div style={{ flex: '1 0 auto', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-          {/* 关节与笛卡尔共用一块操作区：模式只决定下面渲染哪一组控件，不再上下各占一块。 */}
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-[0.875rem] border border-line bg-card px-3 py-2">
-            <div className="text-[0.8125rem] font-semibold text-ink-strong">{t('solo:jog.title')}</div>
-            <SegmentedControl
-              items={jogTabs}
-              ariaLabel={t('solo:jog.title')}
-              containerStyle={{ display: 'flex', gap: '0.1875rem', background: 'var(--line-soft)', borderRadius: '0.5625rem', padding: '0.1875rem' }}
-              itemStyle={{ padding: '0.25rem 0.75rem', borderRadius: '0.4375rem', fontSize: '0.75rem', color: 'var(--ink-subtle)', fontWeight: 500 }}
-              activeItemStyle={{ background: 'var(--seg-active)', color: 'var(--ink)', fontWeight: 650, boxShadow: '0 0.0625rem 0.125rem rgba(16,24,40,.1)' }}
-            />
+          {/* 运动模式切换与速度左右分成两张卡片 */}
+          <div className="flex items-stretch gap-2">
+            {/* 关节与笛卡尔共用一块操作区：模式只决定下面渲染哪一组控件，不再上下各占一块。 */}
+            <div className="flex flex-none items-center rounded-[0.875rem] border border-line bg-card px-3 py-2">
+              <SegmentedControl
+                items={jogTabs}
+                ariaLabel={t('solo:jog.title')}
+                containerStyle={{ display: 'flex', gap: '0.1875rem', background: 'var(--line-soft)', borderRadius: '0.5625rem', padding: '0.1875rem' }}
+                itemStyle={{ padding: '0.25rem 0.75rem', borderRadius: '0.4375rem', fontSize: '0.75rem', color: 'var(--ink-subtle)', fontWeight: 500 }}
+                activeItemStyle={{ background: 'var(--seg-active)', color: 'var(--ink)', fontWeight: 650, boxShadow: '0 0.0625rem 0.125rem rgba(16,24,40,.1)' }}
+              />
+            </div>
+
+            {/* 速度单独一张卡片，与运动模式切换隔离，占满右侧剩余宽度 */}
+            <SpeedCard speed={vm.speed} setSpeed={vm.setSpeed} />
           </div>
 
           {jogMode === 'joint' ? (
