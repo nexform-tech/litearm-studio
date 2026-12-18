@@ -48,7 +48,7 @@ from . import (__version__, display_settings_store, logread, obs, ui_language,
 from .errors import UpdateInProgressError, UpdateRequiredError, error_to_dict
 from .statemap import jsonable
 from .session import (ENERGY_DOWN_COMMANDS, READ_COMMANDS, TAKEOVER_COMMANDS,
-                      Session, is_gripper_command)
+                      Session, is_gripper_command, joint_move_timeout_s)
 
 log = logging.getLogger("litearm_studio_daemon.server")
 
@@ -73,12 +73,31 @@ COMMAND_TIMEOUT_S = 60.0
 #: ⚠ 传输层超时**不会取消**工作线程里的 SDK 调用 (只会先回一条超时应答), 所以
 #: 这里的预算必须大于 SDK 侧的等待上限, 留出规划/收尾余量。
 MOVE_PATH_COMMAND_TIMEOUT_S = 180.0
+#: 传输层比 daemon 给 SDK 的等待预算多留的余量 (秒): daemon 的 `movej`/`movej_sync`
+#: 预算按行程与倍率计算 (低速就绪姿态/回零可以远超 60s), 传输层必须先等到那条
+#: 预算结束, 否则界面会先收到 `CommandTimeoutError` 而机械臂还在正常运动。
+COMMAND_TIMEOUT_HEADROOM_S = 15.0
 
 
-def command_timeout_s(method: str) -> float:
-    """单条命令在传输层的兜底等待上限 —— 目前只有 `move_path` 需要更长预算。"""
+def command_timeout_s(method: str, params: Optional[dict] = None,
+                      state: Optional[dict] = None) -> float:
+    """单条命令在传输层的兜底等待上限。
+
+    * `move_path` 固定用 180s（与 daemon 的 `MOVE_PATH_TIMEOUT_MIN_S` 配套）；
+    * `movej`/`movej_sync` 按目标行程与倍率估算，与 daemon 的
+      `joint_move_timeout_s` 同口径，再留出传输余量；
+    * 其余命令套 `COMMAND_TIMEOUT_S` 兜底。
+    """
     if method == "move_path":
         return MOVE_PATH_COMMAND_TIMEOUT_S
+    if method in ("movej", "movej_sync") and isinstance(params, dict):
+        q = params.get("q")
+        if isinstance(q, (list, tuple)) and q:
+            speed = params.get("speed")
+            current_q = state.get("q") if isinstance(state, dict) else None
+            budget = joint_move_timeout_s(
+                0.0, q, current_q, 1.0 if speed is None else speed)
+            return max(COMMAND_TIMEOUT_S, budget + COMMAND_TIMEOUT_HEADROOM_S)
     return COMMAND_TIMEOUT_S
 
 #: 每个客户端**上行**队列的上限, 与下行队列的 256 同一条纪律 (见 `_enqueue_uplink`)。
@@ -1030,7 +1049,7 @@ class Daemon:
         # `Session.execute` 内部先做准入判定 (白名单/运动互斥/连接态), 那几步在提交
         # 之前完成 —— 于是"在途时第二条运动命令"是**立刻**被拒, 不是排队后被拒。
         run = execute if execute is not None else self.session.execute
-        timeout = command_timeout_s(method)
+        timeout = command_timeout_s(method, params, self.session.state())
         try:
             value = await asyncio.wait_for(
                 asyncio.to_thread(run, method, params,

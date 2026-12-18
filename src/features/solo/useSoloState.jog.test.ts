@@ -881,10 +881,8 @@ describe('useSoloState joint dispatch', () => {
     const { result } = await renderSolo()
     const first = deferred<unknown>()
     const ready = deferred<unknown>()
-    mocks.movej
-      .mockReset()
-      .mockReturnValueOnce(first.promise)
-      .mockReturnValueOnce(ready.promise)
+    mocks.movej.mockReset().mockReturnValueOnce(first.promise)
+    mocks.movejSync.mockReset().mockReturnValueOnce(ready.promise)
 
     // 滑条连松两次：第一条在途，第二条排队。
     act(() => result.current.dispatchJoint(0, 60))
@@ -894,14 +892,14 @@ describe('useSoloState joint dispatch', () => {
     // 排队期间点 Ready Pose：显式命令是最新目标，排队的滑条目标必须作废，
     // 否则第一条落地后泵会把它发出去，覆盖掉 Ready Pose（PR #283 review）。
     act(() => result.current.homeJoints())
-    expect(mocks.movej).toHaveBeenCalledTimes(2)
-    expect(mocks.movej.mock.calls[1][0]).toEqual([0, 0.5, 0, -1, 0, 0.6, 0])
+    expect(mocks.movejSync).toHaveBeenCalledTimes(1)
+    expect(mocks.movejSync.mock.calls[0][0]).toEqual([0, 0.5, 0, -1, 0, 0.6, 0])
     expectJointPct(result, [50, 75, 50, 0, 50, 80, 50])
 
     // 第一条接管命令落地后不得再发那条排队的滑条目标。
     first.reject(Object.assign(new Error('superseded by a newer motion'), { superseded: true }))
     await settle()
-    expect(mocks.movej).toHaveBeenCalledTimes(2)
+    expect(mocks.movej).toHaveBeenCalledTimes(1)
     expectJointPct(result, [50, 75, 50, 0, 50, 80, 50])
 
     ready.resolve(null)
@@ -913,21 +911,22 @@ describe('useSoloState joint dispatch', () => {
     const { result } = await renderSolo()
     const first = deferred<unknown>()
     mocks.movej.mockReset().mockReturnValueOnce(first.promise)
-    mocks.home.mockReset().mockResolvedValue(null)
+    mocks.movejSync.mockReset().mockResolvedValue(null)
 
     // 一条滑条命令在途，第二条排队。
     act(() => result.current.dispatchJoint(0, 60))
     act(() => result.current.dispatchJoint(6, 70))
     expect(mocks.movej).toHaveBeenCalledTimes(1)
 
-    // 界面以为还在途，但这条 home 恰好被接受并成功：回零已经落地，
+    // 界面以为还在途，但这条 movej_sync 恰好被接受并成功：回零已经落地，
     // 排队的滑条目标不能再发出去把臂带回滑条位置。
     mocks.motionBusy = true
     act(() => result.current.zeroJoints())
     await settle()
-    expect(mocks.home).toHaveBeenCalledTimes(1)
+    expect(mocks.movejSync).toHaveBeenCalledTimes(1)
+    expect(mocks.movejSync.mock.calls[0][0]).toEqual([0, 0, 0, 0, 0, 0, 0])
 
-    // 在途的滑条命令被 home 接管（真实客户端会把它落成 superseded）。
+    // 在途的滑条命令被回零接管（真实客户端会把它落成 superseded）。
     first.reject(Object.assign(new Error('superseded by a newer motion'), { superseded: true }))
     await settle()
     expect(mocks.movej).toHaveBeenCalledTimes(1)
@@ -943,13 +942,14 @@ describe('useSoloState joint dispatch', () => {
     mocks.movej.mockReset()
       .mockReturnValueOnce(first.promise)
       .mockReturnValueOnce(second.promise)
-    mocks.home.mockReset().mockReturnValue(home.promise)
+    mocks.movejSync.mockReset().mockReturnValue(home.promise)
 
-    // 一条滑条命令在途时点 Go Home（busy 分支），home 被接受并在途。
+    // 一条滑条命令在途时点 Go Home（busy 分支走同步零位 movej_sync），
+    // 这条回零被接受并在途。
     act(() => result.current.dispatchJoint(0, 60))
     mocks.motionBusy = true
     act(() => result.current.zeroJoints())
-    expect(mocks.home).toHaveBeenCalledTimes(1)
+    expect(mocks.movejSync).toHaveBeenCalledTimes(1)
 
     // home 在途期间操作员又拖了 J7：supersede movej 绕过运动互斥，被接受。
     act(() => result.current.dispatchJoint(6, 70))

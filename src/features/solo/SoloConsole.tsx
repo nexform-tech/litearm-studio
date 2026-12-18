@@ -12,7 +12,6 @@ import { GripperPanel } from './GripperPanel'
 import { SpeedCard } from './SpeedCard'
 import { SegmentedControl, type SegItem } from '../../components/SegmentedControl'
 import { StopButton } from '../../components/StopButton'
-import { HoldStepper } from '@/components/HoldStepper'
 import { ROW_OVERFLOW, SCROLL_COLUMN, SIDE_COL_WIDE } from '../../lib/responsive'
 
 type JogMode = 'joint' | 'cartesian'

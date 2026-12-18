@@ -56,7 +56,7 @@ class FakeWebSocket {
   }
 }
 
-const { ArmClient, isMotionSuperseded } = await import('./client')
+const { ArmClient, isMotionSuperseded, jointMoveTimeoutMs } = await import('./client')
 
 /** 建一个已通过 WS 握手、daemon 报 connected 的客户端。 */
 function connectedClient() {
@@ -284,6 +284,16 @@ describe('ArmClient motion mutex and notify throttle', () => {
     const err = await move.then(() => null, (e) => e)
     expect(isMotionSuperseded(err)).toBe(true)
     expect(client.motionBusy).toBe(false)
+  })
+
+  it('extends the request timeout for slow long joint moves', () => {
+    // 小行程 / 高速保留默认兜底。
+    expect(jointMoveTimeoutMs([0.1, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0], 0.5)).toBe(75_000)
+    // 1% 倍率走 3 rad：3 / (0.01 × 1.75) ≈ 171s，加上余量后必须远超 75s。
+    const slow = jointMoveTimeoutMs([-3, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0], 0.01)
+    expect(slow).toBeGreaterThan(171_000)
+    // 缺当前关节角时按保守行程估算，不低于默认值。
+    expect(jointMoveTimeoutMs([-3, 0, 0, 0, 0, 0, 0], null, 0.01)).toBeGreaterThan(75_000)
   })
 
   it('recognizes a daemon MotionSupersededError as superseded, not a failure', async () => {

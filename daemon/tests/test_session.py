@@ -36,6 +36,7 @@ from litearm_studio_daemon.session import (
     _LatestWinsExecutor,
     _home_timeout_s,
     build_fake_transport_factory,
+    joint_move_timeout_s,
 )
 
 Q7 = [0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
@@ -609,6 +610,28 @@ def test_motion_unknown_is_not_cleared_by_slow_motion_without_busy() -> None:
         s.close()
 
 
+def test_motion_unknown_stays_unknown_at_deadline_while_joint_motion_continues() -> None:
+    """截止窗口耗尽时若 q 仍在变化, 不能把 `motion_unknown` 清掉 (臂还在走)。"""
+    s = Session()
+    try:
+        with s._lock:
+            s._state = SimpleNamespace(q=[0.0] * 7, cart_busy=False)
+            s._mark_motion_unknown_locked()
+            deadline = s._motion_unknown_deadline
+            s._motion_unknown_prev_q = [0.0] * 7
+            s._motion_unknown_prev_t = deadline - 0.02
+            moving = SimpleNamespace(q=[0.02] + [0.0] * 6, cart_busy=False)
+            assert s._observe_motion_unknown_locked(
+                moving, deadline + 0.02) is False
+            assert s._motion_unknown is True
+            stopped = SimpleNamespace(q=[0.02] + [0.0] * 6, cart_busy=False)
+            assert s._observe_motion_unknown_locked(
+                stopped, deadline + 0.04) is True
+            assert s._motion_unknown is False
+    finally:
+        s.close()
+
+
 def test_motion_unknown_threshold_scales_with_sample_interval() -> None:
     """位移阈值按 `0.1 rad/s × dt` 算, 不是固定 0.001 rad。"""
     s = Session()
@@ -738,36 +761,41 @@ def test_superseding_movej_is_accepted_while_a_motion_is_in_flight(
         fake_session._motion_count = 0
 
 
-def test_superseding_movej_runs_while_the_old_movej_is_still_in_flight(
+def test_superseding_movej_is_not_queued_behind_the_command_executor(
         fake_session: Session) -> None:
-    """接管命令必须与在途 movej **并行**, 不能排在 `_executor` 后面。"""
+    """接管命令走自己的通道, 不排在 `_executor` 上阻塞的普通命令后面。
+
+    ⚠ SDK 的正向运动锁 (`_motion_serial`) 仍会把在途 movej 与新 movej 串行 ——
+    那是 SDK 自己的约束 (见 latest-wins 合并用例); 这里钉的是 daemon 不会让接管
+    命令去 `_executor` 后面排队。
+    """
     arm = fake_session._arm
     started = threading.Event()
     released = threading.Event()
     took_over = threading.Event()
 
+    def slow_payload(*_a, **_k):
+        started.set()
+        released.wait(2.0)
+
     def fake_movej(q, speed=1.0):
-        if threading.current_thread().name.startswith("litearm-cmd"):
-            started.set()
-            released.wait(2.0)
-            return
         took_over.set()
 
+    arm.set_payload = slow_payload  # type: ignore[method-assign]
     arm.movej = fake_movej  # type: ignore[method-assign]
-    mover = threading.Thread(
-        target=lambda: fake_session.execute("movej", {"q": Q7, "speed": 0.3}))
-    mover.start()
+    blocker = threading.Thread(
+        target=lambda: fake_session.execute("set_payload", {"mass": 1.0}))
+    blocker.start()
     try:
-        assert started.wait(2.0), "旧 movej 没跑起来 —— 用例前提不成立"
+        assert started.wait(2.0), "普通命令没占住 _executor —— 用例前提不成立"
         t0 = time.monotonic()
         fake_session.execute("movej", {"q": Q7, "speed": 0.4, "supersede": True})
         takeover_dt = time.monotonic() - t0
         assert took_over.is_set()
-        assert fake_session.motion_in_flight() is True
-        assert takeover_dt < 0.3, f"接管 movej 排在了旧命令后面 ({takeover_dt:.3f}s)"
+        assert takeover_dt < 0.3, f"接管 movej 排在了普通命令后面 ({takeover_dt:.3f}s)"
     finally:
         released.set()
-        mover.join()
+        blocker.join()
 
 
 def test_latest_wins_executor_replaces_a_pending_job() -> None:
@@ -968,41 +996,223 @@ def test_superseding_movejs_keep_only_the_latest_queued(
     assert fake_session.motion_in_flight() is False
 
 
-def test_stop_jog_runs_while_a_motion_is_still_in_flight(
+def test_stop_jog_is_not_queued_behind_the_command_executor(
         fake_session: Session) -> None:
-    """松手停止不许排在续段 `movel` 后面 —— 它必须走自己的接管通道。
-
-    ⚠ 只把它排除出运动互斥是不够的: 在途 `movel` 占着 `_executor`, 停止命令
-    仍会排队等它走完 —— 那正是"松手后继续走完 16×步长"的现象。
-    """
+    """`stop_jog` 走接管通道, 不排在 `_executor` 上阻塞的普通命令后面。"""
     assert _wait(lambda: fake_session.state() is not None)
     arm = fake_session._arm
     started = threading.Event()
     released = threading.Event()
     stop_called = threading.Event()
 
+    def slow_payload(*_a, **_k):
+        started.set()
+        released.wait(2.0)
+
+    def fake_movej(q, speed=1.0):
+        stop_called.set()
+
+    arm.set_payload = slow_payload  # type: ignore[method-assign]
+    arm.movej = fake_movej  # type: ignore[method-assign]
+    blocker = threading.Thread(
+        target=lambda: fake_session.execute("set_payload", {"mass": 1.0}))
+    blocker.start()
+    try:
+        assert started.wait(2.0), "普通命令没占住 _executor —— 用例前提不成立"
+        t0 = time.monotonic()
+        fake_session.execute("stop_jog", {"speed": 0.3})
+        stop_dt = time.monotonic() - t0
+        assert stop_called.is_set()
+        assert stop_dt < 0.3, f"stop_jog 排在了普通命令后面 ({stop_dt:.3f}s)"
+    finally:
+        released.set()
+        blocker.join()
+
+
+def test_stop_jog_samples_its_target_after_the_in_flight_motion_finishes(
+        fake_session: Session) -> None:
+    """在途 movej 持 SDK 运动锁时, stop_jog 必须等锁后再采样 q, 不能回弹到旧姿态。"""
+    assert _wait(lambda: fake_session.state() is not None)
+    arm = fake_session._arm
+    fake_session._stop_polling()  # 冻结轮询, 由用例精确控制 _state 的更新时刻
+    started = threading.Event()
+    release = threading.Event()
+    seen: list[list[float]] = []
+
     def fake_movej(q, speed=1.0):
         if threading.current_thread().name.startswith("litearm-cmd"):
             started.set()
-            released.wait(2.0)
+            release.wait(2.0)
+            with fake_session._lock:
+                fake_session._state = SimpleNamespace(
+                    q=[0.4] + [0.0] * 6, cart_busy=False)
             return
-        stop_called.set()
+        seen.append(list(q))
 
     arm.movej = fake_movej  # type: ignore[method-assign]
     mover = threading.Thread(
         target=lambda: fake_session.execute("movej", {"q": Q7, "speed": 0.3}))
     mover.start()
+    stopper: Optional[threading.Thread] = None
     try:
         assert started.wait(2.0), "movej 没跑起来 —— 用例前提不成立"
-        t0 = time.monotonic()
-        fake_session.execute("stop_jog", {"speed": 0.3})
-        stop_dt = time.monotonic() - t0
-        assert stop_called.is_set()
-        assert fake_session.motion_in_flight() is True
-        assert stop_dt < 0.3, f"stop_jog 排在了运动后面 ({stop_dt:.3f}s)"
+        with fake_session._lock:
+            fake_session._state = SimpleNamespace(
+                q=[0.05] + [0.0] * 6, cart_busy=False)
+        stopper = threading.Thread(
+            target=lambda: fake_session.execute("stop_jog", {"speed": 0.25}))
+        stopper.start()
+        time.sleep(0.1)
+        assert seen == [], "stop_jog 在拿到运动锁之前就采样了旧 q"
+        release.set()
+        stopper.join(3.0)
+        mover.join(3.0)
+        assert seen, "stop_jog 没有下发停止目标"
+        assert seen[0][0] == pytest.approx(0.4), seen
     finally:
-        released.set()
-        mover.join()
+        release.set()
+        mover.join(3.0)
+        if stopper is not None:
+            stopper.join(3.0)
+
+
+def test_supersede_movej_coalesces_pending_targets_to_the_latest(
+        fake_session: Session) -> None:
+    """在途时只保留最新目标：被顶掉的旧目标不发到 SDK, 落地后只发最新一条。"""
+    arm = fake_session._arm
+    first_started = threading.Event()
+    release_first = threading.Event()
+    seen: list[float] = []
+
+    def fake_movej(q, speed=1.0):
+        seen.append(float(q[0]))
+        if float(q[0]) == 0.1:
+            first_started.set()
+            release_first.wait(3.0)
+
+    arm.movej = fake_movej  # type: ignore[method-assign]
+    results: dict[str, object] = {}
+
+    def run(tag: str, target: float) -> None:
+        try:
+            fake_session.execute("movej", {
+                "q": [target] + [0.0] * 6, "speed": 0.3, "supersede": True,
+            })
+            results[tag] = "ok"
+        except BaseException as e:  # noqa: BLE001
+            results[tag] = e
+
+    first = threading.Thread(target=run, args=("first", 0.1))
+    first.start()
+    try:
+        assert first_started.wait(2.0), "第一条接管没跑起来"
+        second = threading.Thread(target=run, args=("second", 0.2))
+        second.start()
+        assert _wait(lambda: fake_session._supersede_executor.pending), \
+            "第二条没进入待发槽"
+        third = threading.Thread(target=run, args=("third", 0.3))
+        third.start()
+        assert _wait(lambda: isinstance(results.get("second"), BaseException)), \
+            "第三条没有顶替第二条"
+        assert isinstance(results["second"], litearm.MotionSupersededError)
+        assert "third" not in results, "最新的第三条不该被顶掉"
+        assert seen == [0.1], f"在途期间不该把旧目标发给 SDK: {seen}"
+        release_first.set()
+        first.join(3.0)
+        third.join(3.0)
+        assert results.get("first") == "ok"
+        assert results.get("third") == "ok"
+        assert seen == [0.1, 0.3], f"应只执行在途一条 + 最新目标, 实际 {seen}"
+        assert fake_session.motion_in_flight() is False
+    finally:
+        release_first.set()
+        first.join(3.0)
+
+
+def test_stale_supersede_timeout_does_not_mark_motion_unknown(
+        fake_session: Session) -> None:
+    """被更新接管顶掉的旧命令超时, 不能把新命令仍在执行的会话标成结果未知。"""
+    arm = fake_session._arm
+    first_started = threading.Event()
+    release_first = threading.Event()
+    second_started = threading.Event()
+    release_second = threading.Event()
+
+    def fake_movej(q, speed=1.0):
+        if float(q[0]) == 0.1:
+            first_started.set()
+            release_first.wait(3.0)
+            raise litearm.MotionTimeoutError("旧目标未到位")
+        second_started.set()
+        release_second.wait(3.0)
+
+    arm.movej = fake_movej  # type: ignore[method-assign]
+    errors: dict[str, BaseException] = {}
+
+    def run(tag: str, target: float) -> None:
+        try:
+            fake_session.execute("movej", {
+                "q": [target] + [0.0] * 6, "speed": 0.3, "supersede": True,
+            })
+        except BaseException as e:  # noqa: BLE001
+            errors[tag] = e
+
+    first = threading.Thread(target=run, args=("first", 0.1))
+    first.start()
+    second = threading.Thread(target=run, args=("second", 0.3))
+    try:
+        assert first_started.wait(2.0)
+        second.start()
+        assert _wait(lambda: fake_session._supersede_executor.pending)
+        release_first.set()
+        first.join(3.0)
+        assert isinstance(errors.get("first"), litearm.MotionTimeoutError)
+        assert second_started.wait(2.0)
+        assert fake_session.motion_in_flight() is True
+        with fake_session._lock:
+            assert fake_session._motion_unknown is False
+        release_second.set()
+        second.join(3.0)
+        assert "second" not in errors
+        assert fake_session.motion_in_flight() is False
+    finally:
+        release_first.set()
+        release_second.set()
+        first.join(3.0)
+        second.join(3.0)
+
+
+def test_joint_move_timeout_s_covers_folded_home_and_keeps_default() -> None:
+    """10% 回零从 J4=-3.06 出发约 17.5s, 预算必须按行程抬高且不低于默认值。"""
+    folded = [0.099, -1.716, 0, -3.06, -0.081, -0.21, -0.03]
+    budget = joint_move_timeout_s(15.0, [0.0] * 7, folded, 0.1)
+    assert budget == pytest.approx(3.06 / (0.1 * 1.75) + 5.0)
+    assert budget > 17.5
+    # 小行程 / 高速时保留 SDK 默认 15s。
+    assert joint_move_timeout_s(15.0, [0.1] + [0.0] * 6, [0.0] * 7, 1.0) == 15.0
+    # 速度为 0 不抬高预算 (交给 SDK 自己校验/等待)。
+    assert joint_move_timeout_s(15.0, [1.0] + [0.0] * 6, [0.0] * 7, 0.0) == 15.0
+
+
+@pytest.mark.parametrize("method", ["movej", "movej_sync"])
+def test_joint_motion_raises_sdk_wait_budget_and_restores_it(
+        fake_session: Session, monkeypatch: pytest.MonkeyPatch,
+        method: str) -> None:
+    """低速大行程的 `movej`/`movej_sync` 临时抬高 `arm.move_timeout`, 返回后恢复。"""
+    arm = fake_session._arm
+    monkeypatch.setattr(arm, "move_timeout", 15.0)
+    with fake_session._lock:
+        fake_session._state = SimpleNamespace(q=[0.0] * 7, cart_busy=False)
+    seen: dict = {}
+
+    def fake_move(q, speed=1.0):
+        seen["timeout"] = arm.move_timeout
+        return None
+
+    monkeypatch.setattr(arm, method, fake_move)
+    fake_session.execute(method, {"q": [-3.0] + [0.0] * 6, "speed": 0.1})
+    assert seen["timeout"] == pytest.approx(3.0 / (0.1 * 1.75) + 5.0)
+    assert arm.move_timeout == 15.0
 
 
 def test_stop_jog_is_exempt_from_the_motion_mutex(

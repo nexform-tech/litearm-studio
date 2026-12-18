@@ -25,9 +25,12 @@ export const HOME_JOINTS = [0, 0.5, 0, -1, 0, 0.6, 0]
 export const ZERO_JOINTS = [0, 0, 0, 0, 0, 0, 0]
 
 /**
- * 同步回零的轨迹倍率。10% 额定速度 ≈ 0.314 rad/s（J1–J4）；最坏 π rad 行程约 10 s，
- * 落在 SDK `_arrive` 的 15 s 预算内。不要直接沿用固件 `home` 的 0.10 rad/s ——
- * `movej_sync` 没有 travel-based timeout，速度再低就会把正常回零误报成超时。
+ * 同步回零的轨迹倍率。10% 倍率下最慢轴（固件 `speed_limit` 1.75 rad/s）只有约
+ * 0.175 rad/s；J4 从下限 -3.07 rad 到 0 的 3.07 rad 行程约 17.5 s，已经超过
+ * SDK `movej_sync` 默认的 15 s `move_timeout`。daemon 会按最大行程与固件
+ * `speed_limit` 为 `movej`/`movej_sync` 计算并临时抬高等待预算（见
+ * `session.joint_move_timeout_s`），所以这里不必为了凑 15 s 而调高倍率。
+ * 不要直接沿用固件 `home` 的 0.10 rad/s —— 那是固定速度，和倍率不是一回事。
  */
 export const HOME_SYNC_SPEED = 0.1
 
