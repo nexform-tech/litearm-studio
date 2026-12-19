@@ -9,6 +9,7 @@ import {
   commonTimeZones,
   formatZonedIsoFromNs,
   getTimeDisplayState,
+  hydrateTimeDisplayFromDaemon,
   isValidTimeZone,
   normalizeTimeZone,
   setTimeDisplay,
@@ -34,6 +35,7 @@ beforeEach(() => {
 afterEach(() => {
   window.localStorage.clear()
   vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
 
 describe('time zone validation', () => {
@@ -236,5 +238,116 @@ describe('loading from storage', () => {
       settings: { timeZone: null, hour12: false },
       invalidZone: null,
     })
+  })
+})
+
+describe('daemon-side persistence', () => {
+  function okJson(body: unknown): Response {
+    return {
+      ok: true,
+      status: 200,
+      json: async () => body,
+    } as unknown as Response
+  }
+
+  it('hydrates from the daemon even when this origin has stale localStorage', async () => {
+    // daemon 换端口后 localStorage 按源隔离：原来的值可能是旧源的或根本没有，
+    // 权威副本来自 GET /api/display-settings。
+    window.localStorage.setItem(
+      TIME_DISPLAY_STORAGE_KEY,
+      JSON.stringify({ version: 1, timeZone: 'UTC', hour12: false }),
+    )
+    const fetchMock = vi.fn(async () =>
+      okJson({ ok: true, settings: { timeZone: 'Asia/Tokyo', hour12: true } }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    vi.resetModules()
+    const fresh = await import('./timeDisplay')
+
+    await vi.waitFor(() => {
+      expect(fresh.getTimeDisplayState()).toEqual({
+        settings: { timeZone: 'Asia/Tokyo', hour12: true },
+        invalidZone: null,
+      })
+    })
+    expect(fetchMock).toHaveBeenCalledWith(
+      '/api/display-settings',
+      expect.objectContaining({ method: 'GET', cache: 'no-store' }),
+    )
+    expect(JSON.parse(window.localStorage.getItem(TIME_DISPLAY_STORAGE_KEY) ?? '{}')).toMatchObject({
+      timeZone: 'Asia/Tokyo',
+      hour12: true,
+    })
+  })
+
+  it('migrates a local-storage choice to the daemon when it has none yet', async () => {
+    window.localStorage.setItem(
+      TIME_DISPLAY_STORAGE_KEY,
+      JSON.stringify({ version: 1, timeZone: 'Asia/Shanghai', hour12: true }),
+    )
+    const puts: Array<{ url: string; init: RequestInit }> = []
+    const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
+      if (init?.method === 'PUT') {
+        puts.push({ url, init })
+        return okJson({ ok: true, settings: JSON.parse(String(init.body)) })
+      }
+      return okJson({ ok: true, settings: null })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    vi.resetModules()
+    const fresh = await import('./timeDisplay')
+
+    await vi.waitFor(() => expect(puts.length).toBeGreaterThan(0))
+    expect(puts[0].url).toBe('/api/display-settings')
+    expect(JSON.parse(String(puts[0].init.body))).toEqual({
+      timeZone: 'Asia/Shanghai',
+      hour12: true,
+    })
+    expect(fresh.getTimeDisplayState().settings).toEqual({
+      timeZone: 'Asia/Shanghai',
+      hour12: true,
+    })
+  })
+
+  it('writes every change to the daemon and still reports invalid zones locally', async () => {
+    const putBodies: unknown[] = []
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      if (init?.method === 'PUT') putBodies.push(JSON.parse(String(init.body)))
+      return okJson({ ok: true, settings: null })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    setTimeDisplay({ timeZone: 'Asia/Shanghai', hour12: true })
+    const result = setTimeDisplay({ timeZone: 'Mars/Olympus' })
+
+    expect(result.invalidZone).toBe('Mars/Olympus')
+    await vi.waitFor(() => expect(putBodies.length).toBeGreaterThan(0))
+    await vi.waitFor(() =>
+      expect(putBodies[putBodies.length - 1]).toEqual({ timeZone: null, hour12: true }),
+    )
+    expect(putBodies[0]).toEqual({ timeZone: 'Asia/Shanghai', hour12: true })
+  })
+
+  it('ignores a late daemon response after the operator already changed the setting', async () => {
+    let resolveGet: ((res: Response) => void) | undefined
+    let gets = 0
+    const fetchMock = vi.fn((_url: string, init: RequestInit) => {
+      if (init?.method === 'PUT') return Promise.resolve(okJson({ ok: true, settings: null }))
+      gets += 1
+      if (gets === 1) {
+        return new Promise<Response>((resolve) => {
+          resolveGet = resolve
+        })
+      }
+      return Promise.resolve(okJson({ ok: true, settings: { timeZone: 'UTC', hour12: false } }))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    // 直接测已加载模块的 hydrate：模拟请求在途时用户已切换。
+    const pending = hydrateTimeDisplayFromDaemon()
+    setTimeDisplay({ timeZone: 'Asia/Tokyo', hour12: false })
+    resolveGet?.(okJson({ ok: true, settings: { timeZone: 'Europe/Berlin', hour12: true } }))
+
+    await pending
+    expect(getTimeDisplayState().settings).toEqual({ timeZone: 'Asia/Tokyo', hour12: false })
   })
 })

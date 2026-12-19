@@ -5,8 +5,11 @@
  * 日志的 `ts_ns`、更新状态的 `lastCheckedAt`），这里只负责把它们按操作员选的时区与
  * 12/24 小时制写成人读的字符串。控制器没有时间命令，这里也不碰控制器。
  *
- * 设置存在 localStorage（与遥测保留上限同一套做法），并用模块级订阅让设置页的改动
- * 立刻反映到日志页、更新区、曲线图 —— 不需要重启或刷新。
+ * 设置的权威副本由本地 daemon 保存在配置目录里（`GET/PUT /api/display-settings`，
+ * 与 HTTP 端口无关）：daemon 在 8765 被占用时会退到 8766 / 8767，`localStorage`
+ * 按页面源隔离会读不到之前的设置，落到 daemon 侧后换端口、重启都还在。`localStorage`
+ * 保留为首屏同步读取的缓存与离线兜底，旧值在 daemon 还没有设置时迁移过去。
+ * 模块级订阅让设置页的改动立刻反映到日志页、更新区、曲线图 —— 不需要重启或刷新。
  */
 import { useSyncExternalStore } from 'react'
 
@@ -265,23 +268,12 @@ export function formatFileStamp(epochMs: number, settings: TimeDisplaySettings):
 
 // ── 持久化与订阅 ────────────────────────────────────────────────────────────
 
-function readState(): TimeDisplayState {
-  const fallback: TimeDisplayState = { settings: { ...DEFAULT_TIME_DISPLAY }, invalidZone: null }
-  if (typeof window === 'undefined') return fallback
-  let raw: string | null = null
-  try {
-    raw = window.localStorage.getItem(TIME_DISPLAY_STORAGE_KEY)
-  } catch {
-    return fallback
-  }
-  if (!raw) return fallback
-  let doc: unknown
-  try {
-    doc = JSON.parse(raw)
-  } catch {
-    return fallback
-  }
-  if (doc === null || typeof doc !== 'object') return fallback
+const TIME_DISPLAY_ENDPOINT = '/api/display-settings'
+const TIME_DISPLAY_TIMEOUT_MS = 1500
+
+/** 解析一份存储文档（localStorage 里的或 daemon 回的）；形状不对返回 `null`。 */
+function parseDocument(doc: unknown): TimeDisplayState | null {
+  if (doc === null || typeof doc !== 'object') return null
   const record = doc as Record<string, unknown>
   const hour12 = record.hour12 === true
   const timeZone = record.timeZone
@@ -301,10 +293,31 @@ function readState(): TimeDisplayState {
   return { settings: { timeZone: canonical, hour12 }, invalidZone: null }
 }
 
-let state: TimeDisplayState = readState()
+function readLocalState(): { state: TimeDisplayState; present: boolean } {
+  const fallback: TimeDisplayState = { settings: { ...DEFAULT_TIME_DISPLAY }, invalidZone: null }
+  if (typeof window === 'undefined') return { state: fallback, present: false }
+  let raw: string | null = null
+  try {
+    raw = window.localStorage.getItem(TIME_DISPLAY_STORAGE_KEY)
+  } catch {
+    return { state: fallback, present: false }
+  }
+  if (!raw) return { state: fallback, present: false }
+  let doc: unknown
+  try {
+    doc = JSON.parse(raw)
+  } catch {
+    return { state: fallback, present: false }
+  }
+  const parsed = parseDocument(doc)
+  return parsed === null ? { state: fallback, present: false } : { state: parsed, present: true }
+}
+
+const initialLocal = readLocalState()
+let state: TimeDisplayState = initialLocal.state
 const listeners = new Set<() => void>()
 
-function persist(settings: TimeDisplaySettings): void {
+function persistLocal(settings: TimeDisplaySettings): void {
   if (typeof window === 'undefined') return
   try {
     window.localStorage.setItem(
@@ -314,6 +327,133 @@ function persist(settings: TimeDisplaySettings): void {
   } catch {
     // 忽略写入失败（隐私模式/配额不足），仅本次生效。
   }
+}
+
+function responseOk(res: Response): boolean {
+  if (typeof res.ok === 'boolean') return res.ok
+  return typeof res.status === 'number' && res.status >= 200 && res.status < 300
+}
+
+/**
+ * 从 daemon 读时间显示设置（`GET /api/display-settings`）。
+ * `{ settings: null }` = daemon 还没有保存过；`null` = 请求失败（纯浏览器 dev、
+ * daemon 不可用、应答形状不对或超时），调用方据此保留 localStorage 的缓存。
+ */
+async function loadTimeDisplayFromDaemon(): Promise<{ settings: unknown | null } | null> {
+  const doFetch = typeof fetch === 'function' ? fetch : null
+  if (!doFetch) return null
+  const controller = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<null>((resolve) => {
+    timer = setTimeout(() => {
+      controller.abort()
+      resolve(null)
+    }, TIME_DISPLAY_TIMEOUT_MS)
+  })
+  const request = (async (): Promise<{ settings: unknown | null } | null> => {
+    try {
+      const res = await doFetch(TIME_DISPLAY_ENDPOINT, {
+        method: 'GET',
+        cache: 'no-store',
+        signal: controller.signal,
+      })
+      if (!responseOk(res)) return null
+      const body: unknown = await res.json()
+      if (!body || typeof body !== 'object') return null
+      const record = body as Record<string, unknown>
+      if (record.ok !== true) return null
+      return { settings: record.settings === undefined ? null : record.settings }
+    } catch {
+      return null
+    }
+  })()
+  try {
+    return await Promise.race([request, timeout])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
+/** 把设置写入 daemon（`PUT /api/display-settings`）；失败返回 false，由本地缓存兜底。 */
+async function saveTimeDisplayToDaemon(settings: TimeDisplaySettings): Promise<boolean> {
+  const doFetch = typeof fetch === 'function' ? fetch : null
+  if (!doFetch) return false
+  const controller = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => {
+      controller.abort()
+      resolve(false)
+    }, TIME_DISPLAY_TIMEOUT_MS)
+  })
+  const request = (async (): Promise<boolean> => {
+    try {
+      const res = await doFetch(TIME_DISPLAY_ENDPOINT, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ timeZone: settings.timeZone, hour12: settings.hour12 }),
+        cache: 'no-store',
+        signal: controller.signal,
+      })
+      if (!responseOk(res)) return false
+      const body: unknown = await res.json()
+      return !!body && typeof body === 'object' && (body as Record<string, unknown>).ok === true
+    } catch {
+      return false
+    }
+  })()
+  try {
+    return await Promise.race([request, timeout])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
+/** 串行写 daemon，避免快速连续切换时旧请求覆盖新设置。第一条立即发出。 */
+let daemonWrites: Promise<unknown> | null = null
+function queueDaemonSave(settings: TimeDisplaySettings): void {
+  const snapshot: TimeDisplaySettings = { timeZone: settings.timeZone, hour12: settings.hour12 }
+  const write = () => saveTimeDisplayToDaemon(snapshot)
+  if (daemonWrites === null) {
+    const started = write()
+    daemonWrites = started
+    void started.finally(() => {
+      if (daemonWrites === started) daemonWrites = null
+    })
+    return
+  }
+  const chained = daemonWrites.then(write, write).finally(() => {
+    if (daemonWrites === chained) daemonWrites = null
+  })
+  daemonWrites = chained
+}
+
+/** 每次用户改动递增；晚到的 hydrate 结果不能盖掉用户已经做的选择。 */
+let localRevision = 0
+function notify(): void {
+  for (const listener of [...listeners]) listener()
+}
+
+/**
+ * 用 daemon 里的权威副本刷新内存与 localStorage。daemon 还没有保存过设置时，
+ * 把当前源下 localStorage 里的旧选择迁移过去。
+ */
+export async function hydrateTimeDisplayFromDaemon(): Promise<boolean> {
+  const startedRevision = localRevision
+  const result = await loadTimeDisplayFromDaemon()
+  if (result === null || localRevision !== startedRevision) return false
+  if (result.settings !== null) {
+    const parsed = parseDocument(result.settings)
+    if (parsed === null) return false
+    state = parsed
+    persistLocal(state.settings)
+    notify()
+    return true
+  }
+  if (initialLocal.present && initialLocal.state.invalidZone === null) {
+    queueDaemonSave(state.settings)
+  }
+  return false
 }
 
 export function subscribeTimeDisplay(listener: () => void): () => void {
@@ -356,7 +496,12 @@ export function setTimeDisplay(patch: Partial<TimeDisplaySettings>): TimeDisplay
     }
   }
   state = { settings: { timeZone, hour12 }, invalidZone }
-  persist(state.settings)
-  for (const listener of [...listeners]) listener()
+  localRevision += 1
+  persistLocal(state.settings)
+  queueDaemonSave(state.settings)
+  notify()
   return state
 }
+
+// 模块加载时就用 daemon 的权威副本刷新（异步；localStorage 的值只用于首屏）。
+void hydrateTimeDisplayFromDaemon()

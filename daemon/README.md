@@ -97,6 +97,7 @@ litearm-studio-daemon --port /dev/ttyACM1 --http-port 9000 --no-open
 | 健康检查 | `http://127.0.0.1:<port>/api/health` |
 | 导出保存 | `POST http://127.0.0.1:<port>/api/export?name=<建议文件名>` —— 页面把导出的字节放在请求体里，由本进程弹原生保存对话框并写盘（见下） |
 | 选标定文件 | `POST http://127.0.0.1:<port>/api/pick-file?dir=<起始目录>` —— 由本进程弹原生**打开**对话框，把操作员挑中的路径回给页面（见下） |
+| 时间显示设置 | `GET` / `PUT http://127.0.0.1:<port>/api/display-settings` —— 界面时区与 12/24 小时制的权威副本，落在 `$XDG_CONFIG_HOME/litearm-studio/display-settings.json`（可用 `LITEARM_STUDIO_DISPLAY_SETTINGS_PATH` 覆盖），与端口无关 |
 | 窗口 | 由本进程自己开的嵌入式窗口（`window.py`）；**关掉它即退出程序**，刷新页面不会退出 |
 
 **导出的文件由本进程保存**（issue #104 / #100）：页面跑在 webview 里，够不到宿主窗口，
