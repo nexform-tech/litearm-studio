@@ -879,6 +879,7 @@ export function useSoloState() {
       // `home` 没有 supersede，运动在途时会被客户端/daemon 拒绝。此时不能先把
       // 滑条目标清掉：那会把操作员刚拖的目标从界面上抹掉，而手臂还在往那走。
       if (pendingJoints || motionBusy) {
+        const seqAtCall = jointDispatchSeq.current
         armClient
           .home()
           .then(() => {
@@ -886,7 +887,10 @@ export function useSoloState() {
             // 界面以为还在途，但这条 `home` 恰好被接受了：臂已经回零，
             // 排队中的滑条目标和在途目标都已失效，不能等它们回来再覆盖回零。
             // 被拒（绝大多数情况）时上面那个目标保留不动。
-            clearJointTarget()
+            // 但若 home 在途期间操作员又拖了滑条（supersede movej 可绕过运动
+            // 互斥并被接受），那条更新的目标是当前最新意图，不能一并清掉
+            // （PR #283 review）。
+            if (jointDispatchSeq.current === seqAtCall) clearJointTarget()
           })
           .catch((err) => reportError('solo:controlBar.home', err))
         return
