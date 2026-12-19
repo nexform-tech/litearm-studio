@@ -48,16 +48,27 @@ from . import activation
 from . import dfu
 from . import obs
 from . import ports
+from . import trajectory_replay
 from .errors import (NOT_CONNECTED_DFU_PRESENT, NOT_CONNECTED_NO_SESSION,
                      FirmwareUpgradeError, MotionBusyError,
                      NotConnectedCommandError, PortChangeWhileConnectedError,
-                     UpdateInProgressError, UpgradeBusyError,
-                     UnknownCommandError)
+                     TrajectoryReplayError, UpdateInProgressError,
+                     UpgradeBusyError, UnknownCommandError)
+from .trajectory_replay import (TRAJECTORY_APPROACH_SPEED,
+                                TRAJECTORY_APPROACH_TOLERANCE_RAD,
+                                TRAJECTORY_HOLD_SPEED,
+                                TRAJECTORY_HOLD_TOLERANCE_RAD, TRAJECTORY_KD,
+                                TRAJECTORY_KP, TRAJECTORY_STOP_WAIT_S,
+                                TRAJECTORY_STREAM_RATE_HZ,
+                                TRAJECTORY_TIMEOUT_HEADROOM_S)
 
 log = logging.getLogger("litearm_studio_daemon.session")
 
 #: `_note_command(trace=...)` 的哨兵 —— 见那里的说明。
 _TRACE_UNSET: Any = object()
+
+#: `TRAJECTORY_STOP_WAIT_S` 的出厂默认值 —— 仅用于分辨单测改的是哪一份常量。
+_TRAJECTORY_STOP_WAIT_DEFAULT_S = 15.0
 
 #: 状态轮询周期 (秒) —— 20ms = 50Hz。**必须自己节流**: SDK 那条路径读的是缓存帧,
 #: 不节流的话轮询线程会以 GIL 允许的最高速率空转 (实测能把整套用例拖慢一个量级)。
@@ -278,10 +289,13 @@ FLASH_STALL_COMMANDS = frozenset({"save_params", "reset_factory_params"})
 #: `TransportError` 都会当场判死, 见 `execute`) —— 而擦写要求失能态, 静默 12s 不危险。
 FLASH_STALL_GRACE_S = 12.0
 
-#: 运动类命令 —— 这四条在途时, 新的运动命令立刻被拒 (计划 2 节原则 3)。
+#: 运动类命令 —— 这些在途时, 新的运动命令立刻被拒 (计划 2 节原则 3)。
+#: ⚠ `trajectory_replay` 也在其中: 100Hz 流式回放期间任何别的运动都不许插进来,
+#: 包括带 `supersede` 的 `movej`/`movej_sync` (见 `_execute_command` 的显式检查)。
 #: ⚠ `estop`/`disable`/`zero_g_stop` **不在此列**: 降能量方向的动作永远可达,
 #: 这正是原则 4 要的 (急停不能因为"运动互斥"而被挡住)。
-MOTION_COMMANDS = frozenset({"home", "movej", "movej_sync", "movel", "move_path"})
+MOTION_COMMANDS = frozenset({"home", "movej", "movej_sync", "movel", "move_path",
+                             "trajectory_replay"})
 
 #: 只读、可运动并行的查询 —— 走 `_read_executor`, 不排在在途运动后面。
 #:
@@ -306,7 +320,11 @@ def is_gripper_command(method: str) -> bool:
 #: 的续段走完安全。
 #: ⚠ 它必须**不排在**在途运动后面, 所以走自己的执行器; 也**不能**与急停抢
 #: `_safety_executor` —— 操作员松手后立刻按 STOP 时, 急停仍要最先可达。
-TAKEOVER_COMMANDS = frozenset({"stop_jog"})
+#:
+#: `trajectory_stop` 同理: 回放阻塞在 `_executor` 上时, 停止请求必须立刻执行
+#: (置取消事件并等回放收尾), 不能排在那条回放后面。它**不碰 SDK**, 所以放在这条
+#: 通道上不会与在途运动抢串口。
+TAKEOVER_COMMANDS = frozenset({"stop_jog", "trajectory_stop"})
 
 #: 降能量方向的安全命令 —— 不仅豁免运动互斥, 还**不排在**普通命令的执行器后面。
 #:
@@ -374,6 +392,9 @@ COMMANDS: Dict[str, str] = {
     "movej_sync": "同步关节运动: 全关节同一拍到达 (arm.movej_sync)",
     "movel": "笛卡尔直线 (arm.move_l)",
     "move_path": "笛卡尔多路点 (arm.move_path, 1..32 个位姿)",
+    "trajectory_replay": "回放示教轨迹: 100Hz joint_follow 流式跟踪 "
+                         "(samples 为 [{t, q, dq}], speed 0.1..2.0)",
+    "trajectory_stop": "停止轨迹回放: 置取消并等待回放收尾 (不碰 SDK)",
     "stop_jog": "受控停止点动: movej 到最近一帧状态的关节角 (作废在途笛卡尔规划)",
     "set_speed": "全局调速 0-100 (arm.set_speed)",
     "get_tcp": "当前末端位姿 (arm.get_tcp)",
@@ -628,6 +649,24 @@ class _LatestWinsExecutor:
                 self._idle.wait_for(lambda: not self._running)
 
 
+class _ActiveReplay:
+    """一次在途 `trajectory_replay` 的控制块。
+
+    `cancel` 由 `trajectory_stop`/断开/收尾置位; `done` 在回放收尾 (含校验失败、
+    异常、取消与正常结束) 的 `finally` 里置位 —— 两者都只是 `threading.Event`。
+    进度字段由 `Session._lock` 保护 (进度回调与停止超时读它)。
+    """
+
+    __slots__ = ("cancel", "done", "sample_index", "sample_total", "elapsed_ms")
+
+    def __init__(self, sample_total: int = 0) -> None:
+        self.cancel = threading.Event()
+        self.done = threading.Event()
+        self.sample_index = 1
+        self.sample_total = int(sample_total)
+        self.elapsed_ms = 0
+
+
 class Session:
     """单臂会话 —— 线程安全 (状态用一把 `RLock` 圈住)。"""
 
@@ -709,6 +748,13 @@ class Session:
         self._zero_g_since: Optional[float] = None
         #: 运动在飞计数 (不是 bool: 同一瞬间可能既有在途、又有刚提交的)
         self._motion_count = 0
+        #: 在途的轨迹回放控制块 (见 `trajectory_replay` / `trajectory_stop`)。
+        self._active_replay: Optional[_ActiveReplay] = None
+        #: 回放时钟/sleep 注入点 (单测用; `None` = 真实 `time.monotonic`/`time.sleep`)。
+        self._trajectory_clock: Optional[Callable[[], float]] = None
+        self._trajectory_sleep: Optional[Callable[[float], None]] = None
+        #: `trajectory_stop` 等回放结束的上限覆盖 (单测用; `None` = 常量 15s)。
+        self._trajectory_stop_wait_s: Optional[float] = None
         #: 接管 `movej` 的单调序号 —— 在准入锁内分配, 传给 `_LatestWinsExecutor`
         #: 决定新旧, 不依赖锁外 `submit()` 的到达顺序 (PR #283 review); 也用来
         #: 判断一条超时的旧接管是否已被更新的目标取代（见 `execute` 的 finally）。
@@ -1287,6 +1333,9 @@ class Session:
             # 先作废在途握手/自愈: 否则 `_open`/`_recover_link` 会在本方法返回**之后**
             # 把它连上, 用户按了断开却看到 connected (上一版的真 bug, 由 `test_...` 钉住)。
             self._connect_gen += 1
+            # 在途回放必须尽快收手: 否则断开/关窗会排在几分钟的流式回放后面。
+            if self._active_replay is not None:
+                self._active_replay.cancel.set()
             if self._arm is None:
                 was_busy = self._status == "connecting" or self._recovering
                 self._status = "disconnected"
@@ -1597,6 +1646,9 @@ class Session:
         # 作废在途握手: 收尾时建起来的 arm 没人会关, 会一直占着串口。
         with self._lock:
             self._connect_gen += 1
+            # 收尾不能被一条几分钟的流式回放拖住: 通知它立刻收尾。
+            if self._active_replay is not None:
+                self._active_replay.cancel.set()
         self._stop_polling()
         # 先等在途命令收尾, 免得关链路时还有命令在写。只读通道也一起等:
         # 一条在途的 `get_tcp` 同样会在链路关上之后报 NotConnected, 但它手里的
@@ -1879,6 +1931,8 @@ class Session:
         #: `finally` 也用它判断这条命令超时时是否已被更新的接管取代
         #: （被取代的旧超时不能把 unknown 标回去）。
         supersede_seq: Optional[int] = None
+        #: 本条 `trajectory_replay` 的控制块 (准入时登记, finally 里清掉并置 done)。
+        replay_control: Optional[_ActiveReplay] = None
         with self._lock:
             if m not in COMMANDS:
                 raise UnknownCommandError(m, sorted(COMMANDS))
@@ -1896,12 +1950,25 @@ class Session:
                 if self._upgrading or self._upgrade_pending:
                     raise UpgradeBusyError(m)
                 self._upgrade_pending = True
+            # ⚠ 回放在途时, 别的运动命令**一律**拒绝 —— 包括带 `supersede` 的
+            #   `movej`/`movej_sync` (正常互斥判定会把 supersede 放过去) 与
+            #   `stop_jog` (它会直接发 movej 抢走 joint_follow 的伺服环)。
+            #   停止回放只能走 `trajectory_stop`。
+            if self._active_replay is not None and (
+                    m in MOTION_COMMANDS or m == "stop_jog"):
+                raise MotionBusyError(m)
             if m in MOTION_COMMANDS and self._motion_in_flight_locked() and not supersede:
                 raise MotionBusyError(m)
             if m in MOTION_COMMANDS:
                 # 运动命令一起步就占坑: 提交是同步的, 所以"在途"从这一刻起成立,
                 # 于是同一瞬间来的第二条运动命令必然看到 (而不会两条都过审)。
                 self._motion_count += 1
+                if m == "trajectory_replay":
+                    raw_samples = params.get("samples")
+                    as_list = isinstance(raw_samples, list)
+                    replay_control = _ActiveReplay(
+                        len(raw_samples) if as_list else 0)
+                    self._active_replay = replay_control
                 if supersede:
                     # supersede 命令绕过运动互斥, 多条可以同时过审; 新旧由这里
                     # 的准入顺序定序, 不能靠随后锁外 `submit()` 的到达顺序。
@@ -1974,8 +2041,15 @@ class Session:
                 raise
         finally:
             if m in MOTION_COMMANDS:
+                replay_done: Optional[_ActiveReplay] = None
                 with self._lock:
                     self._motion_count = max(0, self._motion_count - 1)
+                    # 回放结束 (成功/取消/校验或前置条件失败/异常) 都必须清掉在途记录
+                    # 并置 `done` —— 否则 `trajectory_stop` 会一直等到它自己的超时。
+                    if m == "trajectory_replay" and replay_control is not None:
+                        if self._active_replay is replay_control:
+                            self._active_replay = None
+                        replay_done = replay_control
                     # ⚠ 只有这条命令所面对的仍是同一个已连接会话才记账:
                     # `disconnect()` 可能在命令阻塞期间清掉 `_arm` 与 unknown,
                     # 这里若无条件重标 unknown, `/api/health` 的 motionInFlight
@@ -1993,6 +2067,8 @@ class Session:
                         # 失败/被拒/被替换的接管不能清: 臂可能仍在走旧轨迹。
                         if same_link:
                             self._clear_motion_unknown_locked()
+                if replay_done is not None:
+                    replay_done.done.set()
 
     def _note_command(self, m: str, params: dict, value: Any,
                       exc: Optional[BaseException], *, duration_ms: float,
@@ -2007,13 +2083,23 @@ class Session:
         # 排队时被更新目标替换的接管命令根本没下发给臂, 不是操作员可见的失败:
         # 滑条连发是正常操作, 每条被替换的排队目标都记 ERROR 会淹没真正的失败。
         superseded = isinstance(exc, litearm.MotionSupersededError)
+        # 轨迹回放的 samples 可能有几万个点 —— 日志只记点数与倍率, 不把整条轨迹
+        # 抄进 JSONL (否则失败用例也会生成一条几 MB 的记录)。
+        logged_params = params
+        if m == "trajectory_replay":
+            samples = params.get("samples")
+            logged_params = {k: v for k, v in params.items() if k != "samples"}
+            if isinstance(samples, (list, tuple)):
+                logged_params["sample_count"] = len(samples)
+            elif "samples" in params:
+                logged_params["samples"] = samples
         fields: Dict[str, Any] = {
             "method": m,
             "outcome": ("superseded" if superseded
                         else "ok" if exc is None else "error"),
             "duration_ms": round(float(duration_ms), 1),
             "span_id": span,
-            "args": obs.redact_command_arguments(m, params),
+            "args": obs.redact_command_arguments(m, logged_params),
         }
         if exc is not None:
             fields["error_kind"] = type(exc).__name__
@@ -2041,6 +2127,96 @@ class Session:
                  level=None if notable else "DEBUG", span_id=span,
                  trace_id=obs.current_trace() if trace is _TRACE_UNSET else trace)
 
+    def _replay_stop_wait_s(self) -> float:
+        """`trajectory_stop` 的等待上限 (秒) —— 默认 15s, 单测可覆盖。"""
+        if self._trajectory_stop_wait_s is not None:
+            return float(self._trajectory_stop_wait_s)
+        if TRAJECTORY_STOP_WAIT_S != _TRAJECTORY_STOP_WAIT_DEFAULT_S:
+            return float(TRAJECTORY_STOP_WAIT_S)
+        return float(trajectory_replay.TRAJECTORY_STOP_WAIT_S)
+
+    def _run_trajectory_replay(self, arm: Arm, p: dict,
+                               on_event: Optional[Callable[[dict], None]]) -> dict:
+        """`trajectory_replay`: 校验 → 前置条件 → `joint_follow` 流式回放。"""
+        with self._lock:
+            replay = self._active_replay
+            state = self._state
+        arm_n = int(getattr(arm, "n", 0) or 0)
+        if arm_n <= 0:
+            q_state = trajectory_replay.state_q(state)
+            if q_state is not None:
+                arm_n = len(q_state)
+        # 校验先于任何运动/进度广播: 非法参数只抛 ValueError。
+        plan = trajectory_replay.validate_trajectory_params(
+            p, n_joints=arm_n)
+        total = plan.total
+        if replay is not None:
+            with self._lock:
+                if self._active_replay is replay:
+                    replay.sample_total = total
+                    replay.sample_index = 1
+                    replay.elapsed_ms = 0
+        with self._lock:
+            state = self._state
+            zero_g = self._zero_g_active_locked()
+        trajectory_replay.check_replay_preconditions(
+            state, zero_g_active=zero_g, total=total)
+
+        def get_state() -> Any:
+            with self._lock:
+                return self._state
+
+        def on_progress(frame: dict) -> None:
+            if replay is not None:
+                with self._lock:
+                    if self._active_replay is replay:
+                        current = frame.get("current")
+                        if isinstance(current, int) and not isinstance(current, bool):
+                            replay.sample_index = int(current)
+                        frame_total = frame.get("total")
+                        if (isinstance(frame_total, int)
+                                and not isinstance(frame_total, bool)):
+                            replay.sample_total = int(frame_total)
+                        elapsed = frame.get("elapsedMs")
+                        if isinstance(elapsed, int) and not isinstance(elapsed, bool):
+                            replay.elapsed_ms = int(elapsed)
+            self._broadcast(frame)
+
+        return trajectory_replay.stream_trajectory(
+            arm, plan,
+            stop_event=replay.cancel if replay is not None else None,
+            get_state=get_state,
+            on_progress=on_progress,
+            clock=self._trajectory_clock,
+            sleep=self._trajectory_sleep,
+        )
+
+    def _stop_trajectory(self) -> dict:
+        """`trajectory_stop`: 置取消并等回放收尾 (不碰 SDK, 走接管通道)。"""
+        with self._lock:
+            replay = self._active_replay
+            if replay is not None:
+                last_index = int(replay.sample_index)
+                last_total = int(replay.sample_total)
+                last_elapsed = int(replay.elapsed_ms)
+        if replay is None:
+            return {"stopped": False}
+        replay.cancel.set()
+        wait_s = self._replay_stop_wait_s()
+        if replay.done.wait(wait_s) or replay.done.is_set():
+            return {"stopped": True}
+        with self._lock:
+            if self._active_replay is replay:
+                last_index = int(replay.sample_index)
+                last_total = int(replay.sample_total)
+                last_elapsed = int(replay.elapsed_ms)
+        raise TrajectoryReplayError(
+            f"停止轨迹回放超时 ({wait_s:g}s 内回放未结束, 最后进度 "
+            f"{last_index}/{last_total} @ {last_elapsed}ms) —— "
+            f"回放可能仍在运行, 请使用急停或失能",
+            stage="stop", sample_index=last_index,
+            sample_total=last_total, elapsed_ms=last_elapsed)
+
     def _run_command(self, arm: Arm, m: str, p: dict,
                      on_event: Optional[Callable[[dict], None]]) -> Any:
         """在命令执行器线程上跑一条 SDK 调用 (串行域内)。"""
@@ -2049,6 +2225,12 @@ class Session:
             # 还在途中就开始了, 而这一条命令本身可能一直不返回。
             self._note_flash_stall()
         try:
+            if m == "trajectory_replay":
+                # 流式回放: 100Hz joint_follow (无逐点到位门限), 自带接近/保持。
+                return self._run_trajectory_replay(arm, p, on_event)
+            if m == "trajectory_stop":
+                # 不碰 SDK: 只置取消事件并等回放线程收尾。
+                return self._stop_trajectory()
             if m == "enable":
                 arm.enable()
                 return None
