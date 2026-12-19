@@ -57,7 +57,11 @@
     "readyPoseTitle": "移动至推荐工作就绪姿态 Home",
     "speed": "速度",
     "speedDown": "降低速度",
-    "speedUp": "提高速度"
+    "speedUp": "提高速度",
+    "speedHint": "百分比是单条运动的倍率（movej/movel 的 speed），不是全局调速器。关节速度按额定 J1–J4 180°/s、J5–J7 225°/s 换算；TCP 速度随位姿变化，不能用一个固定数值表示。",
+    "speedRated": "J1–J4 ≤ {{j14}} °/s · J5–J7 ≤ {{j57}} °/s",
+    "speedUnit": "J1–J4 速度（°/s）",
+    "speedUnitTitle": "输入 J1–J4 的角速度，按 180°/s 额定换算成百分比；J5–J7 的额定速度更高。"
   },
   "cartesian": {
     "title": "末端点位微调",
