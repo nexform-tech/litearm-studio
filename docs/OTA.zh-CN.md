@@ -94,8 +94,10 @@ UI
 | 平台键 | 清单产物 | 使用方 |
 | :--- | :--- | :--- |
 | `windows-amd64` | `latest-windows-amd64.json` | Windows 单文件可执行程序 |
-| `linux-amd64` | `latest-linux-amd64.json` | Linux 便携单文件 |
-| `linux-amd64-deb` | `latest-linux-amd64-deb.json` | 安装到 `/usr/lib/litearm-studio` 的 Debian 包 |
+| `linux-amd64` | `latest-linux-amd64.json` | Linux 便携单文件，x86-64 |
+| `linux-amd64-deb` | `latest-linux-amd64-deb.json` | 安装到 `/usr/lib/litearm-studio` 的 Debian 包，x86-64 |
+| `linux-arm64` | `latest-linux-arm64.json` | Linux 便携单文件，arm64 |
+| `linux-arm64-deb` | `latest-linux-arm64-deb.json` | 安装到 `/usr/lib/litearm-studio` 的 Debian 包，arm64 |
 
 客户端从 `sys.platform` 和 `platform.machine()` 推导 `platform`。未知平台，或清单里的 `platform`/`kind` 与当前安装形态不一致时，必须拒绝。
 
@@ -256,7 +258,8 @@ python packaging/update_manifest.py \
   --out upload/latest-windows-amd64.json
 ```
 
-Linux leg 写两份：
+每个 Linux 架构 leg 各写两份清单；arm64 leg 与下面的 amd64 示例完全相同，只需把 `amd64`
+换成 `arm64`（输出文件为 `latest-linux-arm64.json` / `latest-linux-arm64-deb.json`）：
 
 ```bash
 # 工作目录：仓库根目录，Packaging 和 Checksums 之后。

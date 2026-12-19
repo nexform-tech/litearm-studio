@@ -7,13 +7,17 @@
 #             only when `release` produced a new tag, and only then: a push to
 #             main that releases nothing must not spend two runners on a build.
 #
-# The `package` job builds per platform (matrix):
-#   · ubuntu-22.04 — the one-file portable executable, plus a `.deb` built from a
-#     second, directory-shaped build (`LITEARM_STUDIO_BUNDLE_MODE=onedir`). The
-#     `.deb` is the only artifact that can set the serial-port permission and
+# The `package` job builds per platform and CPU architecture (matrix):
+#   · ubuntu-22.04 — the x86-64 Linux one-file portable executable, plus a `.deb`
+#     built from a second, directory-shaped build (`LITEARM_STUDIO_BUNDLE_MODE=onedir`).
+#     The `.deb` is the only artifact that can set the serial-port permission and
 #     register a desktop entry. The host is pinned because the package declares a
 #     `libc6 (>= 2.35)` floor, so it must not be built on anything newer either.
-#   · windows-latest — the one-file `.exe`.
+#   · ubuntu-22.04-arm — the same Linux artifacts for arm64 (for example Jetson
+#     Orin running Ubuntu 22.04). Built natively on the arm64 runner, never
+#     cross-compiled: PyInstaller freezes the interpreter it runs on, and the
+#     smoke test has to start the package on the same architecture.
+#   · windows-latest — the one-file `.exe` (x86-64).
 #
 # The window backend is written per platform rather than detected, on purpose:
 # the Linux leg borrows the system WebKitGTK, and a build host missing it fails
@@ -71,8 +75,9 @@ jobs:
     # Pin to a moving major tag (`@v1`), or to a commit SHA for maximum safety.
     uses: nexform-tech/workflows/.github/workflows/release.yml@v1
 
-  # 打包 (计划 Phase 5): Windows / Linux 各一个单文件可执行程序, 挂到刚发的 release。
-  # 只有真的发了新版才跑 (`needs.release.outputs.new_tag`), 否则纯属浪费 runner。
+  # 打包 (计划 Phase 5): Windows / Linux (x86-64 与 arm64) 各一个单文件可执行程序,
+  # 挂到刚发的 release。只有真的发了新版才跑 (`needs.release.outputs.new_tag`),
+  # 否则纯属浪费 runner。
   package:
     needs: release
     if: needs.release.outputs.new_tag != ''
@@ -82,14 +87,20 @@ jobs:
         include:
           - os: ubuntu-22.04
             suffix: linux-amd64
+            arch: amd64
             # ⚠ 窗口后端逐平台写死, 不靠自动判据: Linux 借系统的 WebKitGTK（见下面的
             # apt 那步）, 其余平台用系统自带的内核。写死之后, 构建机上少了谁都会
             # **当场失败**, 而不是换一个体积差 4 倍的后端悄悄发出去。
             # ⚠ 之所以放在 matrix 而不是直接写表达式: `runner` 上下文在 job 一级的
             # `env` 里不合法（`matrix` 合法）—— 见 `LITEARM_STUDIO_WINDOW_BACKEND`。
             window_backend: gtk
+          - os: ubuntu-22.04-arm
+            suffix: linux-arm64
+            arch: arm64
+            window_backend: gtk
           - os: windows-latest
             suffix: windows-amd64.exe
+            arch: amd64
             window_backend: native
     runs-on: ${{ matrix.os }}
     permissions:
@@ -163,7 +174,9 @@ jobs:
         # 静默换成自带 Qt 的 243 MB 产物（见 packaging/build.py）。
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3-gi python3-venv gir1.2-webkit2-4.1
+          # ⚠ `libpython3.10` 与 `packaging/deb.Dockerfile` 同一条理由: `python3-venv`
+          # 不保证带来 PyInstaller 冻结时链接的共享库 (最小镜像里没有), 两个架构都显式装。
+          sudo apt-get install -y python3-gi python3-venv libpython3.10 gir1.2-webkit2-4.1
 
       - name: Install the SDK, the daemon and PyInstaller
         working-directory: litearm-studio
@@ -261,6 +274,7 @@ jobs:
           "$PYTHON" packaging/deb.py \
             --binary packaging/dist/litearm-studio-daemon \
             --version "$VERSION" \
+            --arch "${{ matrix.arch }}" \
             --outdir upload
 
       # The package is built on 22.04 (the glibc floor) but has to start on newer
@@ -275,7 +289,7 @@ jobs:
         shell: bash
         run: |
           "$PYTHON" packaging/smoke.py \
-            "upload/litearm-studio_${VERSION#v}_amd64.deb"
+            "upload/litearm-studio_${VERSION#v}_${{ matrix.arch }}.deb"
 
       - name: Name the artifact (windows)
         if: runner.os == 'Windows'
@@ -314,22 +328,24 @@ jobs:
         working-directory: litearm-studio
         shell: bash
         run: |
+          # The platform key carries the architecture: an arm64 client reads
+          # latest-linux-arm64.json and never downloads an x86-64 binary.
           python packaging/update_manifest.py \
             --version "$VERSION" \
             --tag "$VERSION" \
             --minimum "${LITEARM_STUDIO_MINIMUM_VERSION:-}" \
-            --platform linux-amd64 \
+            --platform "linux-${{ matrix.arch }}" \
             --kind exe \
-            --asset "upload/litearm-studio-${VERSION#v}-linux-amd64" \
-            --out upload/latest-linux-amd64.json
+            --asset "upload/litearm-studio-${VERSION#v}-${{ matrix.suffix }}" \
+            --out "upload/latest-linux-${{ matrix.arch }}.json"
           python packaging/update_manifest.py \
             --version "$VERSION" \
             --tag "$VERSION" \
             --minimum "${LITEARM_STUDIO_MINIMUM_VERSION:-}" \
-            --platform linux-amd64-deb \
+            --platform "linux-${{ matrix.arch }}-deb" \
             --kind deb \
-            --asset "upload/litearm-studio_${VERSION#v}_amd64.deb" \
-            --out upload/latest-linux-amd64-deb.json
+            --asset "upload/litearm-studio_${VERSION#v}_${{ matrix.arch }}.deb" \
+            --out "upload/latest-linux-${{ matrix.arch }}-deb.json"
 
       # 清单签名：私钥只在 secret 里，写进 runner 的临时文件后立刻删掉。没有配置
       # secret 时**不**阻断发布，但要留下一条 warning —— 否则"忘记配置"会以

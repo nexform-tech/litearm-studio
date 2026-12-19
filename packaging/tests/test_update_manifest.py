@@ -164,3 +164,22 @@ def test_urls_the_updater_would_reject_are_refused_at_generation(tmp_path):
         manifest.build_manifest(
             version="0.27.0", platform="linux-amd64-deb", kind="deb", asset=asset,
             notes_url="http://docs.example.test/litearm/0.27.0")
+
+
+def test_arm64_deb_manifest_uses_the_arm64_platform_key(tmp_path):
+    """The arm64 leg writes its own manifest under `linux-arm64-deb`.
+
+    The updater derives the platform key from `platform.machine()` (`aarch64` ->
+    `arm64`) and looks for `latest-linux-arm64-deb.json`; the asset it describes
+    has to be the arm64 `.deb`, not the amd64 one.
+    """
+    asset = _asset(tmp_path, "litearm-studio_0.27.0_arm64.deb")
+
+    doc = manifest.build_manifest(
+        version="0.27.0", platform="linux-arm64-deb", kind="deb", asset=asset)
+
+    assert doc["platform"] == "linux-arm64-deb"
+    assert doc["kind"] == "deb"
+    assert doc["asset"]["name"] == "litearm-studio_0.27.0_arm64.deb"
+    assert doc["asset"]["url"].endswith(
+        "/v0.27.0/litearm-studio_0.27.0_arm64.deb")
