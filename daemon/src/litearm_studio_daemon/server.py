@@ -25,6 +25,7 @@ import asyncio
 import contextvars
 import json
 import logging
+import math
 import os
 import socket
 import sys
@@ -48,6 +49,7 @@ from .errors import UpdateInProgressError, UpdateRequiredError, error_to_dict
 from .statemap import jsonable
 from .session import (ENERGY_DOWN_COMMANDS, READ_COMMANDS, TAKEOVER_COMMANDS,
                       Session, is_gripper_command, joint_move_timeout_s)
+from .trajectory_replay import TRAJECTORY_TIMEOUT_HEADROOM_S
 
 log = logging.getLogger("litearm_studio_daemon.server")
 
@@ -85,6 +87,8 @@ def command_timeout_s(method: str, params: Optional[dict] = None,
     * `move_path` 固定用 180s（与 daemon 的 `MOVE_PATH_TIMEOUT_MIN_S` 配套）；
     * `movej`/`movej_sync` 按目标行程与倍率估算，与 daemon 的
       `joint_move_timeout_s` 同口径，再留出传输余量；
+    * `trajectory_replay` 按记录时长 / 回放倍率加 60s 余量估算（100Hz 流式回放
+      可能长达数分钟）；
     * 其余命令套 `COMMAND_TIMEOUT_S` 兜底。
     """
     if method == "move_path":
@@ -97,6 +101,30 @@ def command_timeout_s(method: str, params: Optional[dict] = None,
             budget = joint_move_timeout_s(
                 0.0, q, current_q, 1.0 if speed is None else speed)
             return max(COMMAND_TIMEOUT_S, budget + COMMAND_TIMEOUT_HEADROOM_S)
+    if method == "trajectory_replay" and isinstance(params, dict):
+        samples = params.get("samples")
+        speed = params.get("speed")
+        if speed is None:
+            speed = 1.0
+        duration_s: Optional[float] = None
+        if (isinstance(samples, (list, tuple)) and len(samples) >= 2
+                and isinstance(samples[0], dict)
+                and isinstance(samples[-1], dict)):
+            t0 = samples[0].get("t")
+            t1 = samples[-1].get("t")
+            if (isinstance(t0, (int, float)) and not isinstance(t0, bool)
+                    and isinstance(t1, (int, float)) and not isinstance(t1, bool)
+                    and math.isfinite(t0) and math.isfinite(t1)
+                    and t1 >= t0):
+                duration_s = float(t1) - float(t0)
+        if (duration_s is not None
+                and isinstance(speed, (int, float))
+                and not isinstance(speed, bool)
+                and math.isfinite(speed)
+                and 0.1 <= float(speed) <= 2.0):
+            return max(COMMAND_TIMEOUT_S,
+                       duration_s / float(speed)
+                       + TRAJECTORY_TIMEOUT_HEADROOM_S)
     return COMMAND_TIMEOUT_S
 
 #: 每个客户端**上行**队列的上限, 与下行队列的 256 同一条纪律 (见 `_enqueue_uplink`)。
@@ -219,6 +247,8 @@ def _is_parallel_frame(raw: str) -> bool:
       UI 上 X/Y/Z 在运动期间冻结的原因。
     * `stop_jog` —— 松手停止必须能在续段 `movel` 在途时立刻执行; 排在后面就等于
       "松手后继续走完 16×步长"。它在固件侧是受控接管, 不改变机器状态以外的语义。
+    * `trajectory_stop` —— 轨迹回放可能在 `_executor` 上流式跑几分钟, 停止请求
+      必须绕开有序队列走接管通道 (它本身不碰 SDK)。
 
     真正的 SDK 串行/同名命令配对由 `Session` 的只读通道、`_tcp_gate` 与
     `_takeover_executor` 负责。
