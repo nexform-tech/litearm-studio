@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import i18n from '@/i18n'
 import {
+  JOINT_JOG_INTERVAL_MS,
+  JOINT_JOG_SPEED,
+  JOINT_JOG_STEP_PCT,
   JOINT_LIMITS,
   NEXT_SEGMENT_MAX_ROT_RAD,
   NEXT_SEGMENT_MAX_TRANS_M,
@@ -115,6 +118,20 @@ describe('movelUnsettled', () => {
     expect(movelUnsettled(null)).toBe(false)
     expect(movelUnsettled(undefined)).toBe(false)
     expect(movelUnsettled({ ok: true })).toBe(false)
+  })
+})
+
+describe('joint jog step rate', () => {
+  it('stays within what the 10% speed cap can track on Litearm1.12.3 firmware', () => {
+    // 固件 speed_limit 1.75 rad/s × 点动倍率上限 10% = 0.175 rad/s；最广的关节量程
+    // 约 5.62 rad（J3）。目标推进速度超过它，长按目标就会跑在手臂前面、松手拖尾
+    // （PR #292 实机观察约 2 s）。
+    const maxRangeRad = Math.max(...JOINT_LIMITS.map((r) => r.max - r.min))
+    const pctPerSec = (JOINT_JOG_STEP_PCT * 1000) / JOINT_JOG_INTERVAL_MS
+    const targetRadPerSec = (pctPerSec / 100) * maxRangeRad
+    const trackableRadPerSec = 1.75 * JOINT_JOG_SPEED
+    expect(targetRadPerSec).toBeCloseTo(0.1405, 4)
+    expect(targetRadPerSec).toBeLessThan(trackableRadPerSec)
   })
 })
 

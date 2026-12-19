@@ -1,7 +1,7 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
-import { MODE_INTENT_TIMEOUT_MS } from './soloUtils'
+import { JOINT_JOG_STEP_PCT, MODE_INTENT_TIMEOUT_MS } from './soloUtils'
 
 // 这组用例渲染真实的 useSoloState，覆盖它的**自身逻辑**（点动手势、步长单位换算、模式
 // 意图对账、关节下发目标），而不是 soloUtils 里那些纯函数。useSoloState.test.ts 只测
@@ -1139,6 +1139,7 @@ describe('useSoloState mode-intent reconciliation', () => {
 describe('joint hold-to-jog', () => {
   it('advances one joint at the 10% cap and stops on release', async () => {
     const { result } = await renderSolo()
+    const beforePct = result.current.joints[0].pct
     mocks.movej.mockClear()
 
     act(() => result.current.startJointJog(0, 1))
@@ -1150,7 +1151,8 @@ describe('joint hold-to-jog', () => {
       { supersede?: boolean },
     ]
     expect(firstTarget).toHaveLength(7)
-    expect(firstTarget[0]).toBeGreaterThan(-1)
+    // 每拍只推进一个 JOINT_JOG_STEP_PCT（本用例限位 [-1, 1]，100% = 2 rad）。
+    expect(firstTarget[0]).toBeCloseTo(-1 + ((beforePct + JOINT_JOG_STEP_PCT) * 2) / 100, 10)
     expect(firstSpeed).toBeCloseTo(0.1, 6)
     expect(firstOpts).toEqual({ supersede: true })
     expect(result.current.joints[0].pct).toBeGreaterThan(50)
