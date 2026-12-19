@@ -117,6 +117,15 @@ const createAxisLabelSprite = (text: string, hexColor: number, pos: THREE.Vector
 /** J1–J7 的转轴颜色；同一关节的 `+` 与 `−` 共用一种颜色，靠标签区分方向。 */
 const JOINT_AXIS_COLORS = [0xff6b6b, 0xffa94d, 0xffd43b, 0x51cf66, 0x22b8cf, 0x4dabf7, 0xcc5de8]
 
+/**
+ * 已解析网格几何体的模板缓存（按解析后的 URL 键控）。打开大图查看器会挂载第二个
+ * RobotViewport，以前要重新下载并解析全部 9 个 STL（约 6.6 MB），模型要等好几秒
+ * 才出现。这里存一份不挂进场景的模板几何体；后续视口命中缓存后 clone 一份（只复制
+ * 顶点数组，几毫秒），不再走网络和 STL 解析。clone 出来的几何体归各自场景所有，
+ * 卸载时照常 dispose；模板本身从不渲染，不占 GPU 资源，只保留约 6.6 MB CPU 内存。
+ */
+const meshGeometryCache = new Map<string, THREE.BufferGeometry>()
+
 const createLabeledAxes = (axisLength: number, groupName: string) => {
   const group = new THREE.Group()
   group.name = groupName
@@ -788,6 +797,18 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
       if (disposed) return
       meshesStarted += 1
       pending.add(path)
+      const cached = meshGeometryCache.get(path)
+      if (cached) {
+        // 几何体模板命中：同步建网格并挂上，不走网络、不重新解析 STL。
+        pending.delete(path)
+        meshesFinished += 1
+        const mesh = new THREE.Mesh(cached.clone(), material ?? new THREE.MeshPhongMaterial())
+        tuneMaterials(mesh)
+        done(mesh)
+        scheduleRender()
+        if (urdfLoaded && meshesFinished === meshesStarted) finalize()
+        return
+      }
       loadMesh(path, meshManager, material, (obj, err) => {
         pending.delete(path)
         meshesFinished += 1
@@ -798,6 +819,14 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
           return
         }
         if (err) failedMeshes.push(path)
+        else if (obj) {
+          const mesh = obj as THREE.Mesh
+          if (mesh.isMesh && mesh.geometry) {
+            // 模板单独 clone 一份，原几何体随当前场景在卸载时正常释放。
+            meshGeometryCache.set(path, mesh.geometry.clone())
+          }
+          tuneMaterials(obj)
+        }
         // 先让 urdf-loader 把网格挂到 link 上，再排渲染帧。
         done(obj, err)
         scheduleRender()

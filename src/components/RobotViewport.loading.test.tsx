@@ -107,8 +107,11 @@ function completeMesh(i: number, x = 1, err?: Error) {
   if (!entry) throw new Error(`mesh ${i} was not requested`)
   let mesh: THREE.Mesh | undefined
   if (!err) {
-    mesh = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.1), new THREE.MeshBasicMaterial())
-    mesh.position.set(x, 0, 0)
+    // 像真实 STL 一样把位置烘进几何体（urdf-loader 会把 mesh.position 归零），
+    // 这样几何体缓存 clone 后位置不变。
+    const geometry = new THREE.BoxGeometry(0.1, 0.1, 0.1)
+    geometry.translate(x, 0, 0)
+    mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial())
   }
   entry.done(mesh, err)
 }
@@ -129,10 +132,14 @@ function stubCanvasContext() {
   ) => (type === '2d' ? ctx : {})) as never)
 }
 
+/** 每条用例用独立的网格 URL，避免命中别的用例填进模块级几何体缓存的内容。 */
+let testSeq = 0
+
 beforeEach(() => {
   state.manager = null
   state.pendingMeshes = []
-  state.meshUrls = Array.from({ length: 9 }, (_, i) => `mesh-${i}.STL`)
+  const seq = ++testSeq
+  state.meshUrls = Array.from({ length: 9 }, (_, i) => `test-${seq}-mesh-${i}.STL`)
   state.robot = makeRobot(state.meshUrls.length)
 
   // `isWebGLAvailable()` probes a bare context; the renderer itself is mocked.
@@ -181,7 +188,7 @@ it('frames what did load when a mesh fails instead of waiting forever', () => {
 
   expect(robot.position.x).toBeCloseTo(-1)
   expect(error).toHaveBeenCalledWith(expect.stringContaining('1 mesh(es) failed to load'))
-  expect(error).toHaveBeenCalledWith(expect.stringContaining('mesh-8.STL'))
+  expect(error).toHaveBeenCalledWith(expect.stringContaining(state.meshUrls[8]))
 })
 
 it('frames a stalled load at the watchdog, then reframes when the last mesh arrives', async () => {
@@ -200,7 +207,7 @@ it('frames a stalled load at the watchdog, then reframes when the last mesh arri
   await vi.advanceTimersByTimeAsync(2_000)
   expect(robot.position.x).toBeCloseTo(-1)
   expect(warn).toHaveBeenCalledWith(expect.stringContaining('framing after 30 s'))
-  expect(warn).toHaveBeenCalledWith(expect.stringContaining('mesh-8.STL'))
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining(state.meshUrls[8]))
 
   // The hung request finally completes: the model is complete, so fit it again
   // instead of leaving the camera on the partial envelope.
@@ -219,6 +226,21 @@ it('schedules a render when the meshes attach even if the manager missed them', 
   raf.mockClear()
   completeMesh(8)
   expect(raf).toHaveBeenCalled()
+})
+
+it('reuses parsed mesh geometry for a second viewport instead of reloading', () => {
+  const first = render(<RobotViewport />)
+  for (let i = 0; i < 9; i++) completeMesh(i)
+  first.unmount()
+
+  // 打开大图查看器会挂载第二个视口并请求同一批 URL：几何体应从缓存 clone，
+  // 不再发起网格加载，而且挂载完就能立刻取景。
+  state.robot = makeRobot(state.meshUrls.length)
+  state.pendingMeshes = []
+  render(<RobotViewport />)
+  const robot = state.robot as THREE.Object3D
+  expect(state.pendingMeshes).toHaveLength(0)
+  expect(robot.position.x).toBeCloseTo(-1)
 })
 
 it('keeps the contact shadow under the base when framing recentres the arm', () => {
@@ -255,7 +277,7 @@ it('keeps the contact shadow under the base when framing recentres the arm', () 
 
   // 姿态伸展后再次聚焦：取景重新以包围盒居中，底座和阴影仍要一起移动。
   for (let i = 0; i < 9; i++) {
-    robot.children[i].children[0].position.x = 3
+    ;(robot.children[i].children[0] as THREE.Mesh).geometry.translate(2, 0, 0)
   }
   act(() => viewport.current!.focus())
   expect(robot.position.x).toBeCloseTo(-3)
