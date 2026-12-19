@@ -9,6 +9,7 @@ export type {
   JointParams,
   LicenseRecord,
   LicenseSnapshot,
+  MovelResult,
   Pose6,
   RobotState,
 } from './client'

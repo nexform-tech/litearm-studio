@@ -22,6 +22,7 @@ import {
   fitJointPct,
   fitJoints,
   jointTargetFrom,
+  movelUnsettled,
   nextSegmentPoints,
   normalizeLimits,
   parseJog,
@@ -418,15 +419,47 @@ export function useSoloState() {
   const jogHoldingRef = useRef(false)
   const jogGenRef = useRef(0)
   const jogContinuousRef = useRef(false)
+  //: 当前这一次按住期间的**固定目标位姿**（位置 + 旋转矩阵）。
+  //: 按下时从实测 TCP 锚定，续段只在它上面叠加步长 —— 每段回读实测 TCP 当基准会把
+  //: 单段到位残差 / 重力下垂（0.6–1.5mm）逐段累积成持续下坠（issue #299）。
+  //: 松手 / 重新按下 / 点「同步当前位姿」时作废或重新锚定。
+  const jogTargetRef = useRef<[number[], Mat3] | null>(null)
 
   const runJog = useCallback(
     async (gen: number, axis: 'X' | 'Y' | 'Z', isRot: boolean, step: number, frame: Frame, speed: number) => {
       let first = true
       try {
         while (gen === jogGenRef.current) {
-          const pose6 = await armClient.getTcpPose()
-          // 异步等待期间如果被新操作覆盖，直接退出
-          if (gen !== jogGenRef.current) break
+          // 按住期间状态变成零重力 / 故障 / 失能：固件会拒绝 movel，零重力下臂还会
+          // 在重力下继续下垂。立即停住续段，不要一条条撞上拒绝再报错。
+          const st = armStateRef.current
+          if (st && (
+            st.state === 'zero_gravity' ||
+            st.state === 'fault' ||
+            st.faulted ||
+            !st.enabled ||
+            (Array.isArray(st.errs) && st.errs.some((e) => e >= 8))
+          )) {
+            jogHoldingRef.current = false
+            break
+          }
+
+          // 固定目标只在按下后的首段锚定一次；续段不再回读实测 TCP（issue #299）。
+          if (!jogTargetRef.current) {
+            const pose6 = await armClient.getTcpPose()
+            // 异步等待期间如果被新操作覆盖，直接退出
+            if (gen !== jogGenRef.current) break
+            if (!Array.isArray(pose6) || pose6.length < 6 || pose6.some((v) => !Number.isFinite(v))) {
+              throw new Error('empty tcp pose')
+            }
+            // 等待期间可能刚点过「同步当前位姿」重新锚定；已经有目标就不再覆盖。
+            if (!jogTargetRef.current) {
+              jogTargetRef.current = [
+                [pose6[0], pose6[1], pose6[2]],
+                rpyToMat3(pose6[3], pose6[4], pose6[5]),
+              ]
+            }
+          }
           // 续段必须处于按住状态才继续
           if (!first && !jogHoldingRef.current) break
 
@@ -440,10 +473,11 @@ export function useSoloState() {
           first = false
 
           // 本地生成笛卡尔路点；daemon 只有 movel（单条直线），逐段下发末点目标。
-          let p: [number[], number[][]] = [
-            [pose6[0], pose6[1], pose6[2]],
-            rpyToMat3(pose6[3], pose6[4], pose6[5]),
-          ]
+          // 从上一次**目标**继续叠加：旋转只改 R（位置保持锚定值），平移只改位置
+          // （R 保持锚定值），所以续段天然保持另一组分量不变。
+          const base = jogTargetRef.current
+          if (!base) break
+          let p: [number[], number[][]] = [base[0], base[1]]
           for (let i = 0; i < points; i++) {
             p = jogPose(p, axis, isRot ? 'rotate' : 'translate', step, frame)
           }
@@ -451,7 +485,18 @@ export function useSoloState() {
           if (gen !== jogGenRef.current) break
           const rpy = mat3ToRpy(p[1] as Mat3)
           const target: Pose6 = [p[0][0], p[0][1], p[0][2], rpy[0], rpy[1], rpy[2]]
-          await armClient.movel(target, speed / 100)
+          // 先记下新目标再发：在途期间点「同步当前位姿」可以把下一段重新锚定到实测。
+          jogTargetRef.current = p
+          const outcome = await armClient.movel(target, speed / 100)
+          if (gen !== jogGenRef.current) break
+          // 这一段没有停在目标上（回读 TCP 超出容差 / 被别的运动作废）：停住续段并
+          // 提示，不把偏差默默带进下一段（issue #299）。
+          if (movelUnsettled(outcome)) {
+            jogHoldingRef.current = false
+            jogTargetRef.current = null
+            toast.warning(t('solo:cartesian.jogUnsettled'), { id: 'solo-cart-jog-unsettled' })
+            break
+          }
           // 点动也是运动指令：这一段走完就说明规划链路是通的，上一次失败（例如固件多发了
           // 一条 0x4E，已按脱同步报过错）的红框必须跟着消失 —— 否则操作员会一直以为它还没好。
           // 只认**当前这一代**：新一次点动已经接管时，上一代迟到的成功不能抹掉新一代的失败。
@@ -464,6 +509,7 @@ export function useSoloState() {
           // 毫无反应，操作员只能反复按。走统一报错（toast id 相同 ⇒ 不会刷屏）。
           reportError('solo:ops.cartesianJog', err)
           jogHoldingRef.current = false
+          jogTargetRef.current = null
         }
       } finally {
         if (gen === jogGenRef.current) {
@@ -471,7 +517,7 @@ export function useSoloState() {
         }
       }
     },
-    [reportError],
+    [reportError, t],
   )
 
   // 进入仿真：沿用实机模式的当前关节姿态作为纯前端临时模拟的起点，
@@ -594,6 +640,35 @@ export function useSoloState() {
   // 实机模式以广播的真实状态为准（zero_gravity ⇔ 零重力），避免 UI 与实际不符；
   // 切换指令在途时先按意图显示（modeIntent），仿真/未连接时退回本地选择。
   const realMode: ArmMode = s.modeIntent ?? broadcastMode ?? s.mode
+
+  // 笛卡尔运动（点动 / movel）在零重力或故障下会被固件拒绝（零重力下臂还会继续
+  // 下垂）。零重力门禁把广播与意图都算上：进入时立刻生效，退出时等广播确认真正回到
+  // 位置控制才放行。故障门禁包含控制器 fault 与逐轴 errs>=8。
+  const cartesianZeroGravityBlocked =
+    s.real && (realMode === '零重力' || broadcastMode === '零重力')
+  const realFaulted = realJointFault || realStateFault
+
+  /** 笛卡尔运动前的统一门禁：未连接 / 不支持 / 零重力 / 故障 / 未使能都给明确提示。 */
+  const ensureCartesianMotionAllowed = useCallback((): boolean => {
+    if (!ensureRealConnected()) return false
+    if (cartHintKey) {
+      toast.warning(t(cartHintKey), { id: 'solo-cart-unsupported' })
+      return false
+    }
+    if (cartesianZeroGravityBlocked) {
+      toast.warning(t('solo:cartesian.zeroGravityHint'), { id: 'solo-cart-zero-gravity' })
+      return false
+    }
+    if (realFaulted) {
+      toast.warning(t('solo:cartesian.faultHint'), { id: 'solo-cart-fault' })
+      return false
+    }
+    if (!enableOn) {
+      toast.warning(t('common:errors.notEnabled'), { id: 'solo-not-enabled' })
+      return false
+    }
+    return true
+  }, [ensureRealConnected, cartHintKey, cartesianZeroGravityBlocked, realFaulted, enableOn, t])
 
   // 零重力是一颗可反复开关的按钮：按一下进入（固件 zero_g_start），再按一下退出
   // （zero_g_stop，固件没有 hold 指令）。目标模式由**当前显示的模式**取反，
@@ -772,6 +847,8 @@ export function useSoloState() {
     cartUnsupported,
     /** 探测没问出来（`conn.cartProbeSilent`）—— 与上一条配对，决定说哪一句话。 */
     cartProbeSilent,
+    /** 零重力模式（含在途意图/广播确认）下笛卡尔面板与运动须禁用。 */
+    cartesianZeroGravityBlocked,
     /** 笛卡尔不可用时该显示的文案键；可用时为 `null`。 */
     cartHintKey,
     /** 没有位姿读数时 PosePanel 该显示的那一句（读取中/失败/未连接/仿真/不支持）。 */
@@ -958,18 +1035,8 @@ export function useSoloState() {
     },
 
     movelTarget: async (targetPos: [number, number, number], targetRpy: [number, number, number]) => {
-      if (!ensureRealConnected()) return
-      if (cartHintKey) {
-        // 笛卡尔不可用：movel 一定被拒。与其让操作员看到一句固件内部的报错，不如直说。
-        // ⚠ 说哪一句由成因决定 —— "固件没编"与"没探测出来"是两件不同的事。
-        toast.warning(t(cartHintKey), { id: 'solo-cart-unsupported' })
-        return
-      }
-      if (!enableOn) {
-        // 原来这里静默 return —— 点「发送」什么都不会发生，操作员只能反复点。
-        toast.warning(t('common:errors.notEnabled'), { id: 'solo-not-enabled' })
-        return
-      }
+      // 笛卡尔不可用 / 零重力 / 故障 / 未使能都在这里给出明确提示，不静默也不让固件刷报错。
+      if (!ensureCartesianMotionAllowed()) return
       try {
         await armClient.movel([...targetPos, ...targetRpy] as Pose6, s.speed / 100)
         setLastError(null)
@@ -989,6 +1056,11 @@ export function useSoloState() {
         setCartPose(pose)
         setCartPoseError(null)
         setCartPoseAt(Date.now())
+        // 同步也把当前点动的固定目标重新锚定到实测位姿：下一段从实测继续（issue #299）。
+        jogTargetRef.current = [
+          [pose[0], pose[1], pose[2]],
+          rpyToMat3(pose[3], pose[4], pose[5]),
+        ]
         // 同一类错误的成功必须把它清掉：否则「读取位姿失败」会一直挂在故障灯旁边，
         // 哪怕紧接着这次读取已经成功。只清这条读操作自己的错误 —— 读通了不代表运动
         // 链路恢复，一次成功的读取不能抹掉「运动失败」那个更重的结论。
@@ -1015,19 +1087,8 @@ export function useSoloState() {
     onJogPress: (label: string) => {
       // 仿真模式纯前端：笛卡尔点动需要 IK/位姿 RPC，不与真机交互；未连接同理。
       // 面板通常已置灰，这里兜住其它调用方并给出提示，而不是静默。
-      if (!ensureRealConnected()) return
-      // 未使能时每一条 movel 都会被固件以 `ERR [3A,3]` 拒。面板已按 `enabled` 置灰，
-      // 这里再兜一层：别的入口（快捷键/未来调用方）不能绕过使能门禁刷出一串报错。
-      if (!enableOn) {
-        toast.warning(t('common:errors.notEnabled'), { id: 'solo-not-enabled' })
-        return
-      }
-      // 固件没有笛卡尔规划：点动的每一段都会以 movel 下发并被拒。面板已置灰，这里
-      // 兜住任何其它调用方，免得变成一串重复的固件报错。
-      if (cartHintKey) {
-        toast.warning(t(cartHintKey), { id: 'solo-cart-unsupported' })
-        return
-      }
+      // 未使能 / 零重力 / 故障 / 固件无笛卡尔规划同样在门禁里给出明确提示。
+      if (!ensureCartesianMotionAllowed()) return
       const jog = parseJog(label)
       if (!jog) return
       const isRot = jog.axis === 'RX' || jog.axis === 'RY' || jog.axis === 'RZ'
@@ -1037,6 +1098,8 @@ export function useSoloState() {
       const gen = ++jogGenRef.current
       jogHoldingRef.current = true
       jogContinuousRef.current = false
+      // 新一次按下必须从实测 TCP 重新锚定固定目标，不能沿用上一次按住的基准。
+      jogTargetRef.current = null
       void runJog(gen, baseAxis, isRot, step, s.frame, s.speed)
     },
     onJogRelease: () => {
@@ -1044,6 +1107,8 @@ export function useSoloState() {
       // ⚠ `stop_jog` 暂时关闭（见 `STOP_JOG_ON_RELEASE`）：在途续段会走完，但它已按
       // 50mm/20° 封顶（`nextSegmentPoints`），这是为了避免固件在 movej 接管时锁故障掉臂。
       jogHoldingRef.current = false
+      // 松手后下一次按下要重新从实测 TCP 锚定（issue #299）。
+      jogTargetRef.current = null
       if (jogContinuousRef.current) {
         jogGenRef.current++ // 作废在途连续链路
         jogContinuousRef.current = false
