@@ -9,6 +9,15 @@ export type DaemonErrorInfo = {
   code?: number
   /** 激活那条路的短码（`activation.py` 的 `ActivationError.reason` / `LicenseFileError.reason`）。 */
   reason?: string
+  /** 轨迹回放失败的结构化字段（`TrajectoryReplayError`：阶段、失败采样序号与底层成因）。 */
+  stage?: string
+  sampleIndex?: number
+  sampleTotal?: number
+  elapsedMs?: number
+  causeKind?: string
+  causeMsg?: string
+  causeCmd?: number
+  causeCode?: number
 }
 
 /** daemon 回传的 `err.kind` → i18n key（common:errors.*）。 */
@@ -52,6 +61,8 @@ const KIND_KEYS: Record<string, string> = {
   ZeroGActiveError: 'zeroGActive',
   MotionSupersededError: 'motionSuperseded',
   UnsupportedByFirmwareError: 'unsupportedByFirmware',
+  // 示教轨迹流式回放失败（结构化字段见 DaemonErrorInfo 的 stage/sampleIndex/cause*）。
+  TrajectoryReplayError: 'trajectoryReplayFailed',
 }
 
 /**
@@ -264,6 +275,7 @@ const FALLBACK_ZH: Record<string, string> = {
   zeroGActive: '零重力模式进行中，该运动被拒绝：请先退出零重力再操作',
   motionSuperseded: '这条运动已被新的运动指令接管（不是故障）',
   unsupportedByFirmware: '当前固件不支持这条命令：请升级控制器固件',
+  trajectoryReplayFailed: '轨迹回放失败：{{message}}',
   unknownError: '操作失败：{{message}}',
 }
 

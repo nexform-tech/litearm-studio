@@ -205,7 +205,8 @@
     "motionSuperseded": "This motion was superseded by a newer motion command (not a fault)",
     "unsupportedByFirmware": "The current firmware does not support this command: update the controller firmware",
     "updateRequired": "A required update must be installed before the arm can move. Open Settings → About & updates and install it.",
-    "updateInProgress": "An update is being installed and the application will restart shortly. Wait for the new version to open before moving the arm."
+    "updateInProgress": "An update is being installed and the application will restart shortly. Wait for the new version to open before moving the arm.",
+    "trajectoryReplayFailed": "Trajectory replay failed: {{message}}"
   },
   "currentTime": "Current time",
   "zero_gravity": "Zero-gravity"

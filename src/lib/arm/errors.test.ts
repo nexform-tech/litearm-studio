@@ -334,3 +334,18 @@ describe('formatArmError (activation reasons)', () => {
     await i18n.changeLanguage('zh')
   })
 })
+
+describe('formatArmError (trajectory replay failures)', () => {
+  it('maps TrajectoryReplayError to a localized replay failure message', async () => {
+    await i18n.changeLanguage('zh')
+    expect(
+      formatArmError(daemonErr('TrajectoryReplayError', '流式回放失败')),
+    ).toBe('轨迹回放失败：流式回放失败')
+
+    await i18n.changeLanguage('en')
+    expect(
+      formatArmError(daemonErr('TrajectoryReplayError', 'stream failed')),
+    ).toBe('Trajectory replay failed: stream failed')
+    await i18n.changeLanguage('zh')
+  })
+})
