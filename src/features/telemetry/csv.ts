@@ -1,4 +1,5 @@
 import type { TelemetrySample } from './telemetryDb'
+import { formatZonedIso, type TimeDisplaySettings } from '@/lib/timeDisplay'
 
 function csvField(value: string | number | null | undefined): string {
   const text = value === null || value === undefined ? '' : String(value)
@@ -50,8 +51,18 @@ export function telemetryCsvHeader(widths: CsvWidths): string[] {
   return cols
 }
 
-export function telemetryCsvRow(sample: TelemetrySample, widths: CsvWidths): string[] {
-  const row: Array<string | number | null> = [sample.ts, sample.state]
+/**
+ * `ts` 列按操作员选的时区写成带偏移的 ISO 8601（如 `2026-12-19T14:03:05.123+08:00`），
+ * 而不是原始纪元秒 —— 导出文件本身要能看出是哪个时区的哪个时刻（issue #290）。
+ * 存储里的样本时间戳仍然是纪元秒，这里只改写出去的样子。
+ */
+export function telemetryCsvRow(
+  sample: TelemetrySample,
+  widths: CsvWidths,
+  time: TimeDisplaySettings,
+): string[] {
+  const stamp = formatZonedIso(sample.ts * 1000, time)
+  const row: Array<string | number | null> = [stamp || sample.ts, sample.state]
   pushSection(row, sample.q, widths.q)
   pushSection(row, sample.dq, widths.dq)
   pushSection(row, sample.tau, widths.tau)

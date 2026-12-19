@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import type { ContextSeries } from '@/lib/log/sampleContext'
+import { formatClock, useTimeDisplay } from '@/lib/timeDisplay'
 
 /**
  * 极简折线 —— 只够画"事件附近那一小段采样"。
@@ -27,13 +28,10 @@ export type SparklineProps = {
   locale: string
 }
 
-function formatClock(tsNs: number, locale: string): string {
+/** 横轴两端的时间：按操作员选的时区与 12/24 小时制（issue #290）。 */
+function axisClock(tsNs: number, settings: Parameters<typeof formatClock>[1], locale: string): string {
   if (!Number.isFinite(tsNs) || tsNs <= 0) return ''
-  const date = new Date(tsNs / 1e6)
-  if (Number.isNaN(date.getTime())) return ''
-  return date.toLocaleTimeString(locale.startsWith('en') ? 'en-US' : 'zh-CN', {
-    hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit',
-  })
+  return formatClock(tsNs / 1e6, settings, locale)
 }
 
 /**
@@ -54,6 +52,7 @@ function formatValue(value: number, decimals: number): string {
 
 export function Sparkline({ series, times, locale }: SparklineProps) {
   const { t } = useTranslation('logs')
+  const timeDisplay = useTimeDisplay().settings
   const values = series.values
   if (values.length === 0) {
     return <div className="text-[0.6875rem] text-muted-foreground">{t('contextNoSamples')}</div>
@@ -102,8 +101,8 @@ export function Sparkline({ series, times, locale }: SparklineProps) {
         />
       </svg>
       <div className="flex justify-between font-mono text-[0.625rem] text-muted-foreground">
-        <span>{formatClock(times[0] ?? 0, locale)}</span>
-        <span>{formatClock(times[times.length - 1] ?? 0, locale)}</span>
+        <span>{axisClock(times[0] ?? 0, timeDisplay, locale)}</span>
+        <span>{axisClock(times[times.length - 1] ?? 0, timeDisplay, locale)}</span>
       </div>
     </div>
   )

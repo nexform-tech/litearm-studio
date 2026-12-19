@@ -269,7 +269,7 @@ The Samples tab keeps two different records, and they are worth telling apart:
 
 ### 4.3 CSV Data Export
 
-Click "Export CSV" to download the selected session's time-series data as a `.csv` file for analysis in MATLAB, Python (Pandas), or Excel. A save dialog opens with `telemetry-session-<id>.csv` as the suggested name, starting in your Downloads folder; pick any location. After it is written, a message states the full path. **Export JSONL** on the Log Records tab works the same way.
+Click "Export CSV" to download the selected session's time-series data as a `.csv` file for analysis in MATLAB, Python (Pandas), or Excel. A save dialog opens with `telemetry-session-<id>.csv` as the suggested name, starting in your Downloads folder; pick any location. After it is written, a message states the full path. **Export JSONL** on the Log Records tab works the same way. Timestamps in both exports follow **Settings → Display** (§5.8): the CSV `ts` column and the JSONL `ts` field are written in the chosen time zone with their UTC offset, while the stored values stay UTC/epoch.
 
 ### 4.4 Link Diagnostics
 
@@ -279,7 +279,7 @@ For link health, use **Settings → Diagnostics → Firmware self-test**: it run
 
 ## 5. System & Algorithm Settings
 
-The Settings page is organised into seven tabs: **Payload / Mounting / Gains & Limits / Diagnostics / Gripper & Bus / Activation / Firmware update** (activation is covered in §1.4, the firmware update in §5.7).
+The Settings page is organised into nine tabs: **Payload / Mounting / Gains & Limits / Diagnostics / Gripper & Bus / Activation / Firmware update / Display / About & updates** (activation is covered in §1.4, the firmware update in §5.7, the display settings in §5.8).
 
 ### 5.1 Payload
 
@@ -392,6 +392,17 @@ application area is incomplete it stays in the bootloader, and then the steps ab
 
 - An upgrade does not change activation or factory calibration data.
 - Use only firmware files supplied by your supplier.
+
+---
+
+### 5.8 Display
+
+- **Current time and time zone**: the top of the page shows the live date and time in the selected zone, together with the zone name and its UTC offset; the same clock is shown on the right of the top bar on every page (with the `UTC±HH:MM` suffix when a custom zone is selected; hover for the full date and zone name);
+- **Time zone**: defaults to **Follow system**; choose **Custom time zone**, type an IANA zone name (e.g. `Asia/Shanghai`; the field offers common zones as suggestions) and press **Apply**. The choice takes effect immediately and is saved on this computer, so it survives a restart;
+- **Hour format**: 24-hour (default) or 12-hour;
+- **Where it applies**: the Logs page time column, telemetry session list and sample details, CSV and JSONL exports (timestamps are written in the chosen zone as ISO 8601 with the real offset, e.g. `2026-12-19T14:03:05.123+08:00`; JSONL `ts_ns` stays UTC epoch nanoseconds), the update page's last-checked time, live chart axes, and the log export file name;
+- **Invalid zone**: an unknown zone name — entered or stored — falls back to the system zone with a message on the Settings page;
+- This only changes display and export formatting; it does not change the controller or the stored UTC/epoch timestamps.
 
 ---
 

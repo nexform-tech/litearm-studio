@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { EMPTY_CSV_WIDTHS, mergeCsvWidths, telemetryCsvHeader, telemetryCsvRow } from './csv'
 import type { TelemetrySample } from './telemetryDb'
+import type { TimeDisplaySettings } from '@/lib/timeDisplay'
 
 /**
  * 导出 CSV 的表头与行必须**同宽、同序**。
@@ -18,7 +19,7 @@ function sample(axes: number, options: { temps?: number } = {}): TelemetrySample
   const temps = options.temps ?? n
   return {
     sessionId: 1,
-    ts: 1700000000000,
+    ts: 1700000000,
     state: 'ready',
     q: Array.from({ length: n }, (_, i) => 0.1 * (i + 1)),
     dq: Array.from({ length: n }, (_, i) => 0.01 * (i + 1)),
@@ -33,6 +34,9 @@ function sample(axes: number, options: { temps?: number } = {}): TelemetrySample
 const widthsOf = (...samples: TelemetrySample[]) =>
   samples.reduce(mergeCsvWidths, EMPTY_CSV_WIDTHS)
 
+/** 固定成 UTC 的显示设置 —— 断言不能跟着跑测试那台机器的系统时区变。 */
+const UTC: TimeDisplaySettings = { timeZone: 'UTC', hour12: false }
+
 /** 去掉 CSV 的引号包装（含逗号的值会被包起来），只看值本身。 */
 const unquote = (v: string) =>
   v.startsWith('"') && v.endsWith('"') ? v.slice(1, -1).replace(/""/g, '"') : v
@@ -41,7 +45,7 @@ describe('telemetry CSV', () => {
   it('gives the header and the row the same width on a seven-axis bench', () => {
     const s = sample(7)
     const w = widthsOf(s)
-    expect(telemetryCsvHeader(w)).toHaveLength(telemetryCsvRow(s, w).length)
+    expect(telemetryCsvHeader(w)).toHaveLength(telemetryCsvRow(s, w, UTC).length)
   })
 
   it('gives the header and the row the same width on a three-axis bench', () => {
@@ -49,7 +53,7 @@ describe('telemetry CSV', () => {
     const s = sample(3)
     const w = widthsOf(s)
     const header = telemetryCsvHeader(w)
-    const row = telemetryCsvRow(s, w)
+    const row = telemetryCsvRow(s, w, UTC)
 
     expect(header).toHaveLength(row.length)
     expect(header).toEqual([
@@ -68,10 +72,10 @@ describe('telemetry CSV', () => {
     const s = sample(3)
     const w = widthsOf(s)
     const header = telemetryCsvHeader(w)
-    const row = telemetryCsvRow(s, w)
+    const row = telemetryCsvRow(s, w, UTC)
     const at = (name: string) => unquote(row[header.indexOf(name)])
 
-    expect(at('ts')).toBe('1700000000000')
+    expect(at('ts')).toBe('2023-11-14T22:13:20.000+00:00')
     expect(at('state')).toBe('ready')
     expect(at('q3')).toBe('0.30000000000000004')
     expect(at('coil3')).toBe('37')
@@ -88,7 +92,7 @@ describe('telemetry CSV', () => {
     const header = telemetryCsvHeader(w)
     expect(header).toContain('q7')
 
-    const row = telemetryCsvRow(narrow, w)
+    const row = telemetryCsvRow(narrow, w, UTC)
     const at = (name: string) => unquote(row[header.indexOf(name)])
     expect(row).toHaveLength(header.length)
     expect(at('q3')).toBe('0.30000000000000004')
@@ -98,7 +102,7 @@ describe('telemetry CSV', () => {
     expect(at('faults')).toBe('[{"joint":2,"errCode":9}]')
 
     // 宽的同行铺满同一张表，尾部不出现多余的列。
-    const wideRow = telemetryCsvRow(wide, w)
+    const wideRow = telemetryCsvRow(wide, w, UTC)
     expect(wideRow).toHaveLength(header.length)
     expect(wideRow[header.indexOf('errs')]).toBe('"[0,1]"')
   })
@@ -107,7 +111,17 @@ describe('telemetry CSV', () => {
     // 逐段取长度的理由：`temps` 缺失或偏短时，取一个"轴数"仍然会对不上。
     const s = sample(7, { temps: 2 })
     const w = widthsOf(s)
-    expect(telemetryCsvHeader(w)).toHaveLength(telemetryCsvRow(s, w).length)
+    expect(telemetryCsvHeader(w)).toHaveLength(telemetryCsvRow(s, w, UTC).length)
+  })
+
+  it('writes the timestamp in the chosen time zone with its UTC offset', () => {
+    // issue #290：导出的时间戳跟着显示设置走，且带偏移 —— 单看文件就能知道是哪个时区的时刻。
+    const s = sample(3)
+    const w = widthsOf(s)
+    const header = telemetryCsvHeader(w)
+    const shanghai: TimeDisplaySettings = { timeZone: 'Asia/Shanghai', hour12: false }
+    const row = telemetryCsvRow(s, w, shanghai)
+    expect(unquote(row[header.indexOf('ts')])).toBe('2023-11-15T06:13:20.000+08:00')
   })
 
   it('says nothing about temperatures when the session has none', () => {
@@ -115,6 +129,6 @@ describe('telemetry CSV', () => {
     const w = widthsOf(s)
     const header = telemetryCsvHeader(w)
     expect(header).not.toContain('mos1')
-    expect(header).toHaveLength(telemetryCsvRow(s, w).length)
+    expect(header).toHaveLength(telemetryCsvRow(s, w, UTC).length)
   })
 })

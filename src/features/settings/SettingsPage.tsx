@@ -7,7 +7,7 @@ import { Card } from '@/components/ui/card'
 import { NumberField } from '@/components/ui/number-field'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { SegmentedControl } from '@/components/SegmentedControl'
-import { Check, Compass, Download, HardDriveDownload, Info, RefreshCw, Save, Scale, ShieldCheck, TriangleAlert, Upload, Activity, Grip, KeyRound } from 'lucide-react'
+import { Check, Clock, Compass, Download, HardDriveDownload, Info, RefreshCw, Save, Scale, ShieldCheck, TriangleAlert, Upload, Activity, Grip, KeyRound } from 'lucide-react'
 import { useSettingsState, type SettingsState } from './useSettingsState'
 import {
   gravityFromRpy,
@@ -24,6 +24,7 @@ import { GripperSection } from './GripperSection'
 import { ActivationSection } from './ActivationSection'
 import { FirmwareSection } from './FirmwareSection'
 import { UpdateSection } from './UpdateSection'
+import { TimeDisplaySection } from './TimeDisplaySection'
 
 function Section({
   title,
@@ -582,7 +583,7 @@ function DiagnosticsSection({ vm }: { vm: SettingsState }) {
 }
 
 /** 页签 id —— 与下面每个 `TabsTrigger value` 一一对应。 */
-const TAB_IDS = ['payload', 'installation', 'joints', 'diagnostics', 'gripper', 'activation', 'firmware', 'about'] as const
+const TAB_IDS = ['payload', 'installation', 'joints', 'diagnostics', 'gripper', 'activation', 'firmware', 'display', 'about'] as const
 const DEFAULT_TAB = 'payload'
 
 /**
@@ -664,36 +665,40 @@ export function SettingsPage() {
         </div>
 
         <Tabs value={tab} onValueChange={selectTab} className="w-full space-y-4">
-          <TabsList className="grid h-11 w-full grid-cols-2 rounded-xl bg-muted/60 p-1 md:grid-cols-8">
-            <TabsTrigger value="payload" className="gap-1.5 rounded-lg text-xs font-semibold">
+          <TabsList className="grid h-auto w-full grid-cols-2 gap-1 rounded-xl bg-muted/60 p-1 sm:grid-cols-3 xl:grid-cols-9">
+            <TabsTrigger value="payload" className="h-8 gap-1.5 rounded-lg text-xs font-semibold">
               <Scale className="size-3.5" />
               {t('settings:tabs.payload')}
             </TabsTrigger>
-            <TabsTrigger value="installation" className="gap-1.5 rounded-lg text-xs font-semibold">
+            <TabsTrigger value="installation" className="h-8 gap-1.5 rounded-lg text-xs font-semibold">
               <Compass className="size-3.5" />
               {t('settings:tabs.installation')}
             </TabsTrigger>
-            <TabsTrigger value="joints" className="gap-1.5 rounded-lg text-xs font-semibold">
+            <TabsTrigger value="joints" className="h-8 gap-1.5 rounded-lg text-xs font-semibold">
               <ShieldCheck className="size-3.5" />
               {t('settings:tabs.joints')}
             </TabsTrigger>
-            <TabsTrigger value="diagnostics" className="gap-1.5 rounded-lg text-xs font-semibold">
+            <TabsTrigger value="diagnostics" className="h-8 gap-1.5 rounded-lg text-xs font-semibold">
               <Activity className="size-3.5" />
               {t('settings:tabs.diagnostics')}
             </TabsTrigger>
-            <TabsTrigger value="gripper" className="gap-1.5 rounded-lg text-xs font-semibold">
+            <TabsTrigger value="gripper" className="h-8 gap-1.5 rounded-lg text-xs font-semibold">
               <Grip className="size-3.5" />
               {t('settings:tabs.gripper')}
             </TabsTrigger>
-            <TabsTrigger value="activation" className="gap-1.5 rounded-lg text-xs font-semibold">
+            <TabsTrigger value="activation" className="h-8 gap-1.5 rounded-lg text-xs font-semibold">
               <KeyRound className="size-3.5" />
               {t('settings:tabs.activation')}
             </TabsTrigger>
-            <TabsTrigger value="firmware" className="gap-1.5 rounded-lg text-xs font-semibold">
+            <TabsTrigger value="firmware" className="h-8 gap-1.5 rounded-lg text-xs font-semibold">
               <HardDriveDownload className="size-3.5" />
               {t('settings:tabs.firmware')}
             </TabsTrigger>
-            <TabsTrigger value="about" className="gap-1.5 rounded-lg text-xs font-semibold">
+            <TabsTrigger value="display" className="h-8 gap-1.5 rounded-lg text-xs font-semibold">
+              <Clock className="size-3.5" />
+              {t('settings:tabs.display')}
+            </TabsTrigger>
+            <TabsTrigger value="about" className="h-8 gap-1.5 rounded-lg text-xs font-semibold">
               <Info className="size-3.5" />
               {t('settings:tabs.about')}
             </TabsTrigger>
@@ -719,6 +724,9 @@ export function SettingsPage() {
           </TabsContent>
           <TabsContent value="firmware" className="focus-visible:outline-none">
             <FirmwareSection />
+          </TabsContent>
+          <TabsContent value="display" className="focus-visible:outline-none">
+            <TimeDisplaySection />
           </TabsContent>
           <TabsContent value="about" className="focus-visible:outline-none">
             <UpdateSection />

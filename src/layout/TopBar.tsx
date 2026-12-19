@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
 import { useArmConnection, useArmPorts, useArmState } from '@/lib/arm'
+import { TopBarClock } from './TopBarClock'
 
 /**
  * daemon `state` 帧里的状态串 → 词条键。
@@ -231,6 +232,12 @@ export function TopBar() {
               </div>
             </div>
           ))}
+        </div>
+
+        {/* 当前时刻（按「设置 → 显示」的时区与 12/24 小时制）—— 常驻在顶栏右侧，
+            控制页上也能和日志 / 导出里的时间对上基准。 */}
+        <div className="flex flex-none items-center border-l border-border pl-3">
+          <TopBarClock />
         </div>
       </div>
     </div>

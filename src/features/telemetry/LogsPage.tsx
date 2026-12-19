@@ -30,28 +30,14 @@ import {
 } from '@/components/ui/select'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import {
+  formatClock,
+  formatDateTime,
+  formatFileStamp,
+  formatZonedIsoFromNs,
+  useTimeDisplay,
+} from '@/lib/timeDisplay'
 import type { TelemetrySample } from './telemetryDb'
-
-function formatTs(value: number, locale: string) {
-  if (!Number.isFinite(value)) return ''
-  const date = new Date(value * 1000)
-  if (Number.isNaN(date.getTime())) return ''
-  return date.toLocaleString(locale.startsWith('en') ? 'en-US' : 'zh-CN', { hour12: false })
-}
-
-/** 纳秒时间戳 → 本地时间串, 带毫秒 (日志的排序依据就是它)。 */
-function formatRecordTime(tsNs: number, locale: string) {
-  if (!Number.isFinite(tsNs) || tsNs <= 0) return ''
-  const date = new Date(tsNs / 1e6)
-  if (Number.isNaN(date.getTime())) return ''
-  const base = date.toLocaleTimeString(locale.startsWith('en') ? 'en-US' : 'zh-CN', {
-    hour12: false,
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  })
-  return `${base}.${String(date.getMilliseconds()).padStart(3, '0')}`
-}
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -306,6 +292,7 @@ function recordDetail(entry: LogEntry): string {
 
 export function LogsPage() {
   const { t, i18n } = useTranslation(['common', 'nav', 'logs'])
+  const timeDisplay = useTimeDisplay().settings
   const vm = useTelemetryState()
   const logs = useLogRecords()
   const [tab, setTab] = useState('records')
@@ -326,9 +313,18 @@ export function LogsPage() {
   const exportJsonl = async () => {
     // 导出用的是线上形状 (`recordToWire`), 于是"导出的文件"与 daemon 写的那个 JSONL
     // 是同一种东西 —— 可以直接喂给 jq / Loki, 也可以再导回来。
-    const lines = logs.visible.map((entry) => JSON.stringify(recordToWire(entry))).join('\n')
+    // 唯一按显示设置改写的是 `ts`: 写成所选时区、带真实偏移的 ISO 8601(仍然是无歧义的
+    // RFC 3339, 毫秒精度); `ts_ns` / `observed_ts_ns` 保持原来的纪元纳秒, 排序、精度与
+    // 回读都不受影响。
+    const lines = logs.visible
+      .map((entry) => {
+        const wire = recordToWire(entry)
+        const zoned = formatZonedIsoFromNs(entry.tsNs, timeDisplay)
+        return JSON.stringify(zoned ? { ...wire, ts: zoned } : wire)
+      })
+      .join('\n')
     const blob = new Blob([`${lines}\n`], { type: 'application/x-ndjson;charset=utf-8' })
-    const name = `litearm-logs-${new Date().toISOString().replace(/[:.]/g, '-')}.jsonl`
+    const name = `litearm-logs-${formatFileStamp(Date.now(), timeDisplay)}.jsonl`
     const outcome = await exportFile(blob, name)
     // 保存成功就把路径说出来 —— 桌面版里宿主自己弹的对话框不会告诉操作员文件进了哪,
     // 而"导出成功了但我找不到文件"与"导出没反应"一样没用。取消则什么都不说。
@@ -567,7 +563,7 @@ export function LogsPage() {
                             onClick={() => setExpandedId(expanded ? null : key)}
                           >
                             <TableCell className="font-mono text-[0.6875rem] text-ink-muted">
-                              {formatRecordTime(entry.tsNs, i18n.language)}
+                              {formatClock(entry.tsNs / 1e6, timeDisplay, i18n.language, { milliseconds: true })}
                             </TableCell>
                             <TableCell>
                               <Badge
@@ -689,7 +685,7 @@ export function LogsPage() {
                       return (
                         <TableRow key={`sample-${entry.seq}-${entry.tsNs}`}>
                           <TableCell className="font-mono text-xs text-ink-muted">
-                            {formatRecordTime(entry.tsNs, i18n.language)}
+                            {formatClock(entry.tsNs / 1e6, timeDisplay, i18n.language, { milliseconds: true })}
                           </TableCell>
                           <TableCell>
                             <Badge variant="outline" className="rounded-full px-2.5 py-0.5 text-[0.71875rem] font-semibold">
@@ -759,7 +755,7 @@ export function LogsPage() {
                           >
                             <div className="flex items-center justify-between gap-2">
                               <span className="text-[0.78125rem] font-semibold text-foreground">
-                                #{s.id} · {formatTs(s.startedAt, i18n.language)}
+                                #{s.id} · {formatDateTime(s.startedAt * 1000, timeDisplay, i18n.language)}
                               </span>
                               {s.endedAt === null ? (
                                 <Badge variant="outline" className="rounded-full px-2 py-0.5 text-[0.65625rem] font-semibold text-emerald-700 dark:text-emerald-300">
@@ -815,7 +811,7 @@ export function LogsPage() {
                     <Table className="table-fixed">
                       <TableHeader>
                         <TableRow className="hover:bg-transparent">
-                          <TableHead style={{ width: '9rem' }} className="text-[0.6875rem] font-semibold text-muted-foreground">
+                          <TableHead style={{ width: '11rem' }} className="text-[0.6875rem] font-semibold text-muted-foreground">
                             {t('logs:time')}
                           </TableHead>
                           <TableHead style={{ width: '6rem' }} className="text-[0.6875rem] font-semibold text-muted-foreground">
@@ -850,7 +846,7 @@ export function LogsPage() {
                                 className="cursor-pointer"
                                 onClick={() => setExpandedId(expanded ? null : `sample-${s.id}`)}
                               >
-                                <TableCell className="font-mono text-xs text-ink-muted">{formatTs(s.ts, i18n.language)}</TableCell>
+                                <TableCell className="font-mono text-xs text-ink-muted">{formatDateTime(s.ts * 1000, timeDisplay, i18n.language)}</TableCell>
                                 <TableCell>
                                   <Badge variant="outline" className="rounded-full px-2.5 py-0.5 text-[0.71875rem] font-semibold">
                                     {s.state || '—'}
