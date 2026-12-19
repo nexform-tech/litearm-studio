@@ -656,6 +656,40 @@ describe('useSoloState joint dispatch', () => {
     expect(mocks.toastError).not.toHaveBeenCalled()
   })
 
+  it('keeps a newer slider target dragged while Go Home is in flight', async () => {
+    const { result } = await renderSolo()
+    const first = deferred<unknown>()
+    const second = deferred<unknown>()
+    const home = deferred<unknown>()
+    mocks.movej.mockReset()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise)
+    mocks.home.mockReset().mockReturnValue(home.promise)
+
+    // 一条滑条命令在途时点 Go Home（busy 分支），home 被接受并在途。
+    act(() => result.current.dispatchJoint(0, 60))
+    mocks.motionBusy = true
+    act(() => result.current.zeroJoints())
+    expect(mocks.home).toHaveBeenCalledTimes(1)
+
+    // home 在途期间操作员又拖了 J7：supersede movej 绕过运动互斥，被接受。
+    act(() => result.current.dispatchJoint(6, 70))
+    first.reject(Object.assign(new Error('superseded by a newer motion'), { superseded: true }))
+    await settle()
+    expect(mocks.movej).toHaveBeenCalledTimes(2)
+    expectJointPct(result, [50, 50, 50, 50, 50, 50, 70])
+
+    // 旧 movej 已被接管，home 随后成功落地：更新的滑条目标必须保留，
+    // 不能被 home 的成功回调清掉（PR #283 review）。
+    home.resolve(null)
+    await settle()
+    expectJointPct(result, [50, 50, 50, 50, 50, 50, 70])
+
+    second.resolve(null)
+    await settle()
+    expect(mocks.toastError).not.toHaveBeenCalled()
+  })
+
   it('holds the ready-pose target until its move lands', async () => {
     mocks.armState = enabledArm({ q: [-0.8, 0, 0, 0, 0, 0, 0] })
     const { result } = await renderSolo()
