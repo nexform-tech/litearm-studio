@@ -192,7 +192,14 @@ export class MotionSupersededError extends Error {
 }
 
 export function isMotionSuperseded(err: unknown): boolean {
-  return !!err && typeof err === 'object' && (err as { superseded?: unknown }).superseded === true
+  if (!!err && typeof err === 'object' && (err as { superseded?: unknown }).superseded === true) {
+    return true
+  }
+  // daemon 的接管队列用 `MotionSupersededError` 结算**被替换的排队命令** ——
+  // 它同样不是操作员要看的失败。这里认 `err.kind` 而不是本地序号：多客户端
+  // 或"最新那条恰好被替换"时，序号可能还是当前这条（issue #281）。
+  return !!err && typeof err === 'object' &&
+    (err as CommandError).err?.kind === 'MotionSupersededError'
 }
 
 /**
@@ -576,7 +583,13 @@ export class ArmClient {
 
   /**
    * 关节运动。默认仍受运动互斥；`supersede: true` 表示**这条目标要接管在途运动**
-   * （滑块松手/就绪姿态），daemon 会把它发到独立的接管通道，固件从当前状态收口。
+   * （滑块松手/就绪姿态/轨迹回放），daemon 会把它发到独立的接管通道，固件从当前
+   * 状态收口。
+   *
+   * `supersede` 是**最新目标胜出**的契约，不是点流队列：daemon 只保留一条在途 +
+   * 一条最新排队目标，更新目标到达时排队中的旧目标会立刻以 `MotionSupersededError`
+   * 落地，不会执行。需要逐点按序执行的调用方（如轨迹回放）必须 await 每个点，
+   * 不能不等前一条就连续提交。
    */
   movej(q: number[], speed?: number, opts?: { supersede?: boolean }): Promise<unknown> {
     const params = speed == null ? { q } : { q, speed }
@@ -922,10 +935,12 @@ export class ArmClient {
       }
       return value
     } catch (err) {
-      // 接管后旧命令的失败 (典型: 15s 后 `未到位`) 不是操作员要看的错误。
+      // 接管后旧命令的失败 (典型: 15s 后 `未到位`) 不是操作员要看的错误；
+      // daemon 明确回的 `MotionSupersededError`（排队时被替换）同样如此。
       if (this._activeMotionSeq !== seq && this._activeMotionSeq !== 0) {
         throw new MotionSupersededError()
       }
+      if (isMotionSuperseded(err)) throw new MotionSupersededError()
       throw err
     } finally {
       // 只有最新那条运动落地才释放互斥；旧命令的 finally 不许抢。

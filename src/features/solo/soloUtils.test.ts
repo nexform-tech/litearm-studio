@@ -10,6 +10,7 @@ import {
   fitJointPct,
   fitJoints,
   jointRangeLabel,
+  jointTargetFrom,
   nextSegmentPoints,
   pctToRadNum,
 } from './soloUtils'
@@ -35,6 +36,28 @@ describe('fitting per-axis values to the reported joint count', () => {
     expect(fitJointPct([50], 3)).toEqual([50, SEED_JOINT_PCT[1], SEED_JOINT_PCT[2]])
     // 轴数超过内置表长时也不会变短（补 50%）
     expect(fitJointPct(SEED_JOINT_PCT, 9)).toHaveLength(9)
+  })
+})
+
+describe('jointTargetFrom', () => {
+  it('keeps the measured pose when no move is in flight', () => {
+    expect(jointTargetFrom([10, 20, 30], null, 0, 60)).toEqual([60, 20, 30])
+  })
+
+  it('keeps an axis still travelling toward the in-flight target', () => {
+    // J2 实测 20%，在途目标 50%：还在动，新命令必须继续把它送到 50%。
+    expect(jointTargetFrom([10, 20, 30], [60, 50, 30], 0, 60))
+      .toEqual([60, 50, 30])
+  })
+
+  it('uses the measured value for an axis that already arrived', () => {
+    // J3 实测 29.5%，在途目标 30%：已经到位，不能把旧目标带进下一条命令。
+    expect(jointTargetFrom([10, 20, 29.5], [60, 50, 30], 0, 60))
+      .toEqual([60, 50, 29.5])
+  })
+
+  it('tolerates a sent target shorter than the measured pose', () => {
+    expect(jointTargetFrom([10, 20, 30], [60], 0, 60)).toEqual([60, 20, 30])
   })
 })
 

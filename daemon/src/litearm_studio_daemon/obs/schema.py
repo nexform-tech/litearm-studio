@@ -202,6 +202,8 @@ EVENTS: Final[Tuple[Tuple[str, str, str, str], ...]] = (
      "命令成功"),
     ("arm.command.failed", KIND_COMMAND, "ERROR",
      "命令失败"),
+    ("arm.command.superseded", KIND_COMMAND, "DEBUG",
+     "命令被更新的目标取代"),
 
     # -- activation
     ("arm.activate.succeeded", KIND_COMMAND, "INFO",
@@ -313,6 +315,7 @@ RECOVER_ERROR: Final[str] = "session.link.recover_error"
 
 COMMAND_SUCCEEDED: Final[str] = "arm.command.succeeded"
 COMMAND_FAILED: Final[str] = "arm.command.failed"
+COMMAND_SUPERSEDED: Final[str] = "arm.command.superseded"
 
 ACTIVATE_SUCCEEDED: Final[str] = "arm.activate.succeeded"
 ACTIVATE_FAILED: Final[str] = "arm.activate.failed"
