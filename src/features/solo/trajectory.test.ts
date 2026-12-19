@@ -1,19 +1,22 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   addTrajectory,
-  buildReplaySchedule,
   canAddTrajectory,
-  downsampleTrajectory,
+  DEFAULT_REPLAY_SPEED,
+  estimatedReplayDurationMs,
   formatDuration,
   formatTimestamp,
   loadTrajectories,
   MAX_TRAJECTORIES,
-  MAX_TRAJECTORY_POINTS,
+  MAX_TRAJECTORY_SAMPLES,
   removeTrajectory,
   renameTrajectory,
+  REPLAY_SPEED_OPTIONS,
   saveTrajectories,
   TRAJECTORY_STORAGE_KEY,
+  trajectoryDurationMs,
   type Trajectory,
+  type TrajectorySample,
 } from './trajectory'
 
 function storage(): Storage {
@@ -30,45 +33,71 @@ function storage(): Storage {
   }
 }
 
+function sample(t: number, q: number[] = [0, 0, 0, 0, 0, 0, 0], dq = q.map(() => 0)): TrajectorySample {
+  return { t, q, dq }
+}
+
 function trajectory(i: number): Trajectory {
   return {
     id: `t${i}`,
     name: `Trajectory ${i}`,
-    points: [[0, 0, 0, 0, 0, 0, 0], [0.1, 0, 0, 0, 0, 0, 0]],
+    samples: [sample(0), sample(0.5, [0.1, 0, 0, 0, 0, 0, 0])],
     createdAt: i,
-    durationMs: 1200,
   }
 }
 
-describe('downsampleTrajectory', () => {
-  it('keeps a short trajectory unchanged', () => {
-    const points = Array.from({ length: 3 }, (_, i) => [i, i, i, i, i, i, i])
-    expect(downsampleTrajectory(points)).toEqual(points)
+describe('trajectory duration helpers', () => {
+  it('derives duration from the first and last sample timestamps', () => {
+    const samples = [sample(0), sample(0.4), sample(1.2345)]
+    expect(trajectoryDurationMs(samples)).toBe(1235)
+    expect(trajectoryDurationMs({ ...trajectory(0), samples })).toBe(1235)
   })
 
-  it('limits a long trajectory and keeps both endpoints', () => {
-    const points = Array.from({ length: 240 }, (_, i) => [i, 0, 0, 0, 0, 0, 0])
-    const reduced = downsampleTrajectory(points)
-    expect(reduced).toHaveLength(MAX_TRAJECTORY_POINTS)
-    expect(reduced[0]).toEqual(points[0])
-    expect(reduced.at(-1)).toEqual(points.at(-1))
+  it('returns zero for short or invalid sample lists', () => {
+    expect(trajectoryDurationMs([])).toBe(0)
+    expect(trajectoryDurationMs([sample(0)])).toBe(0)
+    expect(trajectoryDurationMs(undefined)).toBe(0)
+    expect(trajectoryDurationMs([{ t: Number.NaN, q: [0], dq: [0] }, sample(1)])).toBe(0)
   })
 
-  it('handles a single-point limit', () => {
-    const points = [[0, 1], [2, 3]]
-    expect(downsampleTrajectory(points, 1)).toEqual([[0, 1]])
+  it('scales the recorded duration by the replay speed multiplier', () => {
+    expect(REPLAY_SPEED_OPTIONS).toEqual([0.5, 1, 1.5, 2])
+    expect(DEFAULT_REPLAY_SPEED).toBe(1)
+    expect(estimatedReplayDurationMs(10_000, 0.5)).toBe(20_000)
+    expect(estimatedReplayDurationMs(10_000, 1)).toBe(10_000)
+    expect(estimatedReplayDurationMs(10_000, 2)).toBe(5_000)
+    expect(estimatedReplayDurationMs(10_000, 0)).toBe(10_000)
+    expect(estimatedReplayDurationMs(Number.NaN, 2)).toBe(0)
   })
 })
 
 describe('trajectory storage', () => {
-  it('round-trips valid trajectories and drops invalid entries', () => {
+  it('round-trips valid timestamped samples and drops invalid entries', () => {
     const store = storage()
     const good = trajectory(0)
     store.setItem(
       TRAJECTORY_STORAGE_KEY,
-      JSON.stringify([good, { id: 'bad', name: 'x', points: [] }]),
+      JSON.stringify([good, { id: 'bad', name: 'x', samples: [] }]),
     )
     expect(loadTrajectories(store)).toEqual([good])
+  })
+
+  it('ignores the obsolete v1 shape and key', () => {
+    const store = storage()
+    store.setItem(
+      'litearm_trajectories_v1',
+      JSON.stringify([
+        { id: 'old', name: 'old', points: [[0], [0.1]], createdAt: 1, durationMs: 100 },
+      ]),
+    )
+    expect(loadTrajectories(store)).toEqual([])
+    store.setItem(
+      TRAJECTORY_STORAGE_KEY,
+      JSON.stringify([
+        { id: 'old', name: 'old', points: [[0], [0.1]], createdAt: 1, durationMs: 100 },
+      ]),
+    )
+    expect(loadTrajectories(store)).toEqual([])
   })
 
   it('ignores malformed JSON and unavailable storage', () => {
@@ -102,30 +131,82 @@ describe('trajectory storage', () => {
     expect(loaded[0].id).toBe('t0')
   })
 
-  it('drops trajectories with too many points or mismatched joint counts', () => {
+  it('drops trajectories with invalid sample shape, ordering or limits', () => {
     const store = storage()
     const good = trajectory(0)
-    const tooMany: Trajectory = {
+    const tooFew: Trajectory = {
       ...trajectory(1),
-      points: Array.from({ length: MAX_TRAJECTORY_POINTS + 1 }, () => [0, 0, 0, 0, 0, 0, 0]),
+      samples: [sample(0)],
     }
-    const atLimit: Trajectory = {
+    const tooMany: Trajectory = {
       ...trajectory(2),
-      points: Array.from({ length: MAX_TRAJECTORY_POINTS }, () => [0, 0, 0, 0, 0, 0, 0]),
+      samples: Array.from({ length: MAX_TRAJECTORY_SAMPLES + 1 }, (_, i) => sample(i / 100)),
     }
-    const mismatched: Trajectory = {
+    const nonIncreasing: Trajectory = {
       ...trajectory(3),
-      points: [
-        [0, 0, 0, 0, 0, 0, 0],
-        [0, 0, 0],
+      samples: [sample(0), sample(0.2), sample(0.2)],
+    }
+    const decreasing: Trajectory = {
+      ...trajectory(4),
+      samples: [sample(0.5), sample(0.2)],
+    }
+    const negativeTime: Trajectory = {
+      ...trajectory(5),
+      samples: [sample(-0.1), sample(0.2)],
+    }
+    const mismatchedJoints: Trajectory = {
+      ...trajectory(6),
+      samples: [
+        sample(0, [0, 0, 0], [0, 0, 0]),
+        sample(0.1, [0, 0], [0, 0]),
+      ],
+    }
+    const mismatchedDq: Trajectory = {
+      ...trajectory(7),
+      samples: [
+        sample(0, [0, 0, 0], [0, 0]),
+        sample(0.1, [0, 0, 0], [0, 0, 0]),
+      ],
+    }
+    const emptyQ: Trajectory = {
+      ...trajectory(8),
+      samples: [
+        sample(0, [], []),
+        sample(0.1, [], []),
       ],
     }
     const nonFinite: Trajectory = {
-      ...trajectory(4),
-      points: [[0, Number.NaN, 0]],
+      ...trajectory(9),
+      samples: [
+        sample(0, [0, 0, 0], [0, 0, 0]),
+        { t: 0.1, q: [0, null as unknown as number, 0], dq: [0, 0, 0] },
+      ],
     }
-    store.setItem(TRAJECTORY_STORAGE_KEY, JSON.stringify([tooMany, good, atLimit, mismatched, nonFinite]))
-    expect(loadTrajectories(store).map((t) => t.id)).toEqual(['t0', 't2'])
+    const nonFiniteT = '{ "id":"t10","name":"x","createdAt":1,"samples":[{"t":0,"q":[0],"dq":[0]},{"t":1e999,"q":[0],"dq":[0]}]}'
+    const atLimit: Trajectory = {
+      ...trajectory(11),
+      samples: Array.from({ length: MAX_TRAJECTORY_SAMPLES }, (_, i) => sample(i / 100)),
+    }
+    store.setItem(
+      TRAJECTORY_STORAGE_KEY,
+      JSON.stringify([
+        tooFew,
+        good,
+        tooMany,
+        nonIncreasing,
+        decreasing,
+        negativeTime,
+        mismatchedJoints,
+        mismatchedDq,
+        emptyQ,
+        nonFinite,
+        atLimit,
+      ]),
+    )
+    expect(loadTrajectories(store).map((t) => t.id)).toEqual(['t0', 't11'])
+
+    store.setItem(TRAJECTORY_STORAGE_KEY, `[${nonFiniteT}]`)
+    expect(loadTrajectories(store)).toEqual([])
   })
 
   it('removes and renames by id, ignoring an empty name', () => {
@@ -184,32 +265,5 @@ describe('formatTimestamp', () => {
     expect(formatTimestamp(Number.POSITIVE_INFINITY)).toBe('—')
     expect(formatTimestamp(Number.NEGATIVE_INFINITY)).toBe('—')
     expect(formatTimestamp(8.64e15 + 1)).toBe('—')
-  })
-})
-
-describe('buildReplaySchedule', () => {
-  it('spaces offsets evenly across the duration', () => {
-    expect(buildReplaySchedule([[0], [1], [2]], 1000)).toEqual([0, 500, 1000])
-    expect(buildReplaySchedule([[0], [1], [2], [3]], 1000)).toEqual([0, 333, 667, 1000])
-  })
-
-  it('handles single or empty point lists', () => {
-    expect(buildReplaySchedule([[0, 1]], 1000)).toEqual([0])
-    expect(buildReplaySchedule([], 1000)).toEqual([0])
-  })
-
-  it('returns zeros for non-positive or non-finite durations', () => {
-    const points = [[0], [1], [2]]
-    expect(buildReplaySchedule(points, 0)).toEqual([0, 0, 0])
-    expect(buildReplaySchedule(points, -100)).toEqual([0, 0, 0])
-    expect(buildReplaySchedule(points, Number.NaN)).toEqual([0, 0, 0])
-    expect(buildReplaySchedule(points, Number.POSITIVE_INFINITY)).toEqual([0, 0, 0])
-  })
-
-  it('does not mutate the input points', () => {
-    const points = [[0, 1], [2, 3], [4, 5]]
-    const snapshot = points.map((p) => [...p])
-    buildReplaySchedule(points, 500)
-    expect(points).toEqual(snapshot)
   })
 })

@@ -9,6 +9,13 @@ const cartesianProps = vi.hoisted(() => ({
   latest: null as Record<string, unknown> | null,
 }))
 const soloState = vi.hoisted(() => ({ speed: 50, setSpeed: vi.fn() }))
+const motionProps = vi.hoisted(() => ({
+  controlBar: null as Record<string, unknown> | null,
+  jointSpace: null as Record<string, unknown> | null,
+}))
+const trajectoryProps = vi.hoisted(() => ({
+  onReplayActiveChange: null as ((active: boolean) => void) | null,
+}))
 
 vi.mock('./useSoloState', () => ({
   useSoloState: () => {
@@ -34,8 +41,18 @@ vi.mock('./useSoloState', () => ({
 vi.mock('./PreviewPanel', () => ({ PreviewPanel: () => null }))
 vi.mock('./PosePanel', () => ({ PosePanel: () => null }))
 vi.mock('./MetricsPanel', () => ({ MetricsPanel: () => null }))
-vi.mock('./ControlBar', () => ({ ControlBar: () => null }))
-vi.mock('./JointSpacePanel', () => ({ JointSpacePanel: () => null }))
+vi.mock('./ControlBar', () => ({
+  ControlBar: (props: Record<string, unknown>) => {
+    motionProps.controlBar = props
+    return null
+  },
+}))
+vi.mock('./JointSpacePanel', () => ({
+  JointSpacePanel: (props: Record<string, unknown>) => {
+    motionProps.jointSpace = props
+    return null
+  },
+}))
 vi.mock('./CartesianPanel', () => ({
   CartesianPanel: (props: Record<string, unknown>) => {
     cartesianProps.latest = props
@@ -46,7 +63,8 @@ vi.mock('./GripperPanel', () => ({ GripperPanel: () => null }))
 vi.mock('../../components/StopButton', () => ({ StopButton: () => null }))
 vi.mock('@/components/ui/slider', () => ({ Slider: () => null }))
 vi.mock('./TrajectoryPanel', () => ({
-  TrajectoryPanel: () => {
+  TrajectoryPanel: (props: { onReplayActiveChange?: (active: boolean) => void }) => {
+    trajectoryProps.onReplayActiveChange = props.onReplayActiveChange ?? null
     useEffect(() => {
       trajectoryMounts.mounts += 1
       return () => {
@@ -115,6 +133,45 @@ describe('SoloConsole cartesian props', () => {
     expect(latest?.zeroGravity).toBe(true)
     expect(latest?.fault).toBe(false)
     expect(latest?.speed).toBe(50)
+    expect(latest?.motionLocked).toBe(false)
+  })
+})
+
+// 示教轨迹回放期间，其它运动入口要一起锁定：由 SoloConsole 把回放状态提升后传给三个面板。
+describe('SoloConsole replay motion lock', () => {
+  it('propagates replay active state to control bar, joint and cartesian panels', async () => {
+    await i18n.changeLanguage('zh')
+    motionProps.controlBar = null
+    motionProps.jointSpace = null
+    cartesianProps.latest = null
+    render(<SoloConsole />)
+
+    const controlBar = motionProps.controlBar as Record<string, unknown> | null
+    const jointSpace = motionProps.jointSpace as Record<string, unknown> | null
+    const cartesian = cartesianProps.latest as Record<string, unknown> | null
+    expect(controlBar?.motionLocked).toBe(false)
+    expect(jointSpace?.motionLocked).toBe(false)
+    expect(cartesian?.motionLocked).toBe(false)
+
+    act(() => {
+      trajectoryProps.onReplayActiveChange?.(true)
+    })
+    const lockedControlBar = motionProps.controlBar as Record<string, unknown> | null
+    const lockedJointSpace = motionProps.jointSpace as Record<string, unknown> | null
+    const lockedCartesian = cartesianProps.latest as Record<string, unknown> | null
+    expect(lockedControlBar?.motionLocked).toBe(true)
+    expect(lockedJointSpace?.motionLocked).toBe(true)
+    expect(lockedCartesian?.motionLocked).toBe(true)
+
+    act(() => {
+      trajectoryProps.onReplayActiveChange?.(false)
+    })
+    const unlockedControlBar = motionProps.controlBar as Record<string, unknown> | null
+    const unlockedJointSpace = motionProps.jointSpace as Record<string, unknown> | null
+    const unlockedCartesian = cartesianProps.latest as Record<string, unknown> | null
+    expect(unlockedControlBar?.motionLocked).toBe(false)
+    expect(unlockedJointSpace?.motionLocked).toBe(false)
+    expect(unlockedCartesian?.motionLocked).toBe(false)
   })
 })
 

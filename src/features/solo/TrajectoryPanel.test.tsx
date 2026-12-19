@@ -2,51 +2,67 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
 import {
+  formatDuration,
   formatTimestamp,
   TRAJECTORY_STORAGE_KEY,
   type Trajectory,
+  type TrajectorySample,
 } from './trajectory'
+import type { TrajectoryReplayProgress, TrajectoryReplayResult } from '@/lib/arm'
 
 const mocks = vi.hoisted(() => ({
-  state: { q: [0, 0, 0, 0, 0, 0, 0] } as { q: number[] },
+  state: { q: [0, 0, 0, 0, 0, 0, 0], dq: [0, 0, 0, 0, 0, 0, 0] } as {
+    q: number[]
+    dq?: number[]
+  },
   listeners: [] as Array<() => void>,
-  movej: vi.fn(),
-  stopJog: vi.fn(),
+  progressListeners: [] as Array<(p: TrajectoryReplayProgress) => void>,
+  trajectoryReplay: vi.fn(),
+  trajectoryStop: vi.fn(),
 }))
 
-vi.mock('@/lib/arm', () => ({
-  armClient: {
-    get state() {
-      return mocks.state
+vi.mock('@/lib/arm', async () => {
+  const { formatArmError } = await import('@/lib/arm/errors')
+  return {
+    armClient: {
+      get state() {
+        return mocks.state
+      },
+      subscribeStateFast: (cb: () => void) => {
+        mocks.listeners.push(cb)
+        return () => {
+          const i = mocks.listeners.indexOf(cb)
+          if (i >= 0) mocks.listeners.splice(i, 1)
+        }
+      },
+      onTrajectoryProgress: (cb: (p: TrajectoryReplayProgress) => void) => {
+        mocks.progressListeners.push(cb)
+        return () => {
+          const i = mocks.progressListeners.indexOf(cb)
+          if (i >= 0) mocks.progressListeners.splice(i, 1)
+        }
+      },
+      trajectoryReplay: mocks.trajectoryReplay,
+      trajectoryStop: mocks.trajectoryStop,
     },
-    subscribeStateFast: (cb: () => void) => {
-      mocks.listeners.push(cb)
-      return () => {
-        const i = mocks.listeners.indexOf(cb)
-        if (i >= 0) mocks.listeners.splice(i, 1)
-      }
-    },
-    movej: mocks.movej,
-    stopJog: mocks.stopJog,
-  },
-  isMotionSuperseded: (err: unknown) =>
-    err instanceof Error && err.name === 'MotionSupersededError',
-}))
+    formatArmError,
+  }
+})
 
 const { TrajectoryPanel } = await import('./TrajectoryPanel')
 
 let now = 1_000
 
-type Deferred = {
-  promise: Promise<unknown>
-  resolve: (value: unknown) => void
+type Deferred<T> = {
+  promise: Promise<T>
+  resolve: (value: T) => void
   reject: (err: unknown) => void
 }
 
-function deferred(): Deferred {
-  let resolve!: (value: unknown) => void
+function deferred<T = unknown>(): Deferred<T> {
+  let resolve!: (value: T) => void
   let reject!: (err: unknown) => void
-  const promise = new Promise<unknown>((res, rej) => {
+  const promise = new Promise<T>((res, rej) => {
     resolve = res
     reject = rej
   })
@@ -61,14 +77,26 @@ function renderPanel(overrides: Partial<Parameters<typeof TrajectoryPanel>[0]> =
       connected
       fault={false}
       simMode={false}
-      speed={50}
       {...overrides}
     />,
   )
 }
 
-function sample(q0: number) {
-  mocks.state = { q: [q0, 0, 0, 0, 0, 0, 0] }
+function sample(
+  t: number,
+  q0 = 0,
+  dq0 = 0,
+  jointCount = 7,
+): TrajectorySample {
+  return {
+    t,
+    q: Array.from({ length: jointCount }, (_, i) => (i === 0 ? q0 : 0)),
+    dq: Array.from({ length: jointCount }, (_, i) => (i === 0 ? dq0 : 0)),
+  }
+}
+
+function emitState(q: number[], dq?: number[] | null) {
+  mocks.state = dq === undefined ? { q } : { q, dq: dq ?? undefined }
   act(() => {
     for (const cb of [...mocks.listeners]) cb()
   })
@@ -80,12 +108,8 @@ function makeTrajectory(overrides: Partial<Trajectory> = {}): Trajectory {
   return {
     id: 'saved',
     name: 'Saved path',
-    points: [
-      [0, 0, 0, 0, 0, 0, 0],
-      [0.1, 0, 0, 0, 0, 0, 0],
-    ],
+    samples: [sample(0, 0), sample(1, 0.1)],
     createdAt: SAVED_AT,
-    durationMs: 1_000,
     ...overrides,
   }
 }
@@ -96,29 +120,30 @@ function seed(trajectories: Trajectory[]) {
   localStorage.setItem(TRAJECTORY_STORAGE_KEY, JSON.stringify(trajectories))
 }
 
-async function flush() {
-  await act(async () => {
-    for (let i = 0; i < 10; i++) await Promise.resolve()
-  })
-}
-
 async function clickAndFlush(el: HTMLElement) {
   await act(async () => {
     fireEvent.click(el)
-    for (let i = 0; i < 10; i++) await Promise.resolve()
+    for (let i = 0; i < 12; i++) await Promise.resolve()
   })
 }
 
-async function advance(ms: number) {
+async function resolveDeferred<T>(d: Deferred<T>, value: T) {
   await act(async () => {
-    await vi.advanceTimersByTimeAsync(ms)
+    d.resolve(value)
+    for (let i = 0; i < 12; i++) await Promise.resolve()
   })
 }
 
-async function resolveDeferred(d: Deferred) {
+async function rejectDeferred<T>(d: Deferred<T>, err: unknown) {
   await act(async () => {
-    d.resolve(null)
-    for (let i = 0; i < 10; i++) await Promise.resolve()
+    d.reject(err)
+    for (let i = 0; i < 12; i++) await Promise.resolve()
+  })
+}
+
+function emitProgress(p: TrajectoryReplayProgress) {
+  act(() => {
+    for (const cb of [...mocks.progressListeners]) cb(p)
   })
 }
 
@@ -134,18 +159,32 @@ function confirmReplay() {
 
 function startReplayOnRow(id: string) {
   const row = within(screen.getByTestId(`trajectory-row-${id}`))
-  fireEvent.click(
-    row.getByRole('button', { name: i18n.t('solo:trajectory.replay') }),
-  )
+  fireEvent.click(row.getByRole('button', { name: i18n.t('solo:trajectory.replay') }))
 }
+
+function stopReplayButton() {
+  return screen.getByRole('button', {
+    name: i18n.t('solo:trajectory.stopReplay'),
+  }) as HTMLButtonElement
+}
+
+const okResult = (overrides: Partial<TrajectoryReplayResult> = {}): TrajectoryReplayResult => ({
+  frames: 50,
+  lateTicks: 0,
+  elapsedMs: 1_000,
+  interrupted: false,
+  total: 2,
+  ...overrides,
+})
 
 beforeEach(async () => {
   await i18n.changeLanguage('zh')
   localStorage.clear()
-  mocks.state = { q: [0, 0, 0, 0, 0, 0, 0] }
+  mocks.state = { q: [0, 0, 0, 0, 0, 0, 0], dq: [0, 0, 0, 0, 0, 0, 0] }
   mocks.listeners = []
-  mocks.movej.mockReset().mockResolvedValue(null)
-  mocks.stopJog.mockReset().mockResolvedValue(null)
+  mocks.progressListeners = []
+  mocks.trajectoryReplay.mockReset().mockResolvedValue(okResult())
+  mocks.trajectoryStop.mockReset().mockResolvedValue({ stopped: true })
   now = 1_000
   vi.useFakeTimers()
   vi.setSystemTime(new Date(2026, 4, 6, 9, 0, 0))
@@ -173,19 +212,31 @@ describe('TrajectoryPanel recording', () => {
     ).toBe(true)
   })
 
-  it('records, stops, and saves a trajectory to the library', async () => {
+  it('records real timestamps and velocities, then saves all samples without reduction', async () => {
     renderPanel()
     fireEvent.click(screen.getByTestId('trajectory-record'))
     expect(screen.getByTestId('trajectory-stop')).toBeTruthy()
     expect(screen.getByTestId('trajectory-recording-indicator')).toBeTruthy()
 
-    for (let i = 0; i < 4; i++) {
-      now += 60
-      sample(i / 10)
-    }
+    // 第一帧强制 t=0。
+    emitState([0.1, 0, 0, 0, 0, 0, 0], [0.01, 0.02, 0, 0, 0, 0, 0.07])
+    now += 500
+    emitState([0.2, 0, 0, 0, 0, 0, 0], [0.03, 0, 0, 0, 0, 0, 0])
+    // 时间戳没有推进：严格递增判据会跳过这一帧。
+    emitState([9, 0, 0, 0, 0, 0, 0], [0.5, 0, 0, 0, 0, 0, 0])
+    now += 500
+    // 缺失 dq：按 q 长度补零。
+    emitState([0.3, 0, 0, 0, 0, 0, 0], undefined)
+
+    expect(screen.getByTestId('trajectory-recording-indicator').textContent).toContain('3')
+    // 停止前又等了 5 秒：待保存时长仍按采样时间戳（1s）算，不把墙钟时间算进去。
+    now += 5_000
     fireEvent.click(screen.getByTestId('trajectory-stop'))
 
     expect(screen.getByTestId('trajectory-name')).toBeTruthy()
+    expect(screen.getByTestId('trajectory-pending').textContent).toContain('3 个采样')
+    expect(screen.getByTestId('trajectory-pending').textContent).toContain('1s')
+
     fireEvent.change(screen.getByTestId('trajectory-name'), {
       target: { value: 'My path' },
     })
@@ -197,14 +248,52 @@ describe('TrajectoryPanel recording', () => {
     ) as Trajectory[]
     expect(stored).toHaveLength(1)
     expect(stored[0].name).toBe('My path')
-    expect(stored[0].points.length).toBeGreaterThan(1)
+    expect(stored[0].samples).toEqual([
+      { t: 0, q: [0.1, 0, 0, 0, 0, 0, 0], dq: [0.01, 0.02, 0, 0, 0, 0, 0.07] },
+      { t: 0.5, q: [0.2, 0, 0, 0, 0, 0, 0], dq: [0.03, 0, 0, 0, 0, 0, 0] },
+      { t: 1, q: [0.3, 0, 0, 0, 0, 0, 0], dq: [0, 0, 0, 0, 0, 0, 0] },
+    ])
+  })
+
+  it('fills mismatched or non-finite dq with zeros and ignores invalid q frames', () => {
+    renderPanel()
+    fireEvent.click(screen.getByTestId('trajectory-record'))
+    // q 含非有限数：整帧跳过。
+    emitState([Number.NaN, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0])
+    now += 100
+    // dq 长度不符：补零。
+    emitState([0.1, 0, 0, 0, 0, 0, 0], [0.1, 0.2])
+    now += 100
+    // dq 含非有限数：补零。
+    emitState([0.2, 0, 0, 0, 0, 0, 0], [Number.POSITIVE_INFINITY, 0, 0, 0, 0, 0, 0])
+    fireEvent.click(screen.getByTestId('trajectory-stop'))
+    fireEvent.click(screen.getByTestId('trajectory-save'))
+
+    const stored = JSON.parse(
+      localStorage.getItem(TRAJECTORY_STORAGE_KEY) ?? '[]',
+    ) as Trajectory[]
+    expect(stored[0].samples).toEqual([
+      { t: 0, q: [0.1, 0, 0, 0, 0, 0, 0], dq: [0, 0, 0, 0, 0, 0, 0] },
+      // 时间戳按相对录制起点计算：首帧被跳过时，第二帧仍是首点 t=0，第三帧为 0.2s。
+      { t: 0.2, q: [0.2, 0, 0, 0, 0, 0, 0], dq: [0, 0, 0, 0, 0, 0, 0] },
+    ])
+  })
+
+  it('discards a take with fewer than 2 samples', () => {
+    renderPanel()
+    fireEvent.click(screen.getByTestId('trajectory-record'))
+    emitState([0.1, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0])
+    fireEvent.click(screen.getByTestId('trajectory-stop'))
+
+    expect(screen.getByText(i18n.t('solo:trajectory.tooShort'))).toBeTruthy()
+    expect(screen.queryByTestId('trajectory-pending')).toBeNull()
   })
 
   it('discards a recording when zero gravity ends', () => {
     const { rerender } = renderPanel()
     fireEvent.click(screen.getByTestId('trajectory-record'))
     now += 60
-    sample(0.1)
+    emitState([0.1, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0])
 
     rerender(
       <TrajectoryPanel
@@ -213,7 +302,6 @@ describe('TrajectoryPanel recording', () => {
         connected
         fault={false}
         simMode={false}
-        speed={50}
       />,
     )
 
@@ -225,7 +313,7 @@ describe('TrajectoryPanel recording', () => {
     const { rerender } = renderPanel()
     fireEvent.click(screen.getByTestId('trajectory-record'))
     now += 60
-    sample(0.1)
+    emitState([0.1, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0])
 
     rerender(
       <TrajectoryPanel
@@ -234,7 +322,6 @@ describe('TrajectoryPanel recording', () => {
         connected
         fault
         simMode={false}
-        speed={50}
       />,
     )
 
@@ -244,17 +331,16 @@ describe('TrajectoryPanel recording', () => {
 
   it('refuses to save at 10 entries and keeps the pending take', () => {
     const full = Array.from({ length: 10 }, (_, i) =>
-      makeTrajectory({ id: `t${i}`, name: `Path ${i}`, durationMs: 0 }),
+      makeTrajectory({ id: `t${i}`, name: `Path ${i}` }),
     )
     seed(full)
     renderPanel()
     expect(screen.getByTestId('trajectory-count').textContent).toContain('10/10')
 
     fireEvent.click(screen.getByTestId('trajectory-record'))
-    for (let i = 0; i < 3; i++) {
-      now += 60
-      sample(i / 10)
-    }
+    emitState([0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0])
+    now += 60
+    emitState([0.1, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0])
     fireEvent.click(screen.getByTestId('trajectory-stop'))
     fireEvent.change(screen.getByTestId('trajectory-name'), {
       target: { value: 'Overflow' },
@@ -273,10 +359,9 @@ describe('TrajectoryPanel recording', () => {
   it('shows saveFailed and keeps the pending take when storage throws', () => {
     renderPanel()
     fireEvent.click(screen.getByTestId('trajectory-record'))
-    for (let i = 0; i < 3; i++) {
-      now += 60
-      sample(i / 10)
-    }
+    emitState([0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0])
+    now += 60
+    emitState([0.1, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0])
     fireEvent.click(screen.getByTestId('trajectory-stop'))
     fireEvent.change(screen.getByTestId('trajectory-name'), {
       target: { value: 'Doomed' },
@@ -299,8 +384,10 @@ describe('TrajectoryPanel recording', () => {
     const { unmount } = renderPanel()
     fireEvent.click(screen.getByTestId('trajectory-record'))
     expect(mocks.listeners.length).toBeGreaterThan(0)
+    expect(mocks.progressListeners.length).toBeGreaterThan(0)
     unmount()
     expect(mocks.listeners).toHaveLength(0)
+    expect(mocks.progressListeners).toHaveLength(0)
     expect(vi.getTimerCount()).toBe(0)
   })
 })
@@ -331,7 +418,6 @@ describe('TrajectoryPanel replay', () => {
         connected
         fault={false}
         simMode
-        speed={50}
       />,
     )
     expect(replayButton().disabled).toBe(true)
@@ -342,7 +428,6 @@ describe('TrajectoryPanel replay', () => {
         connected
         fault
         simMode={false}
-        speed={50}
       />,
     )
     expect(replayButton().disabled).toBe(true)
@@ -353,298 +438,357 @@ describe('TrajectoryPanel replay', () => {
         connected
         fault={false}
         simMode={false}
-        speed={50}
       />,
     )
     expect(replayButton().disabled).toBe(false)
   })
 
-  it('requires confirmation and shows trajectory details before replaying', async () => {
-    seed([saved])
-    renderPanel({ zeroGravity: false, speed: 80 })
+  it('shows recorded metadata, replay multiplier and estimated duration in the confirm dialog', async () => {
+    const longTrajectory = makeTrajectory({
+      samples: [sample(0, 0), sample(5, 0.1), sample(10, 0.2)],
+    })
+    seed([longTrajectory])
+    renderPanel({ zeroGravity: false })
 
     fireEvent.click(replayButton())
     const dialog = screen.getByTestId('trajectory-replay-dialog')
-    expect(within(dialog).getByText(saved.name)).toBeTruthy()
+    expect(within(dialog).getByText(longTrajectory.name)).toBeTruthy()
     expect(
-      within(dialog).getByText(new RegExp(formatTimestamp(saved.createdAt))),
+      within(dialog).getByText(new RegExp(formatTimestamp(longTrajectory.createdAt))),
     ).toBeTruthy()
-    expect(mocks.movej).not.toHaveBeenCalled()
+    expect(within(dialog).getByText(/3 个采样/)).toBeTruthy()
+    expect(within(dialog).getByText(/录制 10s/)).toBeTruthy()
+    // 默认 1×，预计时长等于录制时长。
+    expect(screen.getByTestId('trajectory-replay-speed-1').getAttribute('aria-checked')).toBe('true')
+    expect(screen.getByTestId('trajectory-replay-estimate').textContent).toBe(
+      i18n.t('solo:trajectory.replayEstimatedDuration', { time: '10s' }),
+    )
 
+    // 选 2×：预计时长减半。
+    fireEvent.click(screen.getByTestId('trajectory-replay-speed-2'))
+    expect(screen.getByTestId('trajectory-replay-speed-2').getAttribute('aria-checked')).toBe('true')
+    expect(screen.getByTestId('trajectory-replay-estimate').textContent).toBe(
+      i18n.t('solo:trajectory.replayEstimatedDuration', { time: '5s' }),
+    )
+    expect(mocks.trajectoryReplay).not.toHaveBeenCalled()
+
+    // 取消不发命令。
     fireEvent.click(screen.getByTestId('trajectory-replay-cancel'))
     expect(screen.queryByTestId('trajectory-replay-dialog')).toBeNull()
-    expect(mocks.movej).not.toHaveBeenCalled()
+    expect(mocks.trajectoryReplay).not.toHaveBeenCalled()
 
+    // 再次打开恢复默认 1×。
     fireEvent.click(replayButton())
+    expect(screen.getByTestId('trajectory-replay-speed-1').getAttribute('aria-checked')).toBe('true')
+    expect(screen.getByTestId('trajectory-replay-estimate').textContent).toBe(
+      i18n.t('solo:trajectory.replayEstimatedDuration', { time: '10s' }),
+    )
+    fireEvent.click(screen.getByTestId('trajectory-replay-speed-1.5'))
+    expect(screen.getByTestId('trajectory-replay-estimate').textContent).toBe(
+      i18n.t('solo:trajectory.replayEstimatedDuration', { time: formatDuration(10_000 / 1.5) }),
+    )
     await confirmReplay()
-
-    expect(mocks.movej).toHaveBeenCalledTimes(1)
-    expect(mocks.movej.mock.calls[0][0]).toEqual(saved.points[0])
-    // Speed 80% is capped at 50%.
-    expect(mocks.movej.mock.calls[0][1]).toBe(0.5)
-    expect(mocks.movej.mock.calls[0][2]).toEqual({ supersede: true })
+    expect(mocks.trajectoryReplay).toHaveBeenCalledTimes(1)
+    expect(mocks.trajectoryReplay.mock.calls[0][0]).toEqual(longTrajectory.samples)
+    expect(mocks.trajectoryReplay.mock.calls[0][1]).toBe(1.5)
   })
 
-  it('uses the configured speed factor below the 50% cap', async () => {
-    seed([makeTrajectory({ durationMs: 0 })])
-    renderPanel({ zeroGravity: false, speed: 20 })
+  it('passes the default 1× multiplier to trajectoryReplay without using the global speed', async () => {
+    seed([saved])
+    renderPanel({ zeroGravity: false })
     fireEvent.click(replayButton())
     await confirmReplay()
-    expect(mocks.movej.mock.calls[0][1]).toBe(0.2)
+    expect(mocks.trajectoryReplay).toHaveBeenCalledTimes(1)
+    expect(mocks.trajectoryReplay.mock.calls[0][0]).toEqual(saved.samples)
+    expect(mocks.trajectoryReplay.mock.calls[0][1]).toBe(1)
   })
 
-  it('replays points strictly sequentially, waiting for each movej', async () => {
+  it('starts with initial approach progress, updates from frames, and clears on success', async () => {
     const trajectory = makeTrajectory({
-      points: [
-        [0, 0, 0, 0, 0, 0, 0],
-        [0.1, 0, 0, 0, 0, 0, 0],
-        [0.2, 0, 0, 0, 0, 0, 0],
-      ],
-      durationMs: 0,
+      samples: [sample(0, 0), sample(1, 0.1), sample(2, 0.2)],
     })
     seed([trajectory])
-    const calls: Deferred[] = []
-    mocks.movej.mockImplementation(() => {
-      const d = deferred()
-      calls.push(d)
-      return d.promise
-    })
-    renderPanel({ zeroGravity: false })
+    const replay = deferred<TrajectoryReplayResult>()
+    mocks.trajectoryReplay.mockImplementationOnce(() => replay.promise)
+    const active = vi.fn()
+    renderPanel({ zeroGravity: false, onReplayActiveChange: active })
 
     fireEvent.click(replayButton())
     await confirmReplay()
-    expect(mocks.movej).toHaveBeenCalledTimes(1)
-    expect(mocks.movej.mock.calls[0][0]).toEqual(trajectory.points[0])
 
-    await advance(5_000)
-    expect(mocks.movej).toHaveBeenCalledTimes(1)
-
-    await resolveDeferred(calls[0])
-    expect(mocks.movej).toHaveBeenCalledTimes(2)
-    expect(mocks.movej.mock.calls[1][0]).toEqual(trajectory.points[1])
-
-    await advance(5_000)
-    expect(mocks.movej).toHaveBeenCalledTimes(2)
-
-    await resolveDeferred(calls[1])
-    expect(mocks.movej).toHaveBeenCalledTimes(3)
-    expect(mocks.movej.mock.calls[2][0]).toEqual(trajectory.points[2])
-
-    await resolveDeferred(calls[2])
-    expect(screen.queryByTestId('trajectory-progress')).toBeNull()
+    expect(active).toHaveBeenLastCalledWith(true)
+    const progress = () => screen.getByTestId('trajectory-progress')
+    expect(progress().getAttribute('aria-valuenow')).toBe('1')
+    expect(progress().getAttribute('aria-valuemax')).toBe('3')
     expect(
-      screen.getByRole('button', { name: i18n.t('solo:trajectory.replay') }),
+      screen.getByText(i18n.t('solo:trajectory.replaying', { current: 1, total: 3 })),
     ).toBeTruthy()
-  })
+    expect(screen.getByTestId('trajectory-replay-phase').textContent).toBe(
+      i18n.t('solo:trajectory.replayStage.approach'),
+    )
+    expect(screen.getByTestId('trajectory-replay-time').textContent).toBe('0s / 2s')
 
-  it('preserves taught pacing using the replay schedule', async () => {
-    const trajectory = makeTrajectory({
-      points: [
-        [0, 0, 0, 0, 0, 0, 0],
-        [0.1, 0, 0, 0, 0, 0, 0],
-        [0.2, 0, 0, 0, 0, 0, 0],
-      ],
+    emitProgress({
+      phase: 'stream',
+      current: 2,
+      total: 3,
+      elapsedMs: 1_250,
       durationMs: 2_000,
     })
-    seed([trajectory])
-    const calls: Deferred[] = []
-    mocks.movej.mockImplementation(() => {
-      const d = deferred()
-      calls.push(d)
-      return d.promise
-    })
-    renderPanel({ zeroGravity: false })
-
-    fireEvent.click(replayButton())
-    await confirmReplay()
-    expect(mocks.movej).toHaveBeenCalledTimes(1)
-
-    await resolveDeferred(calls[0])
-    expect(mocks.movej).toHaveBeenCalledTimes(1)
-    await advance(900)
-    expect(mocks.movej).toHaveBeenCalledTimes(1)
-    await advance(100)
-    expect(mocks.movej).toHaveBeenCalledTimes(2)
-
-    await resolveDeferred(calls[1])
-    await advance(900)
-    expect(mocks.movej).toHaveBeenCalledTimes(2)
-    await advance(100)
-    expect(mocks.movej).toHaveBeenCalledTimes(3)
-
-    await resolveDeferred(calls[2])
-    expect(screen.queryByTestId('trajectory-progress')).toBeNull()
-  })
-
-  it('proceeds immediately when a movej took longer than its schedule', async () => {
-    const trajectory = makeTrajectory({
-      points: [
-        [0, 0, 0, 0, 0, 0, 0],
-        [0.1, 0, 0, 0, 0, 0, 0],
-      ],
-      durationMs: 1_000,
-    })
-    seed([trajectory])
-    const calls: Deferred[] = []
-    mocks.movej.mockImplementation(() => {
-      const d = deferred()
-      calls.push(d)
-      return d.promise
-    })
-    renderPanel({ zeroGravity: false })
-
-    fireEvent.click(replayButton())
-    await confirmReplay()
-    await advance(1_500)
-    expect(mocks.movej).toHaveBeenCalledTimes(1)
-
-    await resolveDeferred(calls[0])
-    expect(mocks.movej).toHaveBeenCalledTimes(2)
-    expect(mocks.movej.mock.calls[1][0]).toEqual(trajectory.points[1])
-  })
-
-  it('updates progress after each awaited point and resets on finish', async () => {
-    const trajectory = makeTrajectory({ durationMs: 0 })
-    seed([trajectory])
-    const calls: Deferred[] = []
-    mocks.movej.mockImplementation(() => {
-      const d = deferred()
-      calls.push(d)
-      return d.promise
-    })
-    renderPanel({ zeroGravity: false })
-
-    fireEvent.click(replayButton())
-    await confirmReplay()
-
-    const progress = () => screen.getByTestId('trajectory-progress')
-    expect(progress().getAttribute('role')).toBe('progressbar')
-    expect(progress().getAttribute('aria-valuenow')).toBe('0')
-    expect(progress().getAttribute('aria-valuemax')).toBe('2')
+    expect(progress().getAttribute('aria-valuenow')).toBe('2')
     expect(
-      screen.getByText(
-        i18n.t('solo:trajectory.replaying', { current: 0, total: 2 }),
-      ),
+      screen.getByText(i18n.t('solo:trajectory.replaying', { current: 2, total: 3 })),
     ).toBeTruthy()
+    expect(screen.getByTestId('trajectory-replay-phase').textContent).toBe(
+      i18n.t('solo:trajectory.replayStage.stream'),
+    )
+    expect(screen.getByTestId('trajectory-replay-time').textContent).toBe('1s / 2s')
 
-    await resolveDeferred(calls[0])
-    expect(progress().getAttribute('aria-valuenow')).toBe('1')
-    expect(
-      screen.getByText(
-        i18n.t('solo:trajectory.replaying', { current: 1, total: 2 }),
-      ),
-    ).toBeTruthy()
+    emitProgress({
+      phase: 'hold',
+      current: 3,
+      total: 3,
+      elapsedMs: 2_000,
+      durationMs: 2_000,
+    })
+    expect(progress().getAttribute('aria-valuenow')).toBe('3')
+    expect(screen.getByTestId('trajectory-replay-phase').textContent).toBe(
+      i18n.t('solo:trajectory.replayStage.hold'),
+    )
 
-    await resolveDeferred(calls[1])
-    expect(screen.queryByTestId('trajectory-progress')).toBeNull()
+    await resolveDeferred(replay, okResult({ frames: 200, elapsedMs: 2_000, total: 3 }))
+    expect(screen.queryByTestId('trajectory-replay-panel')).toBeNull()
+    expect(active).toHaveBeenLastCalledWith(false)
+    expect(replayButton()).toBeTruthy()
+    expect(mocks.trajectoryStop).not.toHaveBeenCalled()
   })
 
-  it('stops replay, calls stopJog, and sends no further points', async () => {
+  it('treats an interrupted result as stopped/cancelled', async () => {
+    seed([saved])
+    mocks.trajectoryReplay.mockResolvedValueOnce(okResult({ interrupted: true }))
+    const active = vi.fn()
+    renderPanel({ zeroGravity: false, onReplayActiveChange: active })
+    fireEvent.click(replayButton())
+    await confirmReplay()
+
+    expect(screen.queryByTestId('trajectory-replay-panel')).toBeNull()
+    expect(screen.getByText(i18n.t('solo:trajectory.stopped'))).toBeTruthy()
+    expect(screen.queryByText(/回放失败/)).toBeNull()
+    expect(active).toHaveBeenLastCalledWith(false)
+  })
+
+  it('keeps last progress and shows stage, sample index/total and structured cause on stream failure', async () => {
     const trajectory = makeTrajectory({
-      points: [
-        [0, 0, 0, 0, 0, 0, 0],
-        [0.1, 0, 0, 0, 0, 0, 0],
-        [0.2, 0, 0, 0, 0, 0, 0],
-      ],
-      durationMs: 0,
+      samples: Array.from({ length: 50 }, (_, i) => sample(i * 0.1, i * 0.01)),
     })
     seed([trajectory])
-    const calls: Deferred[] = []
-    mocks.movej.mockImplementation(() => {
-      const d = deferred()
-      calls.push(d)
-      return d.promise
-    })
-    renderPanel({ zeroGravity: false, speed: 50 })
+    const replay = deferred<TrajectoryReplayResult>()
+    mocks.trajectoryReplay.mockImplementationOnce(() => replay.promise)
+    const active = vi.fn()
+    renderPanel({ zeroGravity: false, onReplayActiveChange: active })
 
     fireEvent.click(replayButton())
     await confirmReplay()
-    expect(mocks.movej).toHaveBeenCalledTimes(1)
+    emitProgress({
+      phase: 'stream',
+      current: 10,
+      total: 50,
+      elapsedMs: 1_000,
+      durationMs: 5_000,
+    })
+    expect(screen.getByTestId('trajectory-progress').getAttribute('aria-valuenow')).toBe('10')
 
-    fireEvent.click(
-      screen.getByRole('button', {
-        name: i18n.t('solo:trajectory.stopReplay'),
+    const failure = Object.assign(new Error('trajectory replay failed'), {
+      err: {
+        kind: 'TrajectoryReplayError',
+        msg: '流式回放失败',
+        stage: 'stream',
+        sampleIndex: 10,
+        sampleTotal: 50,
+        elapsedMs: 1_000,
+        causeKind: 'MotionTimeoutError',
+        causeMsg: '未到位, 超时 15.0s',
+      },
+    })
+    await rejectDeferred(replay, failure)
+
+    const expected = i18n.t('solo:trajectory.replayFailedDetailed', {
+      stage: i18n.t('solo:trajectory.replayStage.stream'),
+      index: 10,
+      total: 50,
+      message: i18n.t('common:errors.motionTimeout'),
+    })
+    expect(screen.getByTestId('trajectory-notice').textContent).toBe(expected)
+    // 失败后进度面板保留最后一次进度，并标成失败。
+    expect(screen.getByTestId('trajectory-replay-panel')).toBeTruthy()
+    const progress = screen.getByTestId('trajectory-progress')
+    expect(progress.getAttribute('aria-valuenow')).toBe('10')
+    expect(progress.getAttribute('aria-valuemax')).toBe('50')
+    expect(
+      screen.getByText(`${i18n.t('solo:trajectory.replayFailedLabel')} · 10/50`),
+    ).toBeTruthy()
+    expect(screen.getByTestId('trajectory-replay-time').textContent).toBe('1s / 5s')
+    // 回放已不再进行：其它行的回放/改名/删除恢复可用，运动锁释放。
+    expect(active).toHaveBeenLastCalledWith(false)
+    expect(replayButton().disabled).toBe(false)
+  })
+
+  it('formats structured failures without a stage or with a raw cause message', async () => {
+    seed([saved])
+    mocks.trajectoryReplay.mockRejectedValueOnce(
+      Object.assign(new Error('failed'), {
+        err: {
+          kind: 'TrajectoryReplayError',
+          sampleIndex: 2,
+          sampleTotal: 5,
+          causeMsg: 'J6 抖动超限',
+        },
       }),
     )
-    expect(mocks.stopJog).toHaveBeenCalledWith(0.5)
-    expect(screen.queryByTestId('trajectory-progress')).toBeNull()
-
-    await resolveDeferred(calls[0])
-    await advance(5_000)
-    expect(mocks.movej).toHaveBeenCalledTimes(1)
-    expect(screen.queryByText(i18n.t('solo:trajectory.replayFailed'))).toBeNull()
-    expect(
-      screen.getByRole('button', { name: i18n.t('solo:trajectory.replay') }),
-    ).toBeTruthy()
-  })
-
-  it('shows replayFailed and stops on a non-superseded movej error', async () => {
-    const trajectory = makeTrajectory({
-      points: [
-        [0, 0, 0, 0, 0, 0, 0],
-        [0.1, 0, 0, 0, 0, 0, 0],
-        [0.2, 0, 0, 0, 0, 0, 0],
-      ],
-      durationMs: 0,
-    })
-    seed([trajectory])
-    mocks.movej
-      .mockResolvedValueOnce(null)
-      .mockRejectedValueOnce(new Error('controller busy'))
     renderPanel({ zeroGravity: false })
-
     fireEvent.click(replayButton())
     await confirmReplay()
-    await flush()
 
-    expect(screen.getByText(i18n.t('solo:trajectory.replayFailed'))).toBeTruthy()
-    expect(mocks.movej).toHaveBeenCalledTimes(2)
-    await advance(5_000)
-    expect(mocks.movej).toHaveBeenCalledTimes(2)
-    expect(screen.queryByTestId('trajectory-progress')).toBeNull()
+    expect(screen.getByTestId('trajectory-notice').textContent).toBe(
+      i18n.t('solo:trajectory.replayFailedAtSample', {
+        index: 2,
+        total: 5,
+        message: 'J6 抖动超限',
+      }),
+    )
   })
 
-  it('treats a superseded movej error as cancellation, not failure', async () => {
-    const trajectory = makeTrajectory({ durationMs: 0 })
-    seed([trajectory])
-    const superseded = new Error('superseded')
-    superseded.name = 'MotionSupersededError'
-    mocks.movej.mockRejectedValueOnce(superseded)
+  it('shows the actual message for generic failures and keeps progress visible', async () => {
+    seed([saved])
+    mocks.trajectoryReplay.mockRejectedValueOnce(new Error('controller busy'))
     renderPanel({ zeroGravity: false })
-
     fireEvent.click(replayButton())
     await confirmReplay()
-    await flush()
 
-    expect(screen.queryByText(i18n.t('solo:trajectory.replayFailed'))).toBeNull()
-    expect(screen.queryByTestId('trajectory-progress')).toBeNull()
-    expect(
-      screen.getByRole('button', { name: i18n.t('solo:trajectory.replay') }),
-    ).toBeTruthy()
+    expect(screen.getByTestId('trajectory-notice').textContent).toBe(
+      i18n.t('solo:trajectory.replayFailed', { message: 'controller busy' }),
+    )
+    expect(screen.getByTestId('trajectory-replay-panel')).toBeTruthy()
+    expect(screen.getByTestId('trajectory-progress')).toBeTruthy()
   })
 
-  it('stops replay and shows a notice when a fault appears', async () => {
-    const trajectory = makeTrajectory({
-      points: [
-        [0, 0, 0, 0, 0, 0, 0],
-        [0.1, 0, 0, 0, 0, 0, 0],
-        [0.2, 0, 0, 0, 0, 0, 0],
-      ],
-      durationMs: 0,
-    })
-    seed([trajectory])
-    const calls: Deferred[] = []
-    mocks.movej.mockImplementation(() => {
-      const d = deferred()
-      calls.push(d)
-      return d.promise
-    })
-    const { rerender } = renderPanel({ zeroGravity: false })
+  it('formats a structured outer error kind through formatArmError when there is no cause', async () => {
+    seed([saved])
+    mocks.trajectoryReplay.mockRejectedValueOnce(
+      Object.assign(new Error('serial bug'), {
+        err: { kind: 'TransportError', msg: '串口断开' },
+      }),
+    )
+    renderPanel({ zeroGravity: false })
+    fireEvent.click(replayButton())
+    await confirmReplay()
+
+    expect(screen.getByTestId('trajectory-notice').textContent).toBe(
+      i18n.t('solo:trajectory.replayFailed', {
+        message: i18n.t('common:errors.transportError'),
+      }),
+    )
+  })
+
+  it('keeps stopping state until trajectoryStop resolves, then clears and shows stopped', async () => {
+    seed([saved])
+    const replay = deferred<TrajectoryReplayResult>()
+    const stop = deferred<{ stopped: boolean }>()
+    mocks.trajectoryReplay.mockImplementationOnce(() => replay.promise)
+    mocks.trajectoryStop.mockImplementationOnce(() => stop.promise)
+    const active = vi.fn()
+    renderPanel({ zeroGravity: false, onReplayActiveChange: active })
 
     fireEvent.click(replayButton())
     await confirmReplay()
-    expect(mocks.movej).toHaveBeenCalledTimes(1)
+    expect(active).toHaveBeenLastCalledWith(true)
 
+    fireEvent.click(stopReplayButton())
+    expect(mocks.trajectoryStop).toHaveBeenCalledTimes(1)
+    // 停止未确认前：按钮变成「停止中…」且禁用，进度仍在，未释放运动锁。
+    const stoppingButton = screen.getByRole('button', {
+      name: i18n.t('solo:trajectory.stopping'),
+    }) as HTMLButtonElement
+    expect(stoppingButton.disabled).toBe(true)
+    expect(stoppingButton.getAttribute('aria-busy')).toBe('true')
+    expect(stoppingButton.title).toBe(i18n.t('solo:trajectory.stopping'))
+    expect(screen.getByTestId('trajectory-stopping')).toBeTruthy()
+    expect(screen.getByTestId('trajectory-progress')).toBeTruthy()
+    expect(active).toHaveBeenCalledTimes(1)
+
+    await resolveDeferred(stop, { stopped: true })
+    expect(screen.queryByTestId('trajectory-replay-panel')).toBeNull()
+    expect(screen.getByText(i18n.t('solo:trajectory.stopped'))).toBeTruthy()
+    expect(active).toHaveBeenLastCalledWith(false)
+    expect(replayButton()).toBeTruthy()
+
+    // 在途的 trajectory_replay 应答晚到：已被过期丢弃，不覆盖停止提示。
+    await resolveDeferred(replay, okResult({ interrupted: true }))
+    expect(screen.getByTestId('trajectory-notice').textContent).toBe(
+      i18n.t('solo:trajectory.stopped'),
+    )
+    expect(active).toHaveBeenCalledTimes(2)
+  })
+
+  it('shows stopped notice without error when trajectoryStop reports stopped:false', async () => {
+    seed([saved])
+    const replay = deferred<TrajectoryReplayResult>()
+    mocks.trajectoryReplay.mockImplementationOnce(() => replay.promise)
+    mocks.trajectoryStop.mockResolvedValueOnce({ stopped: false })
+    renderPanel({ zeroGravity: false })
+    fireEvent.click(replayButton())
+    await confirmReplay()
+    await clickAndFlush(stopReplayButton())
+
+    expect(screen.queryByTestId('trajectory-replay-panel')).toBeNull()
+    expect(screen.getByText(i18n.t('solo:trajectory.stopped'))).toBeTruthy()
+    expect(screen.queryByText(/停止回放失败/)).toBeNull()
+  })
+
+  it('shows stop failure, clears stopping, and keeps replay active so the operator can retry', async () => {
+    seed([saved])
+    const replay = deferred<TrajectoryReplayResult>()
+    const stop = deferred<{ stopped: boolean }>()
+    mocks.trajectoryReplay.mockImplementationOnce(() => replay.promise)
+    mocks.trajectoryStop.mockImplementationOnce(() => stop.promise)
+    const active = vi.fn()
+    renderPanel({ zeroGravity: false, onReplayActiveChange: active })
+
+    fireEvent.click(replayButton())
+    await confirmReplay()
+    fireEvent.click(stopReplayButton())
+
+    await rejectDeferred(stop, new Error('stop timeout'))
+    expect(screen.getByTestId('trajectory-notice').textContent).toBe(
+      i18n.t('solo:trajectory.stopFailed', { message: 'stop timeout' }),
+    )
+    // 停止失败：仍在回放中，进度保留，按钮可再次点击重试，运动锁不释放。
+    expect(screen.getByTestId('trajectory-progress')).toBeTruthy()
+    expect(stopReplayButton().disabled).toBe(false)
+    expect(active).toHaveBeenCalledTimes(1)
+
+    const retryStop = deferred<{ stopped: boolean }>()
+    mocks.trajectoryStop.mockImplementationOnce(() => retryStop.promise)
+    fireEvent.click(stopReplayButton())
+    expect(mocks.trajectoryStop).toHaveBeenCalledTimes(2)
+    await resolveDeferred(retryStop, { stopped: true })
+    expect(screen.queryByTestId('trajectory-replay-panel')).toBeNull()
+    expect(screen.getByText(i18n.t('solo:trajectory.stopped'))).toBeTruthy()
+    expect(active).toHaveBeenLastCalledWith(false)
+  })
+
+  it('cancels replay, calls trajectoryStop, and shows faultStopped when a fault appears', async () => {
+    const trajectory = makeTrajectory({
+      samples: [sample(0), sample(1, 0.1), sample(2, 0.2)],
+    })
+    seed([trajectory])
+    const replay = deferred<TrajectoryReplayResult>()
+    mocks.trajectoryReplay.mockImplementationOnce(() => replay.promise)
+    const active = vi.fn()
+    const { rerender } = renderPanel({ zeroGravity: false, onReplayActiveChange: active })
+
+    fireEvent.click(replayButton())
+    await confirmReplay()
     rerender(
       <TrajectoryPanel
         zeroGravity={false}
@@ -652,40 +796,26 @@ describe('TrajectoryPanel replay', () => {
         connected
         fault
         simMode={false}
-        speed={50}
+        onReplayActiveChange={active}
       />,
     )
 
+    expect(mocks.trajectoryStop).toHaveBeenCalledTimes(1)
     expect(screen.getByText(i18n.t('solo:trajectory.faultStopped'))).toBeTruthy()
-    expect(screen.queryByTestId('trajectory-progress')).toBeNull()
-    expect(replayButton().disabled).toBe(true)
-
-    await resolveDeferred(calls[0])
-    await advance(5_000)
-    expect(mocks.movej).toHaveBeenCalledTimes(1)
+    expect(screen.queryByTestId('trajectory-replay-panel')).toBeNull()
+    expect(active).toHaveBeenLastCalledWith(false)
+    await rejectDeferred(replay, new Error('late failure'))
+    expect(screen.getByText(i18n.t('solo:trajectory.faultStopped'))).toBeTruthy()
   })
 
-  it('cancels replay when zero gravity turns on', async () => {
-    const trajectory = makeTrajectory({
-      points: [
-        [0, 0, 0, 0, 0, 0, 0],
-        [0.1, 0, 0, 0, 0, 0, 0],
-      ],
-      durationMs: 0,
-    })
-    seed([trajectory])
-    const calls: Deferred[] = []
-    mocks.movej.mockImplementation(() => {
-      const d = deferred()
-      calls.push(d)
-      return d.promise
-    })
+  it('cancels replay and calls trajectoryStop when zero gravity turns on', async () => {
+    seed([saved])
+    const replay = deferred<TrajectoryReplayResult>()
+    mocks.trajectoryReplay.mockImplementationOnce(() => replay.promise)
     const { rerender } = renderPanel({ zeroGravity: false })
 
     fireEvent.click(replayButton())
     await confirmReplay()
-    expect(mocks.movej).toHaveBeenCalledTimes(1)
-
     rerender(
       <TrajectoryPanel
         zeroGravity
@@ -693,62 +823,109 @@ describe('TrajectoryPanel replay', () => {
         connected
         fault={false}
         simMode={false}
-        speed={50}
       />,
     )
 
-    expect(screen.queryByTestId('trajectory-progress')).toBeNull()
+    expect(mocks.trajectoryStop).toHaveBeenCalledTimes(1)
+    expect(screen.queryByTestId('trajectory-replay-panel')).toBeNull()
     expect(replayButton().disabled).toBe(true)
-    expect(replayButton().title).toBe(
-      i18n.t('solo:trajectory.needExitZeroGravity'),
-    )
+    expect(replayButton().title).toBe(i18n.t('solo:trajectory.needExitZeroGravity'))
+    await resolveDeferred(replay, okResult({ interrupted: true }))
+    expect(screen.queryByText(i18n.t('solo:trajectory.stopped'))).toBeNull()
+  })
 
-    await resolveDeferred(calls[0])
-    await advance(5_000)
-    expect(mocks.movej).toHaveBeenCalledTimes(1)
+  it('calls trajectoryStop on disable but not on disconnect or sim mode', async () => {
+    // 失能：仍连着、不是仿真 —— 要发停止命令。
+    seed([saved])
+    const replay1 = deferred<TrajectoryReplayResult>()
+    mocks.trajectoryReplay.mockImplementationOnce(() => replay1.promise)
+    const first = renderPanel({ zeroGravity: false })
+    fireEvent.click(replayButton())
+    await confirmReplay()
+    first.rerender(
+      <TrajectoryPanel
+        zeroGravity={false}
+        enabled={false}
+        connected
+        fault={false}
+        simMode={false}
+      />,
+    )
+    expect(mocks.trajectoryStop).toHaveBeenCalledTimes(1)
+    first.unmount()
+
+    cleanup()
+    mocks.listeners = []
+    mocks.progressListeners = []
+    mocks.trajectoryStop.mockClear()
+
+    // 断线：connected=false，不应该向已断的会话发停止命令。
+    seed([saved])
+    const replay2 = deferred<TrajectoryReplayResult>()
+    mocks.trajectoryReplay.mockImplementationOnce(() => replay2.promise)
+    const second = renderPanel({ zeroGravity: false })
+    fireEvent.click(replayButton())
+    await confirmReplay()
+    second.rerender(
+      <TrajectoryPanel
+        zeroGravity={false}
+        enabled
+        connected={false}
+        fault={false}
+        simMode={false}
+      />,
+    )
+    expect(mocks.trajectoryStop).not.toHaveBeenCalled()
+    second.unmount()
+
+    cleanup()
+    mocks.listeners = []
+    mocks.progressListeners = []
+
+    // 仿真模式：同样不发。
+    seed([saved])
+    const replay3 = deferred<TrajectoryReplayResult>()
+    mocks.trajectoryReplay.mockImplementationOnce(() => replay3.promise)
+    const third = renderPanel({ zeroGravity: false })
+    fireEvent.click(replayButton())
+    await confirmReplay()
+    third.rerender(
+      <TrajectoryPanel
+        zeroGravity={false}
+        enabled
+        connected
+        fault={false}
+        simMode
+      />,
+    )
+    expect(mocks.trajectoryStop).not.toHaveBeenCalled()
+    third.unmount()
   })
 
   it('stops the arm on unmount while replaying', async () => {
-    const trajectory = makeTrajectory({
-      points: [
-        [0, 0, 0, 0, 0, 0, 0],
-        [0.1, 0, 0, 0, 0, 0, 0],
-      ],
-      durationMs: 0,
-    })
-    seed([trajectory])
-    const calls: Deferred[] = []
-    mocks.movej.mockImplementation(() => {
-      const d = deferred()
-      calls.push(d)
-      return d.promise
-    })
-    const { unmount } = renderPanel({ zeroGravity: false, speed: 50 })
+    seed([saved])
+    const replay = deferred<TrajectoryReplayResult>()
+    mocks.trajectoryReplay.mockImplementationOnce(() => replay.promise)
+    const { unmount } = renderPanel({ zeroGravity: false })
 
     fireEvent.click(replayButton())
     await confirmReplay()
-    expect(mocks.movej).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('trajectory-progress')).toBeTruthy()
 
     unmount()
-    expect(mocks.stopJog).toHaveBeenCalledWith(0.5)
-
-    await resolveDeferred(calls[0])
-    expect(mocks.movej).toHaveBeenCalledTimes(1)
+    expect(mocks.trajectoryStop).toHaveBeenCalledTimes(1)
+    await resolveDeferred(replay, okResult({ interrupted: true }))
   })
 
-  it('disables other rows while a replay is active', async () => {
+  it('disables other rows and controls while a replay is active', async () => {
     const second = makeTrajectory({
       id: 'second',
       name: 'Second path',
-      points: [
-        [0.2, 0, 0, 0, 0, 0, 0],
-        [0.3, 0, 0, 0, 0, 0, 0],
-      ],
-      durationMs: 0,
+      samples: [sample(0, 0.2), sample(1, 0.3)],
     })
     seed([saved, second])
-    const d = deferred()
-    mocks.movej.mockImplementationOnce(() => d.promise)
+    const replay = deferred<TrajectoryReplayResult>()
+    mocks.trajectoryReplay.mockImplementationOnce(() => replay.promise)
     renderPanel({ zeroGravity: false })
 
     startReplayOnRow('saved')
@@ -769,26 +946,27 @@ describe('TrajectoryPanel replay', () => {
         .disabled,
     ).toBe(true)
     expect(
-      firstRow.getByRole('button', {
-        name: i18n.t('solo:trajectory.stopReplay'),
-      }),
+      firstRow.getByRole('button', { name: i18n.t('solo:trajectory.stopReplay') }),
     ).toBeTruthy()
     expect(
       (firstRow.getByRole('button', { name: i18n.t('solo:trajectory.rename') }) as HTMLButtonElement)
         .disabled,
     ).toBe(true)
+    expect(
+      (screen.getByTestId('trajectory-record') as HTMLButtonElement).disabled,
+    ).toBe(true)
 
-    await resolveDeferred(d)
+    await resolveDeferred(replay, okResult())
   })
 })
 
 describe('TrajectoryPanel library', () => {
-  it('shows the creation date alongside points and duration', () => {
+  it('shows the creation date alongside sample count and recorded duration', () => {
     seed([saved])
     renderPanel({ zeroGravity: false })
-    expect(
-      screen.getByText(new RegExp(formatTimestamp(saved.createdAt))),
-    ).toBeTruthy()
+    expect(screen.getByText(/2 个采样/)).toBeTruthy()
+    expect(screen.getByText(/录制 1s/)).toBeTruthy()
+    expect(screen.getByText(new RegExp(formatTimestamp(saved.createdAt)))).toBeTruthy()
   })
 
   it('renames a trajectory through an in-app dialog', async () => {
