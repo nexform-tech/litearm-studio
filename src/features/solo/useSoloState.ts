@@ -175,6 +175,8 @@ export function useSoloState() {
   const jointQueueEpoch = useRef(0)
   /** 关节长按点动的重复定时器；同一时刻只允许一个方向在跑。 */
   const jointJogTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  /** 在途的 enterZeroGravity 请求；并发调用复用同一个 promise，避免重复发 zero_g_start。 */
+  const zeroGEnterInFlightRef = useRef<Promise<boolean> | null>(null)
   const displayPct = useMemo(
     () => (pendingJoints ? fitJointPct(pendingJoints.pct, jointCount) : jointPct),
     [pendingJoints, jointCount, jointPct],
@@ -753,23 +755,55 @@ export function useSoloState() {
   // 零重力是一颗可反复开关的按钮：按一下进入（固件 zero_g_start），再按一下退出
   // （zero_g_stop，固件没有 hold 指令）。目标模式由**当前显示的模式**取反，
   // 而不是由点击那一刻写死的目标决定 —— 否则连点两下会发出两条同样的命令。
-  const toggleZeroGravity = () => {
-    const target: ArmMode = realMode === '零重力' ? '位置' : '零重力'
+  //
+  // `applyZeroGravityMode` 是开关按钮与录制自动进入共用的实现：先乐观显示目标模式
+  // （modeIntent），失败时清掉意图、恢复原模式，并经 `reportError` 报出真实错误。
+  const applyZeroGravityMode = (target: ArmMode): Promise<boolean> => {
+    const previousMode = realMode
     if (!connected || !s.real) {
       update({ mode: target, modeIntent: null })
-      return
+      return Promise.resolve(true)
     }
     update({ mode: target, modeIntent: target })
     const action = target === '零重力' ? armClient.zeroGStart() : armClient.zeroGStop()
-    action
-      .then(() => setLastError(null))
-      .catch((err) => {
+    return action.then(
+      () => {
+        setLastError(null)
+        return true
+      },
+      (err) => {
         reportError(
           target === '零重力' ? 'solo:ops.enterZeroGravity' : 'solo:ops.exitZeroGravity',
           err,
         )
-        setS((p) => ({ ...p, modeIntent: null }))
-      })
+        setS((p) => ({ ...p, mode: previousMode, modeIntent: null }))
+        return false
+      },
+    )
+  }
+
+  const toggleZeroGravity = () => {
+    const target: ArmMode = realMode === '零重力' ? '位置' : '零重力'
+    void applyZeroGravityMode(target)
+  }
+
+  /**
+   * 进入零重力并等待完成（轨迹录制前调用）。幂等：已经在零重力（广播、本地模式或
+   * 在途意图）时立即返回 true；仿真或未连接时不发硬件命令并返回 false。失败时清掉
+   * 乐观意图、恢复原模式并经 `reportError` 弹出错误提示，返回 false。
+   */
+  const enterZeroGravity = (): Promise<boolean> => {
+    if (s.real && !connected) return Promise.resolve(false)
+    if (realMode === '零重力') return Promise.resolve(true)
+    if (!s.real) return Promise.resolve(false)
+    if (zeroGEnterInFlightRef.current) return zeroGEnterInFlightRef.current
+    const pending = applyZeroGravityMode('零重力')
+    let tracked: Promise<boolean>
+    tracked = pending.finally(() => {
+      if (zeroGEnterInFlightRef.current === tracked) zeroGEnterInFlightRef.current = null
+    })
+    zeroGEnterInFlightRef.current = tracked
+    return tracked
   }
 
   // 仿真模式始终展示虚拟姿态；实机模式已连接时展示同步的实际关节角。
@@ -1076,6 +1110,7 @@ export function useSoloState() {
     /** 零重力开关是否处于激活：实机跟随广播，指令在途时先跟随意图。 */
     zeroGravity: realMode === '零重力',
     toggleZeroGravity,
+    enterZeroGravity,
 
     joints,
     releaseOnly: s.releaseOnly,

@@ -8,13 +8,18 @@ const trajectoryMounts = vi.hoisted(() => ({ mounts: 0, unmounts: 0 }))
 const cartesianProps = vi.hoisted(() => ({
   latest: null as Record<string, unknown> | null,
 }))
-const soloState = vi.hoisted(() => ({ speed: 50, setSpeed: vi.fn() }))
+const soloState = vi.hoisted(() => ({
+  speed: 50,
+  setSpeed: vi.fn(),
+  enterZeroGravity: vi.fn().mockResolvedValue(true),
+}))
 const motionProps = vi.hoisted(() => ({
   controlBar: null as Record<string, unknown> | null,
   jointSpace: null as Record<string, unknown> | null,
 }))
 const trajectoryProps = vi.hoisted(() => ({
   onReplayActiveChange: null as ((active: boolean) => void) | null,
+  onEnterZeroGravity: null as (() => Promise<boolean>) | null,
 }))
 
 vi.mock('./useSoloState', () => ({
@@ -34,6 +39,7 @@ vi.mock('./useSoloState', () => ({
       cartesianZeroGravityBlocked: true,
       fault: false,
       realConnected: true,
+      enterZeroGravity: soloState.enterZeroGravity,
     }
   },
 }))
@@ -63,8 +69,12 @@ vi.mock('./GripperPanel', () => ({ GripperPanel: () => null }))
 vi.mock('../../components/StopButton', () => ({ StopButton: () => null }))
 vi.mock('@/components/ui/slider', () => ({ Slider: () => null }))
 vi.mock('./TrajectoryPanel', () => ({
-  TrajectoryPanel: (props: { onReplayActiveChange?: (active: boolean) => void }) => {
+  TrajectoryPanel: (props: {
+    onReplayActiveChange?: (active: boolean) => void
+    onEnterZeroGravity?: () => Promise<boolean>
+  }) => {
     trajectoryProps.onReplayActiveChange = props.onReplayActiveChange ?? null
+    trajectoryProps.onEnterZeroGravity = props.onEnterZeroGravity ?? null
     useEffect(() => {
       trajectoryMounts.mounts += 1
       return () => {
@@ -93,6 +103,7 @@ vi.mock('../../components/SegmentedControl', () => ({
 beforeEach(() => {
   soloState.speed = 50
   soloState.setSpeed.mockClear()
+  soloState.enterZeroGravity.mockClear()
 })
 
 afterEach(cleanup)
@@ -134,6 +145,16 @@ describe('SoloConsole cartesian props', () => {
     expect(latest?.fault).toBe(false)
     expect(latest?.speed).toBe(50)
     expect(latest?.motionLocked).toBe(false)
+  })
+})
+
+// 示教轨迹录制前需要自动进入零重力，SoloConsole 把 hook 的 enterZeroGravity 透传给面板。
+describe('SoloConsole trajectory recording props', () => {
+  it('passes the enterZeroGravity callback to the trajectory panel', async () => {
+    await i18n.changeLanguage('zh')
+    trajectoryProps.onEnterZeroGravity = null
+    render(<SoloConsole />)
+    expect(trajectoryProps.onEnterZeroGravity).toBe(soloState.enterZeroGravity)
   })
 })
 
