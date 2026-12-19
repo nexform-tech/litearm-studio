@@ -8,6 +8,8 @@
 #
 # Environment (set by the entry point):
 #   VERSION             version to stamp into the executable and the package (required)
+#   ARCH                Debian architecture to stamp (default: `dpkg --print-architecture`
+#                       inside the container, which is the host's native architecture)
 #   SOURCE_DIR          checkout to package (default /src)
 #   OUT_DIR             where the .deb lands (default /out)
 #   SOURCE_DATE_EPOCH   date for the changelog `deb.py` writes; the entry point forwards
@@ -87,6 +89,7 @@ echo "[deb 4/5] building the Debian package"
 "$PY" packaging/deb.py \
     --binary packaging/dist/litearm-studio-daemon \
     --version "$VERSION" \
+    --arch "${ARCH:-$(dpkg --print-architecture)}" \
     --outdir "$OUT_DIR" \
     --work /tmp/deb-work
 
