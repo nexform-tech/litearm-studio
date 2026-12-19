@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -26,6 +27,7 @@ from typing import Any
 import pytest
 
 from litearm_studio_daemon import updates, window
+from litearm_studio_daemon.obs import schema
 from litearm_studio_daemon.server import create_app, serve
 from litearm_studio_daemon.session import Session
 
@@ -60,7 +62,16 @@ class _FakeWindow:
         self.raw_result = raw_result
         self.uid = "probe-window"
         #: 更新健康标记靠它: 只有窗口**真正显示**时 backend 才会 set。
-        self.events = types.SimpleNamespace(shown=_FakeShownEvent())
+        #: `before_show` / `closing` 是渲染进程崩溃自愈挂的两个事件 (见 window.py)。
+        self.events = types.SimpleNamespace(
+            shown=_FakeShownEvent(),
+            before_show=_FakeShownEvent(),
+            closing=_FakeShownEvent(),
+            closed=_FakeShownEvent(),
+        )
+        #: 崩溃自愈走这两个入口: 重新加载界面 URL / 加载静态恢复提示页。
+        self.loaded_urls: list[str] = []
+        self.loaded_html: list[str] = []
 
     def restore(self) -> None:
         self.calls.append("restore")
@@ -70,6 +81,14 @@ class _FakeWindow:
 
     def destroy(self) -> None:
         self.calls.append("destroy")
+
+    def load_url(self, url: str) -> None:
+        self.calls.append("load_url")
+        self.loaded_urls.append(url)
+
+    def load_html(self, html: str) -> None:
+        self.calls.append("load_html")
+        self.loaded_html.append(html)
 
     def create_file_dialog(self, dialog_type, directory, allow_multiple, save_filename,
                            file_types):
@@ -106,6 +125,9 @@ class _FakeWebview:
         # 环境必须在它之前清掉包内目录。
         self.started = {**kwargs, "allow_downloads": self.settings["ALLOW_DOWNLOADS"],
                         "ld_library_path": os.environ.get("LD_LIBRARY_PATH")}
+        # GTK 后端的 `BrowserView.__init__` 在 `webview.start()` 里、`load_uri()` 之前
+        # 同步触发 before_show —— 窗口层就是靠这一刻挂上 WebKit 的崩溃信号。
+        self.window.events.before_show.fire()
 
 
 class _Handle:
@@ -821,3 +843,356 @@ def test_focus_accepts_an_origin_that_was_explicitly_allowed() -> None:
                                "Host": "127.0.0.1:8765"})
     assert response.status_code == 200
     assert handle.raised == 1
+
+
+# ------------------------------------------------------------------ 渲染进程崩溃自愈
+
+class _FakeScheduler:
+    """GLib 定时器替身: 记下 (delay, callback), 测试手动触发或取消。"""
+
+    def __init__(self) -> None:
+        self.pending: dict[int, tuple[float, Any]] = {}
+        self.scheduled: list[tuple[float, int]] = []
+        self.cancelled: list[int] = []
+        self._next = 1
+
+    def schedule(self, delay: float, callback) -> int:
+        handle = self._next
+        self._next += 1
+        self.pending[handle] = (delay, callback)
+        self.scheduled.append((delay, handle))
+        return handle
+
+    def cancel(self, handle: int) -> None:
+        self.cancelled.append(handle)
+        self.pending.pop(handle, None)
+
+    def delays(self) -> list[float]:
+        return [delay for delay, _ in self.pending.values()]
+
+    def fire(self, delay: float) -> None:
+        matches = [h for h, (d, _) in self.pending.items() if d == delay]
+        assert len(matches) == 1, f"expected one timer at {delay}s, pending: {self.pending}"
+        _, callback = self.pending.pop(matches[0])
+        callback()
+
+
+class _FakeGtkWebView:
+    """`WebKit2.WebView` 的最小替身: 记录连接了哪些信号, 可由测试触发。"""
+
+    def __init__(self, *, uri: str = "", legacy_signals: bool = False) -> None:
+        self.handlers: dict[str, list] = {}
+        self.connected: list[str] = []
+        self.page_id = 4321
+        self.uri = uri
+        self.legacy_signals = legacy_signals
+
+    def connect(self, signal: str, handler) -> int:
+        if self.legacy_signals and signal == "web-process-terminated":
+            raise TypeError("unknown signal web-process-terminated")
+        self.handlers.setdefault(signal, []).append(handler)
+        self.connected.append(signal)
+        return len(self.connected)
+
+    def emit(self, signal: str, *args) -> None:
+        for handler in list(self.handlers.get(signal, [])):
+            handler(self, *args)
+
+    def get_page_id(self) -> int:
+        return self.page_id
+
+    def get_uri(self) -> str:
+        return self.uri
+
+
+def _fake_gtk_backend(uid: str, webview_obj: Any) -> Any:
+    """pywebview `webview.platforms.gtk` 的最小替身 (含 BrowserView.instances)。"""
+    return types.SimpleNamespace(
+        BrowserView=types.SimpleNamespace(
+            instances={uid: types.SimpleNamespace(webview=webview_obj)}),
+        webkit=types.SimpleNamespace(LoadEvent=types.SimpleNamespace(FINISHED=3)),
+        webkit_ver=(2, 44, 0),
+        renderer="gtkwebkit2",
+    )
+
+
+def _make_guard(**overrides):
+    scheduler = _FakeScheduler()
+    reloads: list[bool] = []
+    pages: list[str] = []
+    kwargs = dict(
+        url="http://127.0.0.1:8765/?v=1",
+        reload=lambda: reloads.append(True),
+        show_recovery_page=lambda html: pages.append(html),
+        schedule=scheduler.schedule,
+        cancel=scheduler.cancel,
+        max_restarts=3,
+        restart_delays=(0.5, 2.0, 5.0),
+        stable_after=60.0,
+    )
+    kwargs.update(overrides)
+    guard = window.RendererCrashGuard(**kwargs)
+    return guard, scheduler, reloads, pages
+
+
+def test_a_renderer_crash_schedules_a_reload_and_logs_why(caplog) -> None:
+    """进程终止 ⇒ 记下 reason/次数/page_id, 退避后重新加载界面一次。"""
+    caplog.set_level(logging.DEBUG)
+    guard, scheduler, reloads, pages = _make_guard()
+    guard.set_page_id_provider(lambda: 4321)
+
+    guard.on_web_process_terminated(0)
+
+    assert guard.attempts == 1
+    assert scheduler.delays() == [0.5]
+    assert reloads == [] and pages == []          # 先等退避, 不在信号回调里同步加载
+    assert any(
+        record.name == "litearm_studio_daemon.window"
+        and record.levelno == logging.WARNING
+        and "crashed" in record.getMessage()
+        and "1/3" in record.getMessage()
+        and "4321" in record.getMessage()
+        for record in caplog.records
+    )
+    obs_records = [getattr(r, "obs_record", None) for r in caplog.records]
+    obs_records = [r for r in obs_records if r]
+    assert any(
+        r["event"] == schema.WINDOW_RENDERER_TERMINATED
+        and r["fields"]["reason"] == "crashed"
+        and r["fields"]["action"] == "reload_scheduled"
+        and r["fields"]["page_id"] == 4321
+        for r in obs_records
+    )
+
+    scheduler.fire(0.5)
+
+    assert reloads == [True]
+    assert guard.attempts == 1
+
+
+def test_duplicate_termination_signals_do_not_queue_extra_reloads() -> None:
+    """新旧信号 (或同一崩溃重复上报) 不能排两次重载 / 吃掉两次预算。"""
+    guard, scheduler, reloads, _ = _make_guard()
+    guard.on_web_process_terminated(0)
+    guard.on_web_process_terminated(0)
+    assert guard.attempts == 1
+    assert len(scheduler.pending) == 1
+    scheduler.fire(0.5)
+    assert reloads == [True]
+
+
+def test_repeated_renderer_crashes_are_bounded_and_show_a_recovery_page(caplog) -> None:
+    """连续崩溃最多自动重载 3 次; 之后不再循环, 改显示可手动重试的提示页。"""
+    guard, scheduler, reloads, pages = _make_guard()
+
+    for index, delay in enumerate((0.5, 2.0, 5.0), start=1):
+        guard.on_web_process_terminated(0)
+        assert guard.attempts == index
+        assert scheduler.delays() == [delay]
+        scheduler.fire(delay)
+    assert reloads == [True, True, True]
+    assert pages == []
+
+    guard.on_web_process_terminated(0)
+
+    assert guard.attempts == 4
+    assert scheduler.delays() == []               # 不再排自动重载
+    assert reloads == [True, True, True]
+    assert len(pages) == 1
+    assert "http://127.0.0.1:8765/?v=1" in pages[0]
+    assert "重新加载界面" in pages[0]
+    assert any(
+        record.name == "litearm_studio_daemon.window"
+        and record.levelno == logging.ERROR
+        and "反复终止" in record.getMessage()
+        for record in caplog.records
+    )
+
+    # 放弃之后再来终止信号: 既不重载, 也不反复把恢复页再装一遍。
+    guard.on_web_process_terminated(0)
+    assert len(pages) == 1
+    assert reloads == [True, True, True]
+    assert scheduler.delays() == []
+
+
+def test_api_termination_is_not_treated_as_a_crash() -> None:
+    """`TERMINATED_BY_API` 是有人主动终止渲染进程, 不是崩溃, 不该触发自愈。"""
+    guard, scheduler, reloads, pages = _make_guard()
+    guard.on_web_process_terminated(2)
+    assert guard.attempts == 0
+    assert reloads == [] and pages == [] and not scheduler.pending
+
+
+def test_a_stable_page_resets_the_crash_budget() -> None:
+    """页面加载完成并稳定一段时间后清零计数 —— 偶发慢速崩溃仍能持续自愈。"""
+    guard, scheduler, reloads, _ = _make_guard(max_restarts=1, restart_delays=(0.5,))
+    guard.on_web_process_terminated(0)
+    scheduler.fire(0.5)
+    guard.on_load_finished("http://127.0.0.1:8765/?v=1")
+    assert scheduler.delays() == [60.0]
+
+    scheduler.fire(60.0)
+    assert guard.attempts == 0
+
+    guard.on_web_process_terminated(0)
+    assert guard.attempts == 1
+    assert scheduler.delays() == [0.5]
+
+
+def test_a_crash_before_stability_cancels_the_reset_and_hits_the_limit() -> None:
+    """稳定计时还没到就再次崩溃 ⇒ 计数累加; 到上限后不再自动重载。"""
+    guard, scheduler, reloads, pages = _make_guard(max_restarts=1, restart_delays=(0.5,))
+    guard.on_web_process_terminated(0)
+    scheduler.fire(0.5)
+    guard.on_load_finished("http://127.0.0.1:8765/?v=1")
+    assert scheduler.delays() == [60.0]
+
+    guard.on_web_process_terminated(0)
+
+    assert 60.0 not in scheduler.delays()         # 稳定计时被取消
+    assert guard.attempts == 2
+    assert len(pages) == 1
+    assert reloads == [True]
+
+
+def test_manual_reload_from_the_recovery_page_resets_the_budget() -> None:
+    """操作员从恢复页点链接 (或刷新) 成功加载界面 ⇒ 人工重试, 预算重新开始。"""
+    guard, scheduler, reloads, pages = _make_guard(max_restarts=1, restart_delays=(0.5,))
+    guard.on_web_process_terminated(0)
+    scheduler.fire(0.5)
+    guard.on_web_process_terminated(0)
+    assert len(pages) == 1 and guard.attempts == 2
+
+    guard.on_load_finished("http://127.0.0.1:8765/?v=1")
+
+    assert guard.attempts == 0
+    assert scheduler.delays() == [60.0]
+    guard.on_web_process_terminated(0)
+    assert guard.attempts == 1
+    assert scheduler.delays() == [0.5]           # 稳定计时被新的崩溃取消
+    assert reloads == [True]
+
+
+def test_clean_close_is_not_confused_with_a_crash_and_cancels_pending_reloads() -> None:
+    """正常关窗先标记 closing ⇒ 取消待重载的定时器, 后续终止信号一律忽略。"""
+    guard, scheduler, reloads, pages = _make_guard()
+    guard.on_web_process_terminated(0)
+    assert len(scheduler.pending) == 1
+
+    guard.mark_closing()
+
+    assert guard.closing is True
+    assert scheduler.pending == {}
+    assert len(scheduler.cancelled) == 1
+    guard.on_web_process_terminated(0)
+    guard.on_load_finished("http://127.0.0.1:8765/?v=1")
+    assert reloads == [] and pages == []
+    assert scheduler.pending == {}
+
+
+def test_gtk_signal_attachment_reloads_on_termination(monkeypatch, caplog) -> None:
+    """`before_show` 时接到真实 WebKit 信号: 终止 → 重载 URL; 关窗事件停用自愈。"""
+    caplog.set_level(logging.DEBUG)
+    fake_window = _FakeWindow()
+    fake_wv = _FakeGtkWebView(uri="http://127.0.0.1:8765/?v=1")
+    backend = _fake_gtk_backend(fake_window.uid, fake_wv)
+    monkeypatch.setattr(window, "_gtk_webview_backend", lambda: backend)
+    scheduler = _FakeScheduler()
+    url = "http://127.0.0.1:8765/?v=1"
+
+    guard = window._arm_renderer_crash_guard(
+        fake_window, url, schedule=scheduler.schedule, cancel=scheduler.cancel)
+    assert guard is not None
+    assert fake_window.events.before_show.handlers       # 之前还没挂上
+
+    fake_window.events.before_show.fire()
+
+    assert guard.attached is True
+    assert "web-process-terminated" in fake_wv.connected
+    assert "load-changed" in fake_wv.connected
+    fake_wv.emit("web-process-terminated", 0)
+    assert scheduler.delays() == [0.5]
+    assert any("4321" in r.getMessage() for r in caplog.records
+               if r.name == "litearm_studio_daemon.window")
+    scheduler.fire(0.5)
+    assert fake_window.loaded_urls == [url]
+
+    fake_wv.emit("load-changed", 3)
+    assert 60.0 in scheduler.delays()
+    fake_window.events.closing.fire()
+    assert guard.closing is True
+    assert scheduler.pending == {}
+    fake_wv.emit("web-process-terminated", 0)
+    assert fake_window.loaded_urls == [url]
+
+
+def test_older_webkit_without_a_termination_reason_still_recovers(monkeypatch) -> None:
+    """没有 `web-process-terminated` 的旧 WebKitGTK 回退到 `web-process-crashed`。"""
+    fake_window = _FakeWindow()
+    fake_wv = _FakeGtkWebView(legacy_signals=True)
+    backend = _fake_gtk_backend(fake_window.uid, fake_wv)
+    monkeypatch.setattr(window, "_gtk_webview_backend", lambda: backend)
+    scheduler = _FakeScheduler()
+    url = "http://127.0.0.1:8765/?v=1"
+
+    guard = window._arm_renderer_crash_guard(
+        fake_window, url, schedule=scheduler.schedule, cancel=scheduler.cancel)
+    assert guard is not None
+    fake_window.events.before_show.fire()
+
+    assert guard.attached is True
+    assert "web-process-crashed" in fake_wv.connected
+    assert "web-process-terminated" not in fake_wv.connected
+    fake_wv.emit("web-process-crashed")
+    scheduler.fire(0.5)
+    assert fake_window.loaded_urls == [url]
+
+
+def test_no_crash_handler_is_attached_when_gtk_backend_is_unavailable(monkeypatch) -> None:
+    """缺少 gi/WebKit 或后端是 Qt 时: 挂载静默跳过, 绝不抛错 (软依赖)。"""
+    fake_window = _FakeWindow()
+    monkeypatch.setattr(window, "_gtk_webview_backend", lambda: None)
+    scheduler = _FakeScheduler()
+
+    guard = window._arm_renderer_crash_guard(
+        fake_window, "http://127.0.0.1:8765/",
+        schedule=scheduler.schedule, cancel=scheduler.cancel)
+    assert guard is not None
+    fake_window.events.before_show.fire()        # 不抛异常
+
+    assert guard.attached is False
+    assert fake_window.loaded_urls == []
+    assert scheduler.pending == {}
+
+
+def test_run_window_arms_the_renderer_watch_only_for_the_gtk_backend(monkeypatch) -> None:
+    """窗口层只在 GTK 后端装崩溃监听; Qt/Windows 路径原样不动。"""
+    fake = _FakeWebview()
+    monkeypatch.setitem(sys.modules, "webview", fake)
+    monkeypatch.setattr(window, "_will_use_gtk", lambda: False)
+
+    window.run_window("http://127.0.0.1:8765/", on_ready=lambda handle: None)
+
+    assert fake.window.events.before_show.handlers == []
+
+
+def test_run_window_wires_crash_recovery_to_a_gtk_webview(monkeypatch) -> None:
+    """整条接线: run_window → before_show → WebKit 信号 → 退避定时器 → load_url。"""
+    fake = _FakeWebview()
+    fake_wv = _FakeGtkWebView()
+    backend = _fake_gtk_backend(fake.window.uid, fake_wv)
+    scheduler = _FakeScheduler()
+    monkeypatch.setitem(sys.modules, "webview", fake)
+    monkeypatch.setattr(window, "_will_use_gtk", lambda: True)
+    monkeypatch.setattr(window, "_gtk_webview_backend", lambda: backend)
+    monkeypatch.setattr(window, "_glib_schedule", scheduler.schedule)
+    monkeypatch.setattr(window, "_glib_cancel", scheduler.cancel)
+    url = "http://127.0.0.1:8765/?v=1"
+
+    window.run_window(url, on_ready=lambda handle: None)
+
+    assert "web-process-terminated" in fake_wv.connected
+    fake_wv.emit("web-process-terminated", 0)
+    assert scheduler.delays() == [0.5]
+    scheduler.fire(0.5)
+    assert fake.window.loaded_urls == [url]

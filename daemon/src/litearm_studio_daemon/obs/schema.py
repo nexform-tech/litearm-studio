@@ -262,6 +262,10 @@ EVENTS: Final[Tuple[Tuple[str, str, str, str], ...]] = (
      "守护进程已启动"),
     ("daemon.window.closed", KIND_SYSTEM, "INFO",
      "应用窗口已关闭, 守护进程随之退出"),
+    ("daemon.window.renderer_terminated", KIND_SYSTEM, "WARN",
+     "应用窗口的渲染进程异常终止, 准备自动重新加载或已放弃"),
+    ("daemon.window.renderer_reload_failed", KIND_SYSTEM, "ERROR",
+     "应用窗口的渲染进程自动重新加载失败"),
     # -- application updates
     ("update.check.succeeded", KIND_SYSTEM, "INFO",
      "更新检查完成"),
@@ -345,6 +349,8 @@ LOG_DROPPED: Final[str] = "daemon.log.dropped"
 UPLINK_DROPPED: Final[str] = "daemon.uplink.dropped"
 DAEMON_STARTED: Final[str] = "daemon.started"
 DAEMON_WINDOW_CLOSED: Final[str] = "daemon.window.closed"
+WINDOW_RENDERER_TERMINATED: Final[str] = "daemon.window.renderer_terminated"
+WINDOW_RENDERER_RELOAD_FAILED: Final[str] = "daemon.window.renderer_reload_failed"
 STARTUP_REFUSED: Final[str] = "daemon.startup_refused"
 
 UPDATE_CHECK_SUCCEEDED: Final[str] = "update.check.succeeded"
