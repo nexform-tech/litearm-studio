@@ -32,6 +32,7 @@ import sys
 import tempfile
 from pathlib import Path
 from typing import Any, Callable, Optional
+from urllib.parse import urlsplit
 
 log = logging.getLogger(__name__)
 
@@ -49,6 +50,38 @@ WINDOW_CLASS = "litearm-studio"
 #: 窗口的初始尺寸与下限。取自旧 Tauri 壳的 `tauri.conf.json`, 界面在更小的尺寸下会挤。
 WINDOW_SIZE = (1440, 900)
 WINDOW_MIN_SIZE = (1024, 700)
+
+#: 渲染进程崩溃后自动重新加载界面的次数上限。达到上限后不再自动重试 —— 确定性崩溃
+#: (每次重载后立刻又崩) 不能被拉成无限循环的 WebKit 进程; 窗口改显示一页可手动重新
+#: 加载的静态提示页, 并且仍可正常关闭 (见 `RendererCrashGuard`)。
+RENDERER_CRASH_MAX_RESTARTS = 3
+
+#: 每次自动重载前的退避 (秒)。第一次尽快把界面还回给操作员, 后续拉长间隔; 次数超过
+#: 列表长度时取最后一项。
+RENDERER_CRASH_RESTART_DELAYS_S = (0.5, 2.0, 5.0)
+
+#: 页面加载完成后稳定运行这么久, 就清零连续崩溃计数 (秒)。偶发、间隔较长的崩溃
+#: (issue #300 的现场约 3 分钟一次) 因此能一直自愈, 而不是攒够几次就永久停手。
+RENDERER_CRASH_STABLE_AFTER_S = 60.0
+
+#: `WebKitWebProcessTerminationReason` 的数值 → 日志里的稳定名字。用数值而不是 GI
+#: 枚举属性, 是为了在没有 gi/WebKit 的单测与不同 PyGObject 版本上得到同一个字符串。
+_WEB_PROCESS_TERMINATION_REASONS = {
+    0: "crashed",
+    1: "exceeded_memory_limit",
+    2: "terminated_by_api",
+}
+
+#: 渲染进程崩溃的诊断字段要带上这几个 WebKit 环境开关 —— 下一次崩溃时能直接看出
+#: 操作员是否已经手动设了 issue #300 提到的 workaround, 不必再翻启动环境。
+_WEBKIT_ENV_DIAGNOSTICS = (
+    "WEBKIT_DISABLE_DMABUF_RENDERER",
+    "WEBKIT_DISABLE_COMPOSITING_MODE",
+    "WEBKIT_DMABUF_RENDERER_FORCE_SHM",
+)
+
+#: 哨兵: 当前没有待触发的定时器 (与 GLib 返回的正整数 source id 区分开)。
+_NO_TIMER = object()
 
 
 class WindowUnavailable(RuntimeError):
@@ -273,7 +306,7 @@ def _drop_bundle_from_ld_library_path() -> None:
              ", ".join(dropped))
 
 
-def _sanitise_ld_library_path_for_the_renderer() -> None:
+def _sanitise_ld_library_path_for_the_renderer() -> bool:
     """GTK 后端：**先探明** GTK 可用，再清 `LD_LIBRARY_PATH`；Qt 路径原样不动。
 
     ⚠ 顺序不能反: `_will_use_gtk()` 要 import `gi`/`Gtk`/`WebKit2`，而包内的
@@ -281,14 +314,19 @@ def _sanitise_ld_library_path_for_the_renderer() -> None:
     （目标机不一定装 `python3-gi`）。先把 `_internal` 摘掉再探，会把"包里的
     `libgirepository` 找不到"误判成"没有 GTK"，于是 pywebview 真的退到 Qt。
     所以这里先带着包内路径探；探到 GTK 后，再把包内路径从**子进程**的环境里摘掉。
+
+    返回这次是否走 GTK 后端 —— 调用方据此决定要不要挂渲染进程崩溃监听
+    (`_arm_renderer_crash_guard`)。
     """
     if not sys.platform.startswith("linux"):
-        return
+        return False
     forced = os.environ.get("PYWEBVIEW_GUI", "").strip().lower()
     if forced == "qt":
-        return
+        return False
     if _will_use_gtk():
         _drop_bundle_from_ld_library_path()
+        return True
+    return False
 
 
 def _import_webview() -> Any:
@@ -390,6 +428,512 @@ def _on_ui_thread(window: Any, call: Callable[[], Any]) -> Any:
     except Exception:  # noqa: BLE001 - 编组只是"更好", 不是"必须"
         log.debug("无法把这次调用编组到 UI 线程, 直接调用", exc_info=True)
         return call()
+
+
+# ------------------------------------------------------------------ 渲染进程崩溃自愈
+
+def _termination_reason_name(reason: Any) -> str:
+    """把 WebKit 的终止原因归一成稳定字符串 (见 `_WEB_PROCESS_TERMINATION_REASONS`)。"""
+    if reason is None:
+        return "crashed"
+    if isinstance(reason, str):
+        text = reason.strip().lower().replace("-", "_")
+        return text or "crashed"
+    value = getattr(reason, "value", reason)
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        # 老/新版 PyGObject 对 GEnum 的表现不同: 再试 nick/name 与字符串匹配。
+        for attr in ("value_nick", "name"):
+            nick = getattr(reason, attr, None)
+            if isinstance(nick, str) and nick:
+                return nick.strip().lower().replace("-", "_")
+        text = str(reason).lower()
+        for token in ("terminated_by_api", "terminated-by-api", "exceeded_memory_limit",
+                      "exceeded-memory-limit", "crashed"):
+            if token in text:
+                return token.replace("-", "_")
+        return str(reason)
+    return _WEB_PROCESS_TERMINATION_REASONS.get(number, f"reason_{number}")
+
+
+def _glib_schedule(delay_s: float, callback: Callable[[], None]) -> Any:
+    """在 GUI 线程上延时执行一次 `callback` (GLib 主循环), 返回可取消的句柄。"""
+    from gi.repository import GLib  # noqa: PLC0415 - 只有 GTK 后端才有
+
+    def _fire() -> bool:
+        try:
+            callback()
+        except Exception:  # noqa: BLE001 - 定时器回调里的异常不能泄漏进 GLib
+            log.exception("窗口渲染进程恢复定时器回调异常")
+        return False  # 一次性定时器: 移除 source
+
+    return GLib.timeout_add(max(1, int(round(delay_s * 1000))), _fire)
+
+
+def _glib_cancel(handle: Any) -> None:
+    """取消 `_glib_schedule` 排下的尚未触发的定时器。"""
+    try:
+        from gi.repository import GLib  # noqa: PLC0415 - 只有 GTK 后端才有
+        GLib.source_remove(handle)
+    except Exception:  # noqa: BLE001 - source 可能已触发或已随主循环消失
+        log.debug("无法取消窗口渲染进程定时器 %r", handle, exc_info=True)
+
+
+def _renderer_recovery_page(url: str, *, attempts: int) -> str:
+    """自动恢复次数用尽后显示的静态提示页 —— 不含 JS/WebGL, 可点链接手动重试。"""
+    from html import escape  # noqa: PLC0415 - 只在极端崩溃路径用到
+
+    href = escape(url, quote=True)
+    # ⚠ 用占位符替换而不是 str.format: 页面里的 CSS 也有花括号, format 会把它们当字段。
+    template = (
+        '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">'
+        '<title>LiteArm Studio</title>'
+        '<style>body{font-family:system-ui,sans-serif;margin:2rem;line-height:1.6;'
+        'color:#1f2937;background:#f8fafc}a{color:#0f766e}</style></head><body>'
+        '<h1>界面渲染进程反复崩溃</h1>'
+        '<p>已连续自动重新加载 __ATTEMPTS__ 次, 界面仍未稳定, 因此停止继续自动重试。</p>'
+        '<p>守护进程与机械臂会话仍在正常运行, 在途运动会继续完成。'
+        '可点击下面的链接重新加载界面, 或直接关闭此窗口以退出程序。</p>'
+        '<p><a href="__HREF__">重新加载界面</a></p>'
+        '<hr><p lang="en">The window renderer crashed repeatedly, so automatic reloads '
+        'have stopped. The daemon and arm session are still running. '
+        'Use the link above to reload the interface, or close this window to exit.</p>'
+        '</body></html>'
+    )
+    return template.replace("__ATTEMPTS__", str(attempts)).replace("__HREF__", href)
+
+
+def _is_app_url(uri: str, url: str) -> bool:
+    """`uri` 是不是我们自己的界面地址 (忽略查询串/片段, 例如 `?v=<mtime>`)。"""
+    try:
+        got = urlsplit(uri)
+        want = urlsplit(url)
+    except Exception:  # noqa: BLE001
+        return False
+    return (got.scheme, got.netloc, got.path) == (want.scheme, want.netloc, want.path)
+
+
+def _webkit_env_fields() -> dict:
+    return {name.lower(): os.environ.get(name, "") for name in _WEBKIT_ENV_DIAGNOSTICS}
+
+
+def _emit_obs_window_event(event: str, *, body: str, level: str, fields: dict) -> None:
+    """把窗口渲染进程事件写进结构化日志 (JSONL + 页面 log 流); 失败绝不影响恢复。"""
+    try:
+        from . import obs  # noqa: PLC0415 - 保持 window 模块导入轻量
+        obs.emit(event, body=body, fields=fields, level=level)
+    except Exception:  # noqa: BLE001 - 日志失败不能挡住界面恢复
+        log.debug("无法写入窗口结构化日志 (%s)", event, exc_info=True)
+
+
+class RendererCrashGuard:
+    """GTK/WebKitGTK 渲染进程崩溃后的自愈状态机 (与 GUI 无关, 单测可直接驱动)。
+
+    WebKitGTK 把界面渲染放在独立子进程 `WebKitWebProcess` 里。它崩溃后 UI 进程与窗口
+    对象都还在, 但画面停在最后一帧/空白; pywebview 6.2.1 的 GTK 后端没有连接
+    `WebKitWebView::web-process-terminated`, 于是窗口不会自己恢复 (issue #300)。
+
+    这个类只负责"收到终止事件之后做什么": 记日志、按退避重新加载页面、限制连续自动
+    重试次数, 用尽后显示一页静态提示页。它不碰 daemon/机械臂会话; 关窗路径由
+    `mark_closing()` 标记, 之后所有终止事件一律忽略, `webview.start()` 照常返回。
+    """
+
+    def __init__(self, *, url: str, reload: Callable[[], Any],
+                 show_recovery_page: Callable[[str], Any],
+                 schedule: Callable[[float, Callable[[], None]], Any],
+                 cancel: Callable[[Any], None],
+                 max_restarts: int = RENDERER_CRASH_MAX_RESTARTS,
+                 restart_delays: tuple[float, ...] = RENDERER_CRASH_RESTART_DELAYS_S,
+                 stable_after: float = RENDERER_CRASH_STABLE_AFTER_S) -> None:
+        self._url = url
+        self._reload = reload
+        self._show_recovery_page = show_recovery_page
+        self._schedule = schedule
+        self._cancel = cancel
+        self._max_restarts = max_restarts
+        self._restart_delays = tuple(restart_delays)
+        self._stable_after = stable_after
+        self._attempts = 0
+        self._closing = False
+        self._gave_up = False
+        self._recovery_page_shown = False
+        self._retry_pending = False
+        self._retry_timer: Any = _NO_TIMER
+        self._stable_timer: Any = _NO_TIMER
+        self._page_id_provider: Optional[Callable[[], Any]] = None
+        self._backend = "gtkwebkit2"
+        self._webkit_version: Optional[str] = None
+        self._last_reason: Optional[str] = None
+        self._attached = False
+
+    @property
+    def attempts(self) -> int:
+        return self._attempts
+
+    @property
+    def attached(self) -> bool:
+        return self._attached
+
+    @property
+    def closing(self) -> bool:
+        return self._closing
+
+    def note_backend(self, backend: str, webkit_version: Optional[str] = None) -> None:
+        if backend:
+            self._backend = backend
+        if webkit_version:
+            self._webkit_version = webkit_version
+
+    def set_page_id_provider(self, provider: Callable[[], Any]) -> None:
+        self._page_id_provider = provider
+
+    def mark_attached(self) -> None:
+        self._attached = True
+
+    def mark_closing(self) -> None:
+        """窗口进入正常关闭路径 —— 之后任何渲染进程终止信号都不是崩溃, 也不再重载。"""
+        if self._closing:
+            return
+        self._closing = True
+        self._cancel_retry_timer()
+        self._cancel_stable_timer()
+        log.debug("窗口开始关闭, 渲染进程崩溃自愈已停用")
+
+    def on_web_process_terminated(self, reason: Any = None) -> None:
+        """`WebKitWebView::web-process-terminated` 的入口 (GUI 线程)。"""
+        try:
+            self._handle_terminated(reason)
+        except Exception:  # noqa: BLE001 - GTK 信号回调里抛异常不能拖垮主循环
+            log.exception("处理窗口渲染进程终止事件时出错")
+
+    def on_web_process_crashed(self) -> None:
+        """旧版 WebKitGTK 的 `web-process-crashed` 信号 (无 reason 参数)。"""
+        self.on_web_process_terminated(None)
+
+    def on_load_finished(self, uri: Optional[str] = None) -> None:
+        """`WebKitWebView::load-changed(FINISHED)` 的入口 (GUI 线程)。"""
+        if self._closing:
+            return
+        if self._recovery_page_shown and uri and _is_app_url(uri, self._url):
+            # 操作员从恢复页点了「重新加载界面」: 这是人工重试, 重置预算重新观察。
+            self._recovery_page_shown = False
+            self._gave_up = False
+            self._attempts = 0
+            log.info("操作员手动重新加载了窗口界面, 重置渲染进程自动恢复计数")
+        self._cancel_stable_timer()
+        try:
+            self._stable_timer = self._schedule(self._stable_after, self._on_stable)
+        except Exception:  # noqa: BLE001
+            self._stable_timer = _NO_TIMER
+            log.debug("无法安排渲染稳定计时器", exc_info=True)
+
+    def _handle_terminated(self, reason: Any) -> None:
+        reason_name = _termination_reason_name(reason)
+        if self._closing:
+            log.debug("窗口正在关闭, 忽略渲染进程终止信号 (reason=%s)", reason_name)
+            return
+        if reason_name == "terminated_by_api":
+            log.debug("窗口渲染进程由 API 终止 (reason=%s), 不按崩溃处理", reason_name)
+            return
+        if self._retry_pending:
+            log.debug("窗口渲染进程终止信号重复到达 (reason=%s), 已有重载在等待",
+                      reason_name)
+            return
+        if self._gave_up:
+            log.error("窗口渲染进程再次终止 (reason=%s, 已停止自动恢复)", reason_name)
+            self._emit_event("gave_up_again", level="ERROR",
+                             body=f"窗口渲染进程反复崩溃后再次终止: reason={reason_name}",
+                             reason=reason_name)
+            return
+        self._cancel_stable_timer()
+        self._attempts += 1
+        attempt = self._attempts
+        page_id = self._read_page_id()
+        self._last_reason = reason_name
+        if attempt > self._max_restarts:
+            self._gave_up = True
+            log.error(
+                "窗口渲染进程反复终止: reason=%s, attempts=%d, max=%d, page_id=%s; "
+                "不再自动重载, 显示恢复提示页",
+                reason_name, attempt, self._max_restarts, page_id)
+            self._emit_event("gave_up", level="ERROR",
+                             body=f"窗口渲染进程反复崩溃 (reason={reason_name}), 停止自动重载",
+                             reason=reason_name)
+            self._show_recovery()
+            return
+        delay = self._delay_for(attempt)
+        log.warning(
+            "窗口渲染进程已终止: reason=%s, attempt=%d/%d, page_id=%s, url=%s; "
+            "%.1f 秒后自动重新加载界面",
+            reason_name, attempt, self._max_restarts, page_id, self._url, delay)
+        self._emit_event("reload_scheduled", level="WARNING",
+                         body=f"窗口渲染进程终止 (reason={reason_name}), "
+                              f"{delay:.1f}s 后自动重新加载",
+                         reason=reason_name, delay_s=delay)
+        try:
+            self._retry_pending = True
+            self._retry_timer = self._schedule(delay, self._run_reload)
+        except Exception:  # noqa: BLE001 - 排不上定时器也要给操作员一个可恢复的页面
+            self._retry_pending = False
+            self._retry_timer = _NO_TIMER
+            log.error("无法安排窗口界面自动重新加载 (attempt=%d)", attempt, exc_info=True)
+            self._emit_event("schedule_failed", level="ERROR",
+                             body="无法安排窗口界面自动重新加载",
+                             reason=reason_name)
+            self._show_recovery()
+
+    def _run_reload(self) -> None:
+        self._retry_pending = False
+        self._retry_timer = _NO_TIMER
+        if self._closing:
+            return
+        log.info("重新加载窗口界面 (第 %d 次自动恢复)", self._attempts)
+        try:
+            self._reload()
+        except Exception:  # noqa: BLE001
+            log.error("自动重新加载窗口界面失败 (第 %d 次)", self._attempts, exc_info=True)
+            self._emit_event("reload_failed", level="ERROR",
+                             body="自动重新加载窗口界面失败",
+                             reason=self._last_reason or "unknown")
+            self._show_recovery()
+
+    def _show_recovery(self) -> None:
+        if self._closing or self._recovery_page_shown:
+            return
+        self._recovery_page_shown = True
+        html = _renderer_recovery_page(self._url, attempts=self._max_restarts)
+        try:
+            self._show_recovery_page(html)
+        except Exception:  # noqa: BLE001
+            log.error("无法显示窗口恢复提示页", exc_info=True)
+
+    def _on_stable(self) -> None:
+        self._stable_timer = _NO_TIMER
+        if self._closing:
+            return
+        if self._attempts or self._gave_up or self._recovery_page_shown:
+            log.info("窗口界面已稳定运行 %.0f 秒, 重置渲染进程自动恢复计数 (此前 %d 次)",
+                     self._stable_after, self._attempts)
+        self._attempts = 0
+        self._gave_up = False
+        self._recovery_page_shown = False
+
+    def _delay_for(self, attempt: int) -> float:
+        if not self._restart_delays:
+            return 0.0
+        index = min(max(attempt - 1, 0), len(self._restart_delays) - 1)
+        return float(self._restart_delays[index])
+
+    def _cancel_retry_timer(self) -> None:
+        self._retry_pending = False
+        if self._retry_timer is _NO_TIMER:
+            return
+        handle, self._retry_timer = self._retry_timer, _NO_TIMER
+        try:
+            self._cancel(handle)
+        except Exception:  # noqa: BLE001
+            log.debug("取消窗口渲染进程重载定时器失败", exc_info=True)
+
+    def _cancel_stable_timer(self) -> None:
+        if self._stable_timer is _NO_TIMER:
+            return
+        handle, self._stable_timer = self._stable_timer, _NO_TIMER
+        try:
+            self._cancel(handle)
+        except Exception:  # noqa: BLE001
+            log.debug("取消窗口渲染进程稳定计时器失败", exc_info=True)
+
+    def _read_page_id(self) -> Any:
+        provider = self._page_id_provider
+        if provider is None:
+            return None
+        try:
+            value = provider()
+        except Exception:  # noqa: BLE001
+            return None
+        if value is None or isinstance(value, (int, float, str, bool)):
+            return value
+        try:
+            return int(value)
+        except (TypeError, ValueError):
+            return str(value)
+
+    def _event_fields(self, reason: str, *, action: str,
+                      delay_s: Optional[float] = None) -> dict:
+        fields: dict = {
+            "action": action,
+            "reason": reason,
+            "attempt": self._attempts,
+            "max_attempts": self._max_restarts,
+            "page_id": self._read_page_id(),
+            "url": self._url,
+            "backend": self._backend,
+        }
+        if self._webkit_version:
+            fields["webkit_version"] = self._webkit_version
+        if delay_s is not None:
+            fields["delay_s"] = delay_s
+        fields.update(_webkit_env_fields())
+        return {key: value for key, value in fields.items() if value is not None}
+
+    def _emit_event(self, action: str, *, level: str, body: str, reason: str,
+                    delay_s: Optional[float] = None) -> None:
+        try:
+            from . import obs  # noqa: PLC0415
+            event = (obs.WINDOW_RENDERER_RELOAD_FAILED if action == "reload_failed"
+                     else obs.WINDOW_RENDERER_TERMINATED)
+        except Exception:  # noqa: BLE001
+            event = "daemon.window.renderer_terminated"
+        _emit_obs_window_event(
+            event, body=body, level=level,
+            fields=self._event_fields(reason, action=action, delay_s=delay_s))
+
+
+def _gtk_webview_backend() -> Any:
+    """返回 pywebview 的 GTK 后端模块; 没有 GTK/WebKit 时返回 `None` (软依赖)。"""
+    try:
+        from webview.platforms import gtk as gtk_backend  # noqa: PLC0415
+        return gtk_backend
+    except Exception:  # noqa: BLE001 - 没装 gi/WebKit 或当前后端是 Qt
+        log.debug("无法导入 pywebview GTK 后端, 不做渲染进程崩溃监听", exc_info=True)
+        return None
+
+
+def _webkit_version_text(version: Any) -> Optional[str]:
+    try:
+        if isinstance(version, (tuple, list)) and version:
+            return ".".join(str(part) for part in version)
+    except Exception:  # noqa: BLE001
+        pass
+    return str(version) if version else None
+
+
+def _is_load_finished(load_event: Any, webkit_module: Any) -> bool:
+    finished = getattr(getattr(webkit_module, "LoadEvent", None), "FINISHED", None)
+    if finished is not None:
+        try:
+            if load_event == finished:
+                return True
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        return int(load_event) == 3  # WEBKIT_LOAD_FINISHED
+    except (TypeError, ValueError):
+        return str(load_event).lower().endswith("finished")
+
+
+def _attach_gtk_renderer_watch(window: Any, guard: RendererCrashGuard,
+                               backend: Any = None) -> bool:
+    """把 `guard` 接到窗口对应的 `WebKitWebView` 上 (必须在 GUI 线程调用)。
+
+    pywebview 6.2.1 的 GTK 后端把每个 `BrowserView` 放在
+    `webview.platforms.gtk.BrowserView.instances[window.uid]`, 其中的 `.webview` 就是
+    `WebKit2.WebView` (已按包源码核对)。信号用字符串连接并逐级容错: 新版本用
+    `web-process-terminated(reason)` (WebKitGTK >= 2.20), 更老的回退到
+    `web-process-crashed(...)`; 任何一步失败都只是"没有自愈", 绝不影响窗口打开。
+    """
+    gtk_backend = backend if backend is not None else _gtk_webview_backend()
+    if gtk_backend is None:
+        return False
+    instances = getattr(getattr(gtk_backend, "BrowserView", None), "instances", None)
+    try:
+        instance = instances.get(window.uid) if instances is not None else None
+    except Exception:  # noqa: BLE001
+        instance = None
+    webview_obj = getattr(instance, "webview", None)
+    if webview_obj is None:
+        log.debug("GTK 后端中找不到窗口 %s 的 WebKitWebView, 跳过渲染进程崩溃监听",
+                  getattr(window, "uid", "?"))
+        return False
+
+    connected = False
+    try:
+        webview_obj.connect(
+            "web-process-terminated",
+            lambda _webview, reason, *_: guard.on_web_process_terminated(reason))
+        connected = True
+    except Exception:  # noqa: BLE001 - 旧版 WebKit 只有 web-process-crashed
+        log.debug("WebKitWebView 没有 web-process-terminated 信号, 尝试 web-process-crashed",
+                  exc_info=True)
+    if not connected:
+        try:
+            webview_obj.connect(
+                "web-process-crashed",
+                lambda _webview, *_: guard.on_web_process_crashed())
+            connected = True
+        except Exception:  # noqa: BLE001
+            log.debug("无法连接 WebKitWebView 的渲染进程崩溃信号, 本次不做自愈",
+                      exc_info=True)
+            return False
+
+    webkit_module = getattr(gtk_backend, "webkit", None)
+
+    def _on_load_changed(_webview, load_event) -> None:
+        if not _is_load_finished(load_event, webkit_module):
+            return
+        uri = None
+        get_uri = getattr(_webview, "get_uri", None)
+        if callable(get_uri):
+            try:
+                uri = get_uri()
+            except Exception:  # noqa: BLE001
+                uri = None
+        guard.on_load_finished(uri)
+
+    try:
+        webview_obj.connect("load-changed", _on_load_changed)
+    except Exception:  # noqa: BLE001 - 没有它只是不会提前清零计数
+        log.debug("无法连接 WebKitWebView 的 load-changed 信号", exc_info=True)
+
+    version = _webkit_version_text(getattr(gtk_backend, "webkit_ver", None))
+    guard.note_backend(str(getattr(gtk_backend, "renderer", "gtkwebkit2")), version)
+    get_page_id = getattr(webview_obj, "get_page_id", None)
+    if callable(get_page_id):
+        guard.set_page_id_provider(get_page_id)
+    guard.mark_attached()
+    log.debug("已挂上窗口渲染进程崩溃监听 (WebKitGTK %s)", version or "unknown")
+    return True
+
+
+def _arm_renderer_crash_guard(window: Any, url: str, *,
+                              schedule: Optional[Callable] = None,
+                              cancel: Optional[Callable] = None,
+                              ) -> Optional[RendererCrashGuard]:
+    """在窗口的 `before_show` 事件上挂渲染进程崩溃监听 (GTK 后端专用)。
+
+    ⚠ 用 `before_show` 而不是 `shown`: pywebview 的 GTK 后端在 `BrowserView.__init__`
+    里、`self.webview.load_uri()` **之前**同步触发 `before_show` (`should_lock=True`,
+    跑在 GUI 线程), 那一刻 WebKitWebView 已建好、页面尚未开始加载 —— 既没有竞态, 又
+    保证在页面第一帧之前接上信号。`shown` 的处理器在 pywebview 里另起线程执行, 不适合
+    在 GUI 线程上 connect GTK 信号。
+    """
+    events = getattr(window, "events", None)
+    before_show = getattr(events, "before_show", None)
+    if before_show is None:
+        log.debug("pywebview 窗口没有 before_show 事件, 跳过渲染进程崩溃监听")
+        return None
+    guard = RendererCrashGuard(
+        url=url,
+        reload=lambda: window.load_url(url),
+        show_recovery_page=lambda html: window.load_html(html),
+        schedule=schedule if schedule is not None else _glib_schedule,
+        cancel=cancel if cancel is not None else _glib_cancel,
+    )
+    closing = getattr(events, "closing", None)
+    if closing is not None:
+        closing += guard.mark_closing
+
+    def _on_before_show() -> None:
+        if guard.attached:
+            return
+        try:
+            _attach_gtk_renderer_watch(window, guard)
+        except Exception:  # noqa: BLE001 - 自愈是附加能力, 不能挡住窗口正常打开
+            log.debug("挂载窗口渲染进程崩溃监听失败", exc_info=True)
+
+    before_show += _on_before_show
+    return guard
 
 
 class WindowHandle:
@@ -501,7 +1045,11 @@ def run_window(url: str, *, on_ready: Callable[[Any], None],
     # ⚠ 必须在 `webview.start()` 之前、窗口对象建好之后做: WebKit 的渲染子进程是在
     # `start()` 里才 spawn 的。只在 GTK 后端做 —— Qt 的 QtWebEngine 就在 `_internal`
     # 里，清掉会让它找不到自己的库。
-    _sanitise_ld_library_path_for_the_renderer()
+    gtk_renderer = _sanitise_ld_library_path_for_the_renderer()
+    if gtk_renderer:
+        # 渲染进程 (WebKitWebProcess) 崩溃后 pywebview 自己不会发现, 窗口停在白屏;
+        # 挂上自愈监听 (issue #300)。只在 GTK 后端装, 其它后端保持原样。
+        _arm_renderer_crash_guard(window, url)
     log.info("应用窗口已打开: %s", url)
     try:
         # ⚠ `icon` 是 `start()` 的参数而不是 `create_window()` 的 (6.2.1 的签名如此)。
