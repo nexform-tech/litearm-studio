@@ -65,6 +65,7 @@ export function ControlBar({
   zeroGravity,
   toggleZeroGravity,
   readyPose,
+  motionLocked = false,
 }: {
   enabled: boolean
   toggleEnable: () => void
@@ -78,8 +79,11 @@ export function ControlBar({
   zeroGravity: boolean
   toggleZeroGravity: () => void
   readyPose: () => void
+  /** 示教轨迹回放进行中：锁定零重力、回零点与就绪姿态这些运动入口。 */
+  motionLocked?: boolean
 }) {
   const { t } = useTranslation('solo')
+  const lockedTitle = t('trajectory.motionLocked')
 
   return (
     <Card className="@container flex-none flex-col gap-2.5 rounded-[0.875rem] px-[0.8125rem] py-[0.6875rem]">
@@ -105,7 +109,14 @@ export function ControlBar({
           variant="outline"
           pressed={zeroGravity}
           onPressedChange={toggleZeroGravity}
-          title={zeroGravity ? t('controlBar.zeroGravityOnTitle') : t('controlBar.zeroGravityOffTitle')}
+          disabled={motionLocked}
+          title={
+            motionLocked
+              ? lockedTitle
+              : zeroGravity
+                ? t('controlBar.zeroGravityOnTitle')
+                : t('controlBar.zeroGravityOffTitle')
+          }
           className={ZERO_G_BUTTON}
         >
           <Feather className={ICON} />
@@ -141,7 +152,8 @@ export function ControlBar({
           type="button"
           variant="outline"
           onClick={zeroJoints}
-          title={t('controlBar.homeTitle')}
+          disabled={motionLocked}
+          title={motionLocked ? lockedTitle : t('controlBar.homeTitle')}
           className={BIG_BUTTON}
         >
           <House className={ICON} />
@@ -152,13 +164,23 @@ export function ControlBar({
           type="button"
           variant="outline"
           onClick={readyPose}
-          title={t('controlBar.readyPoseTitle')}
+          disabled={motionLocked}
+          title={motionLocked ? lockedTitle : t('controlBar.readyPoseTitle')}
           className={BIG_BUTTON}
         >
           <Target className={ICON} />
           {t('controlBar.readyPose')}
         </Button>
       </div>
+
+      {motionLocked ? (
+        <div
+          data-testid="control-bar-motion-locked"
+          className="flex items-start gap-1.5 rounded-[0.5rem] bg-info-soft px-2.5 py-1.5 text-[0.75rem] leading-[1.4] text-[var(--info)]"
+        >
+          <span>{lockedTitle}</span>
+        </div>
+      ) : null}
 
       {faultReason ? (
         <div className="flex items-start gap-1.5 rounded-[0.5rem] bg-danger-soft px-2.5 py-1.5 text-[0.78125rem] leading-[1.4] text-danger">

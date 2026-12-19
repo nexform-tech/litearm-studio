@@ -164,6 +164,8 @@ export function CartesianPanel({
   zeroGravity = false,
   /** 控制器或驱动故障：固件会拒绝运动，点动、直线运动与路点都不可用。 */
   fault = false,
+  /** 示教轨迹回放进行中：点动盘、直线运动与路点执行都锁定。 */
+  motionLocked = false,
   /** 全局速度百分比；执行路点确认框里展示，实际倍率由 hook 下发给固件。 */
   speed = 50,
   frames,
@@ -188,6 +190,7 @@ export function CartesianPanel({
   cartProbeSilent?: boolean
   zeroGravity?: boolean
   fault?: boolean
+  motionLocked?: boolean
   speed?: number
   frames: SegItem[]
   transCells: PadCell[]
@@ -237,13 +240,17 @@ export function CartesianPanel({
   // 头部控件仍然可点，便于在不可用时查看坐标系/步长设置。
   const inactive = simMode || cartUnsupported || !connected || !enabled || zeroGravity || fault
   const armReady = !inactive && !fault
-  // 路点执行期间锁定所有编辑与运动控件，避免与在途的 move_path 冲突。
+  // 路点执行/轨迹回放期间锁定所有编辑与运动控件，避免与在途运动冲突。
+  const motionLockedTitle = t('solo:trajectory.motionLocked')
   const lockedStyle =
-    inactive || movingPath ? { opacity: 0.45, pointerEvents: 'none' as const } : undefined
+    inactive || movingPath || motionLocked
+      ? { opacity: 0.45, pointerEvents: 'none' as const }
+      : undefined
   const runningText = t('solo:cartesian.waypoints.running', { total: waypoints.length })
 
   const waypointGateTitle = (extra?: string) => {
     if (zeroGravity) return t('solo:cartesian.waypoints.needExitZeroGravity')
+    if (motionLocked) return motionLockedTitle
     if (!armReady) return t('solo:cartesian.waypoints.needEnabled')
     if (movingPath) return runningText
     return extra
@@ -262,7 +269,7 @@ export function CartesianPanel({
   ]
 
   const handleSyncPose = async () => {
-    if (!onSyncCurrentPose || movingPath) return
+    if (!onSyncCurrentPose || movingPath || motionLocked) return
     setSyncing(true)
     try {
       const res = await onSyncCurrentPose()
@@ -285,7 +292,7 @@ export function CartesianPanel({
   }
 
   const handleMovel = async () => {
-    if (!onMovelTarget || movingPath) return
+    if (!onMovelTarget || movingPath || motionLocked) return
     const pose = currentPose()
     if (!isFinitePose(pose)) {
       setNotice({ text: t('solo:cartesian.waypoints.invalidPose'), tone: 'danger' })
@@ -300,7 +307,14 @@ export function CartesianPanel({
   }
 
   const recordCurrentPoint = async () => {
-    if (!onSyncCurrentPose || waypoints.length >= 32 || movingPath || recordingPoint) return
+    if (
+      !onSyncCurrentPose ||
+      waypoints.length >= 32 ||
+      movingPath ||
+      motionLocked ||
+      recordingPoint
+    )
+      return
     const gen = waypointsGenRef.current
     setRecordingPoint(true)
     try {
@@ -336,7 +350,7 @@ export function CartesianPanel({
   }
 
   const replaceSelected = () => {
-    if (movingPath) return
+    if (movingPath || motionLocked) return
     if (selected == null || selected < 0 || selected >= waypoints.length) return
     const pose = currentPose()
     if (!isFinitePose(pose)) {
@@ -387,6 +401,10 @@ export function CartesianPanel({
       setNotice({ text: t('solo:cartesian.waypoints.needExitZeroGravity'), tone: 'warn' })
       return
     }
+    if (motionLocked) {
+      setNotice({ text: motionLockedTitle, tone: 'warn' })
+      return
+    }
     if (!armReady) {
       setNotice({ text: t('solo:cartesian.waypoints.needEnabled'), tone: 'warn' })
       return
@@ -400,7 +418,7 @@ export function CartesianPanel({
   }
 
   const runPath = async () => {
-    if (!onMovePath || movingPath || waypoints.length === 0) return
+    if (!onMovePath || movingPath || motionLocked || waypoints.length === 0) return
     if (waypoints.some((p) => !isFinitePose(p))) {
       setNotice({ text: t('solo:cartesian.waypoints.invalidPose'), tone: 'danger' })
       return
@@ -429,6 +447,10 @@ export function CartesianPanel({
     setRunConfirmOpen(false)
     if (zeroGravity) {
       setNotice({ text: t('solo:cartesian.waypoints.needExitZeroGravity'), tone: 'warn' })
+      return
+    }
+    if (motionLocked) {
+      setNotice({ text: motionLockedTitle, tone: 'warn' })
       return
     }
     if (!armReady) {
@@ -471,11 +493,28 @@ export function CartesianPanel({
     `Roll ${p[3].toFixed(4)}  Pitch ${p[4].toFixed(4)}  Yaw ${p[5].toFixed(4)}`
 
   const recordDisabled =
-    movingPath || recordingPoint || zeroGravity || !armReady || waypoints.length >= 32 || !onSyncCurrentPose
+    movingPath ||
+    recordingPoint ||
+    zeroGravity ||
+    motionLocked ||
+    !armReady ||
+    waypoints.length >= 32 ||
+    !onSyncCurrentPose
   const replaceDisabled =
-    movingPath || zeroGravity || !armReady || selected == null || selected >= waypoints.length
+    movingPath ||
+    zeroGravity ||
+    motionLocked ||
+    !armReady ||
+    selected == null ||
+    selected >= waypoints.length
   const runDisabled =
-    movingPath || recordingPoint || zeroGravity || !armReady || waypoints.length === 0 || !onMovePath
+    movingPath ||
+    recordingPoint ||
+    zeroGravity ||
+    motionLocked ||
+    !armReady ||
+    waypoints.length === 0 ||
+    !onMovePath
   const clearDisabled = movingPath || recordingPoint || waypoints.length === 0
 
   const recordTitle = waypointGateTitle(
@@ -531,6 +570,14 @@ export function CartesianPanel({
               {t('solo:cartesian.faultHint')}
             </span>
           ) : null}
+          {motionLocked ? (
+            <span
+              data-testid="cartesian-motion-locked"
+              className="rounded-full border border-info-line bg-info-soft px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--info)]"
+            >
+              {motionLockedTitle}
+            </span>
+          ) : null}
 
           <div className="flex-1" />
 
@@ -549,7 +596,7 @@ export function CartesianPanel({
 
         <div
           data-testid="cartesian-jog-pads"
-          aria-disabled={inactive || movingPath ? true : undefined}
+          aria-disabled={inactive || movingPath || motionLocked ? true : undefined}
           className="flex min-h-0 flex-1 items-stretch justify-center gap-12 px-2 py-1"
           style={lockedStyle}
         >
@@ -557,7 +604,7 @@ export function CartesianPanel({
             <DirectionPad
               cells={transCells}
               onPress={(label) => {
-                if (inactive || movingPath) return
+                if (inactive || movingPath || motionLocked) return
                 onJogPress(label)
               }}
               onRelease={onJogRelease}
@@ -567,7 +614,7 @@ export function CartesianPanel({
             <DirectionPad
               cells={rotCells}
               onPress={(label) => {
-                if (inactive || movingPath) return
+                if (inactive || movingPath || motionLocked) return
                 onJogPress(label)
               }}
               onRelease={onJogRelease}
@@ -588,8 +635,8 @@ export function CartesianPanel({
           variant="outline"
           size="sm"
           onClick={handleSyncPose}
-          disabled={syncing || inactive || movingPath}
-          title={movingPath ? runningText : undefined}
+          disabled={syncing || inactive || movingPath || motionLocked}
+          title={motionLocked ? motionLockedTitle : movingPath ? runningText : undefined}
           className="w-full gap-1.5"
         >
           <RefreshCw className={`size-3 ${syncing ? 'animate-spin' : ''}`} />
@@ -598,19 +645,19 @@ export function CartesianPanel({
 
         {/* 输入组在两段之间居中：上边是标题与同步、下边是 movel 动作 */}
         <div className="my-auto grid grid-cols-2 gap-x-2.5 gap-y-2.5" style={lockedStyle}>
-          <PoseField label="X (m)" value={targetX} step="0.005" onChange={setTargetX} disabled={inactive || movingPath} />
-          <PoseField label="Y (m)" value={targetY} step="0.005" onChange={setTargetY} disabled={inactive || movingPath} />
-          <PoseField label="Z (m)" value={targetZ} step="0.005" onChange={setTargetZ} disabled={inactive || movingPath} />
-          <PoseField label="Roll (rad)" value={targetRoll} step="0.05" onChange={setTargetRoll} disabled={inactive || movingPath} />
-          <PoseField label="Pitch (rad)" value={targetPitch} step="0.05" onChange={setTargetPitch} disabled={inactive || movingPath} />
-          <PoseField label="Yaw (rad)" value={targetYaw} step="0.05" onChange={setTargetYaw} disabled={inactive || movingPath} />
+          <PoseField label="X (m)" value={targetX} step="0.005" onChange={setTargetX} disabled={inactive || movingPath || motionLocked} />
+          <PoseField label="Y (m)" value={targetY} step="0.005" onChange={setTargetY} disabled={inactive || movingPath || motionLocked} />
+          <PoseField label="Z (m)" value={targetZ} step="0.005" onChange={setTargetZ} disabled={inactive || movingPath || motionLocked} />
+          <PoseField label="Roll (rad)" value={targetRoll} step="0.05" onChange={setTargetRoll} disabled={inactive || movingPath || motionLocked} />
+          <PoseField label="Pitch (rad)" value={targetPitch} step="0.05" onChange={setTargetPitch} disabled={inactive || movingPath || motionLocked} />
+          <PoseField label="Yaw (rad)" value={targetYaw} step="0.05" onChange={setTargetYaw} disabled={inactive || movingPath || motionLocked} />
         </div>
 
         <Button
           type="button"
           onClick={handleMovel}
-          disabled={moving || inactive || movingPath}
-          title={movingPath ? runningText : undefined}
+          disabled={moving || inactive || movingPath || motionLocked}
+          title={motionLocked ? motionLockedTitle : movingPath ? runningText : undefined}
           className="mt-auto h-auto w-full gap-1.5 py-1.5 text-sm leading-tight whitespace-normal"
         >
           <MoveRight className="size-3.5 shrink-0" />

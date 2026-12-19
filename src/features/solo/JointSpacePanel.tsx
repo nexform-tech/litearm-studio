@@ -23,6 +23,7 @@ export function JointSpacePanel({
   radOfPct,
   onJogStart,
   onJogEnd,
+  motionLocked = false,
 }: {
   joints: Joint[]
   releaseOnly: boolean
@@ -35,8 +36,11 @@ export function JointSpacePanel({
   onJogStart?: (key: number, sign: 1 | -1) => void
   /** 松开/取消：停止连续点动。 */
   onJogEnd?: () => void
+  /** 示教轨迹回放进行中：锁定滑条、步进器与统一下发。 */
+  motionLocked?: boolean
 }) {
   const { t } = useTranslation('solo')
+  const inactive = disabled || motionLocked
   // “松手即下发”关闭时，各关节滑条调整后的暂存值（以关节 key 为索引）
   const [staged, setStaged] = useState<Record<number, number>>({})
 
@@ -55,6 +59,7 @@ export function JointSpacePanel({
 
   // 立即下发某个关节并清掉它的暂存值（松手即下发模式直接走这里）
   const commit = (key: number, pct: number) => {
+    if (inactive) return
     onDispatch(key, pct)
     setStaged((prev) => {
       if (!(key in prev)) return prev
@@ -65,6 +70,7 @@ export function JointSpacePanel({
   }
 
   const sendAll = () => {
+    if (inactive) return
     // 以当前姿态为基准，覆盖所有暂存值，合成完整目标后只发一次 movej
     const base = joints.map((j) => j.pct)
     const entries = Object.entries(staged)
@@ -88,6 +94,14 @@ export function JointSpacePanel({
             <SlidersHorizontal className="size-4 text-primary" />
             {t('jointSpace.title')}
           </div>
+          {motionLocked ? (
+            <span
+              data-testid="joint-motion-locked"
+              className="rounded-full border border-info-line bg-info-soft px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--info)]"
+            >
+              {t('trajectory.motionLocked')}
+            </span>
+          ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-[0.5625rem]">
           {/* “松手即下发”开启时没有统一下发的意义，但按钮仍然留在原位（只置灰不隐藏）：
@@ -96,8 +110,8 @@ export function JointSpacePanel({
             type="button"
             size="sm"
             onClick={sendAll}
-            disabled={releaseOnly}
-            title={t('jointSpace.sendTitle')}
+            disabled={releaseOnly || motionLocked}
+            title={motionLocked ? t('trajectory.motionLocked') : t('jointSpace.sendTitle')}
             className="h-auto gap-1 rounded-[0.4375rem] px-2.5 py-1 text-[0.78125rem]"
           >
             <Send size="0.75rem" />
@@ -127,7 +141,7 @@ export function JointSpacePanel({
             key={j.key}
             joint={j}
             releaseOnly={releaseOnly}
-            disabled={disabled}
+            disabled={inactive}
             staged={staged[j.key] ?? null}
             onStage={(pct) => stage(j.key, pct)}
             onCommit={(pct) => commit(j.key, pct)}
