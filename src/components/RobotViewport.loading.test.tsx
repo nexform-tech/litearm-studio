@@ -14,7 +14,8 @@
  * still ends its item (three calls `itemError` then `itemEnd`), which is what lets the
  * viewport frame the rest instead of waiting forever.
  */
-import { render } from '@testing-library/react'
+import { act, render } from '@testing-library/react'
+import { createRef } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import * as THREE from 'three'
 
@@ -68,7 +69,7 @@ vi.mock('three', async (importOriginal) => {
   return { ...actual, WebGLRenderer }
 })
 
-import { RobotViewport } from './RobotViewport'
+import { RobotViewport, type RobotViewportHandle } from './RobotViewport'
 
 /** A robot shaped like the URDF's: one URDFVisual per link, meshes attached later. */
 function makeRobot(meshCount: number) {
@@ -197,4 +198,49 @@ it('frames a stalled load at the watchdog, then reframes when the last mesh arri
   attachMesh(robot, 8, 3)
   manager.itemEnd(state.meshUrls[8])
   expect(robot.position.x).toBeCloseTo(-2)
+})
+
+it('keeps the contact shadow under the base when framing recentres the arm', () => {
+  const robot = state.robot as THREE.Object3D
+  const baseLink = new THREE.Group()
+  baseLink.name = 'base_link'
+  robot.add(baseLink)
+
+  let shadow: THREE.Mesh | null = null
+  const add = THREE.Object3D.prototype.add
+  vi.spyOn(THREE.Object3D.prototype, 'add').mockImplementation(function (
+    this: THREE.Object3D,
+    ...objects: THREE.Object3D[]
+  ) {
+    for (const object of objects) {
+      if (object instanceof THREE.Mesh && object.renderOrder === 3) {
+        shadow = object as THREE.Mesh
+      }
+    }
+    return add.apply(this, objects)
+  })
+
+  const viewport = createRef<RobotViewportHandle>()
+  render(<RobotViewport ref={viewport} />)
+  const manager = state.manager!
+  for (let i = 0; i < 9; i++) {
+    attachMesh(robot, i)
+    manager.itemEnd(state.meshUrls[i])
+  }
+
+  // 网格都在 x=1，包围盒中心离底座 1 m：取景把整臂平移到 x=-1，底座也随之
+  // 落到 x=-1；接触阴影必须跟着底座，不能留在场景原点。
+  expect(robot.position.x).toBeCloseTo(-1)
+  expect(shadow).not.toBeNull()
+  expect(shadow!.position.x).toBeCloseTo(-1)
+  expect(shadow!.position.y).toBeCloseTo(0.001)
+  expect(shadow!.position.z).toBeCloseTo(0)
+
+  // 姿态伸展后再次聚焦：取景重新以包围盒居中，底座和阴影仍要一起移动。
+  for (let i = 0; i < 9; i++) {
+    robot.children[i].children[0].position.x = 3
+  }
+  act(() => viewport.current!.focus())
+  expect(robot.position.x).toBeCloseTo(-3)
+  expect(shadow!.position.x).toBeCloseTo(-3)
 })
