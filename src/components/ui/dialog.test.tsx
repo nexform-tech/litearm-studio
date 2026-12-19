@@ -47,6 +47,27 @@ describe('DialogContent', () => {
   })
 })
 
+// PR #292 实机测试：WebKitGTK 0.19.7 的合成器会把遮罩的 backdrop-filter 连同对话框
+// 内容一起模糊掉（轨迹回放确认框首当其冲）。所以遮罩只能是纯半透明，不能带模糊。
+describe('DialogOverlay', () => {
+  it('uses a plain translucent mask without backdrop blur', () => {
+    render(
+      <Dialog open>
+        <DialogContent>
+          <DialogTitle>Confirm trajectory replay</DialogTitle>
+        </DialogContent>
+      </Dialog>,
+    )
+
+    const overlay = document.querySelector('[data-slot="dialog-overlay"]')
+    expect(overlay).not.toBeNull()
+    expect(overlay!.className).not.toContain('backdrop-blur')
+    expect(overlay!.className).not.toContain('supports-backdrop-filter')
+    expect(overlay!.className).toContain('bg-black/10')
+    expect(overlay!.className).toContain('dark:bg-black/50')
+  })
+})
+
 // 关闭键的名字从前写死成英文：读屏用户在中文界面上听到的是 "Close"。
 describe('DialogContent close label', () => {
   afterEach(async () => {

@@ -40,7 +40,10 @@ function DialogOverlay({
     <DialogPrimitive.Overlay
       data-slot="dialog-overlay"
       className={cn(
-        "fixed inset-0 isolate z-50 bg-black/10 duration-100 supports-backdrop-filter:backdrop-blur-xs data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0 dark:bg-black/50",
+        // ⚠ 这里不要加 `backdrop-blur` / `supports-backdrop-filter`：PR #292 实机测试时
+        // 在 WebKitGTK 0.19.7 上发现遮罩的 backdrop-filter 会把整个对话框连内容一起糊掉
+        // （轨迹回放确认框等所有共用此遮罩的对话框都受影响）。纯半透明遮罩即可。
+        "fixed inset-0 isolate z-50 bg-black/10 duration-100 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0 dark:bg-black/50",
         className
       )}
       {...props}
