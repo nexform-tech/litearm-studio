@@ -1,7 +1,6 @@
 import { Suspense, forwardRef, lazy, useEffect, useRef, useState, type CSSProperties } from 'react'
 import { Box, Eye, Focus, Maximize2, Axis3d } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
-import { cn } from '@/lib/utils'
 import { SegmentedControl, type SegItem } from '../../components/SegmentedControl'
 import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -11,6 +10,32 @@ import { armClient } from '@/lib/arm'
 import type { PreviewFeed } from './useSoloState'
 
 const HOME_Q = [0, 0, 0, 0, 0, 0, 0]
+
+/** 仿真/实机与坐标系选择共用同一套紧凑分段样式，两组控件高度一致。 */
+const SEG_CONTAINER: CSSProperties = {
+  display: 'flex',
+  gap: '0.125rem',
+  background: 'var(--line-soft)',
+  borderRadius: '0.5rem',
+  padding: '0.125rem',
+}
+const SEG_ITEM: CSSProperties = {
+  padding: '0.1875rem 0.5rem',
+  borderRadius: '0.375rem',
+  fontSize: '0.71875rem',
+  lineHeight: 1.25,
+  color: 'var(--ink-subtle)',
+  fontWeight: 500,
+  whiteSpace: 'nowrap',
+}
+const SEG_ACTIVE: CSSProperties = {
+  background: 'var(--seg-active)',
+  color: 'var(--ink)',
+  fontWeight: 650,
+  boxShadow: '0 0.0625rem 0.125rem rgba(16,24,40,.1)',
+}
+/** 视角操作用图标按钮：与分段控件同高，含义交给 title / aria-label。 */
+const ICON_BUTTON = 'size-6 rounded-[0.375rem] text-ink-soft'
 
 // 3D 视口按需加载：three.js / urdf-loader 体积大（压缩后约数百 KB），
 // 只在进入机械臂控制台、真正需要渲染模型时才下载，避免拖慢首屏与其它页面。
@@ -24,12 +49,33 @@ export function PreviewPanel(vm: {
   moving: boolean
 }) {
   const { t } = useTranslation(['common', 'solo'])
-  const [showAxes, setShowAxes] = useState(true)
-  const [axesMode, setAxesMode] = useState<'base' | 'joint'>('base')
+  // 坐标系开关与「基座/关节」合并成一个三态选择：关 / 基座 / 关节。
+  const [axesView, setAxesView] = useState<'off' | 'base' | 'joint'>('base')
+  const showAxes = axesView !== 'off'
+  const axesMode: 'base' | 'joint' = axesView === 'joint' ? 'joint' : 'base'
   const [expanded, setExpanded] = useState(false)
   const axesTabs: SegItem[] = [
-    { key: 'base', label: t('solo:preview.baseAxes'), active: axesMode === 'base', onClick: () => setAxesMode('base') },
-    { key: 'joint', label: t('solo:preview.jointAxes'), active: axesMode === 'joint', onClick: () => setAxesMode('joint') },
+    {
+      key: 'base',
+      label: t('solo:preview.baseAxes'),
+      title: t('solo:preview.baseAxesTitle'),
+      active: axesView === 'base',
+      onClick: () => setAxesView('base'),
+    },
+    {
+      key: 'joint',
+      label: t('solo:preview.jointAxes'),
+      title: t('solo:preview.jointAxesTitle'),
+      active: axesView === 'joint',
+      onClick: () => setAxesView('joint'),
+    },
+    {
+      key: 'off',
+      label: t('solo:preview.axesOff'),
+      title: t('solo:preview.axesOffTitle'),
+      active: axesView === 'off',
+      onClick: () => setAxesView('off'),
+    },
   ]
   const miniRef = useRef<RobotViewportHandle>(null)
   const expandedRef = useRef<RobotViewportHandle>(null)
@@ -109,68 +155,67 @@ export function PreviewPanel(vm: {
     /* 吃掉左列剩余高度；窗口矮时按内容高度（标题 + 视口 15rem 下限）撑住，
        让左列滚动，而不是把 3D 视口压扁后裁掉。 */
     <Card className="flex-[1_0_auto] gap-2 rounded-[0.875rem] p-3">
-      {/* 标题行：视口工具与实机/仿真都收在这一行，正文整块留给 3D */}
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5">
-        <div className="flex items-center gap-2 text-[0.90625rem] font-semibold text-foreground">
-          <Box size="0.9375rem" /> {t('solo:preview.title')}
+      {/* 两行紧凑布局：第一行是标题 + 预览来源（仿真/实机），第二行是画布工具。
+          工具按功能分两组：左边是合并后的坐标系三态选择，右边是只保留图标的
+          视角操作（聚焦/俯视/放大）；两组靠两端对齐分开，窄卡片里也不折行。 */}
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1.5 text-[0.90625rem] font-semibold text-foreground">
+          <Box size="0.9375rem" className="shrink-0" />
+          <span className="truncate">{t('solo:preview.title')}</span>
         </div>
+        <SegmentedControl
+          items={vm.viewTabs}
+          ariaLabel={t('solo:preview.source')}
+          containerStyle={SEG_CONTAINER}
+          itemStyle={SEG_ITEM}
+          activeItemStyle={SEG_ACTIVE}
+        />
+      </div>
 
-        <div className="ml-auto flex flex-wrap items-center gap-1.5">
-          <SegmentedControl
-            items={vm.viewTabs}
-            containerStyle={{ display: 'flex', gap: '0.1875rem', background: 'var(--line-soft)', borderRadius: '0.5625rem', padding: '0.1875rem' }}
-            itemStyle={{ display: 'flex', alignItems: 'center', gap: '0.375rem', padding: '0.25rem 0.625rem', borderRadius: '0.4375rem', fontSize: '0.75rem', color: 'var(--ink-subtle)', fontWeight: 500 }}
-            activeItemStyle={{ background: 'var(--seg-active)', color: 'var(--ink)', fontWeight: 650, boxShadow: '0 0.0625rem 0.125rem rgba(16,24,40,.1)' }}
-          />
-
-          <Button
-            type="button"
-            variant="outline"
-            aria-pressed={showAxes}
-            onClick={() => setShowAxes((v) => !v)}
-            className={cn(
-              'h-auto gap-1 rounded-[0.4375rem] px-2 py-[0.3125rem] text-[0.75rem] font-normal text-ink-soft',
-              // 用 ! 覆盖 Button outline variant 的 dark:bg-input/* 默认值
-              showAxes && 'border-chip! bg-chip! text-chip-fg! hover:bg-chip! hover:text-chip-fg!',
-            )}
-          >
-            <Axis3d size="0.75rem" />
-            {t('solo:preview.axes')}
-          </Button>
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1">
+          <Axis3d size="0.75rem" className="shrink-0 text-ink-subtle" aria-hidden="true" />
           <SegmentedControl
             items={axesTabs}
             ariaLabel={t('solo:preview.axes')}
-            containerStyle={{ display: 'flex', gap: '0.1875rem', background: 'var(--line-soft)', borderRadius: '0.4375rem', padding: '0.1875rem' }}
-            itemStyle={{ padding: '0.25rem 0.5rem', borderRadius: '0.3125rem', fontSize: '0.71875rem', color: 'var(--ink-subtle)', fontWeight: 500 }}
-            activeItemStyle={{ background: 'var(--seg-active)', color: 'var(--ink)', fontWeight: 650, boxShadow: '0 0.0625rem 0.125rem rgba(16,24,40,.1)' }}
+            containerStyle={SEG_CONTAINER}
+            itemStyle={SEG_ITEM}
+            activeItemStyle={SEG_ACTIVE}
           />
+        </div>
+        <div className="flex items-center gap-0.5">
           <Button
             type="button"
             variant="outline"
+            size="icon-xs"
             onClick={focusAll}
-            className="h-auto gap-1 rounded-[0.4375rem] px-2 py-[0.3125rem] text-[0.75rem] font-normal text-ink-soft"
+            title={t('solo:preview.focus')}
+            aria-label={t('solo:preview.focus')}
+            className={ICON_BUTTON}
           >
-            <Focus size="0.75rem" />
-            {t('solo:preview.focus')}
+            <Focus className="size-3.5" />
           </Button>
           <Button
             type="button"
             variant="outline"
+            size="icon-xs"
             onClick={topViewAll}
-            className="h-auto gap-1 rounded-[0.4375rem] px-2 py-[0.3125rem] text-[0.75rem] font-normal text-ink-soft"
+            title={t('solo:preview.topView')}
+            aria-label={t('solo:preview.topView')}
+            className={ICON_BUTTON}
           >
-            <Eye size="0.75rem" />
-            {t('solo:preview.topView')}
+            <Eye className="size-3.5" />
           </Button>
           <Button
             type="button"
             variant="outline"
-            size="icon"
+            size="icon-xs"
             onClick={() => setExpanded(true)}
             title={t('solo:preview.expand')}
-            className="h-auto w-[1.875rem] rounded-[0.4375rem] py-[0.3125rem] text-ink-soft"
+            aria-label={t('solo:preview.expand')}
+            className={ICON_BUTTON}
           >
-            <Maximize2 size="0.75rem" />
+            <Maximize2 className="size-3.5" />
           </Button>
         </div>
       </div>

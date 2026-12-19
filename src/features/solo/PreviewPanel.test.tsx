@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
 
@@ -10,8 +10,15 @@ vi.mock('@/lib/arm', () => ({
   },
 }))
 
+const { viewportProps } = vi.hoisted(() => ({
+  viewportProps: { current: {} as Record<string, unknown> },
+}))
+
 vi.mock('@/components/RobotViewport', () => ({
-  RobotViewport: () => <div data-testid="robot-viewport" />,
+  RobotViewport: (props: Record<string, unknown>) => {
+    viewportProps.current = props
+    return <div data-testid="robot-viewport" />
+  },
 }))
 
 const { PreviewPanel } = await import('./PreviewPanel')
@@ -26,6 +33,7 @@ const vm = (moving: boolean) => ({
 afterEach(cleanup)
 
 beforeEach(async () => {
+  viewportProps.current = {}
   await i18n.changeLanguage('en')
 })
 
@@ -48,5 +56,37 @@ describe('PreviewPanel motion badge', () => {
     expect(await screen.findByTestId('robot-viewport')).toBeDefined()
     expect(screen.queryByTestId('preview-moving')).toBeNull()
     expect(screen.getByTestId('preview-moving-live').textContent ?? '').toBe('')
+  })
+})
+
+describe('PreviewPanel toolbar', () => {
+  it('labels the icon-only view actions with both tooltip and accessible name', async () => {
+    render(<PreviewPanel {...vm(false)} />)
+    await screen.findByTestId('robot-viewport')
+
+    for (const key of ['focus', 'topView', 'expand'] as const) {
+      const label = i18n.t(`solo:preview.${key}`)
+      const button = screen.getByRole('button', { name: label })
+      expect(button.getAttribute('title')).toBe(label)
+    }
+  })
+
+  it('combines the axes toggle and base/joint mode into one three-state control', async () => {
+    render(<PreviewPanel {...vm(false)} />)
+    await screen.findByTestId('robot-viewport')
+
+    expect(viewportProps.current.showAxes).toBe(true)
+    expect(viewportProps.current.axesMode).toBe('base')
+
+    fireEvent.click(screen.getByRole('radio', { name: i18n.t('solo:preview.jointAxes') }))
+    expect(viewportProps.current.showAxes).toBe(true)
+    expect(viewportProps.current.axesMode).toBe('joint')
+
+    fireEvent.click(screen.getByRole('radio', { name: i18n.t('solo:preview.axesOff') }))
+    expect(viewportProps.current.showAxes).toBe(false)
+
+    fireEvent.click(screen.getByRole('radio', { name: i18n.t('solo:preview.baseAxes') }))
+    expect(viewportProps.current.showAxes).toBe(true)
+    expect(viewportProps.current.axesMode).toBe('base')
   })
 })

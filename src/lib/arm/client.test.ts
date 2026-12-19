@@ -207,6 +207,52 @@ describe('ArmClient (daemon WebSocket)', () => {
     expect(seen).toHaveLength(2)
   })
 
+  it('keeps the same state snapshot when a frame only advances seq', () => {
+    const { client, ws } = connectedClient()
+    ws.receive({ t: 'state', stamp: 1, state: { q: [1, 2], dq: [], tau: [], errs: [0, 0], seq: 1, state: 'ready' } })
+    const first = client.state
+    ws.receive({ t: 'state', stamp: 2, state: { q: [1, 2], dq: [], tau: [], errs: [0, 0], seq: 2, state: 'ready' } })
+    expect(client.state).toBe(first)
+
+    ws.receive({ t: 'state', stamp: 3, state: { q: [1, 3], dq: [], tau: [], errs: [0, 0], seq: 3, state: 'ready' } })
+    expect(client.state).not.toBe(first)
+    expect(client.state?.q).toEqual([1, 3])
+  })
+
+  it('replaces the snapshot when non-seq fields change', () => {
+    const { client, ws } = connectedClient()
+    ws.receive({ t: 'state', stamp: 1, state: { q: [1], temps: [{ mosTemp: 30, coilTemp: 25 }], errs: [0], seq: 1, state: 'ready' } })
+    const first = client.state
+
+    ws.receive({ t: 'state', stamp: 2, state: { q: [1], temps: [{ mosTemp: 31, coilTemp: 25 }], errs: [0], seq: 2, state: 'ready' } })
+    expect(client.state).not.toBe(first)
+
+    const second = client.state
+    ws.receive({ t: 'state', stamp: 3, state: { q: [1], temps: [{ mosTemp: 31, coilTemp: 25 }], errs: [8], seq: 3, state: 'ready' } })
+    expect(client.state).not.toBe(second)
+    expect(client.state?.errs).toEqual([8])
+  })
+
+  it('still notifies throttled state listeners on seq-only frames (telemetry keeps sampling)', async () => {
+    const { client, ws } = connectedClient()
+    let stateCount = 0
+    let fastCount = 0
+    client.subscribeState(() => stateCount++)
+    client.subscribeStateFast(() => fastCount++)
+    const frame = (seq: number) =>
+      ws.receive({ t: 'state', stamp: seq, state: { q: [1], dq: [], tau: [], errs: [0], seq, state: 'ready' } })
+
+    frame(1)
+    expect(stateCount).toBe(1)
+    expect(fastCount).toBe(1)
+
+    await new Promise((r) => setTimeout(r, 60))
+    frame(2)
+    expect(fastCount).toBe(2)
+    expect(stateCount).toBe(2)
+    expect(client.state?.q).toEqual([1])
+  })
+
   it('fast state subscribers fire on every frame', () => {
     const { client, ws } = connectedClient()
     let fast = 0

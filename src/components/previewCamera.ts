@@ -32,8 +32,12 @@ const F = { x: EYE_HORIZONTAL / RAY, y: -EYE_RISE / RAY }
 /** Screen-up, `cross(right, forward)` with `right = cross(forward, worldUp) = +Z`. */
 const U = { x: -F.y, y: F.x }
 
-/** The model's envelope, after `frameRobot` recentres it (x/z centred, `min.y` at 0). */
-export type Envelope = { x: number; y: number; z: number }
+/**
+ * The model's envelope, after `frameRobot` recentres it: x/z centred, base resting
+ * on the floor. `bottom` is the lowest point's y in that frame — 0 when the base is
+ * the lowest part, negative when the arm droops below the floor.
+ */
+export type Envelope = { x: number; y: number; z: number; bottom?: number }
 
 /**
  * The default view, looking **along the base frame's +X axis**.
@@ -103,11 +107,12 @@ export function fitFrameDistance(
 ): number {
   const tanHalf = Math.tan((fovDeg * Math.PI) / 360)
   const safeAspect = Number.isFinite(aspect) && aspect > 0 ? aspect : 1
-  const cy = size.y / 2
+  const bottom = size.bottom ?? 0
+  const cy = bottom + size.y / 2
 
   let required = MIN_FRAME_DISTANCE
   for (const px of [-size.x / 2, size.x / 2]) {
-    for (const py of [0, size.y]) {
+    for (const py of [bottom, bottom + size.y]) {
       for (const pz of [-size.z / 2, size.z / 2]) {
         const ax = px
         const ay = py - cy

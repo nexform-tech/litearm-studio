@@ -234,6 +234,51 @@ export function normalizeRobotState(raw: RobotState | null | undefined): RobotSt
   }
 }
 
+/**
+ * 两份归一化状态的内容是否相同（**忽略每帧递增的 `seq`**）。
+ *
+ * daemon 以 50Hz 推状态，机械臂静止时只有 `seq` 在变。`_state` 若每帧换新引用，
+ * `useSyncExternalStore` 的快照比较就永远认为"变了"，整页在静止时也以 20Hz 重渲染；
+ * dev 下重渲染慢、并发渲染被下一帧打断，还会把 React 的嵌套更新计数推过上限，
+ * 刷屏 "Maximum update depth exceeded" 并拖慢 3D 模型加载。内容没变就保留旧引用，
+ * React 跳过重渲染；遥测订阅仍然按 20Hz 收到通知，只是读到同一份快照。
+ */
+function robotStatesEqual(a: RobotState, b: RobotState): boolean {
+  if (
+    a.mode !== b.mode ||
+    a.modeName !== b.modeName ||
+    a.flags !== b.flags ||
+    a.jointFault !== b.jointFault ||
+    a.enabled !== b.enabled ||
+    a.cartBusy !== b.cartBusy ||
+    a.faulted !== b.faulted ||
+    a.faultDetail !== b.faultDetail ||
+    a.state !== b.state
+  ) {
+    return false
+  }
+  if (
+    !arraysEqual(a.q, b.q) ||
+    !arraysEqual(a.dq, b.dq) ||
+    !arraysEqual(a.tau, b.tau) ||
+    !arraysEqual(a.errs, b.errs) ||
+    !arraysEqual(a.faultAxes, b.faultAxes)
+  ) {
+    return false
+  }
+  if (a.flagNames.length !== b.flagNames.length) return false
+  for (let i = 0; i < a.flagNames.length; i++) if (a.flagNames[i] !== b.flagNames[i]) return false
+  if (a.temps.length !== b.temps.length) return false
+  for (let i = 0; i < a.temps.length; i++) {
+    if (a.temps[i].mosTemp !== b.temps[i].mosTemp || a.temps[i].coilTemp !== b.temps[i].coilTemp) return false
+  }
+  if (a.fault.length !== b.fault.length) return false
+  for (let i = 0; i < a.fault.length; i++) {
+    if (a.fault[i].joint !== b.fault[i].joint || a.fault[i].errCode !== b.fault[i].errCode) return false
+  }
+  return true
+}
+
 /** 命令被 daemon 拒绝时抛出的 Error，`err` 携带结构化错误信息。 */
 export type ArmCommandError = CommandError
 
@@ -873,17 +918,19 @@ export class ArmClient {
     const next = this._cachedNormalizedState
     if (next === this._state) return
     const prev = this._state
-    this._state = next
+    const changed = !prev || !next || !robotStatesEqual(prev, next)
+    if (changed) this._state = next
     // 命令式消费方（3D 预览）每帧跟随。
     for (const l of this.stateFastListeners) l()
     // 状态串/故障变化立即通知，普通遥测最多每 50ms 通知一次（20Hz）。
     const now = performance.now()
     const significant =
-      !prev ||
-      !next ||
-      prev.state !== next.state ||
-      prev.faulted !== next.faulted ||
-      !arraysEqual(prev.errs, next.errs)
+      changed &&
+      (!prev ||
+        !next ||
+        prev.state !== next.state ||
+        prev.faulted !== next.faulted ||
+        !arraysEqual(prev.errs, next.errs))
     if (significant || now - this._lastStateNotify >= ArmClient.STATE_NOTIFY_INTERVAL_MS) {
       this._lastStateNotify = now
       this._notifyState()
