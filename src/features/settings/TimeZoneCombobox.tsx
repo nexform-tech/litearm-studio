@@ -151,8 +151,11 @@ export function TimeZoneCombobox({
             aria-label={ariaLabel}
             onMouseDown={(e) => {
               e.preventDefault()
+              // 输入框未聚焦时，focus() 会触发 onFocus 里的 setOpen(true)；
+              // 同一事件里不能紧接着再取反，否则批处理后 true → false，第一次点击打不开。
+              const wasFocused = document.activeElement === inputRef.current
               inputRef.current?.focus()
-              setOpen((prev) => !prev)
+              setOpen(wasFocused ? !open : true)
             }}
             className="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:text-foreground"
           >

@@ -71,6 +71,23 @@ describe('TimeDisplaySection', () => {
     expect(stored().timeZone).toBe('Asia/Shanghai')
   })
 
+  it('opens the combobox list on the first click of the chevron and toggles it closed', () => {
+    render(<TimeDisplaySection />)
+
+    fireEvent.click(screen.getByRole('radio', { name: '指定时区' }))
+    const input = screen.getByTestId('display-zone-input')
+    const chevron = screen.getByRole('button', { name: 'IANA 时区名称' })
+    expect(document.activeElement).not.toBe(input)
+    expect(screen.queryByRole('listbox')).toBeNull()
+
+    fireEvent.mouseDown(chevron)
+    expect(screen.getByRole('listbox')).toBeTruthy()
+    expect(document.activeElement).toBe(input)
+
+    fireEvent.mouseDown(chevron)
+    expect(screen.queryByRole('listbox')).toBeNull()
+  })
+
   it('selects the highlighted combobox option with Enter', () => {
     render(<TimeDisplaySection />)
 
