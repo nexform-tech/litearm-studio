@@ -1080,6 +1080,104 @@ describe('useSoloState zero-gravity toggle', () => {
   })
 })
 
+describe('useSoloState enterZeroGravity', () => {
+  it('enters zero gravity, shows the optimistic intent and resolves true', async () => {
+    const pending = deferred<null>()
+    mocks.zeroGStart.mockImplementationOnce(() => pending.promise)
+    const { result } = await renderSolo()
+    expect(result.current.zeroGravity).toBe(false)
+
+    let request!: Promise<boolean>
+    act(() => {
+      request = result.current.enterZeroGravity()
+    })
+    expect(result.current.zeroGravity).toBe(true)
+    expect(mocks.zeroGStart).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      pending.resolve(null)
+      await expect(request).resolves.toBe(true)
+    })
+  })
+
+  it('is idempotent when the broadcast already reports zero gravity', async () => {
+    const { result, rerender } = await renderSolo()
+    mocks.armState = enabledArm({ state: 'zero_gravity' })
+    act(() => rerender())
+
+    await act(async () => {
+      await expect(result.current.enterZeroGravity()).resolves.toBe(true)
+    })
+    expect(mocks.zeroGStart).not.toHaveBeenCalled()
+  })
+
+  it('reuses an in-flight entry and does not send a second zero_g_start', async () => {
+    const pending = deferred<null>()
+    mocks.zeroGStart.mockImplementationOnce(() => pending.promise)
+    const { result } = await renderSolo()
+
+    let first!: Promise<boolean>
+    let second!: Promise<boolean>
+    act(() => {
+      first = result.current.enterZeroGravity()
+      second = result.current.enterZeroGravity()
+    })
+    expect(mocks.zeroGStart).toHaveBeenCalledTimes(1)
+    expect(second).toBe(first)
+
+    await act(async () => {
+      pending.resolve(null)
+      await expect(first).resolves.toBe(true)
+    })
+    // 广播还没翻过来，但意图仍是零重力：再次调用直接成功，不再发命令。
+    await act(async () => {
+      await expect(result.current.enterZeroGravity()).resolves.toBe(true)
+    })
+    expect(mocks.zeroGStart).toHaveBeenCalledTimes(1)
+  })
+
+  it('clears the intent, reports the error and returns false on rejection', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    mocks.zeroGStart.mockRejectedValueOnce(new Error('zero-g refused'))
+    const { result } = await renderSolo()
+
+    let request!: Promise<boolean>
+    act(() => {
+      request = result.current.enterZeroGravity()
+    })
+    expect(result.current.zeroGravity).toBe(true)
+
+    await act(async () => {
+      await expect(request).resolves.toBe(false)
+    })
+    expect(result.current.zeroGravity).toBe(false)
+    expect(mocks.zeroGStart).toHaveBeenCalledTimes(1)
+    expect(mocks.toastError).toHaveBeenCalledTimes(1)
+    expect(mocks.toastError.mock.calls[0][0]).toContain(
+      i18n.t('solo:ops.enterZeroGravity'),
+    )
+    expect(mocks.toastError.mock.calls[0][0]).toContain('zero-g refused')
+    errorSpy.mockRestore()
+  })
+
+  it('returns false without hardware calls in simulation or when disconnected', async () => {
+    const sim = await renderSolo()
+    act(() => sim.result.current.viewTabs.find((tab) => tab.key === 'sim')!.onClick())
+    await act(async () => {
+      await expect(sim.result.current.enterZeroGravity()).resolves.toBe(false)
+    })
+    expect(mocks.zeroGStart).not.toHaveBeenCalled()
+    sim.unmount()
+
+    mocks.status = 'disconnected'
+    const offline = await renderSolo()
+    await act(async () => {
+      await expect(offline.result.current.enterZeroGravity()).resolves.toBe(false)
+    })
+    expect(mocks.zeroGStart).not.toHaveBeenCalled()
+  })
+})
+
 describe('useSoloState mode-intent reconciliation', () => {
   it('clears the optimistic intent once the broadcast confirms it', async () => {
     const { result, rerender } = await renderSolo()

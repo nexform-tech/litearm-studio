@@ -7,6 +7,7 @@ import {
   ListVideo,
   Pencil,
   Play,
+  RefreshCw,
   Save,
   Square,
   Trash2,
@@ -62,13 +63,15 @@ const NOTICE_CLASS: Record<NoticeTone, string> = {
 }
 
 export type TrajectoryPanelProps = {
-  /** Zero-gravity drag teaching is active; recording is only allowed then. */
+  /** 零重力拖动示教当前是否激活（回放需先退出、退出零重力时丢弃录制）。 */
   zeroGravity: boolean
   enabled: boolean
   connected: boolean
   /** Controller or drive fault: stops recording/replay and blocks starting them. */
   fault: boolean
   simMode: boolean
+  /** 录制前若尚未进入零重力，自动进入零重力；成功返回 true，失败/不可用返回 false。 */
+  onEnterZeroGravity: () => Promise<boolean>
   /** 回放真正开始/结束时通知父级，用于锁定其它运动入口。 */
   onReplayActiveChange?: (active: boolean) => void
 }
@@ -184,9 +187,10 @@ function formatReplayFailure(err: unknown, t: TFunction): string {
 }
 
 /**
- * Drag-teach trajectory library: record joint angles/velocities with real timestamps
- * while the arm is in zero gravity, save up to ten trajectories, and stream them back
- * through the daemon's `trajectory_replay` command (100 Hz `joint_follow`).
+ * Drag-teach trajectory library: record joint angles/velocities with real timestamps,
+ * entering zero gravity automatically when recording starts, save up to ten
+ * trajectories, and stream them back through the daemon's `trajectory_replay` command
+ * (100 Hz `joint_follow`).
  *
  * 回放不再逐点等待 `movej` 到位：整条带时间戳的采样一次交给 daemon，进度走
  * `trajectory_progress` 广播帧；停止走独立的 `trajectory_stop` 命令，确认前界面保持
@@ -198,11 +202,13 @@ export function TrajectoryPanel({
   connected,
   fault,
   simMode,
+  onEnterZeroGravity,
   onReplayActiveChange,
 }: TrajectoryPanelProps) {
   const { t } = useTranslation('solo')
   const [library, setLibrary] = useState<Trajectory[]>(() => loadTrajectories())
   const [recording, setRecording] = useState(false)
+  const [enteringZeroGravity, setEnteringZeroGravity] = useState(false)
   const [sampleCount, setSampleCount] = useState(0)
   const [elapsedMs, setElapsedMs] = useState(0)
   const [pending, setPending] = useState<{
@@ -229,12 +235,18 @@ export function TrajectoryPanel({
   const stoppingRef = useRef(false)
   const replayFailedRef = useRef(false)
   const mountedRef = useRef(true)
+  const enteringZeroGravityRef = useRef(false)
+  const enterZeroGravityGenRef = useRef(0)
 
   // Latest props for async paths and unmount cleanup.
   const connectedRef = useRef(connected)
   connectedRef.current = connected
   const simModeRef = useRef(simMode)
   simModeRef.current = simMode
+  const enabledRef = useRef(enabled)
+  enabledRef.current = enabled
+  const faultRef = useRef(fault)
+  faultRef.current = fault
   const onReplayActiveChangeRef = useRef(onReplayActiveChange)
   onReplayActiveChangeRef.current = onReplayActiveChange
 
@@ -256,6 +268,14 @@ export function TrajectoryPanel({
         console.warn('trajectory replay stop failed', err)
       })
     }
+  }, [])
+
+  // 作废在途的「自动进入零重力」：卸载 / 故障 / 断线 / 开始回放时调用，迟到的结果不再录制。
+  const cancelEnteringZeroGravity = useCallback(() => {
+    if (!enteringZeroGravityRef.current) return
+    enteringZeroGravityRef.current = false
+    enterZeroGravityGenRef.current += 1
+    setEnteringZeroGravity(false)
   }, [])
 
   // 每个状态帧都采：记录实际经过时间（秒）、关节角与角速度；不再按 20Hz/点数抽稀。
@@ -301,6 +321,7 @@ export function TrajectoryPanel({
     if (!fault) return
     const wasRecording = recordingRef.current
     const wasReplaying = replayingRef.current !== null
+    if (enteringZeroGravityRef.current) cancelEnteringZeroGravity()
     if (wasRecording) {
       recordingRef.current = false
       setRecording(false)
@@ -312,11 +333,12 @@ export function TrajectoryPanel({
     if (wasRecording || wasReplaying) {
       setNotice({ text: t('trajectory.faultStopped'), tone: 'danger' })
     }
-  }, [fault, cancelReplay, t])
+  }, [fault, cancelEnteringZeroGravity, cancelReplay, t])
 
   // Losing the arm or enabling state must stop both recording and replay.
   useEffect(() => {
     if (enabled && connected && !simMode) return
+    if (enteringZeroGravityRef.current) cancelEnteringZeroGravity()
     if (replayingRef.current !== null) cancelReplay(true)
     if (recordingRef.current) {
       recordingRef.current = false
@@ -326,7 +348,7 @@ export function TrajectoryPanel({
       setSampleCount(0)
       setNotice({ text: t('trajectory.recordingAborted'), tone: 'warn' })
     }
-  }, [enabled, connected, simMode, cancelReplay, t])
+  }, [enabled, connected, simMode, cancelEnteringZeroGravity, cancelReplay, t])
 
   // 进度帧：只在当前这一轮回放进行中更新；提前结束/自动取消后的迟到帧直接忽略。
   useEffect(() => {
@@ -347,6 +369,8 @@ export function TrajectoryPanel({
       replayingRef.current = null
       stoppingRef.current = false
       recordingRef.current = false
+      enteringZeroGravityRef.current = false
+      enterZeroGravityGenRef.current += 1
       if (wasReplaying && connectedRef.current && !simModeRef.current) {
         void armClient.trajectoryStop().catch((err) => {
           console.warn('trajectory replay stop failed', err)
@@ -363,15 +387,7 @@ export function TrajectoryPanel({
     return () => clearInterval(id)
   }, [recording])
 
-  const startRecording = () => {
-    if (!zeroGravity) {
-      setNotice({ text: t('trajectory.needZeroGravity'), tone: 'warn' })
-      return
-    }
-    if (!enabled || !connected || simMode || fault) {
-      setNotice({ text: t('trajectory.needEnabled'), tone: 'warn' })
-      return
-    }
+  const beginRecording = () => {
     if (replayingRef.current !== null) return
     samplesRef.current = []
     lastSampleTRef.current = null
@@ -386,6 +402,50 @@ export function TrajectoryPanel({
     setProgress(null)
     setProgressName(null)
     setNotice(null)
+  }
+
+  const startRecording = async () => {
+    if (!enabled || !connected || simMode || fault) {
+      setNotice({ text: t('trajectory.needEnabled'), tone: 'warn' })
+      return
+    }
+    if (
+      replayingRef.current !== null ||
+      recordingRef.current ||
+      enteringZeroGravityRef.current
+    )
+      return
+    if (!zeroGravity) {
+      const gen = enterZeroGravityGenRef.current + 1
+      enterZeroGravityGenRef.current = gen
+      enteringZeroGravityRef.current = true
+      setEnteringZeroGravity(true)
+      setNotice(null)
+      let ok = false
+      try {
+        ok = await onEnterZeroGravity()
+      } catch {
+        ok = false
+      }
+      // 组件已卸载，或等待期间被故障/断线/回放/卸载作废：不开始录制。
+      if (!mountedRef.current || enterZeroGravityGenRef.current !== gen) return
+      enteringZeroGravityRef.current = false
+      setEnteringZeroGravity(false)
+      if (!ok) {
+        setNotice({ text: t('trajectory.enterZeroGravityFailed'), tone: 'danger' })
+        return
+      }
+      if (
+        !enabledRef.current ||
+        !connectedRef.current ||
+        simModeRef.current ||
+        faultRef.current ||
+        replayingRef.current !== null
+      ) {
+        return
+      }
+    }
+    beginRecording()
   }
 
   const stopRecording = () => {
@@ -517,11 +577,13 @@ export function TrajectoryPanel({
     }
     if (recording || replayingRef.current !== null) return
     if (trajectory.samples.length < 2) return
+    cancelEnteringZeroGravity()
     setReplaySpeed(DEFAULT_REPLAY_SPEED)
     setReplayTarget(trajectory)
   }
 
   const startReplay = async (trajectory: Trajectory, speed: number) => {
+    cancelEnteringZeroGravity()
     const gen = replayGenerationRef.current + 1
     replayGenerationRef.current = gen
     replayingRef.current = trajectory.id
@@ -648,21 +710,28 @@ export function TrajectoryPanel({
               type="button"
               size="sm"
               data-testid="trajectory-record"
-              onClick={startRecording}
-              disabled={!zeroGravity || !armReady || replayActive}
+              onClick={() => void startRecording()}
+              disabled={!armReady || replayActive || enteringZeroGravity}
+              aria-busy={enteringZeroGravity ? true : undefined}
               title={
-                replayActive
-                  ? t('trajectory.motionLocked')
-                  : !zeroGravity
-                    ? t('trajectory.needZeroGravity')
+                enteringZeroGravity
+                  ? t('trajectory.enteringZeroGravity')
+                  : replayActive
+                    ? t('trajectory.motionLocked')
                     : !armReady
                       ? t('trajectory.needEnabled')
                       : undefined
               }
               className="h-auto cursor-pointer gap-1 px-2 py-1 text-[0.75rem] disabled:cursor-not-allowed"
             >
-              <Play className="size-3.5" />
-              {t('trajectory.record')}
+              {enteringZeroGravity ? (
+                <RefreshCw className="size-3.5 animate-spin" />
+              ) : (
+                <Play className="size-3.5" />
+              )}
+              {enteringZeroGravity
+                ? t('trajectory.enteringZeroGravity')
+                : t('trajectory.record')}
             </Button>
           )}
         </div>

@@ -122,6 +122,7 @@ export function SoloConsole() {
               connected={vm.realConnected}
               fault={vm.fault}
               simMode={simMode}
+              onEnterZeroGravity={vm.enterZeroGravity}
               onReplayActiveChange={setReplayActive}
             />
           </div>

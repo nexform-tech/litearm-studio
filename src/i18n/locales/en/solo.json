@@ -16,7 +16,6 @@
     "record": "Start recording",
     "stop": "Stop recording",
     "recording": "Recording · {{points}} samples · {{time}}",
-    "needZeroGravity": "Enter zero-gravity drag teaching first",
     "needExitZeroGravity": "Leave zero gravity before replaying",
     "needEnabled": "Connect and enable the arm first",
     "dragEnded": "Zero gravity ended; this recording was discarded",
@@ -63,7 +62,9 @@
     "stopping": "Stopping…",
     "stopped": "Replay stopped",
     "stopFailed": "Stop replay failed: {{message}}",
-    "motionLocked": "Replay in progress — other motion controls are locked"
+    "motionLocked": "Replay in progress — other motion controls are locked",
+    "enteringZeroGravity": "Entering zero gravity…",
+    "enterZeroGravityFailed": "Could not enter zero gravity; recording did not start"
   },
   "simBanner": "Sim Mode · Local preview only: commands are not sent to the arm, and the simulated pose is discarded when you switch back to Real",
   "fault": {

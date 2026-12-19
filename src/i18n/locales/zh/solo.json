@@ -16,7 +16,6 @@
     "record": "开始录制",
     "stop": "停止录制",
     "recording": "录制中 · {{points}} 个采样 · {{time}}",
-    "needZeroGravity": "请先进入零重力拖动示教模式",
     "needExitZeroGravity": "回放前请先退出零重力模式",
     "needEnabled": "机械臂需已连接并已使能",
     "dragEnded": "已退出零重力，本次录制已丢弃",
@@ -63,7 +62,9 @@
     "stopping": "停止中…",
     "stopped": "已停止回放",
     "stopFailed": "停止回放失败：{{message}}",
-    "motionLocked": "回放进行中，其它运动已锁定"
+    "motionLocked": "回放进行中，其它运动已锁定",
+    "enteringZeroGravity": "正在进入零重力…",
+    "enterZeroGravityFailed": "进入零重力失败，未开始录制"
   },
   "simBanner": "仿真模式 · 纯前端临时模拟：指令不会下发到真机，切回实机后仿真状态全部丢弃",
   "fault": {
