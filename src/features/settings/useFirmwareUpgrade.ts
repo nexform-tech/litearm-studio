@@ -179,7 +179,12 @@ export function useFirmwareUpgrade() {
   }, [pick])
 
   const start = useCallback(async (): Promise<boolean> => {
-    if (!summary) return false
+    if (!summary) {
+      // ⚠ 不能静默 `return false`：界面禁用按钮只是第一道门，调用方/竞态绕过来时
+      //   必须留下可见错误（issue #301）。
+      setError(t('settings:firmware.startMissingImage'))
+      return false
+    }
     setStarting(true)
     setError(null)
     setResult(null)
@@ -192,7 +197,7 @@ export function useFirmwareUpgrade() {
       setError(formatArmError(err) || String(err))
       return false
     }
-  }, [summary])
+  }, [summary, t])
 
   const cancel = useCallback(async () => {
     try {

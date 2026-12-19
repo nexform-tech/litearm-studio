@@ -40,6 +40,8 @@ function baseVm(over: Record<string, unknown> = {}) {
     armEnabled: false,
     engine: { ready: true, label: 'libusb-package: /x/libusb-1.0.so' },
     engineReady: true,
+    dfuPresent: false,
+    dfuLocation: '',
     summary: null,
     error: null,
     inspecting: false,
@@ -73,6 +75,10 @@ describe('FirmwareSection', () => {
 
     const start = screen.getByTestId('firmware-start') as HTMLButtonElement
     expect(start.disabled).toBe(true)
+    // issue #301：禁用必须给出原因，并且通过 aria-describedby 指向那行提示。
+    expect(start.getAttribute('aria-describedby')).toBe('firmware-start-reason')
+    expect(screen.getByTestId('firmware-start-reason').textContent)
+      .toMatch(/安全状态|safe state/i)
 
     // 它是一句"我确认……"的声明，所以形状必须是**复选框**（与激活页的同意书同性质），
     // 不是看起来像"切换某个开关"的 Toggle。
@@ -82,7 +88,12 @@ describe('FirmwareSection', () => {
 
     fireEvent.click(box)
     expect(box.checked).toBe(true)
-    expect((screen.getByTestId('firmware-start') as HTMLButtonElement).disabled).toBe(false)
+    // 勾选后禁用原因消失，按钮可用，点击会真的发起升级。
+    expect(screen.queryByTestId('firmware-start-reason')).toBeNull()
+    expect(start.disabled).toBe(false)
+    expect(start.getAttribute('aria-describedby')).toBeNull()
+    fireEvent.click(start)
+    expect(mocks.start).toHaveBeenCalledTimes(1)
   })
 
   it('keeps Start disabled when the flashing engine is unavailable', () => {
@@ -95,7 +106,41 @@ describe('FirmwareSection', () => {
     fireEvent.click(screen.getByTestId('firmware-safety-arm'))
     expect((screen.getByTestId('firmware-start') as HTMLButtonElement).disabled).toBe(true)
     // 缺什么要说出来，否则操作员只会看到一个点不动的按钮。
-    expect(screen.getByText(/pyusb/)).toBeTruthy()
+    expect(screen.getAllByText(/pyusb/).length).toBeGreaterThan(0)
+    expect(screen.getByTestId('firmware-start-reason').textContent)
+      .toMatch(/烧录引擎不可用|flashing engine is unavailable/i)
+  })
+
+  it('names every blocking condition, and clears each one as it is resolved', () => {
+    mocks.vm = baseVm({ summary: null })
+    render(<FirmwareSection />)
+
+    // 没选镜像 + 没勾安全确认：两条都要说，不能只露出其中一条。
+    const reason = () => screen.getByTestId('firmware-start-reason').textContent ?? ''
+    expect(reason()).toMatch(/选择固件镜像|Choose a firmware image/i)
+    expect(reason()).toMatch(/安全状态|safe state/i)
+
+    fireEvent.click(screen.getByTestId('firmware-safety-arm'))
+    expect(reason()).toMatch(/选择固件镜像|Choose a firmware image/i)
+    expect(reason()).not.toMatch(/安全状态|safe state/i)
+    expect((screen.getByTestId('firmware-start') as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('shows a reason while an image is being inspected or the update is starting', () => {
+    mocks.vm = baseVm({ summary: SUMMARY, inspecting: true })
+    const { unmount } = render(<FirmwareSection />)
+    fireEvent.click(screen.getByTestId('firmware-safety-arm'))
+    expect((screen.getByTestId('firmware-start') as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByTestId('firmware-start-reason').textContent)
+      .toMatch(/正在校验镜像|Inspecting the image/i)
+    unmount()
+
+    mocks.vm = baseVm({ summary: SUMMARY, starting: true })
+    render(<FirmwareSection />)
+    fireEvent.click(screen.getByTestId('firmware-safety-arm'))
+    expect((screen.getByTestId('firmware-start') as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByTestId('firmware-start-reason').textContent)
+      .toMatch(/正在校验镜像|Inspecting the image/i)
   })
 
   it('shows the version read out of the image before anything is flashed', () => {
@@ -138,6 +183,9 @@ describe('FirmwareSection', () => {
     })
     render(<FirmwareSection />)
     expect(screen.getByTestId('firmware-progress')).toBeTruthy()
+    expect((screen.getByTestId('firmware-start') as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByTestId('firmware-start-reason').textContent)
+      .toMatch(/升级已在进行中|update is already running/i)
     fireEvent.click(screen.getByTestId('firmware-cancel'))
     expect(mocks.cancel).toHaveBeenCalledTimes(1)
   })
@@ -172,6 +220,8 @@ describe('FirmwareSection', () => {
     // 离线仍可**校验**镜像（那一步不碰设备），但不许开始。
     fireEvent.click(screen.getByTestId('firmware-safety-arm'))
     expect((screen.getByTestId('firmware-start') as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByTestId('firmware-start-reason').textContent)
+      .toMatch(/未连接控制器|No controller connected/i)
   })
 
   // ── 升级期间：设备在 bootloader 里，但那不是"掉线" ──────────────────────────
@@ -253,5 +303,7 @@ describe('FirmwareSection', () => {
     render(<FirmwareSection />)
     fireEvent.click(screen.getByTestId('firmware-safety-arm'))
     expect((screen.getByTestId('firmware-start') as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByTestId('firmware-start-reason').textContent)
+      .toMatch(/未连接控制器|No controller connected/i)
   })
 })
