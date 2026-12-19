@@ -12,6 +12,10 @@ export type {
   MovelResult,
   Pose6,
   RobotState,
+  TrajectoryReplayPhase,
+  TrajectoryReplayProgress,
+  TrajectoryReplayResult,
+  TrajectoryReplaySample,
 } from './client'
 export { formatArmError, formatFirmwareReason } from './errors'
 export type { DaemonErrorInfo } from './errors'

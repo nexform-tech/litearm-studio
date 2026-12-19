@@ -70,6 +70,30 @@ export type RobotState = {
   state: string
 }
 
+/** 轨迹回放的一条采样：`t` 为相对录制起点的秒数（首点 0、严格递增），`q`/`dq` 同轴数。 */
+export type TrajectoryReplaySample = { t: number; q: number[]; dq: number[] }
+
+/** 流式回放的三个阶段：接近起点 / 按记录节奏流式送 `joint_follow` / 结束保持。 */
+export type TrajectoryReplayPhase = 'approach' | 'stream' | 'hold'
+
+/** `trajectory_progress` 广播帧归一化后的进度（`current` 从 1 开始）。 */
+export type TrajectoryReplayProgress = {
+  phase: TrajectoryReplayPhase
+  current: number
+  total: number
+  elapsedMs: number
+  durationMs: number
+}
+
+/** `trajectory_replay` 命令的终局应答。 */
+export type TrajectoryReplayResult = {
+  frames: number
+  lateTicks: number
+  elapsedMs: number
+  interrupted: boolean
+  total: number
+}
+
 /** SDK 原生 6 元组 `[x, y, z, rx, ry, rz]`（计划 3.4）。 */
 export type Pose6 = [number, number, number, number, number, number]
 
@@ -217,6 +241,57 @@ export function jointMoveTimeoutMs(
   return Math.max(REQUEST_TIMEOUT_MS, Math.ceil(needed))
 }
 
+/** 轨迹回放 socket 兜底比 daemon 服务端预算（duration/speed + 60s）再晚 15s。 */
+const TRAJECTORY_REPLAY_TIMEOUT_HEADROOM_MS = 75_000
+
+/**
+ * `trajectory_replay` 的 socket 兜底超时（毫秒）：按整条轨迹的记录时长与回放倍率估算。
+ * 空列表或时间戳非法时退回默认值（daemon 会当场拒绝，不需要为一条坏请求等更久）。
+ */
+export function trajectoryReplayTimeoutMs(samples: unknown, speed: unknown = 1): number {
+  if (!Array.isArray(samples) || samples.length === 0) return REQUEST_TIMEOUT_MS
+  const first = samples[0] as { t?: unknown } | null | undefined
+  const last = samples[samples.length - 1] as { t?: unknown } | null | undefined
+  const t0 = typeof first?.t === 'number' ? first.t : Number.NaN
+  const t1 = typeof last?.t === 'number' ? last.t : Number.NaN
+  const s = speed == null ? 1 : Number(speed)
+  if (!Number.isFinite(t0) || !Number.isFinite(t1) || !Number.isFinite(s) || s <= 0) {
+    return REQUEST_TIMEOUT_MS
+  }
+  const durationMs = (t1 - t0) * 1000
+  if (!Number.isFinite(durationMs) || durationMs <= 0) return REQUEST_TIMEOUT_MS
+  return Math.max(
+    REQUEST_TIMEOUT_MS,
+    Math.round(durationMs / s) + TRAJECTORY_REPLAY_TIMEOUT_HEADROOM_MS,
+  )
+}
+
+/** 归一化 `trajectory_progress` 帧；认不出的相位退成 `stream`，字段全部防守式取数。 */
+export function normalizeTrajectoryReplayProgress(raw: unknown): TrajectoryReplayProgress {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  const phase: TrajectoryReplayPhase =
+    r.phase === 'approach' || r.phase === 'stream' || r.phase === 'hold' ? r.phase : 'stream'
+  return {
+    phase,
+    current: finiteNum(r.current),
+    total: finiteNum(r.total),
+    elapsedMs: finiteNum(r.elapsedMs),
+    durationMs: finiteNum(r.durationMs),
+  }
+}
+
+/** 归一化 `trajectory_replay` 的终局应答。 */
+export function normalizeTrajectoryReplayResult(raw: unknown): TrajectoryReplayResult {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  return {
+    frames: finiteNum(r.frames),
+    lateTicks: finiteNum(r.lateTicks),
+    elapsedMs: finiteNum(r.elapsedMs),
+    interrupted: r.interrupted === true,
+    total: finiteNum(r.total),
+  }
+}
+
 function arraysEqual(a: number[] | undefined, b: number[] | undefined) {
   if (a === b) return true
   if (!a || !b || a.length !== b.length) return false
@@ -226,6 +301,10 @@ function arraysEqual(a: number[] | undefined, b: number[] | undefined) {
 
 function num(v: unknown): number {
   return typeof v === 'number' && !Number.isNaN(v) ? v : 0
+}
+
+function finiteNum(v: unknown): number {
+  return typeof v === 'number' && Number.isFinite(v) ? v : 0
 }
 
 function numArray(v: unknown): number[] {
@@ -401,6 +480,9 @@ export class ArmClient {
   // 一组订阅者，帧到了就通知。
   private firmwareProgressListeners = new Set<(p: FirmwareProgress) => void>()
   private firmwareResultListeners = new Set<(r: FirmwareResult) => void>()
+  // 轨迹回放的逐样本进度同样走广播帧：长 RPC 期间 daemon 按 100Hz 流式回放，进度帧
+  // 与 `trajectory_replay` 的终局应答分开到达。
+  private trajectoryProgressListeners = new Set<(p: TrajectoryReplayProgress) => void>()
 
   /** `hello` 帧只来一条，存下来供激活时填写诊断信息（见 `versions`）。 */
   private _hello: HelloInfo | null = null
@@ -452,6 +534,10 @@ export class ArmClient {
     this.socket.onFrame('firmware_result', (msg) => {
       const r = normalizeFirmwareResult(msg)
       for (const l of [...this.firmwareResultListeners]) l(r)
+    })
+    this.socket.onFrame('trajectory_progress', (msg) => {
+      const p = normalizeTrajectoryReplayProgress(msg)
+      for (const l of [...this.trajectoryProgressListeners]) l(p)
     })
     this.socket.onLifecycle((s) => {
       if (s === 'connecting' || s === 'reconnecting' || s === 'error' || s === 'disconnected') {
@@ -752,6 +838,41 @@ export class ArmClient {
    */
   stopJog(speed?: number): Promise<unknown> {
     return this._sendCmd('stop_jog', speed == null ? {} : { speed })
+  }
+
+  /**
+   * 流式轨迹回放：把整条带时间戳/速度的采样一次交给 daemon，由 daemon 按记录节奏插值
+   * 并以 `joint_follow` 100Hz 下发（固件算重力/限位前馈）。长 RPC，socket 兜底超时按
+   * 回放时长/倍率计算；`_guardMotion` 让普通运动在本地就看到互斥。
+   */
+  trajectoryReplay(
+    samples: TrajectoryReplaySample[],
+    speed = 1,
+  ): Promise<TrajectoryReplayResult> {
+    const timeoutMs = trajectoryReplayTimeoutMs(samples, speed)
+    return this._guardMotion(async () => {
+      const raw = await this._sendCmd('trajectory_replay', { samples, speed }, timeoutMs)
+      return normalizeTrajectoryReplayResult(raw)
+    })
+  }
+
+  /**
+   * 停止流式回放。与 {@link stopJog} 同理**不走 `_guardMotion`**：调用时回放 RPC 正在途，
+   * `_motionPending` 本来就是 true，走守卫只会在本地被拒、机械臂继续走完整条轨迹。
+   * daemon 收到后停流并等待保持指令确认（最长 15s），socket 兜底 30s。
+   */
+  async trajectoryStop(): Promise<{ stopped: boolean }> {
+    const raw = await this._sendCmd('trajectory_stop', {}, 30_000)
+    const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+    return { stopped: r.stopped === true }
+  }
+
+  /** 订阅轨迹回放进度帧。返回退订函数。 */
+  onTrajectoryProgress(cb: (p: TrajectoryReplayProgress) => void): () => void {
+    this.trajectoryProgressListeners.add(cb)
+    return () => {
+      this.trajectoryProgressListeners.delete(cb)
+    }
   }
 
   async setSpeed(percent: number): Promise<unknown> {

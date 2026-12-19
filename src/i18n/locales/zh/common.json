@@ -205,7 +205,8 @@
     "motionSuperseded": "这条运动已被新的运动指令接管（不是故障）",
     "unsupportedByFirmware": "当前固件不支持这条命令：请升级控制器固件",
     "updateRequired": "当前版本必须更新后才能操作机械臂。请到「设置 → 关于与更新」安装更新。",
-    "updateInProgress": "更新正在安装，程序即将重启；请等新版本启动完成后再操作机械臂。"
+    "updateInProgress": "更新正在安装，程序即将重启；请等新版本启动完成后再操作机械臂。",
+    "trajectoryReplayFailed": "轨迹回放失败：{{message}}"
   },
   "zero_gravity": "零重力"
 }
