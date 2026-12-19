@@ -225,3 +225,58 @@ describe('JointSpacePanel send button', () => {
     expect(send.disabled).toBe(false)
   })
 })
+
+describe('JointSpacePanel motion lock during trajectory replay', () => {
+  const direction = (joint: string, sign: 'plus' | 'minus') =>
+    screen.getByRole('button', {
+      name: i18n.t(`solo:jointSpace.jog${sign === 'plus' ? 'Plus' : 'Minus'}`, { joint }),
+    })
+
+  it('disables sliders, jog buttons and send while motion is locked', () => {
+    vi.useFakeTimers()
+    const onDispatch = vi.fn()
+    const onJogStart = vi.fn()
+    const onDispatchAll = vi.fn()
+    render(
+      <JointSpacePanel
+        joints={joints(2)}
+        releaseOnly={false}
+        toggleReleaseOnly={vi.fn()}
+        disabled={false}
+        onDispatch={onDispatch}
+        onDispatchAll={onDispatchAll}
+        radOfPct={() => '0.000'}
+        onJogStart={onJogStart}
+        motionLocked
+      />,
+    )
+
+    expect(screen.getByTestId('joint-motion-locked').textContent).toContain(
+      i18n.t('solo:trajectory.motionLocked'),
+    )
+    const sliders = screen.getAllByRole('slider')
+    expect(sliders).toHaveLength(2)
+    for (const slider of sliders) {
+      expect(
+        slider.getAttribute('aria-disabled') === 'true' ||
+          slider.closest('[data-disabled]') !== null ||
+          slider.hasAttribute('data-disabled'),
+      ).toBe(true)
+    }
+
+    const plus = direction('J1', 'plus') as HTMLButtonElement
+    expect(plus.disabled).toBe(true)
+    fireEvent.mouseDown(plus, { button: 0 })
+    act(() => {
+      vi.advanceTimersByTime(500)
+    })
+    expect(onDispatch).not.toHaveBeenCalled()
+    expect(onJogStart).not.toHaveBeenCalled()
+
+    const send = screen.getByRole<HTMLButtonElement>('button', { name: i18n.t('solo:jointSpace.send') })
+    expect(send.disabled).toBe(true)
+    expect(send.title).toBe(i18n.t('solo:trajectory.motionLocked'))
+    fireEvent.click(send)
+    expect(onDispatchAll).not.toHaveBeenCalled()
+  })
+})

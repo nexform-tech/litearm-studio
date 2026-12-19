@@ -104,4 +104,35 @@ describe('ControlBar action row', () => {
     expect(props.clearFault).toHaveBeenCalledTimes(1)
     expect(props.zeroJoints).toHaveBeenCalledTimes(1)
   })
+
+  it('locks zero gravity, home and ready pose while a trajectory replay is active', () => {
+    const { props } = renderBar({ motionLocked: true })
+    const locked = i18n.t('solo:trajectory.motionLocked')
+    const zeroG = screen.getByRole('button', { name: i18n.t('solo:modes.drag') }) as HTMLButtonElement
+    const home = screen.getByRole('button', { name: i18n.t('solo:controlBar.home') }) as HTMLButtonElement
+    const ready = screen.getByRole('button', { name: i18n.t('solo:controlBar.readyPose') }) as HTMLButtonElement
+
+    expect(zeroG.disabled).toBe(true)
+    expect(home.disabled).toBe(true)
+    expect(ready.disabled).toBe(true)
+    expect(zeroG.title).toBe(locked)
+    expect(home.title).toBe(locked)
+    expect(ready.title).toBe(locked)
+    expect(screen.getByTestId('control-bar-motion-locked').textContent).toContain(locked)
+
+    fireEvent.click(zeroG)
+    fireEvent.click(home)
+    fireEvent.click(ready)
+    expect(props.toggleZeroGravity).not.toHaveBeenCalled()
+    expect(props.zeroJoints).not.toHaveBeenCalled()
+    expect(props.readyPose).not.toHaveBeenCalled()
+
+    // 使能 / 失能、复位、清除故障不是运动入口，回放期间仍然可用。
+    const enable = screen.getByRole('button', { name: i18n.t('solo:controlBar.enable') }) as HTMLButtonElement
+    const reset = screen.getByRole('button', { name: i18n.t('solo:controlBar.reset') }) as HTMLButtonElement
+    const clearFault = screen.getByRole('button', { name: i18n.t('solo:controlBar.clearFault') }) as HTMLButtonElement
+    expect(enable.disabled).toBe(false)
+    expect(reset.disabled).toBe(false)
+    expect(clearFault.disabled).toBe(false)
+  })
 })

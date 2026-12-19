@@ -834,3 +834,50 @@ describe('CartesianPanel target pose fields', () => {
     expect(onMovelTarget).toHaveBeenCalledWith([0.1, -0.2, 0.3], [-0.4, 0.5, -0.6])
   })
 })
+
+describe('CartesianPanel motion lock during trajectory replay', () => {
+  beforeEach(async () => {
+    await i18n.changeLanguage('zh')
+  })
+
+  it('locks pads, movel/sync and waypoint actions with a hint while replay is active', async () => {
+    const onSyncCurrentPose = vi.fn().mockResolvedValue(poseA)
+    const onJogPress = vi.fn()
+    const onMovePath = vi.fn()
+    const utils = renderPanel({ onSyncCurrentPose, onJogPress, onMovePath })
+    fireEvent.click(screen.getByTestId('waypoint-add'))
+    await waitFor(() => expect(waypointRows()).toHaveLength(1))
+    fireEvent.click(screen.getByTestId('waypoint-0'))
+    expect((screen.getByTestId('waypoint-run') as HTMLButtonElement).disabled).toBe(false)
+
+    utils.rerender(panel({ onSyncCurrentPose, onJogPress, onMovePath, motionLocked: true }))
+
+    const locked = i18n.t('solo:trajectory.motionLocked')
+    expect(screen.getByTestId('cartesian-motion-locked').textContent).toContain(locked)
+    const pads = screen.getByTestId('cartesian-jog-pads') as HTMLElement
+    expect(pads.style.pointerEvents).toBe('none')
+    expect(pads.getAttribute('aria-disabled')).toBe('true')
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'X+' }))
+    expect(onJogPress).not.toHaveBeenCalled()
+
+    const sync = screen.getByRole('button', { name: /同步当前位姿/ }) as HTMLButtonElement
+    const movel = screen.getByRole('button', { name: /运动到目标位姿/ }) as HTMLButtonElement
+    expect(sync.disabled).toBe(true)
+    expect(movel.disabled).toBe(true)
+    expect(sync.title).toBe(locked)
+    expect(movel.title).toBe(locked)
+
+    const add = screen.getByTestId('waypoint-add') as HTMLButtonElement
+    const replace = screen.getByTestId('waypoint-replace') as HTMLButtonElement
+    const run = screen.getByTestId('waypoint-run') as HTMLButtonElement
+    expect(add.disabled).toBe(true)
+    expect(replace.disabled).toBe(true)
+    expect(run.disabled).toBe(true)
+    expect(add.title).toBe(locked)
+    expect(replace.title).toBe(locked)
+    expect(run.title).toBe(locked)
+
+    fireEvent.click(add)
+    expect(waypointRows()).toHaveLength(1)
+  })
+})
