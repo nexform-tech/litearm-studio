@@ -145,4 +145,16 @@ describe('ControlBar speed units', () => {
 
     expect(props.setSpeed).toHaveBeenCalledWith(1)
   })
+
+  it('restores the current speed when the unit input is cleared and blurred', () => {
+    const { props } = renderBar({ speed: 50 })
+    const input = screen.getByLabelText(i18n.t('solo:controlBar.speedUnit')) as HTMLInputElement
+
+    // 清空后失焦不该被当成输入 0 而把速度钳到 1%（Number('') === 0，PR #279 review）。
+    fireEvent.change(input, { target: { value: '' } })
+    fireEvent.blur(input)
+
+    expect(props.setSpeed).not.toHaveBeenCalled()
+    expect(input.value).toBe('90')
+  })
 })
