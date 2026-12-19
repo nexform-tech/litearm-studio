@@ -98,9 +98,17 @@ export const ROT_STEPS = ['0.2 °', '1 °', '5 °', '10 °', '15 °', '30 °']
 
 /** 关节长按点动的轨迹倍率上限：无论全局滑条多高，点动都不超过额定速度的 10%。 */
 export const JOINT_JOG_SPEED = 0.1
-/** 长按点动的重复周期与每拍步进（百分比量程）。0.5% × 8.3 Hz ≈ 4.2%/s。 */
+/**
+ * 长按点动的重复周期与每拍步进（百分比量程）。0.3% × 8.3 Hz ≈ 2.5%/s。
+ *
+ * 步进必须低于固件在点动倍率下的跟得上速度：点动倍率封顶 10%，Litearm1.12.3 的
+ * `speed_limit` 1.75 rad/s 的 10% 只有 0.175 rad/s。按约 5.62 rad 量程的关节
+ * （J3/J4）换算，0.5%/120 ms ≈ 4.17%/s ≈ 0.234 rad/s 已经超过它，长按期间目标
+ * 越跑越前，松手后手臂还要追约 2 s（PR #292 实机观察）。0.3%/120 ms ≈ 2.5%/s
+ * ≈ 0.1405 rad/s，低于 0.175 rad/s 并留有余量（1.14.x 固件的 speed_limit 更高）。
+ */
 export const JOINT_JOG_INTERVAL_MS = 120
-export const JOINT_JOG_STEP_PCT = 0.5
+export const JOINT_JOG_STEP_PCT = 0.3
 
 // 笛卡尔点动路点数：首段单步为 1 个 step（单击精确单步），续段长按为连续点动。
 export const FIRST_SEGMENT_POINTS = 1
