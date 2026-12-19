@@ -66,27 +66,6 @@ function makeGradientTexture(top: string, bottom: string): THREE.CanvasTexture {
   return texture
 }
 
-/** A soft radial floor: bright under the arm, fading into the background at the edges. */
-function makeGroundTexture(inner: string, outer: string): THREE.CanvasTexture {
-  const size = 512
-  const canvas = document.createElement('canvas')
-  canvas.width = size
-  canvas.height = size
-  const ctx = canvas.getContext('2d')
-  if (!ctx || typeof ctx.createRadialGradient !== 'function') {
-    return new THREE.CanvasTexture(canvas)
-  }
-  const gradient = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2)
-  gradient.addColorStop(0, inner)
-  gradient.addColorStop(1, outer)
-  ctx.fillStyle = gradient
-  ctx.fillRect(0, 0, size, size)
-  const texture = new THREE.CanvasTexture(canvas)
-  texture.colorSpace = THREE.SRGBColorSpace
-  texture.needsUpdate = true
-  return texture
-}
-
 /** A black radial sprite used as a cheap contact shadow (no shadow-map cost). */
 function makeShadowTexture(): THREE.CanvasTexture {
   const size = 256
@@ -199,6 +178,9 @@ const disposeSceneResources = (root: THREE.Object3D) => {
   })
 }
 
+const findBaseLink = (object: THREE.Object3D): THREE.Object3D | null =>
+  (object as URDFRobot).links?.['base_link'] ?? object.getObjectByName('base_link') ?? null
+
 /**
  * 接触阴影贴着底座放：`frameRobot` 按整臂包围盒中心居中，姿态伸展后
  * `base_link` 的世界位置会离开场景原点；阴影若固定在原点就不再位于底座下方。
@@ -206,8 +188,7 @@ const disposeSceneResources = (root: THREE.Object3D) => {
  */
 const placeContactShadow = (object: THREE.Object3D, shadow: THREE.Object3D) => {
   object.updateMatrixWorld(true)
-  const base =
-    (object as URDFRobot).links?.['base_link'] ?? object.getObjectByName('base_link') ?? object
+  const base = findBaseLink(object) ?? object
   const world = base.getWorldPosition(new THREE.Vector3())
   shadow.position.x = world.x
   shadow.position.z = world.z
@@ -217,6 +198,10 @@ const placeContactShadow = (object: THREE.Object3D, shadow: THREE.Object3D) => {
  * 取景：把机械臂摆到原点（x/z 居中、底座贴地），然后以机械臂真实中心为
  * 观察/旋转中心，从一个固定的近距视角拍摄。初始加载和“聚焦”按钮共用同一
  * 套逻辑，保证进入页面与点击聚焦后的视角完全一致。
+ *
+ * 贴地量的是**底座**的包围盒下沿，不是整臂的下沿：机械臂下垂时末端关节会低于
+ * 底座，按整臂最低点贴地会把底座抬到空中（7 关节变成“贴地”的那个）。底座没有
+ * 网格（模型还没加载完或加载失败）时退回整臂下沿，保证至少不悬空。
  *
  * 具体朝哪儿由 `previewCamera.ts` 决定（基座 +X 轴上，见那里的注释）；这里只
  * 负责量出包络和把结果写进相机与 `OrbitControls`。
@@ -236,18 +221,24 @@ const frameRobot = (
 
   const size = box.getSize(new THREE.Vector3())
   const center = box.getCenter(new THREE.Vector3())
+  const base = findBaseLink(object)
+  const baseBox = base ? getModelBox(base) : null
+  const groundY = baseBox && !baseBox.isEmpty() ? baseBox.min.y : box.min.y
 
   object.position.x -= center.x
   object.position.z -= center.z
-  object.position.y -= box.min.y
+  object.position.y -= groundY
   // 平移之后底座的 world position 才定下来，阴影必须跟着它。
   if (contactShadow) placeContactShadow(object, contactShadow)
 
+  // 底座贴地后，下垂的机械臂可能落到地面以下；包络下沿要如实告诉取景计算，
+  // 否则相机会按 [0, size.y] 取景，把地面以下的部分切出画面。
+  const bottom = box.min.y - groundY
   // 取景距离按**视锥**解出来（见 previewCamera 的 fitFrameDistance）：固定的
   // 「包络最大边 × 1.72」在俯视 16° 的机位下会把机械臂顶端切掉，而且窄视口还
   // 会再收窄水平视野。这里量的是当前相机的视锥，窗口形状变化都被算进去。
-  const targetY = size.y * 0.5
-  const distance = fitFrameDistance(size, camera.aspect)
+  const targetY = bottom + size.y * 0.5
+  const distance = fitFrameDistance({ x: size.x, y: size.y, z: size.z, bottom }, camera.aspect)
   const view = defaultPreviewView(distance, targetY)
   // 退化包络（没有网格）：保持当前视角，不要把自己贴到目标点上。
   if (!view) return
@@ -419,7 +410,7 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
 
     const groundPlane = new THREE.Mesh(
       new THREE.PlaneGeometry(30, 30),
-      new THREE.MeshPhongMaterial({ color: 0xffffff, side: THREE.DoubleSide, transparent: true, opacity: 0.95 }),
+      new THREE.MeshPhongMaterial({ color: 0xdce0e0, side: THREE.DoubleSide, transparent: true, opacity: 0.8 }),
     )
     groundPlane.rotation.x = -Math.PI / 2
     groundPlane.position.y = -0.0001
@@ -447,18 +438,12 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
     scene.add(contactShadow)
 
     let backgroundTexture: THREE.Texture | null = null
-    let groundTexture: THREE.Texture | null = null
 
     const applyTheme = (dark: boolean) => {
       backgroundTexture?.dispose()
-      groundTexture?.dispose()
       backgroundTexture = makeGradientTexture(
         dark ? '#0b2c3d' : '#bfe6ff',
         dark ? '#04111b' : '#eaf7ff',
-      )
-      groundTexture = makeGroundTexture(
-        dark ? '#12364a' : '#e8f1f2',
-        dark ? '#071c27' : '#c7dde2',
       )
       scene.background = backgroundTexture
       scene.fog = new THREE.Fog(dark ? 0x071c27 : 0xc7dde2, 4, 16)
@@ -474,12 +459,10 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
       hemi.intensity = dark ? 0.55 : 0.42
 
       if (groundPlane.material instanceof THREE.MeshPhongMaterial) {
-        groundPlane.material.map = groundTexture
-        groundPlane.material.color.setHex(0xffffff)
-        groundPlane.material.opacity = 1
-        groundPlane.material.emissive = new THREE.Color(0x000000)
-        groundPlane.material.emissiveIntensity = 0
-        groundPlane.material.needsUpdate = true
+        groundPlane.material.color.setHex(dark ? 0x0b2733 : 0xdce0e0)
+        groundPlane.material.opacity = dark ? 0.88 : 0.8
+        groundPlane.material.emissive = new THREE.Color(dark ? 0x031016 : 0x000000)
+        groundPlane.material.emissiveIntensity = dark ? 0.12 : 0
         groundPlane.receiveShadow = true
       }
       ;(contactShadow.material as THREE.MeshBasicMaterial).opacity = dark ? 0.42 : 0.28
@@ -673,35 +656,36 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
       })
     }
 
-    // 取景必须等**加载器自己**报告完成，而不是数网格 + 猜时间。
+    // 取景必须等**网格真正到齐**，而不是 URDFLoader 的 onComplete：它在 XML
+    // 解析完就触发，此时 9 个 STL 网格仍在异步加载（本模型减面后约 6 MB，每个
+    // link 一个文件）。
     //
-    // URDFLoader 的 onComplete 在 XML 解析完就触发，此时 9 个 STL 网格仍在
-    // 异步加载（本模型减面后约 6 MB，每个 link 一个文件）。每个网格挂进场景后
-    // FileLoader 才 itemEnd，所以 manager.onLoad 触发时网格已经全部到齐；
-    // 加载失败也会 itemError + itemEnd，不会把面板永远卡在“加载中”。
+    // ⚠ 不要靠 LoadingManager 的 itemStart/itemEnd 计数判断网格到齐：three 的
+    // FileLoader 在模块级表里合并**同 URL 的并发请求**，被合并的那一方不会收到
+    // itemStart/itemEnd。React StrictMode（dev）双挂载、或小窗与大图同时加载同一
+    // 模型时，第二个 LoadingManager 的 onLoad 会在网格还没挂上时就提前触发（包围
+    // 盒为空，取景直接返回），之后网格挂上了也再没有 onProgress 排渲染帧 —— 画面
+    // 只剩坐标轴，直到用户拖动视角触发下一帧模型才出现。
+    // 改为包一层 URDFLoader.loadMeshCb：每个网格请求由我们自己记账，回调里先让
+    // urdf-loader 把网格挂到 link 上，再排一帧；全部完成后才取景。
     //
     // ⚠ 不要改回“N 毫秒没有新网格就算加载完”。2 s 的阈值在冷启动、慢盘、
     // 或全屏弹窗同时再加载一份模型时会被正常加载跨过：相机于是定格在**部分
     // 模型**的包围盒上，后到的关节全部落在视野外（客户反馈的“只显示一部分
-    // 关节”）。加载慢不是失败，不能靠时间区分。manager 必须每个视口一个，
-    // 否则两个视口（小窗与全屏）会互相把 pending 计数算进同一个 onLoad。
+    // 关节”）。加载慢不是失败，不能靠时间区分。
     //
-    // ⚠ 但“只等 onLoad”也不够：LoadingManager 没有超时。一个既不成功也不
-    // 失败的请求（连接卡死、代理不回）会让 pending 永远不归零，onLoad 永不
-    // 触发，面板就永远停在默认机位。所以另设一个 30 s 看门狗：到点还没完成
-    // 就按已加载的部分取景，并记下还挂着哪些 URL。30 s 远大于真实冷启动，
-    // 不会把“慢”误判成“挂”；看门狗之后如果那个请求终于完成，onLoad 会再取
-    // 一次景，把完整模型的机位纠正回来。
+    // ⚠ 但只等回调也不够：请求可能既不成功也不失败（连接卡死、代理不回），
+    // 网格回调永远不来，面板就永远停在默认机位。所以另设一个 30 s 看门狗：
+    // 到点还没完成就按已加载的部分取景，并记下还挂着哪些 URL。30 s 远大于真实
+    // 冷启动，不会把“慢”误判成“挂”；看门狗之后如果网格终于到齐，会再取一次
+    // 景，把完整模型的机位纠正回来。
     const LOADING_WATCHDOG_MS = 30_000
     const manager = new THREE.LoadingManager()
     const failedMeshes: string[] = []
     const pending = new Set<string>()
-    // 跟踪 itemStart/itemEnd，看门狗才能说出到底还挂着谁；LoadingManager
-    // 本身只给出计数，不保留 URL 集合。
-    const itemStart = manager.itemStart.bind(manager)
-    const itemEnd = manager.itemEnd.bind(manager)
-    manager.itemStart = (url) => { pending.add(url); itemStart(url) }
-    manager.itemEnd = (url) => { pending.delete(url); itemEnd(url) }
+    let meshesStarted = 0
+    let meshesFinished = 0
+    let urdfLoaded = false
 
     let framed = false
     let stalled = false
@@ -754,16 +738,6 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
         frame()
       }, LOADING_WATCHDOG_MS)
     }
-    // 每完成一个网格排一帧，让模型随加载进度逐步出现，而不是一直停在
-    // 空白/网格底座的画面。
-    manager.onProgress = () => {
-      if (!disposed) scheduleRender()
-    }
-    manager.onError = (url) => {
-      failedMeshes.push(url)
-    }
-    manager.onLoad = finalize
-
     const onModelLoad = (robot: URDFRobot) => {
       if (disposed) return
       robot.rotation.x = -Math.PI / 2
@@ -773,8 +747,11 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
       addJointAxes(robot)
       scene.add(robot)
       robotRef.current = robot
-      // 网格的 itemStart 在 parse 里已经全部发出；从这里开始计时。
+      urdfLoaded = true
+      // 网格请求在 parse 里已经全部发出；从这里开始计时。
       startWatchdog()
+      // 没有网格（只有基本体）时 loadMeshCb 不会再回调，直接取景。
+      if (meshesFinished === meshesStarted) finalize()
     }
 
     const onModelError = (err: unknown) => {
@@ -803,6 +780,30 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
     // 这里只可能加载打包进来的那一份模型, 所以任何包名都指向它所在的目录即可。
     loader.packages = () => WORKING_PATH.replace(/\/$/, '')
     loader.workingPath = WORKING_PATH
+    // 每个网格自己记账（见上方注释）：不依赖 LoadingManager 的 item 事件，
+    // 同 URL 的并发请求被 FileLoader 合并时也不会漏掉渲染帧或提前取景。
+    const loadMesh = loader.loadMeshCb
+    loader.loadMeshCb = (path, meshManager, material, done) => {
+      // StrictMode 第一次挂载已卸载：不再发起请求，免得和当前挂载抢同一批 URL。
+      if (disposed) return
+      meshesStarted += 1
+      pending.add(path)
+      loadMesh(path, meshManager, material, (obj, err) => {
+        pending.delete(path)
+        meshesFinished += 1
+        if (disposed) {
+          // 卸载后才回来的网格不要挂进废弃场景，顺手释放几何体。
+          const mesh = obj as THREE.Mesh | null
+          if (mesh?.isMesh) mesh.geometry?.dispose()
+          return
+        }
+        if (err) failedMeshes.push(path)
+        // 先让 urdf-loader 把网格挂到 link 上，再排渲染帧。
+        done(obj, err)
+        scheduleRender()
+        if (urdfLoaded && meshesFinished === meshesStarted) finalize()
+      })
+    }
     loader.load(MODEL_URL, onModelLoad, undefined, onModelError)
 
     scheduleRender()
@@ -849,7 +850,6 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
       themeObserver.disconnect()
       controls.dispose()
       backgroundTexture?.dispose()
-      groundTexture?.dispose()
       shadowTexture.dispose()
       disposeSceneResources(scene)
       renderer.dispose()

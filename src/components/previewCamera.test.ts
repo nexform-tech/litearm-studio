@@ -120,16 +120,21 @@ describe('defaultPreviewView', () => {
 })
 
 describe('fitFrameDistance', () => {
-  /** 包络的 8 个角：`frameRobot` 居中后 y ∈ [0, size.y]，x/z 对称。 */
-  const corners = (size: Envelope) =>
-    [-size.x / 2, size.x / 2].flatMap((x) =>
-      [0, size.y].flatMap((y) => [-size.z / 2, size.z / 2].map((z) => new THREE.Vector3(x, y, z))),
+  /** 包络的 8 个角：`frameRobot` 居中后 y ∈ [bottom, bottom + size.y]，x/z 对称。 */
+  const corners = (size: Envelope) => {
+    const bottom = size.bottom ?? 0
+    return [-size.x / 2, size.x / 2].flatMap((x) =>
+      [bottom, bottom + size.y].flatMap((y) =>
+        [-size.z / 2, size.z / 2].map((z) => new THREE.Vector3(x, y, z)),
+      ),
     )
+  }
 
   /** 按该视口形状取景后，把 8 个角投到 NDC —— 全部落在 ±1 内才算"看得全"。 */
   function ndcOfCorners(size: Envelope, aspect: number) {
     const d = fitFrameDistance(size, aspect)
-    const view = defaultPreviewView(d, size.y / 2)
+    const bottom = size.bottom ?? 0
+    const view = defaultPreviewView(d, bottom + size.y / 2)
     if (!view) throw new Error('expected a view')
     const camera = new THREE.PerspectiveCamera(PREVIEW_FOV_DEG, aspect, 0.1, 100)
     camera.position.set(...view.position)
@@ -182,5 +187,16 @@ describe('fitFrameDistance', () => {
     expect(fitFrameDistance({ x: 0.01, y: 0.01, z: 0.01 }, ASPECT)).toBe(1)
     expect(Number.isFinite(fitFrameDistance(ENVELOPE, 0))).toBe(true)
     expect(Number.isFinite(fitFrameDistance(ENVELOPE, Number.NaN))).toBe(true)
+  })
+
+  it('keeps the part of the arm that droops below the floor inside the frame', () => {
+    // 底座贴地后，下垂的关节落到 y < 0；包络下沿是负值，取景要把它算进去。
+    const drooped: Envelope = { ...ENVELOPE, y: ENVELOPE.y + 0.5, bottom: -0.5 }
+    for (const aspect of [0.6, ASPECT, 2]) {
+      for (const p of ndcOfCorners(drooped, aspect)) {
+        expect(Math.abs(p.x)).toBeLessThanOrEqual(1)
+        expect(Math.abs(p.y)).toBeLessThanOrEqual(1)
+      }
+    }
   })
 })

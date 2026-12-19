@@ -9,10 +9,13 @@
  * outside the view — "only part of the joints are shown". Loading slowly is not the same
  * as loading failing, so completion has to come from the loader itself.
  *
- * The fake loader mirrors the real item accounting: one URDF item, then one item per
- * mesh started during parse, each mesh attached before its item ends. A mesh that fails
- * still ends its item (three calls `itemError` then `itemEnd`), which is what lets the
- * viewport frame the rest instead of waiting forever.
+ * The fake loader mirrors the real contract the viewport relies on: parse() calls
+ * `loadMeshCb` for each mesh before `onComplete`, and each mesh's `done(obj, err)` callback
+ * attaches it to its link. The LoadingManager is deliberately NOT told about the meshes:
+ * three's FileLoader only reports itemStart/itemEnd for the request it owns, so a
+ * deduplicated concurrent request (StrictMode's double mount, or two viewports loading at
+ * once) never reports to the second manager. The viewport must frame and render from the
+ * mesh callbacks alone — otherwise the model stays invisible until the user drags the view.
  */
 import { act, render } from '@testing-library/react'
 import { createRef } from 'react'
@@ -25,11 +28,14 @@ interface Manager {
   itemError: (url: string) => void
 }
 
+type MeshDone = (mesh: unknown, err?: Error) => void
+
 const { state } = vi.hoisted(() => ({
   state: {
     manager: null as Manager | null,
     robot: null as unknown,
     meshUrls: [] as string[],
+    pendingMeshes: [] as Array<{ url: string; done: MeshDone }>,
   },
 }))
 
@@ -37,18 +43,29 @@ vi.mock('urdf-loader', () => {
   class URDFLoader {
     packages: unknown = ''
     workingPath = ''
+    loadMeshCb: (url: string, manager: unknown, material: unknown, done: MeshDone) => void
     private manager: Manager
     constructor(manager?: Manager) {
-      // The whole point of the fix: completion comes from the loader's manager.
       if (!manager) throw new Error('RobotViewport must give URDFLoader a LoadingManager')
       this.manager = manager
       state.manager = manager
+      // Default mesh loader: starts an async load and calls `done` when it finishes.
+      this.loadMeshCb = (url, _manager, _material, done) => {
+        state.pendingMeshes.push({ url, done })
+      }
     }
     load(url: string, onComplete: (robot: unknown) => void) {
-      // The real loader starts the URDF item before the fetch, starts one item per
-      // mesh inside parse(), calls onComplete, then ends the URDF item.
+      // Real URDFLoader.load: parse() starts every mesh before onComplete; the URDF
+      // item itself is the only one the manager is guaranteed to see.
       this.manager.itemStart(url)
-      for (const meshUrl of state.meshUrls) this.manager.itemStart(meshUrl)
+      state.pendingMeshes = []
+      state.meshUrls.forEach((meshUrl, i) => {
+        this.loadMeshCb(meshUrl, this.manager, null, (mesh, err) => {
+          if (mesh && !err) {
+            ;(state.robot as THREE.Object3D).children[i].add(mesh as THREE.Object3D)
+          }
+        })
+      })
       onComplete(state.robot)
       this.manager.itemEnd(url)
     }
@@ -84,11 +101,16 @@ function makeRobot(meshCount: number) {
   return robot
 }
 
-/** Attach link `i`'s mesh at x, so framing recentres the robot. */
-function attachMesh(robot: THREE.Object3D, i: number, x = 1) {
-  const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.1), new THREE.MeshBasicMaterial())
-  mesh.position.set(x, 0, 0)
-  robot.children[i].add(mesh)
+/** Finish mesh `i` at x, so framing recentres the robot. */
+function completeMesh(i: number, x = 1, err?: Error) {
+  const entry = state.pendingMeshes[i]
+  if (!entry) throw new Error(`mesh ${i} was not requested`)
+  let mesh: THREE.Mesh | undefined
+  if (!err) {
+    mesh = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.1), new THREE.MeshBasicMaterial())
+    mesh.position.set(x, 0, 0)
+  }
+  entry.done(mesh, err)
 }
 
 function stubCanvasContext() {
@@ -109,6 +131,7 @@ function stubCanvasContext() {
 
 beforeEach(() => {
   state.manager = null
+  state.pendingMeshes = []
   state.meshUrls = Array.from({ length: 9 }, (_, i) => `mesh-${i}.STL`)
   state.robot = makeRobot(state.meshUrls.length)
 
@@ -129,15 +152,11 @@ afterEach(() => {
 
 it('frames only after the last mesh: a slow load is not a partial model', async () => {
   render(<RobotViewport />)
-  const manager = state.manager!
   const robot = state.robot as THREE.Object3D
-  expect(manager).not.toBeNull()
+  expect(state.manager).not.toBeNull()
 
-  // Eight of nine meshes arrive and end their items; one is still in flight.
-  for (let i = 0; i < 8; i++) {
-    attachMesh(robot, i)
-    manager.itemEnd(state.meshUrls[i])
-  }
+  // Eight of nine meshes arrive; one is still in flight.
+  for (let i = 0; i < 8; i++) completeMesh(i)
   expect(robot.position.x).toBe(0)
 
   // The old heuristic would have framed the eight-mesh model by now.
@@ -145,8 +164,7 @@ it('frames only after the last mesh: a slow load is not a partial model', async 
   expect(robot.position.x).toBe(0)
 
   // The last mesh completes the model — now, and only now, the camera is fitted.
-  attachMesh(robot, 8)
-  manager.itemEnd(state.meshUrls[8])
+  completeMesh(8)
   expect(robot.position.x).toBeCloseTo(-1)
   expect(robot.position.y).toBeCloseTo(0.05)
 })
@@ -154,17 +172,12 @@ it('frames only after the last mesh: a slow load is not a partial model', async 
 it('frames what did load when a mesh fails instead of waiting forever', () => {
   const error = vi.spyOn(console, 'error').mockImplementation(() => {})
   render(<RobotViewport />)
-  const manager = state.manager!
   const robot = state.robot as THREE.Object3D
 
-  for (let i = 0; i < 8; i++) {
-    attachMesh(robot, i)
-    manager.itemEnd(state.meshUrls[i])
-  }
+  for (let i = 0; i < 8; i++) completeMesh(i)
 
-  // three's FileLoader reports a failure as itemError + itemEnd; the item still ends.
-  manager.itemError(state.meshUrls[8])
-  manager.itemEnd(state.meshUrls[8])
+  // A failed mesh still calls done with an error; the rest can be framed.
+  completeMesh(8, 1, new Error('boom'))
 
   expect(robot.position.x).toBeCloseTo(-1)
   expect(error).toHaveBeenCalledWith(expect.stringContaining('1 mesh(es) failed to load'))
@@ -174,15 +187,11 @@ it('frames what did load when a mesh fails instead of waiting forever', () => {
 it('frames a stalled load at the watchdog, then reframes when the last mesh arrives', async () => {
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
   render(<RobotViewport />)
-  const manager = state.manager!
   const robot = state.robot as THREE.Object3D
 
-  for (let i = 0; i < 8; i++) {
-    attachMesh(robot, i)
-    manager.itemEnd(state.meshUrls[i])
-  }
+  for (let i = 0; i < 8; i++) completeMesh(i)
 
-  // A request that neither succeeds nor fails keeps one item pending. The 2 s
+  // A request that neither succeeds nor fails keeps one mesh pending. The 2 s
   // heuristic is gone; there is no frame on the partial model at that scale.
   await vi.advanceTimersByTimeAsync(29_000)
   expect(robot.position.x).toBe(0)
@@ -195,9 +204,21 @@ it('frames a stalled load at the watchdog, then reframes when the last mesh arri
 
   // The hung request finally completes: the model is complete, so fit it again
   // instead of leaving the camera on the partial envelope.
-  attachMesh(robot, 8, 3)
-  manager.itemEnd(state.meshUrls[8])
+  completeMesh(8, 3)
   expect(robot.position.x).toBeCloseTo(-2)
+})
+
+it('schedules a render when the meshes attach even if the manager missed them', async () => {
+  const raf = vi.spyOn(window, 'requestAnimationFrame')
+  render(<RobotViewport />)
+  await vi.advanceTimersByTimeAsync(20)
+  for (let i = 0; i < 8; i++) {
+    completeMesh(i)
+    await vi.advanceTimersByTimeAsync(20)
+  }
+  raf.mockClear()
+  completeMesh(8)
+  expect(raf).toHaveBeenCalled()
 })
 
 it('keeps the contact shadow under the base when framing recentres the arm', () => {
@@ -222,11 +243,7 @@ it('keeps the contact shadow under the base when framing recentres the arm', () 
 
   const viewport = createRef<RobotViewportHandle>()
   render(<RobotViewport ref={viewport} />)
-  const manager = state.manager!
-  for (let i = 0; i < 9; i++) {
-    attachMesh(robot, i)
-    manager.itemEnd(state.meshUrls[i])
-  }
+  for (let i = 0; i < 9; i++) completeMesh(i)
 
   // 网格都在 x=1，包围盒中心离底座 1 m：取景把整臂平移到 x=-1，底座也随之
   // 落到 x=-1；接触阴影必须跟着底座，不能留在场景原点。
@@ -243,4 +260,67 @@ it('keeps the contact shadow under the base when framing recentres the arm', () 
   act(() => viewport.current!.focus())
   expect(robot.position.x).toBeCloseTo(-3)
   expect(shadow!.position.x).toBeCloseTo(-3)
+})
+
+it('keeps the floor plane transparent so links below it stay visible', () => {
+  let ground: THREE.Mesh | null = null
+  const add = THREE.Object3D.prototype.add
+  vi.spyOn(THREE.Object3D.prototype, 'add').mockImplementation(function (
+    this: THREE.Object3D,
+    ...objects: THREE.Object3D[]
+  ) {
+    for (const object of objects) {
+      if (object instanceof THREE.Mesh && object.renderOrder === 1) {
+        ground = object as THREE.Mesh
+      }
+    }
+    return add.apply(this, objects)
+  })
+
+  render(<RobotViewport />)
+  expect(ground).not.toBeNull()
+  const material = ground!.material as THREE.MeshPhongMaterial
+  expect(material.transparent).toBe(true)
+  expect(material.opacity).toBeLessThan(1)
+})
+
+it('rests the base on the floor even when the arm droops below it', () => {
+  const robot = new THREE.Group()
+  const baseLink = new THREE.Group()
+  baseLink.name = 'base_link'
+  const baseMesh = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.1), new THREE.MeshBasicMaterial())
+  baseLink.add(baseMesh)
+  robot.add(baseLink)
+  const armLink = new THREE.Group()
+  const armMesh = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.1), new THREE.MeshBasicMaterial())
+  // 根节点绕 X 转 -PI/2：本地 -Z 对应世界 -Y，即末端垂到底座下方。
+  armMesh.position.z = -0.5
+  armLink.add(armMesh)
+  robot.add(armLink)
+  state.robot = robot
+  // 网格已经挂在模型上，不需要加载器再回调。
+  state.meshUrls = []
+
+  const viewport = createRef<RobotViewportHandle>()
+  render(<RobotViewport ref={viewport} />)
+
+  robot.updateMatrixWorld(true)
+  const baseBottom = () => {
+    robot.updateMatrixWorld(true)
+    return new THREE.Box3().setFromObject(baseMesh).min.y
+  }
+  const armBottom = () => {
+    robot.updateMatrixWorld(true)
+    return new THREE.Box3().setFromObject(armMesh).min.y
+  }
+
+  // 底座下沿贴地，而不是把整臂最低点（末端关节）放上地面把底座抬起来。
+  expect(baseBottom()).toBeCloseTo(0)
+  expect(armBottom()).toBeLessThan(-0.3)
+
+  // 下垂得更低后点击聚焦，底座仍必须贴地。
+  armMesh.position.z = -1
+  act(() => viewport.current!.focus())
+  expect(baseBottom()).toBeCloseTo(0)
+  expect(armBottom()).toBeLessThan(-0.5)
 })
