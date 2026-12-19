@@ -43,14 +43,19 @@ Download the executable for your platform and verify it against the `.sha256` pu
 
 | Platform | File | How to run |
 | :--- | :--- | :--- |
-| Ubuntu / Debian | `litearm-studio-<version>_amd64.deb` | `sudo apt install ./litearm-studio-<version>_amd64.deb` |
-| Windows | `litearm-studio-<version>-windows-amd64.exe` | Double-click |
-| Other Linux | `litearm-studio-<version>-linux-amd64` | `chmod +x`, then run |
+| Ubuntu / Debian (x86-64) | `litearm-studio-<version>_amd64.deb` | `sudo apt install ./litearm-studio-<version>_amd64.deb` |
+| Ubuntu / Debian (arm64) | `litearm-studio-<version>_arm64.deb` | `sudo apt install ./litearm-studio-<version>_arm64.deb` |
+| Windows (x86-64) | `litearm-studio-<version>-windows-amd64.exe` | Double-click |
+| Other Linux (x86-64) | `litearm-studio-<version>-linux-amd64` | `chmod +x`, then run |
+| Other Linux (arm64) | `litearm-studio-<version>-linux-arm64` | `chmod +x`, then run |
 
 The `.deb` also installs a desktop entry and the udev rule that lets the logged-in user open the
 arm's serial port. The standalone Linux file is not executable as downloaded, and it needs glibc
-2.35 or newer (Ubuntu 22.04+, Debian 12+). [INSTALL.md](INSTALL.md) has the download commands, the
-checksum verification, the serial-port permission and the first-run activation in full.
+2.35 or newer (Ubuntu 22.04+, Debian 12+) on both x86-64 and arm64. On arm64, use the file that
+matches `uname -m` (`aarch64`); for example, a Jetson Orin needs JetPack 6 (Ubuntu 22.04) or
+newer.
+[INSTALL.md](INSTALL.md) has the download commands, the checksum verification, the serial-port
+permission and the first-run activation in full.
 
 The program is self-contained: it needs no Python install and no browser — it opens its own embedded application window. That window belongs to the program, so **closing it quits the program** and releases the serial port. The daemon does **not** de-energise the arm on exit — it keeps whatever state it was in, so press **Disable** (or **STOP**) first if you want the motors released; reloading the page does not quit. It prints the address it listens on, `http://127.0.0.1:8765/` by default; if that port is taken it picks the next free one and prints it — **use the printed address**.
 
