@@ -55,7 +55,9 @@
     "replayStage": {
       "approach": "接近起点",
       "stream": "流式回放",
-      "hold": "保持"
+      "hold": "保持",
+      "precondition": "检查条件",
+      "stop": "停止"
     },
     "replaySpeed": "回放倍率",
     "replayEstimatedDuration": "预计回放时长：{{time}}",

@@ -38,12 +38,14 @@ import {
   formatDuration,
   formatTimestamp,
   loadTrajectories,
+  loadTrajectoriesFromDaemon,
   MAX_TRAJECTORY_SAMPLES,
   newTrajectoryId,
   removeTrajectory,
   renameTrajectory,
   REPLAY_SPEED_OPTIONS,
   saveTrajectories,
+  saveTrajectoriesToDaemon,
   trajectoryDurationMs,
   type Trajectory,
   type TrajectorySample,
@@ -110,6 +112,10 @@ function replayStageLabel(stage: string, t: TFunction): string {
       return t('trajectory.replayStage.stream')
     case 'hold':
       return t('trajectory.replayStage.hold')
+    case 'precondition':
+      return t('trajectory.replayStage.precondition')
+    case 'stop':
+      return t('trajectory.replayStage.stop')
     default:
       return stage
   }
@@ -237,6 +243,10 @@ export function TrajectoryPanel({
   const mountedRef = useRef(true)
   const enteringZeroGravityRef = useRef(false)
   const enterZeroGravityGenRef = useRef(0)
+  /** 本地轨迹库的修改代数：迟到的 daemon 首次读取不得覆盖之后发生的保存/改名/删除。 */
+  const libraryVersionRef = useRef(0)
+  /** 保存/改名/删除的持久化在途标志，防止连点重复提交。 */
+  const persistBusyRef = useRef(false)
 
   // Latest props for async paths and unmount cleanup.
   const connectedRef = useRef(connected)
@@ -268,6 +278,27 @@ export function TrajectoryPanel({
         console.warn('trajectory replay stop failed', err)
       })
     }
+  }, [])
+
+  // 首次挂载：先用 localStorage 同步渲染，再向本地 daemon 读权威轨迹库。
+  // daemon 为空而本地有有效轨迹时迁移上传，避免旧用户升级后丢库；读不到就继续用本地缓存。
+  useEffect(() => {
+    const gen = libraryVersionRef.current
+    const local = loadTrajectories()
+    void (async () => {
+      const daemon = await loadTrajectoriesFromDaemon()
+      if (!mountedRef.current || libraryVersionRef.current !== gen) return
+      if (daemon === null) return
+      if (daemon.length === 0 && local.length > 0) {
+        const uploaded = await saveTrajectoriesToDaemon(local)
+        if (!mountedRef.current || libraryVersionRef.current !== gen) return
+        if (uploaded) saveTrajectories(local)
+        return
+      }
+      libraryVersionRef.current += 1
+      setLibrary(daemon)
+      saveTrajectories(daemon)
+    })()
   }, [])
 
   // 作废在途的「自动进入零重力」：卸载 / 故障 / 断线 / 开始回放时调用，迟到的结果不再录制。
@@ -464,8 +495,19 @@ export function TrajectoryPanel({
     setNotice(null)
   }
 
-  const savePending = () => {
-    if (!pending) return
+  /** 先写本地 daemon（成功后再 best-effort 缓存 localStorage），失败则回退 localStorage。 */
+  const persistTrajectories = async (next: Trajectory[]): Promise<boolean> => {
+    libraryVersionRef.current += 1
+    const savedToDaemon = await saveTrajectoriesToDaemon(next)
+    if (savedToDaemon) {
+      saveTrajectories(next)
+      return true
+    }
+    return saveTrajectories(next)
+  }
+
+  const savePending = async () => {
+    if (!pending || persistBusyRef.current) return
     if (!canAddTrajectory(library)) {
       setNotice({ text: t('trajectory.libraryFull'), tone: 'warn' })
       return
@@ -478,13 +520,20 @@ export function TrajectoryPanel({
       createdAt: Date.now(),
     }
     const next = addTrajectory(library, trajectory)
-    if (!saveTrajectories(next)) {
-      setNotice({ text: t('trajectory.saveFailed'), tone: 'danger' })
-      return
+    persistBusyRef.current = true
+    try {
+      const persisted = await persistTrajectories(next)
+      if (!mountedRef.current) return
+      if (!persisted) {
+        setNotice({ text: t('trajectory.saveFailed'), tone: 'danger' })
+        return
+      }
+      setLibrary(next)
+      setPending(null)
+      setNotice({ text: t('trajectory.saved'), tone: 'ok' })
+    } finally {
+      persistBusyRef.current = false
     }
-    setLibrary(next)
-    setPending(null)
-    setNotice({ text: t('trajectory.saved'), tone: 'ok' })
   }
 
   const openRename = (trajectory: Trajectory) => {
@@ -492,19 +541,26 @@ export function TrajectoryPanel({
     setRenameTarget({ id: trajectory.id, draft: trajectory.name })
   }
 
-  const confirmRename = () => {
-    if (!renameTarget) return
+  const confirmRename = async () => {
+    if (!renameTarget || persistBusyRef.current) return
     const name = renameTarget.draft.trim()
     if (!name) return
     const next = renameTrajectory(library, renameTarget.id, name)
-    if (!saveTrajectories(next)) {
-      setNotice({ text: t('trajectory.saveFailed'), tone: 'danger' })
+    persistBusyRef.current = true
+    try {
+      const persisted = await persistTrajectories(next)
+      if (!mountedRef.current) return
+      if (!persisted) {
+        setNotice({ text: t('trajectory.saveFailed'), tone: 'danger' })
+        setRenameTarget(null)
+        return
+      }
+      setLibrary(next)
       setRenameTarget(null)
-      return
+      setNotice(null)
+    } finally {
+      persistBusyRef.current = false
     }
-    setLibrary(next)
-    setRenameTarget(null)
-    setNotice(null)
   }
 
   const openDelete = (trajectory: Trajectory) => {
@@ -512,17 +568,24 @@ export function TrajectoryPanel({
     setDeleteTarget(trajectory)
   }
 
-  const confirmDelete = () => {
-    if (!deleteTarget) return
+  const confirmDelete = async () => {
+    if (!deleteTarget || persistBusyRef.current) return
     const next = removeTrajectory(library, deleteTarget.id)
-    if (!saveTrajectories(next)) {
-      setNotice({ text: t('trajectory.saveFailed'), tone: 'danger' })
+    persistBusyRef.current = true
+    try {
+      const persisted = await persistTrajectories(next)
+      if (!mountedRef.current) return
+      if (!persisted) {
+        setNotice({ text: t('trajectory.saveFailed'), tone: 'danger' })
+        setDeleteTarget(null)
+        return
+      }
+      setLibrary(next)
       setDeleteTarget(null)
-      return
+      setNotice(null)
+    } finally {
+      persistBusyRef.current = false
     }
-    setLibrary(next)
-    setDeleteTarget(null)
-    setNotice(null)
   }
 
   const stopReplay = async () => {
@@ -1104,7 +1167,7 @@ export function TrajectoryPanel({
               setRenameTarget((r) => (r ? { ...r, draft: e.target.value } : r))
             }
             onKeyDown={(e) => {
-              if (e.key === 'Enter') confirmRename()
+              if (e.key === 'Enter') void confirmRename()
             }}
             className="h-8 font-mono text-[0.8125rem]"
           />

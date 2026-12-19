@@ -4,7 +4,8 @@
  * 录制时每个状态帧都按实际经过时间打时间戳（秒，首点 0、严格递增），并连同关节角 `q`
  * 与角速度 `dq` 一起保存；不再按索引抽稀成固定点数（那会丢掉时序与速度信息，回放节奏
  * 失真）。回放由 daemon 按这些时间戳插值、以 `joint_follow` 流式下发。
- * 轨迹库最多 10 条，放在 localStorage 里；v2 模型与旧 v1（只有 `points`）不兼容，旧键丢弃。
+ * 轨迹库最多 10 条，由本地 daemon 持久化到 `trajectories.json`（与页面端口/origin 无关），
+ * 浏览器 localStorage 只作后备与缓存；v2 模型与旧 v1（只有 `points`）不兼容，旧键丢弃。
  */
 
 export const TRAJECTORY_STORAGE_KEY = 'litearm_trajectories_v2'
@@ -12,6 +13,8 @@ export const MAX_TRAJECTORIES = 10
 export const MAX_TRAJECTORY_SAMPLES = 60_000
 export const REPLAY_SPEED_OPTIONS = [0.5, 1, 1.5, 2] as const
 export const DEFAULT_REPLAY_SPEED = 1
+/** daemon 轨迹接口的兜底超时（毫秒）：纯浏览器/dev 环境下没有该接口，不能让界面一直等。 */
+export const TRAJECTORY_STORE_TIMEOUT_MS = 3_000
 
 export type TrajectorySample = {
   /** 相对录制起点的秒数：首点 0，之后严格递增。 */
@@ -84,14 +87,18 @@ function isTrajectory(value: unknown): value is Trajectory {
   return true
 }
 
+/** 校验并过滤任意来源（localStorage / daemon 应答）的轨迹列表，最多 10 条。 */
+export function normalizeTrajectoryList(value: unknown): Trajectory[] {
+  if (!Array.isArray(value)) return []
+  return value.filter(isTrajectory).slice(0, MAX_TRAJECTORIES)
+}
+
 export function loadTrajectories(storage: Storage | undefined = globalThis.localStorage): Trajectory[] {
   if (!storage) return []
   try {
     const raw = storage.getItem(TRAJECTORY_STORAGE_KEY)
     if (!raw) return []
-    const parsed: unknown = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return []
-    return parsed.filter(isTrajectory).slice(0, MAX_TRAJECTORIES)
+    return normalizeTrajectoryList(JSON.parse(raw))
   } catch {
     return []
   }
@@ -111,6 +118,92 @@ export function saveTrajectories(
   } catch {
     // Quota or a private-mode storage that throws: the UI keeps the in-memory list.
     return false
+  }
+}
+
+const TRAJECTORY_STORE_URL = '/api/trajectories'
+
+function responseOk(res: Response): boolean {
+  if (typeof res.ok === 'boolean') return res.ok
+  return typeof res.status === 'number' && res.status >= 200 && res.status < 300
+}
+
+/**
+ * 从本地 daemon 读取轨迹库（`GET /api/trajectories`）。
+ *
+ * 返回校验过滤后的列表（最多 10 条）；纯浏览器 dev 环境、daemon 不可用、非 2xx、
+ * 应答形状不对或超时时返回 `null`，调用方据此保留 localStorage 里的缓存。
+ */
+export async function loadTrajectoriesFromDaemon(): Promise<Trajectory[] | null> {
+  const doFetch = typeof fetch === 'function' ? fetch : null
+  if (!doFetch) return null
+  const controller = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<null>((resolve) => {
+    timer = setTimeout(() => {
+      controller.abort()
+      resolve(null)
+    }, TRAJECTORY_STORE_TIMEOUT_MS)
+  })
+  const request = (async (): Promise<Trajectory[] | null> => {
+    try {
+      const res = await doFetch(TRAJECTORY_STORE_URL, {
+        method: 'GET',
+        cache: 'no-store',
+        signal: controller.signal,
+      })
+      if (!responseOk(res)) return null
+      const body: unknown = await res.json()
+      if (!body || typeof body !== 'object') return null
+      const r = body as Record<string, unknown>
+      if (r.ok !== true || !Array.isArray(r.trajectories)) return null
+      return normalizeTrajectoryList(r.trajectories)
+    } catch {
+      return null
+    }
+  })()
+  try {
+    return await Promise.race([request, timeout])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
+/**
+ * 把轨迹库写入本地 daemon（`PUT /api/trajectories`）。
+ * 仅当 HTTP 成功且应答 `ok === true` 时返回 true；任何错误都返回 false，由调用方回退到 localStorage。
+ */
+export async function saveTrajectoriesToDaemon(trajectories: Trajectory[]): Promise<boolean> {
+  const doFetch = typeof fetch === 'function' ? fetch : null
+  if (!doFetch) return false
+  const controller = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<boolean>((resolve) => {
+    timer = setTimeout(() => {
+      controller.abort()
+      resolve(false)
+    }, TRAJECTORY_STORE_TIMEOUT_MS)
+  })
+  const request = (async (): Promise<boolean> => {
+    try {
+      const res = await doFetch(TRAJECTORY_STORE_URL, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ trajectories }),
+        cache: 'no-store',
+        signal: controller.signal,
+      })
+      if (!responseOk(res)) return false
+      const body: unknown = await res.json()
+      return !!body && typeof body === 'object' && (body as Record<string, unknown>).ok === true
+    } catch {
+      return false
+    }
+  })()
+  try {
+    return await Promise.race([request, timeout])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
   }
 }
 
