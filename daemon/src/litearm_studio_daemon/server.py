@@ -44,7 +44,8 @@ from starlette.exceptions import HTTPException
 from starlette.responses import Response
 from starlette.types import Scope
 
-from . import __version__, logread, obs, ui_language, updates, window
+from . import (__version__, logread, obs, trajectory_store, ui_language,
+               updates, window)
 from .errors import UpdateInProgressError, UpdateRequiredError, error_to_dict
 from .statemap import jsonable
 from .session import (ENERGY_DOWN_COMMANDS, READ_COMMANDS, TAKEOVER_COMMANDS,
@@ -1295,7 +1296,8 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
                pick_path: Optional[Callable[[Optional[str]], Optional[str]]] = None,
                system_languages: Optional[Sequence[str]] = None,
                updater: Optional[Any] = None,
-               request_exit: Optional[Callable[[], None]] = None) -> FastAPI:
+               request_exit: Optional[Callable[[], None]] = None,
+               trajectories: Optional[trajectory_store.TrajectoryStore] = None) -> FastAPI:
     """建 FastAPI 应用 (不含绑定/启动 —— 那是 `run()` 的事)。
 
     `/api/health` 返回版本与连接状态; 给了静态目录就把它挂在 `/` 上
@@ -1309,7 +1311,10 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
     无界面运行时它是 `None`, `/api/pick-file` 如实回 `no-window`。
     `system_languages` 是桌面自己的语言列表 (见 `ui_language`), 页面第一次打开时用它
     而不是 `navigator.language`; `None` = 按本进程环境算 (只有 Linux 需要, 见下)。
+    `trajectories` 是示教轨迹库的存取对象; `None` = 按默认配置目录新建 (构造时不碰
+    磁盘, 只在请求 `/api/trajectories` 时读/写)。
     """
+    store = trajectories if trajectories is not None else trajectory_store.TrajectoryStore()
     if system_languages is None:
         # ⚠ 只在 Linux 上算: Windows 的 WebView2 与 macOS 的 WKWebView 本来就跟随
         # 系统的显示语言, 反过来用 shell 里偶然存在的 LANG 覆盖它只会更糟。
@@ -1566,6 +1571,59 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
         if not chosen:
             return JSONResponse({"ok": True, "picked": False, "reason": "cancelled"})
         return JSONResponse({"ok": True, "picked": True, "path": str(chosen)})
+
+    # ── 示教轨迹库: 权威副本放在 daemon 这一侧 (PR #292 review 第 14 条) ──────
+    #
+    # 为什么不再只靠页面的 `localStorage`: 它按**源** (scheme+host+port) 隔离, 而
+    # daemon 在 8765 被占用时会退到 8766 / 8767 —— 页面源一变, 之前录的轨迹就"消失"
+    # 了。落盘位置由 `trajectory_store.default_store_path()` 决定, 与 HTTP 端口无关,
+    # 换端口或重启 daemon 都还在; 页面那份 `localStorage` 降级成离线兜底。
+    #
+    # 同源判据与 `/ws`、`/api/export` 同一套: 别的网页不该读写本机的轨迹库。两条
+    # 路由与机械臂是否连接、有没有窗口都无关, 无界面 (`--no-open`) 下照常工作。
+    @app.api_route("/api/trajectories", methods=["GET"])
+    async def _trajectories_list(request: Request) -> JSONResponse:
+        if not _origin_ok(request):
+            return JSONResponse({"ok": False, "error": "cross-origin"}, status_code=403)
+        items = await asyncio.to_thread(store.load)
+        # 不要缓存: 页面刚 PUT 完再 GET 不能读到旧库。
+        return JSONResponse({"ok": True, "trajectories": items},
+                            headers={"cache-control": "no-store"})
+
+    @app.api_route("/api/trajectories", methods=["PUT"])
+    async def _trajectories_save(request: Request) -> JSONResponse:
+        if not _origin_ok(request):
+            return JSONResponse({"ok": False, "error": "cross-origin"}, status_code=403)
+        limit = trajectory_store.MAX_LIBRARY_BYTES
+        # 先看声明再读体: 一份声称巨大的请求不该先把我们自己的内存吃掉再拒绝。
+        declared = request.headers.get("content-length", "")
+        if declared.isdigit() and int(declared) > limit:
+            return JSONResponse({"ok": False, "error": "too-large"}, status_code=413)
+        data = await request.body()
+        if len(data) > limit:
+            return JSONResponse({"ok": False, "error": "too-large"}, status_code=413)
+        try:
+            payload = json.loads(data)
+        except (ValueError, UnicodeDecodeError):
+            return JSONResponse({"ok": False, "error": "bad-json"}, status_code=400)
+        if not isinstance(payload, dict):
+            return JSONResponse({"ok": False, "error": "bad-request",
+                                 "detail": "请求体必须是对象"}, status_code=400)
+        if not isinstance(payload.get("trajectories"), list):
+            return JSONResponse({"ok": False, "error": "bad-request",
+                                 "detail": "trajectories 必须是数组"}, status_code=400)
+        try:
+            items = trajectory_store.validate_library(payload["trajectories"])
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": "bad-request",
+                                 "detail": str(exc)}, status_code=400)
+        try:
+            await asyncio.to_thread(store.save, items)
+        except OSError as exc:
+            # 磁盘满 / 没有写权限: 如实回错误, 页面据此保留本地副本并提示。
+            return JSONResponse({"ok": False, "error": "write-failed",
+                                 "detail": str(exc)}, status_code=500)
+        return JSONResponse({"ok": True})
 
     # ── 日志历史回读 (issue #79 第 5 点 / #80) ──────────────────────────────
     #
