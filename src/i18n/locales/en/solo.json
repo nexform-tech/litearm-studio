@@ -55,7 +55,9 @@
     "replayStage": {
       "approach": "Approach",
       "stream": "Streaming",
-      "hold": "Hold"
+      "hold": "Hold",
+      "precondition": "Precheck",
+      "stop": "Stop"
     },
     "replaySpeed": "Replay speed",
     "replayEstimatedDuration": "Estimated replay time: {{time}}",

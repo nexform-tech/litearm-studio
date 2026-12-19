@@ -20,6 +20,8 @@ const mocks = vi.hoisted(() => ({
   trajectoryReplay: vi.fn(),
   trajectoryStop: vi.fn(),
   enterZeroGravity: vi.fn(),
+  loadDaemon: vi.fn(),
+  saveDaemon: vi.fn(),
 }))
 
 vi.mock('@/lib/arm', async () => {
@@ -47,6 +49,15 @@ vi.mock('@/lib/arm', async () => {
       trajectoryStop: mocks.trajectoryStop,
     },
     formatArmError,
+  }
+})
+
+vi.mock('./trajectory', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./trajectory')>()
+  return {
+    ...actual,
+    loadTrajectoriesFromDaemon: mocks.loadDaemon,
+    saveTrajectoriesToDaemon: mocks.saveDaemon,
   }
 })
 
@@ -122,9 +133,27 @@ function seed(trajectories: Trajectory[]) {
   localStorage.setItem(TRAJECTORY_STORAGE_KEY, JSON.stringify(trajectories))
 }
 
+async function recordAndSave(name: string) {
+  fireEvent.click(screen.getByTestId('trajectory-record'))
+  emitState([0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0])
+  now += 100
+  emitState([0.1, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0])
+  fireEvent.click(screen.getByTestId('trajectory-stop'))
+  fireEvent.change(screen.getByTestId('trajectory-name'), {
+    target: { value: name },
+  })
+  await clickAndFlush(screen.getByTestId('trajectory-save'))
+}
+
 async function clickAndFlush(el: HTMLElement) {
   await act(async () => {
     fireEvent.click(el)
+    for (let i = 0; i < 12; i++) await Promise.resolve()
+  })
+}
+
+async function flush() {
+  await act(async () => {
     for (let i = 0; i < 12; i++) await Promise.resolve()
   })
 }
@@ -188,6 +217,9 @@ beforeEach(async () => {
   mocks.trajectoryReplay.mockReset().mockResolvedValue(okResult())
   mocks.trajectoryStop.mockReset().mockResolvedValue({ stopped: true })
   mocks.enterZeroGravity.mockReset().mockResolvedValue(true)
+  // 默认模拟纯浏览器/dev：daemon 轨迹接口不可用，维持 localStorage 回退行为。
+  mocks.loadDaemon.mockReset().mockResolvedValue(null)
+  mocks.saveDaemon.mockReset().mockResolvedValue(false)
   now = 1_000
   vi.useFakeTimers()
   vi.setSystemTime(new Date(2026, 4, 6, 9, 0, 0))
@@ -278,7 +310,7 @@ describe('TrajectoryPanel recording', () => {
     now += 500
     emitState([0.2, 0, 0, 0, 0, 0, 0], [0.02, 0, 0, 0, 0, 0, 0])
     fireEvent.click(screen.getByTestId('trajectory-stop'))
-    fireEvent.click(screen.getByTestId('trajectory-save'))
+    await clickAndFlush(screen.getByTestId('trajectory-save'))
     const stored = JSON.parse(
       localStorage.getItem(TRAJECTORY_STORAGE_KEY) ?? '[]',
     ) as Trajectory[]
@@ -430,7 +462,7 @@ describe('TrajectoryPanel recording', () => {
     fireEvent.change(screen.getByTestId('trajectory-name'), {
       target: { value: 'My path' },
     })
-    fireEvent.click(screen.getByTestId('trajectory-save'))
+    await clickAndFlush(screen.getByTestId('trajectory-save'))
 
     expect(screen.getByText('My path')).toBeTruthy()
     const stored = JSON.parse(
@@ -445,7 +477,7 @@ describe('TrajectoryPanel recording', () => {
     ])
   })
 
-  it('fills mismatched or non-finite dq with zeros and ignores invalid q frames', () => {
+  it('fills mismatched or non-finite dq with zeros and ignores invalid q frames', async () => {
     renderPanel()
     fireEvent.click(screen.getByTestId('trajectory-record'))
     // q 含非有限数：整帧跳过。
@@ -457,7 +489,7 @@ describe('TrajectoryPanel recording', () => {
     // dq 含非有限数：补零。
     emitState([0.2, 0, 0, 0, 0, 0, 0], [Number.POSITIVE_INFINITY, 0, 0, 0, 0, 0, 0])
     fireEvent.click(screen.getByTestId('trajectory-stop'))
-    fireEvent.click(screen.getByTestId('trajectory-save'))
+    await clickAndFlush(screen.getByTestId('trajectory-save'))
 
     const stored = JSON.parse(
       localStorage.getItem(TRAJECTORY_STORAGE_KEY) ?? '[]',
@@ -548,7 +580,7 @@ describe('TrajectoryPanel recording', () => {
     expect(stored.some((t) => t.name === 'Overflow')).toBe(false)
   })
 
-  it('shows saveFailed and keeps the pending take when storage throws', () => {
+  it('shows saveFailed and keeps the pending take when both daemon and storage fail', async () => {
     renderPanel()
     fireEvent.click(screen.getByTestId('trajectory-record'))
     emitState([0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0])
@@ -559,14 +591,16 @@ describe('TrajectoryPanel recording', () => {
       target: { value: 'Doomed' },
     })
 
+    mocks.saveDaemon.mockResolvedValueOnce(false)
     const spy = vi
       .spyOn(Storage.prototype, 'setItem')
       .mockImplementation(() => {
         throw new Error('quota')
       })
-    fireEvent.click(screen.getByTestId('trajectory-save'))
+    await clickAndFlush(screen.getByTestId('trajectory-save'))
     spy.mockRestore()
 
+    expect(mocks.saveDaemon).toHaveBeenCalledTimes(1)
     expect(screen.getByText(i18n.t('solo:trajectory.saveFailed'))).toBeTruthy()
     expect(screen.getByTestId('trajectory-name')).toBeTruthy()
     expect(localStorage.getItem(TRAJECTORY_STORAGE_KEY)).toBeNull()
@@ -1188,7 +1222,7 @@ describe('TrajectoryPanel library', () => {
     ).toBe(true)
 
     fireEvent.change(input, { target: { value: '  New name  ' } })
-    fireEvent.click(screen.getByTestId('trajectory-rename-confirm'))
+    await clickAndFlush(screen.getByTestId('trajectory-rename-confirm'))
 
     expect(screen.queryByTestId('trajectory-rename-dialog')).toBeNull()
     expect(screen.getByText('New name')).toBeTruthy()
@@ -1198,7 +1232,7 @@ describe('TrajectoryPanel library', () => {
     expect(stored[0].name).toBe('New name')
   })
 
-  it('shows saveFailed when renaming cannot be persisted', () => {
+  it('shows saveFailed when renaming cannot be persisted to daemon or storage', async () => {
     seed([saved])
     renderPanel({ zeroGravity: false })
 
@@ -1208,20 +1242,22 @@ describe('TrajectoryPanel library', () => {
     fireEvent.change(screen.getByTestId('trajectory-rename-input'), {
       target: { value: 'New name' },
     })
+    mocks.saveDaemon.mockResolvedValueOnce(false)
     const spy = vi
       .spyOn(Storage.prototype, 'setItem')
       .mockImplementation(() => {
         throw new Error('quota')
       })
-    fireEvent.click(screen.getByTestId('trajectory-rename-confirm'))
+    await clickAndFlush(screen.getByTestId('trajectory-rename-confirm'))
     spy.mockRestore()
 
+    expect(mocks.saveDaemon).toHaveBeenCalledTimes(1)
     expect(screen.getByText(i18n.t('solo:trajectory.saveFailed'))).toBeTruthy()
     expect(screen.getByText('Saved path')).toBeTruthy()
     expect(screen.queryByText('New name')).toBeNull()
   })
 
-  it('requires confirmation before deleting a trajectory', () => {
+  it('requires confirmation before deleting a trajectory', async () => {
     seed([saved])
     renderPanel({ zeroGravity: false })
 
@@ -1239,7 +1275,7 @@ describe('TrajectoryPanel library', () => {
     fireEvent.click(
       screen.getByRole('button', { name: i18n.t('solo:trajectory.delete') }),
     )
-    fireEvent.click(screen.getByTestId('trajectory-delete-confirm'))
+    await clickAndFlush(screen.getByTestId('trajectory-delete-confirm'))
 
     expect(screen.queryByText(saved.name)).toBeNull()
     expect(screen.queryByTestId('trajectory-row-saved')).toBeNull()
@@ -1250,5 +1286,202 @@ describe('TrajectoryPanel library', () => {
       localStorage.getItem(TRAJECTORY_STORAGE_KEY) ?? '[]',
     ) as Trajectory[]
     expect(stored).toHaveLength(0)
+  })
+})
+
+describe('TrajectoryPanel daemon library sync', () => {
+  it('uses the daemon list as authoritative on mount and caches it locally', async () => {
+    seed([saved])
+    const remote = makeTrajectory({
+      id: 'remote',
+      name: 'Remote path',
+      samples: [sample(0, 0.4), sample(2, 0.5)],
+    })
+    mocks.loadDaemon.mockResolvedValueOnce([remote])
+    renderPanel({ zeroGravity: false })
+    await flush()
+
+    expect(mocks.loadDaemon).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('trajectory-row-remote')).toBeTruthy()
+    expect(screen.queryByTestId('trajectory-row-saved')).toBeNull()
+    const cached = JSON.parse(
+      localStorage.getItem(TRAJECTORY_STORAGE_KEY) ?? '[]',
+    ) as Trajectory[]
+    expect(cached).toEqual([remote])
+    expect(mocks.saveDaemon).not.toHaveBeenCalled()
+  })
+
+  it('migrates the local library to the daemon when the daemon store is empty', async () => {
+    seed([saved])
+    mocks.loadDaemon.mockResolvedValueOnce([])
+    mocks.saveDaemon.mockResolvedValueOnce(true)
+    renderPanel({ zeroGravity: false })
+    await flush()
+
+    expect(mocks.saveDaemon).toHaveBeenCalledTimes(1)
+    expect(mocks.saveDaemon.mock.calls[0][0]).toEqual([saved])
+    expect(screen.getByTestId('trajectory-row-saved')).toBeTruthy()
+    const cached = JSON.parse(
+      localStorage.getItem(TRAJECTORY_STORAGE_KEY) ?? '[]',
+    ) as Trajectory[]
+    expect(cached).toEqual([saved])
+  })
+
+  it('keeps the local library when the daemon store is unavailable', async () => {
+    seed([saved])
+    mocks.loadDaemon.mockResolvedValueOnce(null)
+    renderPanel({ zeroGravity: false })
+    await flush()
+
+    expect(screen.getByTestId('trajectory-row-saved')).toBeTruthy()
+    expect(mocks.saveDaemon).not.toHaveBeenCalled()
+  })
+
+  it('saves pending takes through the daemon and caches localStorage', async () => {
+    mocks.saveDaemon.mockResolvedValueOnce(true)
+    renderPanel()
+    await flush()
+    await recordAndSave('Daemon path')
+
+    expect(mocks.saveDaemon).toHaveBeenCalledTimes(1)
+    const sent = mocks.saveDaemon.mock.calls[0][0] as Trajectory[]
+    expect(sent).toHaveLength(1)
+    expect(sent[0].name).toBe('Daemon path')
+    expect(screen.getByText('Daemon path')).toBeTruthy()
+    expect(screen.getByText(i18n.t('solo:trajectory.saved'))).toBeTruthy()
+    const cached = JSON.parse(
+      localStorage.getItem(TRAJECTORY_STORAGE_KEY) ?? '[]',
+    ) as Trajectory[]
+    expect(cached[0].name).toBe('Daemon path')
+  })
+
+  it('still succeeds when the daemon save works but the localStorage cache throws', async () => {
+    mocks.saveDaemon.mockResolvedValueOnce(true)
+    renderPanel()
+    await flush()
+    const spy = vi
+      .spyOn(Storage.prototype, 'setItem')
+      .mockImplementation(() => {
+        throw new Error('quota')
+      })
+    await recordAndSave('Daemon only')
+    spy.mockRestore()
+
+    expect(screen.getByText('Daemon only')).toBeTruthy()
+    expect(screen.queryByText(i18n.t('solo:trajectory.saveFailed'))).toBeNull()
+  })
+
+  it('persists rename and delete through the daemon and caches localStorage', async () => {
+    seed([saved])
+    mocks.saveDaemon.mockResolvedValue(true)
+    renderPanel({ zeroGravity: false })
+    await flush()
+
+    fireEvent.click(
+      screen.getByRole('button', { name: i18n.t('solo:trajectory.rename') }),
+    )
+    fireEvent.change(screen.getByTestId('trajectory-rename-input'), {
+      target: { value: 'Renamed' },
+    })
+    await clickAndFlush(screen.getByTestId('trajectory-rename-confirm'))
+    expect(mocks.saveDaemon.mock.calls[0][0]).toEqual([{ ...saved, name: 'Renamed' }])
+    let cached = JSON.parse(
+      localStorage.getItem(TRAJECTORY_STORAGE_KEY) ?? '[]',
+    ) as Trajectory[]
+    expect(cached[0].name).toBe('Renamed')
+
+    fireEvent.click(
+      screen.getByRole('button', { name: i18n.t('solo:trajectory.delete') }),
+    )
+    await clickAndFlush(screen.getByTestId('trajectory-delete-confirm'))
+    expect(mocks.saveDaemon.mock.calls[1][0]).toEqual([])
+    cached = JSON.parse(
+      localStorage.getItem(TRAJECTORY_STORAGE_KEY) ?? '[]',
+    ) as Trajectory[]
+    expect(cached).toEqual([])
+  })
+
+  it('falls back to localStorage when the daemon save fails', async () => {
+    seed([saved])
+    mocks.saveDaemon.mockResolvedValueOnce(false)
+    renderPanel({ zeroGravity: false })
+    await flush()
+
+    fireEvent.click(
+      screen.getByRole('button', { name: i18n.t('solo:trajectory.rename') }),
+    )
+    fireEvent.change(screen.getByTestId('trajectory-rename-input'), {
+      target: { value: 'Local fallback' },
+    })
+    await clickAndFlush(screen.getByTestId('trajectory-rename-confirm'))
+
+    expect(mocks.saveDaemon).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('Local fallback')).toBeTruthy()
+    const cached = JSON.parse(
+      localStorage.getItem(TRAJECTORY_STORAGE_KEY) ?? '[]',
+    ) as Trajectory[]
+    expect(cached[0].name).toBe('Local fallback')
+  })
+
+  it('does not let a late daemon load overwrite a newer local save', async () => {
+    seed([saved])
+    const remote = makeTrajectory({ id: 'remote', name: 'Stale remote' })
+    const load = deferred<Trajectory[] | null>()
+    mocks.loadDaemon.mockImplementationOnce(() => load.promise)
+    mocks.saveDaemon.mockResolvedValue(true)
+    renderPanel()
+    expect(screen.getByTestId('trajectory-row-saved')).toBeTruthy()
+
+    await recordAndSave('Fresh path')
+    expect(screen.getByText('Fresh path')).toBeTruthy()
+    expect(mocks.saveDaemon).toHaveBeenCalledTimes(1)
+
+    await resolveDeferred(load, [remote])
+    expect(screen.getByText('Fresh path')).toBeTruthy()
+    expect(screen.queryByText('Stale remote')).toBeNull()
+    const cached = JSON.parse(
+      localStorage.getItem(TRAJECTORY_STORAGE_KEY) ?? '[]',
+    ) as Trajectory[]
+    expect(cached.some((t) => t.name === 'Fresh path')).toBe(true)
+    expect(cached.some((t) => t.name === 'Stale remote')).toBe(false)
+  })
+
+  it('localizes precondition and stop replay failure stages', async () => {
+    seed([saved])
+    mocks.trajectoryReplay
+      .mockRejectedValueOnce(
+        Object.assign(new Error('pre'), {
+          err: {
+            kind: 'TrajectoryReplayError',
+            msg: 'check failed',
+            stage: 'precondition',
+          },
+        }),
+      )
+      .mockRejectedValueOnce(
+        Object.assign(new Error('stop'), {
+          err: { kind: 'TrajectoryReplayError', msg: 'hold failed', stage: 'stop' },
+        }),
+      )
+    renderPanel({ zeroGravity: false })
+    await flush()
+
+    fireEvent.click(replayButton())
+    await confirmReplay()
+    const precheck = i18n.t('solo:trajectory.replayFailedAtStage', {
+      stage: i18n.t('solo:trajectory.replayStage.precondition'),
+      message: 'check failed',
+    })
+    expect(screen.getByTestId('trajectory-notice').textContent).toBe(precheck)
+    expect(screen.getByTestId('trajectory-notice').textContent).not.toContain('precondition')
+
+    fireEvent.click(replayButton())
+    await confirmReplay()
+    expect(screen.getByTestId('trajectory-notice').textContent).toBe(
+      i18n.t('solo:trajectory.replayFailedAtStage', {
+        stage: i18n.t('solo:trajectory.replayStage.stop'),
+        message: 'hold failed',
+      }),
+    )
   })
 })
