@@ -107,8 +107,12 @@ export function ControlBar({
 
   const commitDeg = () => {
     if (degDraft == null) return
-    const raw = Number(degDraft)
+    const draft = degDraft.trim()
     setDegDraft(null)
+    // 空串/纯空白视为取消，恢复当前速度的换算值；`Number('') === 0` 会把
+    // 清空输入框后失焦误当成输入 0，把速度钳到 1%（PR #279 review）。
+    if (draft === '') return
+    const raw = Number(draft)
     if (!Number.isFinite(raw)) return
     const pct = Math.min(100, Math.max(1, Math.round((raw / RATED_J1_J4_DEG_S) * 100)))
     setSpeed(pct)
