@@ -22,6 +22,8 @@ export function SoloConsole() {
   const simMode = vm.simMode
   const [jogMode, setJogMode] = useState<JogMode>('joint')
   const [showMetrics, setShowMetrics] = useState(true)
+  // 示教轨迹回放进行中：锁定其它运动入口（回零/就绪姿态/零重力、关节与笛卡尔点动/路点）。
+  const [replayActive, setReplayActive] = useState(false)
   const jogTabs: SegItem[] = [
     { key: 'joint', label: t('solo:submodes.joint'), active: jogMode === 'joint', onClick: () => setJogMode('joint') },
     { key: 'cartesian', label: t('solo:submodes.cartesian'), active: jogMode === 'cartesian', onClick: () => setJogMode('cartesian') },
@@ -69,6 +71,7 @@ export function SoloConsole() {
           zeroGravity={vm.zeroGravity}
           toggleZeroGravity={vm.toggleZeroGravity}
           readyPose={vm.homeJoints}
+          motionLocked={replayActive}
         />
 
         {simMode ? <SimModeBanner /> : null}
@@ -106,6 +109,7 @@ export function SoloConsole() {
               radOfPct={vm.radOfPct}
               onJogStart={vm.startJointJog}
               onJogEnd={vm.stopJointJog}
+              motionLocked={replayActive}
             />
           ) : null}
           {/* 示教轨迹面板常挂、只切换显隐：切到笛卡尔时 display:none 隐藏而不卸载，
@@ -118,7 +122,7 @@ export function SoloConsole() {
               connected={vm.realConnected}
               fault={vm.fault}
               simMode={simMode}
-              speed={vm.speed}
+              onReplayActiveChange={setReplayActive}
             />
           </div>
           {/* 笛卡尔面板常挂、只切换显隐：Joint 模式用 display:none 隐藏，
@@ -133,6 +137,7 @@ export function SoloConsole() {
               cartProbeSilent={vm.cartProbeSilent}
               zeroGravity={vm.cartesianZeroGravityBlocked}
               fault={vm.fault}
+              motionLocked={replayActive}
               speed={vm.speed}
               frames={vm.frames}
               transCells={vm.transCells}

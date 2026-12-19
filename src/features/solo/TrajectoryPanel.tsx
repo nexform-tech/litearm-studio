@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import type { TFunction } from 'i18next'
 import {
   AlertTriangle,
   CheckCircle2,
@@ -22,27 +23,30 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { cn } from '@/lib/utils'
-import { armClient, isMotionSuperseded } from '@/lib/arm'
+import {
+  armClient,
+  formatArmError,
+  type DaemonErrorInfo,
+  type TrajectoryReplayProgress,
+} from '@/lib/arm'
 import {
   addTrajectory,
-  buildReplaySchedule,
   canAddTrajectory,
-  downsampleTrajectory,
+  DEFAULT_REPLAY_SPEED,
+  estimatedReplayDurationMs,
   formatDuration,
   formatTimestamp,
   loadTrajectories,
+  MAX_TRAJECTORY_SAMPLES,
   newTrajectoryId,
-  RECORD_INTERVAL_MS,
   removeTrajectory,
   renameTrajectory,
+  REPLAY_SPEED_OPTIONS,
   saveTrajectories,
+  trajectoryDurationMs,
   type Trajectory,
+  type TrajectorySample,
 } from './trajectory'
-
-/** How often the schedule wait checks the cancel flag (ms). */
-const REPLAY_POLL_MS = 25
-
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
 type NoticeTone = 'warn' | 'danger' | 'ok'
 
@@ -65,19 +69,128 @@ export type TrajectoryPanelProps = {
   /** Controller or drive fault: stops recording/replay and blocks starting them. */
   fault: boolean
   simMode: boolean
-  /** Global speed percentage, used as the replay cap (capped at 50%). */
-  speed: number
+  /** 回放真正开始/结束时通知父级，用于锁定其它运动入口。 */
+  onReplayActiveChange?: (active: boolean) => void
+}
+
+/** 录制一帧：`q` 必须是有效关节角；`dq` 缺失/长度不符/含非有限值时按 0 补齐。 */
+function normalizeRecordedFrame(
+  q: unknown,
+  dq: unknown,
+): { q: number[]; dq: number[] } | null {
+  if (!Array.isArray(q) || q.length === 0) return null
+  if (!q.every((v) => typeof v === 'number' && Number.isFinite(v))) return null
+  const angles = q as number[]
+  const velocities =
+    Array.isArray(dq) &&
+    dq.length === angles.length &&
+    dq.every((v) => typeof v === 'number' && Number.isFinite(v))
+      ? (dq as number[])
+      : angles.map(() => 0)
+  return { q: [...angles], dq: [...velocities] }
+}
+
+/** 从 `CommandError` / daemon 结构化错误里取出 `DaemonErrorInfo`。 */
+function extractDaemonInfo(err: unknown): DaemonErrorInfo | null {
+  if (!err || typeof err !== 'object') return null
+  const nested = (err as { err?: unknown }).err
+  if (nested && typeof nested === 'object') return nested as DaemonErrorInfo
+  if (typeof (err as { kind?: unknown }).kind === 'string') return err as DaemonErrorInfo
+  return null
+}
+
+function replayStageLabel(stage: string, t: TFunction): string {
+  switch (stage) {
+    case 'approach':
+      return t('trajectory.replayStage.approach')
+    case 'stream':
+      return t('trajectory.replayStage.stream')
+    case 'hold':
+      return t('trajectory.replayStage.hold')
+    default:
+      return stage
+  }
+}
+
+/** 从错误里提取可读文案：优先把结构化成因交给 `formatArmError` 翻译。 */
+function errorMessage(err: unknown, info: DaemonErrorInfo | null): string {
+  if (
+    info &&
+    (info.causeKind != null ||
+      info.causeMsg != null ||
+      info.causeCmd != null ||
+      info.causeCode != null)
+  ) {
+    const causeMsg = info.causeMsg ?? ''
+    if (typeof info.causeKind === 'string' && info.causeKind) {
+      const formatted = formatArmError({
+        kind: info.causeKind,
+        msg: causeMsg,
+        cmd: info.causeCmd,
+        code: info.causeCode,
+      }).trim()
+      if (formatted && formatted !== '[object Object]') return formatted
+    }
+    if (causeMsg.trim()) return causeMsg.trim()
+    const kind = typeof info.causeKind === 'string' ? info.causeKind.trim() : ''
+    if (kind) return kind
+  }
+  // 外层 TrajectoryReplayError 的通用模板已在界面外层拼过，直接用它的原始消息。
+  if (info?.kind === 'TrajectoryReplayError' && info.msg) return info.msg.trim()
+  const formatted = formatArmError(err).trim()
+  if (formatted) return formatted
+  if (info?.msg) return info.msg.trim()
+  if (err instanceof Error && err.message) return err.message.trim()
+  return String(err ?? '').trim()
+}
+
+/** 回放失败 notice：结构化失败给出阶段/失败点序号/总数与成因，普通失败也保留实际消息。 */
+function formatReplayFailure(err: unknown, t: TFunction): string {
+  const info = extractDaemonInfo(err)
+  const message = errorMessage(err, info) || t('common:transport.commandFailed')
+  const hasStructured =
+    info != null &&
+    (info.stage != null ||
+      info.sampleIndex != null ||
+      info.sampleTotal != null ||
+      info.causeKind != null ||
+      info.causeMsg != null ||
+      info.causeCmd != null ||
+      info.causeCode != null)
+  if (!hasStructured || !info) {
+    return t('trajectory.replayFailed', { message })
+  }
+  const stage = info.stage ? replayStageLabel(info.stage, t) : ''
+  const hasSample = info.sampleIndex != null && info.sampleTotal != null
+  if (stage && hasSample) {
+    return t('trajectory.replayFailedDetailed', {
+      stage,
+      index: info.sampleIndex,
+      total: info.sampleTotal,
+      message,
+    })
+  }
+  if (hasSample) {
+    return t('trajectory.replayFailedAtSample', {
+      index: info.sampleIndex,
+      total: info.sampleTotal,
+      message,
+    })
+  }
+  if (stage) {
+    return t('trajectory.replayFailedAtStage', { stage, message })
+  }
+  return t('trajectory.replayFailed', { message })
 }
 
 /**
- * Drag-teach trajectory library: record joint angles while the arm is in zero gravity,
- * save up to ten simplified trajectories, and replay them through the existing movej
- * takeover path. The component owns no arm session of its own; it only subscribes to
- * the shared state stream and calls the shared client.
+ * Drag-teach trajectory library: record joint angles/velocities with real timestamps
+ * while the arm is in zero gravity, save up to ten trajectories, and stream them back
+ * through the daemon's `trajectory_replay` command (100 Hz `joint_follow`).
  *
- * Replay is strictly sequential: the SDK serializes positive motion, so the next point
- * is only sent after the previous movej settles. Taught pacing is preserved with a
- * cancellable wait until each point's scheduled offset.
+ * 回放不再逐点等待 `movej` 到位：整条带时间戳的采样一次交给 daemon，进度走
+ * `trajectory_progress` 广播帧；停止走独立的 `trajectory_stop` 命令，确认前界面保持
+ * 「停止中…」，失败时保留最后进度并把失败点/成因显示出来。
  */
 export function TrajectoryPanel({
   zeroGravity,
@@ -85,61 +198,85 @@ export function TrajectoryPanel({
   connected,
   fault,
   simMode,
-  speed,
+  onReplayActiveChange,
 }: TrajectoryPanelProps) {
   const { t } = useTranslation('solo')
   const [library, setLibrary] = useState<Trajectory[]>(() => loadTrajectories())
   const [recording, setRecording] = useState(false)
-  const [pointCount, setPointCount] = useState(0)
+  const [sampleCount, setSampleCount] = useState(0)
   const [elapsedMs, setElapsedMs] = useState(0)
   const [pending, setPending] = useState<{
-    points: number[][]
-    durationMs: number
+    samples: TrajectorySample[]
     name: string
   } | null>(null)
   const [replayingId, setReplayingId] = useState<string | null>(null)
-  const [progress, setProgress] = useState<{ current: number; total: number } | null>(null)
+  const [stopping, setStopping] = useState(false)
+  const [progress, setProgress] = useState<TrajectoryReplayProgress | null>(null)
+  const [replayFailed, setReplayFailed] = useState(false)
+  const [progressName, setProgressName] = useState<string | null>(null)
   const [notice, setNotice] = useState<NoticeState | null>(null)
   const [replayTarget, setReplayTarget] = useState<Trajectory | null>(null)
+  const [replaySpeed, setReplaySpeed] = useState<number>(DEFAULT_REPLAY_SPEED)
   const [renameTarget, setRenameTarget] = useState<{ id: string; draft: string } | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<Trajectory | null>(null)
 
-  const samplesRef = useRef<number[][]>([])
+  const samplesRef = useRef<TrajectorySample[]>([])
   const startedAtRef = useRef(0)
-  const lastSampleRef = useRef(0)
+  const lastSampleTRef = useRef<number | null>(null)
   const recordingRef = useRef(false)
-  const cancelReplayRef = useRef(false)
   const replayGenerationRef = useRef(0)
   const replayingRef = useRef<string | null>(null)
+  const stoppingRef = useRef(false)
+  const replayFailedRef = useRef(false)
+  const mountedRef = useRef(true)
 
-  // Latest props for async loops and unmount cleanup.
+  // Latest props for async paths and unmount cleanup.
   const connectedRef = useRef(connected)
   connectedRef.current = connected
   const simModeRef = useRef(simMode)
   simModeRef.current = simMode
-  const speedRef = useRef(speed)
-  speedRef.current = speed
+  const onReplayActiveChangeRef = useRef(onReplayActiveChange)
+  onReplayActiveChangeRef.current = onReplayActiveChange
 
-  const cancelReplay = useCallback(() => {
-    cancelReplayRef.current = true
+  const cancelReplay = useCallback((tryStopArm = false) => {
+    const wasActive = replayingRef.current !== null
     replayGenerationRef.current += 1
     replayingRef.current = null
+    stoppingRef.current = false
     setReplayingId(null)
+    setStopping(false)
+    replayFailedRef.current = false
+    setReplayFailed(false)
     setProgress(null)
+    setProgressName(null)
+    if (!wasActive) return
+    onReplayActiveChangeRef.current?.(false)
+    if (tryStopArm && connectedRef.current && !simModeRef.current) {
+      void armClient.trajectoryStop().catch((err) => {
+        console.warn('trajectory replay stop failed', err)
+      })
+    }
   }, [])
 
-  // 20 Hz sampling off the 50 Hz broadcast. The subscription lives for the panel's
-  // lifetime and does nothing unless recording is active.
+  // 每个状态帧都采：记录实际经过时间（秒）、关节角与角速度；不再按 20Hz/点数抽稀。
+  // 订阅挂在面板生命周期上，不录制时什么都不做。
   useEffect(() => {
     return armClient.subscribeStateFast(() => {
       if (!recordingRef.current) return
-      const now = performance.now()
-      if (now - lastSampleRef.current < RECORD_INTERVAL_MS - 5) return
-      const q = armClient.state?.q
-      if (!q || q.length === 0) return
-      lastSampleRef.current = now
-      samplesRef.current.push([...q])
-      setPointCount(samplesRef.current.length)
+      if (samplesRef.current.length >= MAX_TRAJECTORY_SAMPLES) return
+      const state = armClient.state
+      const frame = normalizeRecordedFrame(state?.q, state?.dq)
+      if (!frame) return
+      const isFirst = samplesRef.current.length === 0
+      const tSample = isFirst ? 0 : (performance.now() - startedAtRef.current) / 1000
+      if (!Number.isFinite(tSample)) return
+      if (!isFirst) {
+        const lastT = lastSampleTRef.current
+        if (lastT !== null && tSample <= lastT + 1e-4) return
+      }
+      lastSampleTRef.current = tSample
+      samplesRef.current.push({ t: tSample, q: frame.q, dq: frame.dq })
+      setSampleCount(samplesRef.current.length)
     })
   }, [])
 
@@ -147,14 +284,15 @@ export function TrajectoryPanel({
   // partial path; entering it cancels any replay (replay is not allowed in zero-g).
   useEffect(() => {
     if (zeroGravity) {
-      if (replayingRef.current !== null) cancelReplay()
+      if (replayingRef.current !== null) cancelReplay(true)
       return
     }
     if (!recordingRef.current) return
     recordingRef.current = false
     setRecording(false)
     samplesRef.current = []
-    setPointCount(0)
+    lastSampleTRef.current = null
+    setSampleCount(0)
     setNotice({ text: t('trajectory.dragEnded'), tone: 'warn' })
   }, [zeroGravity, cancelReplay, t])
 
@@ -167,9 +305,10 @@ export function TrajectoryPanel({
       recordingRef.current = false
       setRecording(false)
       samplesRef.current = []
-      setPointCount(0)
+      lastSampleTRef.current = null
+      setSampleCount(0)
     }
-    if (wasReplaying) cancelReplay()
+    if (wasReplaying) cancelReplay(true)
     if (wasRecording || wasReplaying) {
       setNotice({ text: t('trajectory.faultStopped'), tone: 'danger' })
     }
@@ -178,29 +317,41 @@ export function TrajectoryPanel({
   // Losing the arm or enabling state must stop both recording and replay.
   useEffect(() => {
     if (enabled && connected && !simMode) return
-    if (replayingRef.current !== null) cancelReplay()
-    cancelReplayRef.current = true
+    if (replayingRef.current !== null) cancelReplay(true)
     if (recordingRef.current) {
       recordingRef.current = false
       setRecording(false)
       samplesRef.current = []
-      setPointCount(0)
+      lastSampleTRef.current = null
+      setSampleCount(0)
       setNotice({ text: t('trajectory.recordingAborted'), tone: 'warn' })
     }
   }, [enabled, connected, simMode, cancelReplay, t])
 
-  // Unmounting cancels everything; an in-flight replay is stopped on the arm too.
+  // 进度帧：只在当前这一轮回放进行中更新；提前结束/自动取消后的迟到帧直接忽略。
   useEffect(() => {
+    return armClient.onTrajectoryProgress((p) => {
+      if (replayingRef.current === null) return
+      setProgress(p)
+    })
+  }, [])
+
+  // Unmounting cancels everything; an in-flight replay is stopped on the arm too.
+  // 卸载时不能 setState，只做引用收尾和 best-effort 停止命令。
+  useEffect(() => {
+    mountedRef.current = true
     return () => {
-      cancelReplayRef.current = true
+      mountedRef.current = false
+      const wasReplaying = replayingRef.current !== null
       replayGenerationRef.current += 1
+      replayingRef.current = null
+      stoppingRef.current = false
       recordingRef.current = false
-      if (replayingRef.current !== null && connectedRef.current && !simModeRef.current) {
-        void armClient.stopJog(speedRef.current / 100).catch((err) => {
-          if (!isMotionSuperseded(err)) console.warn('trajectory replay stop failed', err)
+      if (wasReplaying && connectedRef.current && !simModeRef.current) {
+        void armClient.trajectoryStop().catch((err) => {
+          console.warn('trajectory replay stop failed', err)
         })
       }
-      replayingRef.current = null
     }
   }, [])
 
@@ -223,13 +374,17 @@ export function TrajectoryPanel({
     }
     if (replayingRef.current !== null) return
     samplesRef.current = []
-    lastSampleRef.current = 0
+    lastSampleTRef.current = null
     startedAtRef.current = performance.now()
     recordingRef.current = true
     setRecording(true)
-    setPointCount(0)
+    setSampleCount(0)
     setElapsedMs(0)
     setPending(null)
+    replayFailedRef.current = false
+    setReplayFailed(false)
+    setProgress(null)
+    setProgressName(null)
     setNotice(null)
   }
 
@@ -242,11 +397,8 @@ export function TrajectoryPanel({
       setNotice({ text: t('trajectory.tooShort'), tone: 'warn' })
       return
     }
-    const durationMs = performance.now() - startedAtRef.current
-    const points = downsampleTrajectory(samples)
     setPending({
-      points,
-      durationMs,
+      samples: samples.map((s) => ({ t: s.t, q: [...s.q], dq: [...s.dq] })),
       name: t('trajectory.defaultName', { n: library.length + 1 }),
     })
     setNotice(null)
@@ -262,9 +414,8 @@ export function TrajectoryPanel({
     const trajectory: Trajectory = {
       id: newTrajectoryId(),
       name,
-      points: pending.points,
+      samples: pending.samples,
       createdAt: Date.now(),
-      durationMs: pending.durationMs,
     }
     const next = addTrajectory(library, trajectory)
     if (!saveTrajectories(next)) {
@@ -314,11 +465,43 @@ export function TrajectoryPanel({
     setNotice(null)
   }
 
-  const stopReplay = () => {
-    cancelReplay()
-    if (connected && !simMode) {
-      void armClient.stopJog(speed / 100).catch((err) => {
-        if (!isMotionSuperseded(err)) console.warn('trajectory replay stop failed', err)
+  const stopReplay = async () => {
+    if (replayingRef.current === null || stoppingRef.current) return
+    const gen = replayGenerationRef.current
+    stoppingRef.current = true
+    setStopping(true)
+    try {
+      await armClient.trajectoryStop()
+      if (!mountedRef.current || replayGenerationRef.current !== gen) return
+      // 回放已经先一步失败：保留失败进度与失败提示，只收掉停止中的按钮状态。
+      if (replayFailedRef.current) {
+        stoppingRef.current = false
+        setStopping(false)
+        return
+      }
+      // 停止已确认：允许清空界面，并让在途的 trajectoryReplay 应答按过期丢弃。
+      replayGenerationRef.current += 1
+      const wasActive = replayingRef.current !== null
+      replayingRef.current = null
+      stoppingRef.current = false
+      replayFailedRef.current = false
+      setReplayingId(null)
+      setStopping(false)
+      setProgress(null)
+      setReplayFailed(false)
+      setProgressName(null)
+      setNotice({ text: t('trajectory.stopped'), tone: 'ok' })
+      if (wasActive) onReplayActiveChangeRef.current?.(false)
+    } catch (err) {
+      if (!mountedRef.current || replayGenerationRef.current !== gen) return
+      stoppingRef.current = false
+      setStopping(false)
+      if (replayingRef.current === null) return
+      const message =
+        errorMessage(err, extractDaemonInfo(err)) || t('common:transport.commandFailed')
+      setNotice({
+        text: t('trajectory.stopFailed', { message }),
+        tone: 'danger',
       })
     }
   }
@@ -333,61 +516,60 @@ export function TrajectoryPanel({
       return
     }
     if (recording || replayingRef.current !== null) return
-    if (trajectory.points.length === 0) return
+    if (trajectory.samples.length < 2) return
+    setReplaySpeed(DEFAULT_REPLAY_SPEED)
     setReplayTarget(trajectory)
   }
 
-  /** Cancellable wait until `deadline` (ms since epoch), polled so stop is responsive. */
-  const waitUntil = async (deadline: number, gen: number): Promise<boolean> => {
-    for (;;) {
-      if (cancelReplayRef.current || replayGenerationRef.current !== gen) return false
-      const remaining = deadline - Date.now()
-      if (remaining <= 0) return true
-      await sleep(Math.min(remaining, REPLAY_POLL_MS))
-    }
-  }
-
-  const startReplay = async (trajectory: Trajectory) => {
+  const startReplay = async (trajectory: Trajectory, speed: number) => {
     const gen = replayGenerationRef.current + 1
     replayGenerationRef.current = gen
-    cancelReplayRef.current = false
     replayingRef.current = trajectory.id
+    stoppingRef.current = false
     setReplayingId(trajectory.id)
+    setStopping(false)
+    replayFailedRef.current = false
+    setReplayFailed(false)
+    setProgressName(trajectory.name)
     setNotice(null)
 
-    const points = trajectory.points
-    const total = points.length
-    setProgress({ current: 0, total })
+    const durationMs = trajectoryDurationMs(trajectory)
+    setProgress({
+      phase: 'approach',
+      current: 1,
+      total: trajectory.samples.length,
+      elapsedMs: 0,
+      durationMs,
+    })
+    onReplayActiveChangeRef.current?.(true)
 
-    const speedFactor = Math.min(0.5, speed / 100)
-    const schedule = buildReplaySchedule(points, trajectory.durationMs)
-    const startedAt = Date.now()
-
+    let failed = false
+    let interrupted = false
     try {
-      for (let i = 0; i < total; i++) {
-        if (cancelReplayRef.current || replayGenerationRef.current !== gen) return
-        if (i > 0) {
-          const scheduled = schedule[i] ?? 0
-          const ready = await waitUntil(startedAt + scheduled, gen)
-          if (!ready) return
-        }
-        // Strictly sequential: the next point waits for this movej to settle.
-        await armClient.movej(points[i], speedFactor, { supersede: true })
-        if (cancelReplayRef.current || replayGenerationRef.current !== gen) return
-        if (replayGenerationRef.current === gen) {
-          setProgress({ current: i + 1, total })
-        }
-      }
+      const result = await armClient.trajectoryReplay(trajectory.samples, speed)
+      if (replayGenerationRef.current !== gen) return
+      interrupted = result.interrupted
     } catch (err) {
-      if (!isMotionSuperseded(err) && replayGenerationRef.current === gen) {
-        setNotice({ text: t('trajectory.replayFailed'), tone: 'danger' })
-      }
+      if (replayGenerationRef.current !== gen) return
+      failed = true
+      replayFailedRef.current = true
+      // 保留最后一次进度，面板继续显示失败时的点数/时间。
+      setReplayFailed(true)
+      setNotice({ text: formatReplayFailure(err, t), tone: 'danger' })
     } finally {
       if (replayGenerationRef.current === gen) {
         replayingRef.current = null
+        stoppingRef.current = false
         setReplayingId(null)
-        setProgress(null)
-        cancelReplayRef.current = false
+        setStopping(false)
+        if (!failed) {
+          replayFailedRef.current = false
+          setProgress(null)
+          setReplayFailed(false)
+          setProgressName(null)
+          if (interrupted) setNotice({ text: t('trajectory.stopped'), tone: 'ok' })
+        }
+        onReplayActiveChangeRef.current?.(false)
       }
     }
   }
@@ -405,13 +587,16 @@ export function TrajectoryPanel({
       return
     }
     if (recording || replayingRef.current !== null) return
-    void startReplay(trajectory)
+    void startReplay(trajectory, replaySpeed)
   }
 
   const replayingTrajectory =
     replayingId !== null ? library.find((item) => item.id === replayingId) ?? null : null
   const replayActive = replayingId !== null
   const armReady = enabled && connected && !simMode && !fault
+  const showProgress = progress !== null && (replayingId !== null || replayFailed)
+  const dialogRecordedMs = replayTarget ? trajectoryDurationMs(replayTarget) : 0
+  const dialogEstimatedMs = estimatedReplayDurationMs(dialogRecordedMs, replaySpeed)
 
   return (
     <Card
@@ -442,7 +627,7 @@ export function TrajectoryPanel({
                   <span className="relative inline-flex size-2 rounded-full bg-danger" />
                 </span>
                 {t('trajectory.recording', {
-                  points: pointCount,
+                  points: sampleCount,
                   time: formatDuration(elapsedMs),
                 })}
               </span>
@@ -466,11 +651,13 @@ export function TrajectoryPanel({
               onClick={startRecording}
               disabled={!zeroGravity || !armReady || replayActive}
               title={
-                !zeroGravity
-                  ? t('trajectory.needZeroGravity')
-                  : !armReady
-                    ? t('trajectory.needEnabled')
-                    : undefined
+                replayActive
+                  ? t('trajectory.motionLocked')
+                  : !zeroGravity
+                    ? t('trajectory.needZeroGravity')
+                    : !armReady
+                      ? t('trajectory.needEnabled')
+                      : undefined
               }
               className="h-auto cursor-pointer gap-1 px-2 py-1 text-[0.75rem] disabled:cursor-not-allowed"
             >
@@ -481,27 +668,55 @@ export function TrajectoryPanel({
         </div>
       </div>
 
-      {replayingId && progress ? (
+      {showProgress && progress ? (
         <div
           data-testid="trajectory-replay-panel"
-          className="flex flex-col gap-1.5 rounded-[0.5625rem] border border-info-line bg-info-soft px-2.5 py-2 text-[0.71875rem] text-[var(--info)]"
+          className={cn(
+            'flex flex-col gap-1.5 rounded-[0.5625rem] border px-2.5 py-2 text-[0.71875rem]',
+            replayFailed
+              ? 'border-danger-line bg-danger-soft text-danger'
+              : 'border-info-line bg-info-soft text-[var(--info)]',
+          )}
         >
-          <div className="flex items-center gap-2">
-            <span className="relative flex size-2 flex-none">
-              <span className="absolute inline-flex size-full animate-ping rounded-full bg-[var(--info)] opacity-60" />
-              <span className="relative inline-flex size-2 rounded-full bg-[var(--info)]" />
-            </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {replayFailed ? (
+              <AlertTriangle className="size-3.5 flex-none" />
+            ) : (
+              <span className="relative flex size-2 flex-none">
+                <span className="absolute inline-flex size-full animate-ping rounded-full bg-[var(--info)] opacity-60" />
+                <span className="relative inline-flex size-2 rounded-full bg-[var(--info)]" />
+              </span>
+            )}
             <span className="font-medium">
-              {t('trajectory.replaying', {
-                current: progress.current,
-                total: progress.total,
-              })}
+              {replayFailed
+                ? `${t('trajectory.replayFailedLabel')} · ${progress.current}/${progress.total}`
+                : t('trajectory.replaying', {
+                    current: progress.current,
+                    total: progress.total,
+                  })}
             </span>
-            {replayingTrajectory ? (
-              <span className="min-w-0 truncate font-mono text-[0.6875rem] opacity-80">
-                {replayingTrajectory.name}
+            {stopping && !replayFailed ? (
+              <span data-testid="trajectory-stopping" className="font-medium">
+                {t('trajectory.stopping')}
               </span>
             ) : null}
+            <span
+              data-testid="trajectory-replay-phase"
+              className="rounded-full border border-current/20 px-1.5 py-0.5 text-[0.625rem] opacity-80"
+            >
+              {replayStageLabel(progress.phase, t)}
+            </span>
+            {(replayingTrajectory?.name ?? progressName) ? (
+              <span className="min-w-0 truncate font-mono text-[0.6875rem] opacity-80">
+                {replayingTrajectory?.name ?? progressName}
+              </span>
+            ) : null}
+            <span
+              data-testid="trajectory-replay-time"
+              className="ml-auto flex-none font-mono text-[0.6875rem] opacity-80"
+            >
+              {formatDuration(progress.elapsedMs)} / {formatDuration(progress.durationMs)}
+            </span>
           </div>
           <div
             role="progressbar"
@@ -509,16 +724,32 @@ export function TrajectoryPanel({
             aria-valuemin={0}
             aria-valuemax={progress.total}
             aria-valuenow={progress.current}
-            aria-label={t('trajectory.replaying', {
-              current: progress.current,
-              total: progress.total,
-            })}
-            className="h-1.5 w-full overflow-hidden rounded-full bg-[color-mix(in_oklch,var(--info),transparent_82%)]"
+            aria-label={
+              replayFailed
+                ? t('trajectory.replayFailedLabel')
+                : t('trajectory.replaying', {
+                    current: progress.current,
+                    total: progress.total,
+                  })
+            }
+            className={cn(
+              'h-1.5 w-full overflow-hidden rounded-full',
+              replayFailed
+                ? 'bg-[color-mix(in_oklch,var(--danger),transparent_82%)]'
+                : 'bg-[color-mix(in_oklch,var(--info),transparent_82%)]',
+            )}
           >
             <div
-              className="h-full rounded-full bg-[var(--info)] transition-[width] duration-150"
+              className={cn(
+                'h-full rounded-full transition-[width] duration-150',
+                replayFailed ? 'bg-[var(--danger)]' : 'bg-[var(--info)]',
+              )}
               style={{
-                width: `${progress.total > 0 ? (progress.current / progress.total) * 100 : 0}%`,
+                width: `${
+                  progress.total > 0
+                    ? Math.min(100, Math.max(0, (progress.current / progress.total) * 100))
+                    : 0
+                }%`,
               }}
             />
           </div>
@@ -532,8 +763,8 @@ export function TrajectoryPanel({
         >
           <span className="text-[0.6875rem] text-muted-foreground">
             {t('trajectory.pending', {
-              points: pending.points.length,
-              time: formatDuration(pending.durationMs),
+              points: pending.samples.length,
+              time: formatDuration(trajectoryDurationMs(pending.samples)),
             })}
           </span>
           <Input
@@ -598,14 +829,15 @@ export function TrajectoryPanel({
           {library.map((trajectory, index) => {
             const isReplaying = replayingId === trajectory.id
             const replayDisabled =
-              !isReplaying &&
-              (zeroGravity || !armReady || recording || replayActive)
-            const replayTitle = zeroGravity
-              ? t('trajectory.needExitZeroGravity')
-              : !armReady
-                ? t('trajectory.needEnabled')
-                : isReplaying
-                  ? t('trajectory.stopReplay')
+              !isReplaying && (zeroGravity || !armReady || recording || replayActive)
+            const replayTitle = isReplaying
+              ? stopping
+                ? t('trajectory.stopping')
+                : t('trajectory.stopReplay')
+              : zeroGravity
+                ? t('trajectory.needExitZeroGravity')
+                : !armReady
+                  ? t('trajectory.needEnabled')
                   : t('trajectory.replay')
             return (
               <div
@@ -630,8 +862,8 @@ export function TrajectoryPanel({
                   </div>
                   <div className="truncate font-mono text-[0.625rem] text-muted-foreground">
                     {t('trajectory.meta', {
-                      points: trajectory.points.length,
-                      time: formatDuration(trajectory.durationMs),
+                      points: trajectory.samples.length,
+                      time: formatDuration(trajectoryDurationMs(trajectory)),
                       date: formatTimestamp(trajectory.createdAt),
                     })}
                   </div>
@@ -641,13 +873,18 @@ export function TrajectoryPanel({
                   size="icon-sm"
                   variant={isReplaying ? 'destructive' : 'outline'}
                   aria-label={
-                    isReplaying ? t('trajectory.stopReplay') : t('trajectory.replay')
+                    isReplaying
+                      ? stopping
+                        ? t('trajectory.stopping')
+                        : t('trajectory.stopReplay')
+                      : t('trajectory.replay')
                   }
+                  aria-busy={isReplaying && stopping ? true : undefined}
                   title={replayTitle}
                   onClick={() =>
-                    isReplaying ? stopReplay() : requestReplay(trajectory)
+                    isReplaying ? void stopReplay() : requestReplay(trajectory)
                   }
-                  disabled={replayDisabled}
+                  disabled={isReplaying ? stopping : replayDisabled}
                   className={cn(
                     'cursor-pointer disabled:cursor-not-allowed',
                     !isReplaying &&
@@ -708,13 +945,52 @@ export function TrajectoryPanel({
               </div>
               <div className="font-mono text-[0.6875rem] text-muted-foreground">
                 {t('trajectory.meta', {
-                  points: replayTarget.points.length,
-                  time: formatDuration(replayTarget.durationMs),
+                  points: replayTarget.samples.length,
+                  time: formatDuration(trajectoryDurationMs(replayTarget)),
                   date: formatTimestamp(replayTarget.createdAt),
                 })}
               </div>
             </div>
           ) : null}
+          <div className="flex flex-col gap-1.5">
+            <div className="text-[0.75rem] font-medium text-foreground">
+              {t('trajectory.replaySpeed')}
+            </div>
+            <div
+              data-testid="trajectory-replay-speed"
+              role="radiogroup"
+              aria-label={t('trajectory.replaySpeed')}
+              className="grid grid-cols-4 gap-1.5"
+            >
+              {REPLAY_SPEED_OPTIONS.map((option) => {
+                const selected = replaySpeed === option
+                return (
+                  <Button
+                    key={option}
+                    type="button"
+                    size="sm"
+                    role="radio"
+                    aria-checked={selected}
+                    aria-label={`${option}×`}
+                    data-testid={`trajectory-replay-speed-${option}`}
+                    variant={selected ? 'default' : 'outline'}
+                    onClick={() => setReplaySpeed(option)}
+                    className="h-auto cursor-pointer px-2 py-1 font-mono text-[0.78125rem]"
+                  >
+                    {option}×
+                  </Button>
+                )
+              })}
+            </div>
+            <div
+              data-testid="trajectory-replay-estimate"
+              className="font-mono text-[0.6875rem] text-muted-foreground"
+            >
+              {t('trajectory.replayEstimatedDuration', {
+                time: formatDuration(dialogEstimatedMs),
+              })}
+            </div>
+          </div>
           <DialogFooter>
             <Button
               type="button"
@@ -811,8 +1087,8 @@ export function TrajectoryPanel({
             </Button>
             <Button
               type="button"
-              size="sm"
               variant="destructive"
+              size="sm"
               data-testid="trajectory-delete-confirm"
               onClick={confirmDelete}
             >
