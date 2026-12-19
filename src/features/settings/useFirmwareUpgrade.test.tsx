@@ -189,6 +189,19 @@ describe('useFirmwareUpgrade', () => {
     expect(mocks.error).toHaveBeenCalledWith('reconnect_failed', expect.anything())
   })
 
+  it('reports an error instead of silently failing when started without an image', async () => {
+    // issue #301：`start()` 以前在 `!summary` 时静默 `return false`，调用方与界面
+    // 都拿不到任何线索 —— 现在必须留下可见错误，且不能向 daemon 发命令。
+    const { result } = renderHook(() => useFirmwareUpgrade())
+    await waitFor(() => expect(mocks.onProgress).not.toBeNull())
+    await act(async () => {
+      expect(await result.current.start()).toBe(false)
+    })
+    expect(mocks.firmwareUpgrade).not.toHaveBeenCalled()
+    expect(result.current.error).toBeTruthy()
+    expect(result.current.error).toMatch(/固件镜像|firmware image/i)
+  })
+
   it('reports a refused start instead of pretending the upgrade began', async () => {
     mocks.firmwareUpgrade.mockRejectedValueOnce(new Error('这台机器上没有可用的 USB 烧录引擎'))
     const { result } = renderHook(() => useFirmwareUpgrade())

@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AlertTriangle, Ban, CheckCircle2, Cpu, RefreshCw, ShieldAlert, ShieldCheck, Upload } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
@@ -37,6 +37,52 @@ function hex(n: number): string {
 }
 
 /**
+ * 挡住「开始升级」的条件代码。
+ *
+ * ⚠ 按钮禁用与界面上的原因提示必须来自**同一份列表**（见 `firmwareStartBlockers`），
+ *   否则又会出现 issue #301 那种"按钮是灰的、但没人知道为什么"的静默禁用。
+ */
+type StartBlocker = 'running' | 'busy' | 'disconnected' | 'engine' | 'noImage' | 'safety'
+
+const START_BLOCKER_KEYS = {
+  running: 'settings:firmware.startBlockedRunning',
+  busy: 'settings:firmware.startBlockedBusy',
+  disconnected: 'settings:firmware.startBlockedDisconnected',
+  engine: 'settings:firmware.startBlockedEngine',
+  noImage: 'settings:firmware.startBlockedNoImage',
+  safety: 'settings:firmware.startBlockedSafety',
+} as const
+
+/**
+ * 算出「开始升级」被挡住的原因。
+ *
+ * ⚠ 这是 `canStart` 与可见原因提示的**唯一**事实来源：`canStart` 就是这份列表为空。
+ *   升级进行中/正在开始时只报对应的那一条 —— 那期间 `connected` 本来就会变成假
+ *   （设备进了 bootloader），再把"未连接"挂出来只会误导操作员。
+ */
+function firmwareStartBlockers(state: {
+  connected: boolean
+  dfuPresent: boolean
+  engineReady: boolean
+  hasSummary: boolean
+  supported: boolean
+  inspecting: boolean
+  starting: boolean
+  running: boolean
+}): StartBlocker[] {
+  if (state.running) return ['running']
+  if (state.inspecting || state.starting) return ['busy']
+  const blockers: StartBlocker[] = []
+  // ⚠ 两个条件**或**在一起：连着应用（常规升级）**或**板子在 bootloader 里（救援）。
+  //   后者恰恰没有会话 —— 只按 `connected` 把关就是 issue #152 那个死循环。
+  if (!state.connected && !state.dfuPresent) blockers.push('disconnected')
+  if (!state.engineReady) blockers.push('engine')
+  if (!state.hasSummary) blockers.push('noImage')
+  if (!state.supported) blockers.push('safety')
+  return blockers
+}
+
+/**
  * 设置页里的「固件升级」段（路线 A 的最小可用版本）。
  *
  * 三步：**选镜像 → 看摘要并确认 → 开始**。每一步都有它必须存在的位置：
@@ -61,11 +107,50 @@ export function FirmwareSection() {
   const busy = vm.inspecting || vm.starting
   /** 走的是"板子已经停在 bootloader 里"那条路：没有会话，只有一块等着被烧的板子。 */
   const fromDfu = !vm.connected && vm.dfuPresent
-  // ⚠ 两个条件**或**在一起：连着应用（常规升级）**或**板子在 bootloader 里（救援）。
-  //   后者恰恰没有会话 —— 只按 `connected` 把关就是 issue #152 那个死循环：连不上就
-  //   不能烧，而只有烧了才能重新连上。
-  const canStart = (vm.connected || fromDfu) && vm.engineReady && vm.summary !== null
-    && supported && !busy && !running
+  const hasSummary = vm.summary !== null
+  const blockers = firmwareStartBlockers({
+    connected: vm.connected,
+    dfuPresent: vm.dfuPresent,
+    engineReady: vm.engineReady,
+    hasSummary,
+    supported,
+    inspecting: vm.inspecting,
+    starting: vm.starting,
+    running,
+  })
+  const canStart = blockers.length === 0
+  const blockerText = blockers.map((b) => t(START_BLOCKER_KEYS[b])).join(' ')
+  const blockerSignature = blockers.join(',')
+
+  // 现场排查用：禁用原因集合变化时记录一次（不随每次渲染刷屏），便于对照 daemon 日志
+  // 确认是哪个条件挡住了 `firmware_upgrade`（issue #301）。
+  const lastLoggedBlockers = useRef<string | null>(null)
+  useEffect(() => {
+    if (lastLoggedBlockers.current === blockerSignature) return
+    lastLoggedBlockers.current = blockerSignature
+    if (blockerSignature === '') return
+    console.info('[firmware] start unavailable', {
+      reasons: blockerSignature.split(','),
+      connected: vm.connected,
+      dfuPresent: vm.dfuPresent,
+      engineReady: vm.engineReady,
+      hasSummary,
+      supported,
+      inspecting: vm.inspecting,
+      starting: vm.starting,
+      running,
+    })
+  }, [
+    blockerSignature,
+    vm.connected,
+    vm.dfuPresent,
+    vm.engineReady,
+    hasSummary,
+    supported,
+    vm.inspecting,
+    vm.starting,
+    running,
+  ])
 
   const phaseLabel = vm.progress
     ? t(`settings:firmware.phase.${FIRMWARE_PHASE_KEYS[vm.progress.phase] ?? 'unknown'}`)
@@ -290,39 +375,58 @@ export function FirmwareSection() {
           </label>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            data-testid="firmware-start"
-            size="sm"
-            disabled={!canStart}
-            onClick={() => void vm.start()}
-          >
-            {vm.starting
-              ? t('settings:firmware.starting')
-              : fromDfu
-                ? t('settings:firmware.startDfu')
-                : t('settings:firmware.start')}
-          </Button>
-          {running ? (
+        <div className="flex flex-col gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button
-              data-testid="firmware-cancel"
+              data-testid="firmware-start"
               size="sm"
-              variant="outline"
-              onClick={() => void vm.cancel()}
+              disabled={!canStart}
+              aria-describedby={!canStart ? 'firmware-start-reason' : undefined}
+              title={!canStart ? blockerText : undefined}
+              onClick={() => void vm.start()}
             >
-              {t('settings:firmware.cancel')}
+              {vm.starting
+                ? t('settings:firmware.starting')
+                : fromDfu
+                  ? t('settings:firmware.startDfu')
+                  : t('settings:firmware.start')}
             </Button>
-          ) : null}
-          {vm.summary || vm.result ? (
-            <Button
-              data-testid="firmware-reset"
-              size="sm"
-              variant="ghost"
-              disabled={running}
-              onClick={vm.reset}
+            {running ? (
+              <Button
+                data-testid="firmware-cancel"
+                size="sm"
+                variant="outline"
+                onClick={() => void vm.cancel()}
+              >
+                {t('settings:firmware.cancel')}
+              </Button>
+            ) : null}
+            {vm.summary || vm.result ? (
+              <Button
+                data-testid="firmware-reset"
+                size="sm"
+                variant="ghost"
+                disabled={running}
+                onClick={vm.reset}
+              >
+                {t('common:reset')}
+              </Button>
+            ) : null}
+          </div>
+          {/* 禁用原因必须看得见（issue #301）：灰按钮不解释原因，操作员只会以为功能坏了。
+              内容与 `canStart` 同源 —— 见 `firmwareStartBlockers`。 */}
+          {!canStart ? (
+            <div
+              id="firmware-start-reason"
+              data-testid="firmware-start-reason"
+              className="flex items-start gap-1.5 rounded-lg border border-warn-line bg-warn-soft px-2.5 py-1.5 text-[0.65625rem] leading-snug text-warn"
             >
-              {t('common:reset')}
-            </Button>
+              <AlertTriangle className="mt-0.5 size-3 flex-none" aria-hidden="true" />
+              <span>
+                <span className="font-semibold">{t('settings:firmware.startBlocked')}</span>{' '}
+                {blockerText}
+              </span>
+            </div>
           ) : null}
         </div>
 
