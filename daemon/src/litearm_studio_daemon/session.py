@@ -402,6 +402,11 @@ class _LatestWinsExecutor:
       FIFO 队列会让第 3..N 条一直等下去 —— issue #281 里 8 条并发 span、最长
       50s 的延迟就是这样堆出来的。这里只保留**一条在跑 + 一条在等**, 新目标
       到达时把在等的那条直接判为 superseded, 让它的 RPC 立刻落地。
+
+    新旧顺序由调用方在**准入临界区**里取的单调序号 (`seq`) 决定, 不是
+    `submit()` 的到达顺序: 多条 supersede 命令可以同时过审, 准入与
+    `submit()` 之间的线程调度可能把旧目标晚些才交进来 (PR #283 review)。
+    没有 `seq` 的调用保持原语义 (谁后 submit 谁最新)。
     """
 
     def __init__(self, thread_name: str):
@@ -411,6 +416,8 @@ class _LatestWinsExecutor:
         self._pending: Optional[Tuple[Future, Callable[[], Any]]] = None
         self._running = False
         self._closed = False
+        #: 已接受的最大序号; 比它更旧的提交直接判 superseded。
+        self._latest_seq: Optional[int] = None
 
     @property
     def pending(self) -> bool:
@@ -419,8 +426,12 @@ class _LatestWinsExecutor:
             return self._pending is not None
 
     def submit(self, fn: Callable[..., Any], *args: Any,
-               **kwargs: Any) -> Future:
-        """提交一条任务; 排队中的旧任务会被判为 superseded。"""
+               seq: Optional[int] = None, **kwargs: Any) -> Future:
+        """提交一条任务; 排队中的旧任务会被判为 superseded。
+
+        `seq` 是准入锁内分配的单调序号: 比已接受的最大序号更旧的提交
+        立刻判 superseded, 即使它比更新的目标更晚到达 `submit()`。
+        """
 
         def job() -> Any:
             return fn(*args, **kwargs)
@@ -428,10 +439,16 @@ class _LatestWinsExecutor:
         fut: Future = Future()
         replaced: Optional[Future] = None
         closed = False
+        stale = False
         with self._lock:
             if self._closed:
                 closed = True
+            elif (seq is not None and self._latest_seq is not None
+                  and seq < self._latest_seq):
+                stale = True
             else:
+                if seq is not None:
+                    self._latest_seq = seq
                 if self._pending is not None:
                     replaced = self._pending[0]
                 self._pending = (fut, job)
@@ -443,6 +460,9 @@ class _LatestWinsExecutor:
         # 提交任务, 持锁结算会把自己锁死。
         if closed:
             fut.set_exception(RuntimeError("接管执行器已关闭"))
+        elif stale:
+            fut.set_exception(litearm.MotionSupersededError(
+                "这条关节运动已被更新的目标接管"))
         elif replaced is not None and not replaced.done():
             replaced.set_exception(litearm.MotionSupersededError(
                 "这条关节运动已被更新的目标接管"))
@@ -567,6 +587,9 @@ class Session:
         self._zero_g_since: Optional[float] = None
         #: 运动在飞计数 (不是 bool: 同一瞬间可能既有在途、又有刚提交的)
         self._motion_count = 0
+        #: 接管 `movej` 的单调序号 —— 在准入锁内分配, 传给 `_LatestWinsExecutor`
+        #: 决定新旧, 不依赖锁外 `submit()` 的到达顺序 (PR #283 review)。
+        self._motion_seq = 0
         #: 更新安装闸门 —— 由守护进程在构造后注入 (见 `set_command_gate`)。它在
         #: **命令准入的同一临界区**里被调用, 关掉"命令已通过服务层检查、但还没
         #: 计入在飞运动"的窗口: 安装一旦占位, 这条命令就不能再起飞。
@@ -1660,6 +1683,8 @@ class Session:
         #: `movej` 会先作废在途笛卡尔规划, 再从当前状态收口 (SDK 称为受控接管)。
         #: `movel`/`home` 仍受运动互斥, 不许无提示地抢占。
         supersede = m == "movej" and params.get("supersede") is True
+        #: 接管命令在准入锁内取得的单调序号 (见 `_LatestWinsExecutor`)。
+        supersede_seq: Optional[int] = None
         with self._lock:
             if m not in COMMANDS:
                 raise UnknownCommandError(m, sorted(COMMANDS))
@@ -1683,6 +1708,11 @@ class Session:
                 # 运动命令一起步就占坑: 提交是同步的, 所以"在途"从这一刻起成立,
                 # 于是同一瞬间来的第二条运动命令必然看到 (而不会两条都过审)。
                 self._motion_count += 1
+                if supersede:
+                    # supersede 命令绕过运动互斥, 多条可以同时过审; 新旧由这里
+                    # 的准入顺序定序, 不能靠随后锁外 `submit()` 的到达顺序。
+                    self._motion_seq += 1
+                    supersede_seq = self._motion_seq
 
         #: 本次运动是否以"等不到到位"收场 —— 收场时 `finally` 要把它记成结果未知。
         motion_timed_out = False
@@ -1720,6 +1750,9 @@ class Session:
             else:
                 executor = self._executor
             try:
+                if supersede:
+                    return executor.submit(self._run_command, arm, m, params,
+                                           on_event, seq=supersede_seq).result()
                 return executor.submit(self._run_command, arm, m, params,
                                        on_event).result()
             except litearm.MotionSupersededError:

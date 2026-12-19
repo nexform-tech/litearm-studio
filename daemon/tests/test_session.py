@@ -576,6 +576,98 @@ def test_latest_wins_executor_replaces_a_pending_job() -> None:
     executor.shutdown(wait=True)
 
 
+def test_latest_wins_executor_rejects_an_older_sequence() -> None:
+    """新旧按准入序号判定: 更旧的目标晚到 submit() 也必须被丢弃。
+
+    准入锁与 `submit()` 不在同一个临界区, 旧目标可能比新目标更晚交进来;
+    若按到达顺序, 它会把排队中的新目标顶掉甚至在其后执行 (PR #283 review)。
+    """
+    executor = _LatestWinsExecutor("test-latest-wins-seq")
+    started = threading.Event()
+    release = threading.Event()
+    calls: list[str] = []
+
+    def first() -> str:
+        calls.append("first")
+        started.set()
+        assert release.wait(5.0)
+        return "first"
+
+    a = executor.submit(first, seq=1)
+    assert started.wait(5.0)
+    newer = executor.submit(lambda: calls.append("newer") or "newer", seq=3)
+    assert executor.pending is True
+    # 序号 2 比已接受的 3 旧: 即使更晚 submit(), 也立刻判 superseded,
+    # 不能顶掉排队中的 newer。
+    older = executor.submit(lambda: calls.append("older") or "older", seq=2)
+    with pytest.raises(litearm.MotionSupersededError):
+        older.result(timeout=1.0)
+    assert executor.pending is True
+
+    release.set()
+    assert a.result(timeout=2.0) == "first"
+    assert newer.result(timeout=2.0) == "newer"
+    assert calls == ["first", "newer"]
+    executor.shutdown(wait=True)
+
+
+def test_superseding_movejs_order_comes_from_admission_not_submit(
+        fake_session: Session) -> None:
+    """准入序号决定接管顺序: 先过审的旧目标晚到 submit() 也会被丢弃。"""
+    arm = fake_session._arm
+    executor = fake_session._supersede_executor
+    original_submit = executor.submit
+    first_admitted = threading.Event()
+    second_submitted = threading.Event()
+    ran: list[float] = []
+    failures: dict[str, BaseException] = {}
+    submit_lock = threading.Lock()
+    submit_calls = 0
+
+    def fake_movej(_q, speed=1.0):
+        ran.append(speed)
+
+    def delayed_submit(fn, *args, **kwargs):
+        nonlocal submit_calls
+        with submit_lock:
+            submit_calls += 1
+            mine = submit_calls
+        if mine == 1:
+            # 旧目标先拿到准入序号, 但在锁外被调度拖住, 晚于新目标 submit()。
+            first_admitted.set()
+            assert second_submitted.wait(5.0)
+            return original_submit(fn, *args, **kwargs)
+        fut = original_submit(fn, *args, **kwargs)
+        second_submitted.set()
+        return fut
+
+    def run(name: str, speed: float) -> None:
+        try:
+            fake_session.execute("movej", {"q": Q7, "speed": speed,
+                                           "supersede": True})
+        except BaseException as exc:  # noqa: BLE001 - 用例要断言异常类型
+            failures[name] = exc
+
+    arm.movej = fake_movej  # type: ignore[method-assign]
+    executor.submit = delayed_submit  # type: ignore[method-assign]
+    try:
+        first = threading.Thread(target=run, args=("first", 0.3))
+        first.start()
+        assert first_admitted.wait(5.0), "旧目标没有拿到准入 —— 用例前提不成立"
+        second = threading.Thread(target=run, args=("second", 0.4))
+        second.start()
+        first.join(5.0)
+        second.join(5.0)
+    finally:
+        executor.submit = original_submit  # type: ignore[method-assign]
+    assert not first.is_alive() and not second.is_alive()
+    assert isinstance(failures.get("first"), litearm.MotionSupersededError)
+    assert "second" not in failures
+    # 按 submit() 到达顺序, 0.3 会顶掉 0.4; 按准入序号, 只有 0.4 下发。
+    assert ran == [0.4]
+    assert fake_session.motion_in_flight() is False
+
+
 def test_latest_wins_executor_drops_pending_jobs_on_shutdown() -> None:
     executor = _LatestWinsExecutor("test-latest-wins-close")
     started = threading.Event()
