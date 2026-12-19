@@ -488,6 +488,23 @@ class _LatestWinsExecutor:
                 if not fut.done():
                     fut.set_result(value)
 
+    def cancel_pending(self, exc: BaseException) -> bool:
+        """取消排队中的那一条 (在跑的那条不动), 并用 `exc` 结算它的 Future。
+
+        用于断开/收尾时作废旧会话的运动: 排队中的目标还没交给 SDK, 不能等它
+        在旧链路上发出去之后再收场。返回是否真的取消了一条。
+        """
+        pending: Optional[Future] = None
+        with self._lock:
+            if self._pending is not None:
+                pending = self._pending[0]
+                self._pending = None
+        # 在锁外结算, 理由同 `submit`。
+        if pending is not None and not pending.done():
+            pending.set_exception(exc)
+            return True
+        return False
+
     def shutdown(self, wait: bool = True) -> None:
         """关闭; 排队中的任务判为 superseded, 在跑的那条按 `wait` 等完。"""
         pending: Optional[Future] = None
@@ -1101,9 +1118,17 @@ class Session:
                 self._status = "disconnected"
                 self._last_error = None
                 self._resolved_port = None
-                obs.info(obs.DISCONNECTED, body="断开 (当时没有链路)",
-                         fields={"cancelled": bool(was_busy)})
-                return was_busy
+                no_arm = True
+            else:
+                no_arm = False
+        # 旧会话的排队接管命令必须在这里作废 (在锁外结算 Future): 它跑在独立的
+        # `_supersede_executor` 上, 不排在 `_close_arm` 后面, 否则会在断开之后仍把
+        # 目标发给旧链路 (issue #307)。
+        self._supersede_executor.cancel_pending(self._session_closed_error())
+        if no_arm:
+            obs.info(obs.DISCONNECTED, body="断开 (当时没有链路)",
+                     fields={"cancelled": bool(was_busy)})
+            return was_busy
         self._stop_polling()
         arm = self._take_arm()
         if arm is not None:
@@ -1124,6 +1149,11 @@ class Session:
                  fields={"port": closed_port, "had_link": arm is not None})
         self._broadcast({"t": "conn", **self.arm_info()})
         return True
+
+    @staticmethod
+    def _session_closed_error() -> litearm.NotConnectedError:
+        """旧会话被断开/作废时, 排队中的关节运动的明确收场错误。"""
+        return litearm.NotConnectedError("连接已断开, 排队中的关节运动已取消")
 
     def _take_arm(self) -> Optional[Arm]:
         with self._lock:
@@ -1685,6 +1715,8 @@ class Session:
         supersede = m == "movej" and params.get("supersede") is True
         #: 接管命令在准入锁内取得的单调序号 (见 `_LatestWinsExecutor`)。
         supersede_seq: Optional[int] = None
+        #: 准入时的连接代次 —— 派发前据此确认这条命令仍属于当前会话 (issue #307)。
+        session_gen: Optional[int] = None
         with self._lock:
             if m not in COMMANDS:
                 raise UnknownCommandError(m, sorted(COMMANDS))
@@ -1704,6 +1736,10 @@ class Session:
                 self._upgrade_pending = True
             if m in MOTION_COMMANDS and self._motion_in_flight_locked() and not supersede:
                 raise MotionBusyError(m)
+            if m in MOTION_COMMANDS or m in TAKEOVER_COMMANDS:
+                # 所有会下发运动目标的命令都记下准入代次: 真正派发前要确认会话
+                # 还是同一个 (见 `_run_command` 的 issue #307 守卫)。
+                session_gen = self._connect_gen
             if m in MOTION_COMMANDS:
                 # 运动命令一起步就占坑: 提交是同步的, 所以"在途"从这一刻起成立,
                 # 于是同一瞬间来的第二条运动命令必然看到 (而不会两条都过审)。
@@ -1719,6 +1755,8 @@ class Session:
         #: 这条接管命令是否**根本没跑** (在排队时被更新的目标替换)。这种收场
         #: 不能当作"接管成功"去清掉上一条的结果未知状态 —— 臂可能还在走。
         motion_superseded = False
+        #: 同样没跑、但原因是会话已断开而被取消 (issue #307)。
+        motion_cancelled = False
         try:
             if m == "activate":
                 # ⚠ 激活**不占**命令执行器等网络, 见 `_activate` 的两段式说明。
@@ -1752,14 +1790,20 @@ class Session:
             try:
                 if supersede:
                     return executor.submit(self._run_command, arm, m, params,
-                                           on_event, seq=supersede_seq).result()
+                                           on_event, seq=supersede_seq,
+                                           session_gen=session_gen).result()
                 return executor.submit(self._run_command, arm, m, params,
-                                       on_event).result()
+                                       on_event, session_gen=session_gen).result()
             except litearm.MotionSupersededError:
                 # 排队时被更新的目标替换 —— 这条命令没有下发给臂, 也没有
                 # "接管成功"可言。让调用方拿到明确的 superseded, 而不是
                 # 等到 15s 超时。
                 motion_superseded = True
+                raise
+            except litearm.NotConnectedError:
+                # 排队期间会话已断开 (issue #307): 同样没有下发, 不能当成一次
+                # 成功接管去清掉上一条的"结果未知"。
+                motion_cancelled = True
                 raise
             except litearm.MotionTimeoutError:
                 # 超时 = 停止等待, **不是**叫停机械臂。臂可能还在走, 交给
@@ -1775,7 +1819,7 @@ class Session:
                     self._motion_count = max(0, self._motion_count - 1)
                     if motion_timed_out:
                         self._mark_motion_unknown_locked()
-                    elif supersede and not motion_superseded:
+                    elif supersede and not motion_superseded and not motion_cancelled:
                         # 接管 movej 真的跑完 ⇒ 旧的"结果未知"已经被这一条覆盖。
                         self._clear_motion_unknown_locked()
 
@@ -1827,8 +1871,20 @@ class Session:
                  trace_id=obs.current_trace() if trace is _TRACE_UNSET else trace)
 
     def _run_command(self, arm: Arm, m: str, p: dict,
-                     on_event: Optional[Callable[[dict], None]]) -> Any:
+                     on_event: Optional[Callable[[dict], None]], *,
+                     session_gen: Optional[int] = None) -> Any:
         """在命令执行器线程上跑一条 SDK 调用 (串行域内)。"""
+        if session_gen is not None:
+            # 排队的接管命令在**真正派发前**再确认一次会话归属 —— 与 `disconnect()`
+            # 的代次递增在同一把 `_lock` 下同步 (issue #307)。只在 `submit()` 前查
+            # 不够: 命令可能已经过了准入、在 `_LatestWinsExecutor` 里排队或刚被取出;
+            # 断开之后它一字节都不许再写进旧链路。
+            with self._lock:
+                current = (self._connect_gen == session_gen
+                           and self._arm is arm
+                           and self._status == "connected")
+            if not current:
+                raise self._session_closed_error()
         if m in FLASH_STALL_COMMANDS:
             # ⚠ 派发**之前**也落一次让路窗口 (见 `FLASH_STALL_GRACE_S`): 擦写可能在命令
             # 还在途中就开始了, 而这一条命令本身可能一直不返回。
