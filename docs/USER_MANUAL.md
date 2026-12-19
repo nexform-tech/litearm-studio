@@ -259,13 +259,13 @@ The LiteGrip two-finger parallel gripper shares the arm's CAN bus and fills the 
 
 The **Taught trajectories** card at the bottom of the control area, below the joint card (shown in Joint mode; Cartesian mode shows the waypoint list in the same slot), records a zero-gravity drag as a replayable joint trajectory. Each row shows its sequence number, name, sample count, recorded duration and creation date.
 
-- Start recording: enter zero gravity, support the arm, then click **Start recording**. Every state-frame update is recorded with its actual elapsed timestamp, joint angles (`q`) and joint velocities (`dq`); the header shows a live recording indicator with the sample count and elapsed time;
+- Start recording: support the arm, then click **Start recording** once the arm is ready. If the arm is not in zero gravity yet, it enters zero-gravity mode automatically first (the button shows **Entering zero gravity…**) and recording starts once that succeeds; if entering fails, recording does not start and a notice is shown. Every state-frame update is recorded with its actual elapsed timestamp, joint angles (`q`) and joint velocities (`dq`); the header shows a live recording indicator with the sample count and elapsed time;
 - Stop recording: click **Stop recording**. A take with fewer than 2 samples is discarded; every other sample is kept as recorded — no reduction to a fixed point count and no resampling of the timing;
 - Name and save: enter a name and click **Save**. The library holds up to 10 trajectories in local browser storage and survives a refresh; when it is full, saving is refused with a notice and the take stays pending until you delete one;
 - Replay: leave zero gravity first, then click the play button on a trajectory row. The confirmation dialog shows the sample count, recorded duration and date, and lets you choose a replay speed multiplier (0.5×, 1×, 1.5× or 2×, default 1×) with the estimated replay time. Replay follows the recorded timestamps at the chosen multiplier and streams joint-follow commands (no per-point blocking move or arrival gate); the global speed slider does not cap it. A progress bar tracks the current sample, elapsed and recorded time. Click the stop button on the row to cancel — it shows **Stopping…** until the controller confirms the stop. STOP, disable, a fault, entering zero gravity, or a lost connection also stops it;
 - Failures and locking: a replay failure keeps the last progress visible and reports the failure stage, sample index/total and error message; while a replay is active, other motion controls (home, ready pose, zero gravity, joint jog, Cartesian jog/movel and waypoint run) are locked;
 - Rename / delete: the pencil opens a rename dialog; the trash button asks for confirmation before deleting;
-- ⚠ Recording is only allowed in zero gravity; leaving the mode discards the current take. Confirm the path is clear and keep STOP reachable before replaying.
+- ⚠ Clicking **Start recording** enters zero gravity automatically when needed; leaving zero gravity discards the current take. Confirm the path is clear and keep STOP reachable before replaying.
 
 ## 4. Logs
 
