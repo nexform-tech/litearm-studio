@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
-import { LineChart } from 'lucide-react'
+import { ChevronDown, ChevronUp, LineChart } from 'lucide-react'
 import {
   Chart as ChartJS,
   CategoryScale,
@@ -133,6 +133,10 @@ export type MetricsPanelProps = {
    * 「指标名 / 单位 / 轴」那一行。控制页把曲线垫在「当前位姿」底下时用它。
    */
   compact?: boolean
+  /** 收起时只保留标题行；由控制页的“显示/隐藏关节指标”开关驱动。 */
+  collapsed?: boolean
+  /** 提供时在标题行右侧渲染收起/展开按钮。 */
+  onToggleCollapsed?: () => void
 }
 
 export function MetricsPanel({
@@ -148,6 +152,8 @@ export function MetricsPanel({
   chips,
   selectAll,
   compact = false,
+  collapsed = false,
+  onToggleCollapsed,
 }: MetricsPanelProps) {
   const { t, i18n } = useTranslation(['common'])
 
@@ -232,6 +238,20 @@ export function MetricsPanel({
             boxShadow: '0 0.0625rem 0.125rem rgba(16,24,40,.1)',
           }}
         />
+        {onToggleCollapsed ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={onToggleCollapsed}
+            aria-expanded={!collapsed}
+            data-testid="metrics-collapse"
+            className="h-auto gap-1 px-1.5 py-0.5 text-[0.71875rem] text-muted-foreground"
+          >
+            {collapsed ? <ChevronDown className="size-3.5" /> : <ChevronUp className="size-3.5" />}
+            {t(collapsed ? 'common:metrics.show' : 'common:metrics.hide')}
+          </Button>
+        ) : null}
         <Button
           type="button"
           variant="ghost"
@@ -243,6 +263,8 @@ export function MetricsPanel({
         </Button>
       </div>
 
+      {collapsed ? null : (
+        <>
       {/* 第二行：关节列表独占一行，一颗关节一个复选框，行尾是「全选」—— 原来的颜色线段
           只是图例，勾选才是"这条曲线画不画"这个动作本身，复选框把它变成可点的控件。
           复选框的强调色仍取该关节的曲线色，勾上时颜色与图上的曲线一一对应。
@@ -328,9 +350,11 @@ export function MetricsPanel({
           </div>
         </div>
       ) : null}
+        </>
+      )}
 
       {/* 提示框挂在 body 上：卡片的 overflow-hidden 和左列的滚动容器都裁不到它。 */}
-      {hover
+      {hover && !collapsed
         ? createPortal(
             <div
               data-testid="metric-tooltip"

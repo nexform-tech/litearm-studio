@@ -72,7 +72,9 @@
     "noLiveData": "Disconnected · No real-time data",
     "selectAll": "Select All",
     "pause": "Pause",
-    "resume": "Resume"
+    "resume": "Resume",
+    "show": "Show joint metrics",
+    "hide": "Hide joint metrics"
   },
   "render": {
     "webglUnsupported": "WebGL is unavailable in this environment, so the arm model cannot be shown. Check the graphics driver, or use a browser that supports WebGL.",
@@ -194,8 +196,17 @@
     "firmwareFlashFailed": "Flashing failed: {{message}}. The affected sectors were erased back to blank where possible, so you can retry; repeated failures need an SWD probe",
     "firmwareReconnectFailed": "The firmware was written and verified by read-back, but the controller could not be reconnected: {{message}}",
     "firmwareCancelled": "The update was cancelled (cancelling has no effect once flashing has started)",
+    "cartesianPlanFailed": "Cartesian path planning failed: a waypoint is unreachable, out of limits or the path is invalid; the arm did not move. Adjust the waypoints and try again",
+    "ikFailed": "No inverse-kinematics solution: the target pose is unreachable or the joint solution jumps too far between waypoints. Adjust the pose and try again",
+    "cartReplyLost": "Cartesian motion reply was lost, so the outcome is unknown: the arm may already have moved. Read the current pose to confirm before sending anything again",
+    "invalidCommand": "Invalid command parameters: check the target values, waypoint count and speed range",
+    "cartInFlight": "A Cartesian motion is already in flight: wait for it to finish or stop it before starting another",
+    "zeroGActive": "Zero-gravity mode is active, so this motion was refused: exit zero gravity first",
+    "motionSuperseded": "This motion was superseded by a newer motion command (not a fault)",
+    "unsupportedByFirmware": "The current firmware does not support this command: update the controller firmware",
     "updateRequired": "A required update must be installed before the arm can move. Open Settings → About & updates and install it.",
-    "updateInProgress": "An update is being installed and the application will restart shortly. Wait for the new version to open before moving the arm."
+    "updateInProgress": "An update is being installed and the application will restart shortly. Wait for the new version to open before moving the arm.",
+    "trajectoryReplayFailed": "Trajectory replay failed: {{message}}"
   },
   "zero_gravity": "Zero-gravity"
 }

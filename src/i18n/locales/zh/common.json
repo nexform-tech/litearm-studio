@@ -72,7 +72,9 @@
     "noLiveData": "未连接 · 无实时数据",
     "selectAll": "全选",
     "pause": "暂停",
-    "resume": "继续"
+    "resume": "继续",
+    "show": "显示关节指标",
+    "hide": "隐藏关节指标"
   },
   "render": {
     "webglUnsupported": "当前环境不支持 WebGL，无法显示机械臂模型。请检查显卡驱动或使用支持 WebGL 的浏览器。",
@@ -194,8 +196,17 @@
     "firmwareFlashFailed": "烧录失败：{{message}}。设备已被尽量擦回空白，可以直接重试；若反复失败需要 SWD 探针救机",
     "firmwareReconnectFailed": "固件已经写入并通过读回校验，但没能重新连上控制器：{{message}}",
     "firmwareCancelled": "升级已取消（若已进入烧录相位，取消不再生效）",
+    "cartesianPlanFailed": "笛卡尔路径规划失败：路点不可达、越限位或轨迹不成立，机械臂未移动。请调整路点后重试",
+    "ikFailed": "逆运动学无解：目标位姿不可达，或相邻路点关节解跳变过大。请调整位姿后重试",
+    "cartReplyLost": "笛卡尔运动应答丢失，结局未知：机械臂可能已经移动。请先回读当前位姿确认，不要直接重发",
+    "invalidCommand": "命令参数非法：请检查目标值、路点数量与速度范围",
+    "cartInFlight": "已有一条笛卡尔运动在途：请等待它结束或先停止，再发起新的运动",
+    "zeroGActive": "零重力模式进行中，该运动被拒绝：请先退出零重力再操作",
+    "motionSuperseded": "这条运动已被新的运动指令接管（不是故障）",
+    "unsupportedByFirmware": "当前固件不支持这条命令：请升级控制器固件",
     "updateRequired": "当前版本必须更新后才能操作机械臂。请到「设置 → 关于与更新」安装更新。",
-    "updateInProgress": "更新正在安装，程序即将重启；请等新版本启动完成后再操作机械臂。"
+    "updateInProgress": "更新正在安装，程序即将重启；请等新版本启动完成后再操作机械臂。",
+    "trajectoryReplayFailed": "轨迹回放失败：{{message}}"
   },
   "zero_gravity": "零重力"
 }

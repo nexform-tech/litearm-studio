@@ -51,6 +51,27 @@ def error_to_dict(exc: BaseException, method: Optional[str] = None) -> dict:
     reason = getattr(exc, "reason", None)
     if isinstance(reason, str) and reason:
         out["reason"] = reason
+    # 轨迹回放的失败带**进度定位** (阶段/采样点/已走毫秒), 界面据此把"停在哪"说清楚。
+    # 与 reason 同一条纪律: 有才填, 不猜; int 字段排除 bool (`True` 不是采样序号)。
+    stage = getattr(exc, "stage", None)
+    if isinstance(stage, str) and stage:
+        out["stage"] = stage
+    for attr, key in (("sample_index", "sampleIndex"),
+                      ("sample_total", "sampleTotal"),
+                      ("elapsed_ms", "elapsedMs")):
+        val = getattr(exc, attr, None)
+        if isinstance(val, bool) or not isinstance(val, int):
+            continue
+        out[key] = int(val)
+    cause = getattr(exc, "cause", None)
+    if cause is not None:
+        out["causeKind"] = type(cause).__name__
+        out["causeMsg"] = str(cause)
+        for attr, key in (("cmd", "causeCmd"), ("code", "causeCode")):
+            val = getattr(cause, attr, None)
+            if isinstance(val, bool) or not isinstance(val, int):
+                continue
+            out[key] = int(val)
     return out
 
 
@@ -61,6 +82,30 @@ class DaemonError(Exception):
     把"前端发来一个不在白名单里的命令"混进去, 会让调用方那句
     `except LiteArmError` 把一个纯协议错误读成设备故障。
     """
+
+
+class TrajectoryReplayError(DaemonError):
+    """示教轨迹回放失败 (`kind` = `TrajectoryReplayError`)。
+
+    除了可读的 `msg`, 还带进度定位:
+
+    * `stage` —— `precondition` | `approach` | `stream` | `hold` | `stop`；
+    * `sample_index` / `sample_total` —— 失败时所在的 1 基采样点与总数；
+    * `elapsed_ms` —— 失败时的轨迹时间 (毫秒)；
+    * `cause` —— 原始 SDK 异常 (若有; `error_to_dict` 会拆成 `causeKind`/`causeMsg`
+      以及可能的 `causeCmd`/`causeCode`)。
+    """
+
+    def __init__(self, message: str = "", *, stage: str = "",
+                 sample_index: int = 1, sample_total: int = 0,
+                 elapsed_ms: int = 0,
+                 cause: Optional[BaseException] = None):
+        super().__init__(message)
+        self.stage = str(stage)
+        self.sample_index = int(sample_index)
+        self.sample_total = int(sample_total)
+        self.elapsed_ms = int(elapsed_ms)
+        self.cause = cause
 
 
 class UnknownCommandError(DaemonError):

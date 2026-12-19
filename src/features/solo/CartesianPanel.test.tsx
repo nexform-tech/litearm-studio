@@ -1,9 +1,9 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
 import type { PadCell } from '@/components/DirectionPad'
 import type { SegItem } from '@/components/SegmentedControl'
-import { CartesianPanel } from './CartesianPanel'
+import { CartesianPanel, type MovePathResult } from './CartesianPanel'
 
 // vitest 未开 globals，RTL 的自动 cleanup 不会注册：不手动挂 afterEach 的话，
 // 上一个用例的 DOM 会留在 document 里，queryByText 会命中别人的节点。
@@ -38,8 +38,29 @@ const rotCells: PadCell[] = [
   ['RY+', '绕基Y'],
 ]
 
-function renderPanel(overrides: Partial<Parameters<typeof CartesianPanel>[0]> = {}) {
-  return render(
+type PoseInput = {
+  pos: [number, number, number]
+  rpy: [number, number, number]
+}
+
+type Deferred<T> = {
+  promise: Promise<T>
+  resolve: (value: T) => void
+  reject: (err: unknown) => void
+}
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void
+  let reject!: (err: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+function panel(overrides: Partial<Parameters<typeof CartesianPanel>[0]> = {}) {
+  return (
     <CartesianPanel
       frames={frames}
       transCells={transCells}
@@ -51,10 +72,566 @@ function renderPanel(overrides: Partial<Parameters<typeof CartesianPanel>[0]> = 
       rotStep="5 °"
       setTransStep={vi.fn()}
       setRotStep={vi.fn()}
+      zeroGravity={false}
+      fault={false}
+      speed={50}
       {...overrides}
-    />,
+    />
   )
 }
+
+function renderPanel(overrides: Partial<Parameters<typeof CartesianPanel>[0]> = {}) {
+  return render(panel(overrides))
+}
+
+function waypointRows() {
+  return screen.queryAllByTestId(/^waypoint-\d+$/)
+}
+
+async function clickAndFlush(el: HTMLElement) {
+  await act(async () => {
+    fireEvent.click(el)
+    for (let i = 0; i < 10; i++) await Promise.resolve()
+  })
+}
+
+/** Render the panel and record the given poses through the real Record button. */
+async function seedWaypoints(
+  poses: PoseInput[],
+  overrides: Partial<Parameters<typeof CartesianPanel>[0]> = {},
+) {
+  const onSyncCurrentPose = vi.fn()
+  for (const p of poses) onSyncCurrentPose.mockResolvedValueOnce(p)
+  const utils = renderPanel({ onSyncCurrentPose, ...overrides })
+  for (let i = 0; i < poses.length; i++) {
+    fireEvent.click(screen.getByTestId('waypoint-add'))
+    await waitFor(() => expect(waypointRows()).toHaveLength(i + 1))
+  }
+  return { ...utils, onSyncCurrentPose }
+}
+
+function rowButton(index: number, label: string) {
+  const row = within(screen.getByTestId(`waypoint-${index}`))
+  return row.getByRole('button', { name: label }) as HTMLButtonElement
+}
+
+function poseInput(label: string) {
+  return screen.getByLabelText(label) as HTMLInputElement
+}
+
+const poseA: PoseInput = { pos: [0.1, 0.2, 0.3], rpy: [0.01, 1.5, 0.02] }
+const poseB: PoseInput = { pos: [0.4, 0.5, 0.6], rpy: [0.03, 1.55, 0.04] }
+const poseC: PoseInput = { pos: [0.7, 0.8, 0.9], rpy: [0.05, 1.6, 0.06] }
+
+const toPose = (p: PoseInput) => [...p.pos, ...p.rpy]
+
+describe('CartesianPanel waypoint list', () => {
+  beforeEach(async () => {
+    await i18n.changeLanguage('zh')
+  })
+
+  it('records the current pose and runs the collected waypoints after confirmation', async () => {
+    const onMovePath = vi.fn().mockResolvedValue({ ok: true, settled: true })
+    await seedWaypoints([poseA, poseB], { onMovePath })
+
+    expect(screen.getByTestId('waypoint-count').textContent).toContain('2/32')
+
+    fireEvent.click(screen.getByTestId('waypoint-run'))
+    expect(onMovePath).not.toHaveBeenCalled()
+    const dialog = screen.getByTestId('waypoint-run-dialog')
+    expect(within(dialog).getByText(i18n.t('solo:cartesian.waypoints.runConfirmTitle'))).toBeTruthy()
+    expect(dialog.textContent).toContain('2')
+    expect(dialog.textContent).toContain('50%')
+
+    fireEvent.click(screen.getByTestId('waypoint-run-cancel'))
+    expect(screen.queryByTestId('waypoint-run-dialog')).toBeNull()
+    expect(onMovePath).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByTestId('waypoint-run'))
+    await clickAndFlush(screen.getByTestId('waypoint-run-confirm'))
+    expect(onMovePath).toHaveBeenCalledTimes(1)
+    expect(onMovePath.mock.calls[0][0]).toEqual([toPose(poseA), toPose(poseB)])
+  })
+
+  it('shows the configured speed and count in the run confirmation', async () => {
+    const onMovePath = vi.fn().mockResolvedValue({ ok: true, settled: true })
+    await seedWaypoints([poseA], { speed: 80, onMovePath })
+    fireEvent.click(screen.getByTestId('waypoint-run'))
+    const dialog = screen.getByTestId('waypoint-run-dialog')
+    expect(dialog.textContent).toContain('80%')
+    expect(dialog.textContent).toContain('1')
+  })
+
+  it('does not record when the current pose cannot be read', async () => {
+    const onSyncCurrentPose = vi.fn().mockResolvedValue(null)
+    renderPanel({ onSyncCurrentPose })
+
+    fireEvent.click(screen.getByTestId('waypoint-add'))
+    await waitFor(() => expect(onSyncCurrentPose).toHaveBeenCalledTimes(1))
+    expect(screen.queryByText('#1')).toBeNull()
+  })
+
+  it('rejects a recorded pose with non-finite values', async () => {
+    const onSyncCurrentPose = vi.fn().mockResolvedValue({
+      pos: [0.1, Number.NaN, 0.3],
+      rpy: [0, 1.5, 0],
+    })
+    renderPanel({ onSyncCurrentPose })
+
+    fireEvent.click(screen.getByTestId('waypoint-add'))
+    await waitFor(() =>
+      expect(screen.getByText(i18n.t('solo:cartesian.waypoints.invalidPose'))).toBeTruthy(),
+    )
+    expect(waypointRows()).toHaveLength(0)
+  })
+
+  it('rounds a loaded waypoint to 4 decimals and updates the target fields', async () => {
+    await seedWaypoints([
+      {
+        pos: [0.123456, 0.00004, 0.5],
+        rpy: [0.123456, 1.23456, 0.987654],
+      },
+    ])
+
+    fireEvent.click(screen.getByTestId('waypoint-0'))
+
+    expect(poseInput('X (m)').value).toBe('0.1235')
+    expect(poseInput('Y (m)').value).toBe('0')
+    expect(poseInput('Z (m)').value).toBe('0.5')
+    expect(poseInput('Roll (rad)').value).toBe('0.1235')
+    expect(poseInput('Pitch (rad)').value).toBe('1.2346')
+    expect(poseInput('Yaw (rad)').value).toBe('0.9877')
+    expect(screen.getByTestId('waypoint-0').getAttribute('aria-current')).toBe('true')
+  })
+
+  it('supports selection, replace, reorder, remove and clear with confirmations', async () => {
+    await seedWaypoints([poseA, poseB])
+
+    // Selection follows the row.
+    fireEvent.click(screen.getByTestId('waypoint-1'))
+    expect(screen.getByTestId('waypoint-1').getAttribute('aria-current')).toBe('true')
+    expect(screen.getByTestId('waypoint-0').getAttribute('aria-current')).toBeNull()
+
+    // Replace selected uses the target fields.
+    fireEvent.click(screen.getByTestId('waypoint-0'))
+    fireEvent.change(poseInput('X (m)'), { target: { value: '0.5' } })
+    fireEvent.click(screen.getByTestId('waypoint-replace'))
+    expect(screen.getByTestId('waypoint-0').textContent).toContain('X 0.500')
+
+    // Reorder moves the selected waypoint and keeps it selected.
+    fireEvent.click(rowButton(0, i18n.t('solo:cartesian.waypoints.down')))
+    expect(screen.getByTestId('waypoint-0').textContent).toContain('X 0.400')
+    expect(screen.getByTestId('waypoint-1').textContent).toContain('X 0.500')
+    expect(screen.getByTestId('waypoint-1').getAttribute('aria-current')).toBe('true')
+
+    // Delete asks for confirmation and adjusts selection.
+    fireEvent.click(rowButton(0, i18n.t('solo:cartesian.waypoints.remove')))
+    const deleteDialog = screen.getByTestId('waypoint-delete-dialog')
+    expect(deleteDialog.textContent).toContain('第 1 个路点')
+    fireEvent.click(screen.getByTestId('waypoint-delete-cancel'))
+    expect(waypointRows()).toHaveLength(2)
+
+    fireEvent.click(rowButton(0, i18n.t('solo:cartesian.waypoints.remove')))
+    fireEvent.click(screen.getByTestId('waypoint-delete-confirm'))
+    expect(waypointRows()).toHaveLength(1)
+    expect(screen.getByTestId('waypoint-0').textContent).toContain('X 0.500')
+    expect(screen.getByTestId('waypoint-0').getAttribute('aria-current')).toBe('true')
+
+    // Clear asks for confirmation.
+    fireEvent.click(screen.getByTestId('waypoint-clear'))
+    const clearDialog = screen.getByTestId('waypoint-clear-dialog')
+    expect(clearDialog.textContent).toContain('1')
+    fireEvent.click(screen.getByTestId('waypoint-clear-cancel'))
+    expect(waypointRows()).toHaveLength(1)
+
+    fireEvent.click(screen.getByTestId('waypoint-clear'))
+    fireEvent.click(screen.getByTestId('waypoint-clear-confirm'))
+    expect(waypointRows()).toHaveLength(0)
+    expect(screen.getByText(i18n.t('solo:cartesian.waypoints.empty'))).toBeTruthy()
+    expect(screen.getByTestId('waypoint-count').textContent).toContain('0/32')
+  })
+
+  it('passes a snapshot of the reordered list to onMovePath', async () => {
+    const onMovePath = vi.fn().mockResolvedValue({ ok: true, settled: true })
+    await seedWaypoints([poseA, poseB, poseC], { onMovePath })
+
+    // Move #3 up one position: [A, C, B].
+    fireEvent.click(rowButton(2, i18n.t('solo:cartesian.waypoints.up')))
+
+    fireEvent.click(screen.getByTestId('waypoint-run'))
+    await clickAndFlush(screen.getByTestId('waypoint-run-confirm'))
+
+    expect(onMovePath).toHaveBeenCalledTimes(1)
+    expect(onMovePath.mock.calls[0][0]).toEqual([
+      toPose(poseA),
+      toPose(poseC),
+      toPose(poseB),
+    ])
+  })
+})
+
+describe('CartesianPanel waypoint gating', () => {
+  beforeEach(async () => {
+    await i18n.changeLanguage('zh')
+  })
+
+  it('disables Record/Replace/Run in zero gravity with an exit hint', async () => {
+    const onSyncCurrentPose = vi.fn().mockResolvedValue(poseA)
+    const onMovePath = vi.fn().mockResolvedValue({ ok: true, settled: true })
+    const { rerender } = renderPanel({ onSyncCurrentPose, onMovePath })
+
+    fireEvent.click(screen.getByTestId('waypoint-add'))
+    await waitFor(() => expect(waypointRows()).toHaveLength(1))
+    fireEvent.click(screen.getByTestId('waypoint-0'))
+
+    rerender(panel({ onSyncCurrentPose, onMovePath, zeroGravity: true }))
+
+    const add = screen.getByTestId('waypoint-add') as HTMLButtonElement
+    const replace = screen.getByTestId('waypoint-replace') as HTMLButtonElement
+    const run = screen.getByTestId('waypoint-run') as HTMLButtonElement
+    expect(add.disabled).toBe(true)
+    expect(replace.disabled).toBe(true)
+    expect(run.disabled).toBe(true)
+    const hint = i18n.t('solo:cartesian.waypoints.needExitZeroGravity')
+    expect(add.title).toBe(hint)
+    expect(replace.title).toBe(hint)
+    expect(run.title).toBe(hint)
+  })
+
+  it('disables Record/Replace/Run on a fault with an arm-ready hint', async () => {
+    const onSyncCurrentPose = vi.fn().mockResolvedValue(poseA)
+    const onMovePath = vi.fn().mockResolvedValue({ ok: true, settled: true })
+    const { rerender } = renderPanel({ onSyncCurrentPose, onMovePath })
+
+    fireEvent.click(screen.getByTestId('waypoint-add'))
+    await waitFor(() => expect(waypointRows()).toHaveLength(1))
+    fireEvent.click(screen.getByTestId('waypoint-0'))
+
+    rerender(panel({ onSyncCurrentPose, onMovePath, fault: true }))
+
+    const hint = i18n.t('solo:cartesian.waypoints.needEnabled')
+    for (const id of ['waypoint-add', 'waypoint-replace', 'waypoint-run']) {
+      const btn = screen.getByTestId(id) as HTMLButtonElement
+      expect(btn.disabled).toBe(true)
+      expect(btn.title).toBe(hint)
+    }
+  })
+
+  it('disables waypoint actions in sim mode, unsupported firmware and when disconnected', () => {
+    const hint = i18n.t('solo:cartesian.waypoints.needEnabled')
+    const { rerender } = renderPanel({ simMode: true })
+    expect((screen.getByTestId('waypoint-add') as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByTestId('waypoint-add') as HTMLButtonElement).title).toBe(hint)
+
+    rerender(panel({ cartUnsupported: true }))
+    expect((screen.getByTestId('waypoint-add') as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByTestId('waypoint-add') as HTMLButtonElement).title).toBe(hint)
+
+    rerender(panel({ connected: false }))
+    expect((screen.getByTestId('waypoint-add') as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByTestId('waypoint-add') as HTMLButtonElement).title).toBe(hint)
+
+    rerender(panel({ enabled: false }))
+    expect((screen.getByTestId('waypoint-add') as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByTestId('waypoint-add') as HTMLButtonElement).title).toBe(hint)
+  })
+
+  it('shows the empty hint on Run and replaceHint on Replace when disabled', () => {
+    renderPanel({ onSyncCurrentPose: vi.fn(), onMovePath: vi.fn() })
+    const run = screen.getByTestId('waypoint-run') as HTMLButtonElement
+    expect(run.disabled).toBe(true)
+    expect(run.title).toBe(i18n.t('solo:cartesian.waypoints.empty'))
+
+    const replace = screen.getByTestId('waypoint-replace') as HTMLButtonElement
+    expect(replace.disabled).toBe(true)
+    expect(replace.title).toBe(i18n.t('solo:cartesian.waypoints.replaceHint'))
+  })
+
+  it('stops at 32 waypoints and explains the limit', async () => {
+    const poses = Array.from({ length: 32 }, (_, i) => ({
+      pos: [i / 100, 0, 0.4] as [number, number, number],
+      rpy: [0, 1.57, 0] as [number, number, number],
+    }))
+    await seedWaypoints(poses)
+
+    expect(screen.getByTestId('waypoint-count').textContent).toContain('32/32')
+    const add = screen.getByTestId('waypoint-add') as HTMLButtonElement
+    expect(add.disabled).toBe(true)
+    expect(add.title).toBe(i18n.t('solo:cartesian.waypoints.atLimit'))
+  })
+})
+
+describe('CartesianPanel waypoint execution', () => {
+  beforeEach(async () => {
+    await i18n.changeLanguage('zh')
+  })
+
+  it('shows an indeterminate progress panel and reports pathDone on settle', async () => {
+    const pending = deferred<MovePathResult | null>()
+    const onMovePath = vi.fn().mockReturnValue(pending.promise)
+    await seedWaypoints([poseA, poseB], { onMovePath })
+
+    fireEvent.click(screen.getByTestId('waypoint-run'))
+    await clickAndFlush(screen.getByTestId('waypoint-run-confirm'))
+
+    const progress = screen.getByTestId('waypoint-progress')
+    expect(progress.getAttribute('role')).toBe('progressbar')
+    const runningText = i18n.t('solo:cartesian.waypoints.running', { total: 2 })
+    expect(progress.getAttribute('aria-valuetext')).toBe(runningText)
+    expect(within(progress).getByText(runningText)).toBeTruthy()
+    // No fake per-point index.
+    expect(progress.textContent).not.toContain('1/2')
+
+    await act(async () => {
+      pending.resolve({ ok: true, settled: true })
+      for (let i = 0; i < 10; i++) await Promise.resolve()
+    })
+
+    expect(screen.queryByTestId('waypoint-progress')).toBeNull()
+    expect(screen.getByText(i18n.t('solo:cartesian.waypoints.pathDone'))).toBeTruthy()
+  })
+
+  it('warns with notSettled when the path finished without settling', async () => {
+    const onMovePath = vi.fn().mockResolvedValue({ ok: true, settled: false })
+    await seedWaypoints([poseA], { onMovePath })
+
+    fireEvent.click(screen.getByTestId('waypoint-run'))
+    await clickAndFlush(screen.getByTestId('waypoint-run-confirm'))
+
+    await waitFor(() =>
+      expect(screen.getByText(i18n.t('solo:cartesian.waypoints.notSettled'))).toBeTruthy(),
+    )
+    expect(screen.queryByTestId('waypoint-progress')).toBeNull()
+  })
+
+  it('reports pathFailed when the hook returns null', async () => {
+    const onMovePath = vi.fn().mockResolvedValue(null)
+    await seedWaypoints([poseA], { onMovePath })
+
+    fireEvent.click(screen.getByTestId('waypoint-run'))
+    await clickAndFlush(screen.getByTestId('waypoint-run-confirm'))
+
+    await waitFor(() =>
+      expect(screen.getByText(i18n.t('solo:cartesian.waypoints.pathFailed'))).toBeTruthy(),
+    )
+  })
+
+  it('reports pathFailed when the hook returns ok=false', async () => {
+    const onMovePath = vi.fn().mockResolvedValue({ ok: false, settled: false })
+    await seedWaypoints([poseA], { onMovePath })
+
+    fireEvent.click(screen.getByTestId('waypoint-run'))
+    await clickAndFlush(screen.getByTestId('waypoint-run-confirm'))
+
+    await waitFor(() =>
+      expect(screen.getByText(i18n.t('solo:cartesian.waypoints.pathFailed'))).toBeTruthy(),
+    )
+  })
+
+  it('catches a thrown error from onMovePath and reports pathFailed', async () => {
+    const onMovePath = vi.fn().mockRejectedValue(new Error('controller busy'))
+    await seedWaypoints([poseA], { onMovePath })
+
+    fireEvent.click(screen.getByTestId('waypoint-run'))
+    await clickAndFlush(screen.getByTestId('waypoint-run-confirm'))
+
+    await waitFor(() =>
+      expect(screen.getByText(i18n.t('solo:cartesian.waypoints.pathFailed'))).toBeTruthy(),
+    )
+    expect(screen.queryByTestId('waypoint-progress')).toBeNull()
+    expect((screen.getByTestId('waypoint-run') as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('locks all editing and motion controls while the path is running', async () => {
+    const pending = deferred<MovePathResult | null>()
+    const onMovePath = vi.fn().mockReturnValue(pending.promise)
+    const onJogPress = vi.fn()
+    const onSyncCurrentPose = vi.fn().mockResolvedValue(poseA)
+    const onMovelTarget = vi.fn().mockResolvedValue(undefined)
+    renderPanel({ onSyncCurrentPose, onMovePath, onJogPress, onMovelTarget })
+
+    fireEvent.click(screen.getByTestId('waypoint-add'))
+    await waitFor(() => expect(waypointRows()).toHaveLength(1))
+    fireEvent.click(screen.getByTestId('waypoint-0'))
+    // Change the target so a row click during execution would be visible.
+    fireEvent.change(poseInput('X (m)'), { target: { value: '0.5' } })
+
+    fireEvent.click(screen.getByTestId('waypoint-run'))
+    await clickAndFlush(screen.getByTestId('waypoint-run-confirm'))
+
+    const runningText = i18n.t('solo:cartesian.waypoints.running', { total: 1 })
+    const add = screen.getByTestId('waypoint-add') as HTMLButtonElement
+    const replace = screen.getByTestId('waypoint-replace') as HTMLButtonElement
+    const run = screen.getByTestId('waypoint-run') as HTMLButtonElement
+    const clear = screen.getByTestId('waypoint-clear') as HTMLButtonElement
+    expect(add.disabled).toBe(true)
+    expect(replace.disabled).toBe(true)
+    expect(run.disabled).toBe(true)
+    expect(run.textContent).toContain(runningText)
+    expect(clear.disabled).toBe(true)
+
+    const loadBtn = rowButton(0, `${i18n.t('solo:cartesian.waypoints.load')} #1`)
+    expect(loadBtn.disabled).toBe(true)
+    expect(rowButton(0, i18n.t('solo:cartesian.waypoints.up')).disabled).toBe(true)
+    expect(rowButton(0, i18n.t('solo:cartesian.waypoints.down')).disabled).toBe(true)
+    expect(rowButton(0, i18n.t('solo:cartesian.waypoints.remove')).disabled).toBe(true)
+
+    // Row click does not load the pose into the target fields.
+    expect(poseInput('X (m)').value).toBe('0.5')
+    fireEvent.click(screen.getByTestId('waypoint-0'))
+    expect(poseInput('X (m)').value).toBe('0.5')
+
+    expect(poseInput('X (m)').disabled).toBe(true)
+    expect(
+      (screen.getByRole('button', { name: /同步当前位姿/ }) as HTMLButtonElement).disabled,
+    ).toBe(true)
+    expect(
+      (screen.getByRole('button', { name: /运动到目标位姿/ }) as HTMLButtonElement).disabled,
+    ).toBe(true)
+
+    const pads = screen.getByTestId('cartesian-jog-pads') as HTMLElement
+    expect(pads.style.pointerEvents).toBe('none')
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'X+' }))
+    expect(onJogPress).not.toHaveBeenCalled()
+
+    // Frame / step controls are locked too.
+    expect(
+      (screen.getByRole('radio', { name: '工具坐标系' }) as HTMLButtonElement).disabled,
+    ).toBe(true)
+    const stepTriggers = screen.getAllByRole('combobox') as HTMLButtonElement[]
+    expect(stepTriggers.length).toBeGreaterThan(0)
+    expect(stepTriggers.every((el) => el.disabled)).toBe(true)
+
+    await act(async () => {
+      pending.resolve({ ok: true, settled: true })
+      for (let i = 0; i < 10; i++) await Promise.resolve()
+    })
+
+    expect(screen.queryByTestId('waypoint-progress')).toBeNull()
+    expect((screen.getByTestId('waypoint-add') as HTMLButtonElement).disabled).toBe(false)
+    expect((screen.getByTestId('waypoint-run') as HTMLButtonElement).disabled).toBe(false)
+    expect(poseInput('X (m)').disabled).toBe(false)
+    expect(
+      (screen.getByRole('button', { name: /运动到目标位姿/ }) as HTMLButtonElement).disabled,
+    ).toBe(false)
+    expect(rowButton(0, `${i18n.t('solo:cartesian.waypoints.load')} #1`).disabled).toBe(false)
+  })
+})
+
+describe('CartesianPanel pose input safety', () => {
+  beforeEach(async () => {
+    await i18n.changeLanguage('zh')
+  })
+
+  it('does not turn an empty input into 0', async () => {
+    const onMovelTarget = vi.fn().mockResolvedValue(undefined)
+    renderPanel({ onMovelTarget })
+
+    const x = poseInput('X (m)')
+    fireEvent.change(x, { target: { value: '' } })
+    expect(x.value).toBe('')
+
+    fireEvent.click(screen.getByRole('button', { name: /运动到目标位姿/ }))
+    await waitFor(() => expect(onMovelTarget).toHaveBeenCalledTimes(1))
+    expect(onMovelTarget.mock.calls[0][0][0]).toBe(0.32)
+
+    // Blur restores the last valid value.
+    fireEvent.blur(x)
+    expect(x.value).toBe('0.32')
+  })
+
+  it('ignores non-finite input values', async () => {
+    const onMovelTarget = vi.fn().mockResolvedValue(undefined)
+    renderPanel({ onMovelTarget })
+
+    const y = poseInput('Y (m)')
+    fireEvent.change(y, { target: { value: '1e999' } })
+    fireEvent.change(y, { target: { value: 'NaN' } })
+
+    fireEvent.click(screen.getByRole('button', { name: /运动到目标位姿/ }))
+    await waitFor(() => expect(onMovelTarget).toHaveBeenCalledTimes(1))
+    expect(onMovelTarget.mock.calls[0][0][1]).toBe(0)
+    expect(Number.isFinite(onMovelTarget.mock.calls[0][0][1])).toBe(true)
+  })
+
+  it('still accepts valid numeric edits', async () => {
+    const onMovelTarget = vi.fn().mockResolvedValue(undefined)
+    renderPanel({ onMovelTarget })
+
+    fireEvent.change(poseInput('X (m)'), { target: { value: '0.5' } })
+    fireEvent.click(screen.getByRole('button', { name: /运动到目标位姿/ }))
+    await waitFor(() => expect(onMovelTarget).toHaveBeenCalledTimes(1))
+    expect(onMovelTarget.mock.calls[0][0][0]).toBe(0.5)
+  })
+})
+
+describe('CartesianPanel record race', () => {
+  beforeEach(async () => {
+    await i18n.changeLanguage('zh')
+  })
+
+  it('discards a late recorded pose when the list was deleted while reading', async () => {
+    const pending = deferred<PoseInput | null>()
+    const onSyncCurrentPose = vi
+      .fn()
+      .mockResolvedValueOnce(poseA)
+      .mockImplementationOnce(() => pending.promise)
+    renderPanel({ onSyncCurrentPose })
+
+    // Record one point, then start a second record that stays pending.
+    fireEvent.click(screen.getByTestId('waypoint-add'))
+    await waitFor(() => expect(waypointRows()).toHaveLength(1))
+    fireEvent.click(screen.getByTestId('waypoint-add'))
+    expect(screen.getByTestId('waypoint-add').hasAttribute('disabled')).toBe(true)
+
+    // Clear and Run are disabled while the record read is pending.
+    expect((screen.getByTestId('waypoint-clear') as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByTestId('waypoint-run') as HTMLButtonElement).disabled).toBe(true)
+
+    // Delete the existing waypoint while the read is still pending.
+    fireEvent.click(rowButton(0, i18n.t('solo:cartesian.waypoints.remove')))
+    fireEvent.click(screen.getByTestId('waypoint-delete-confirm'))
+    expect(waypointRows()).toHaveLength(0)
+
+    await act(async () => {
+      pending.resolve(poseB)
+      for (let i = 0; i < 10; i++) await Promise.resolve()
+    })
+
+    // The late reading must not resurrect the deleted list.
+    expect(waypointRows()).toHaveLength(0)
+    expect(screen.getByText(i18n.t('solo:cartesian.waypoints.empty'))).toBeTruthy()
+  })
+
+  it('discards a late recorded pose when the list was reordered while reading', async () => {
+    const pending = deferred<PoseInput | null>()
+    const onSyncCurrentPose = vi
+      .fn()
+      .mockResolvedValueOnce(poseA)
+      .mockResolvedValueOnce(poseB)
+      .mockImplementationOnce(() => pending.promise)
+    renderPanel({ onSyncCurrentPose })
+
+    fireEvent.click(screen.getByTestId('waypoint-add'))
+    await waitFor(() => expect(waypointRows()).toHaveLength(1))
+    fireEvent.click(screen.getByTestId('waypoint-add'))
+    await waitFor(() => expect(waypointRows()).toHaveLength(2))
+
+    // Start a third record and reorder while it is pending.
+    fireEvent.click(screen.getByTestId('waypoint-add'))
+    fireEvent.click(rowButton(1, i18n.t('solo:cartesian.waypoints.up')))
+    expect(screen.getByTestId('waypoint-0').textContent).toContain('X 0.400')
+
+    await act(async () => {
+      pending.resolve(poseC)
+      for (let i = 0; i < 10; i++) await Promise.resolve()
+    })
+
+    expect(waypointRows()).toHaveLength(2)
+    expect(screen.getByTestId('waypoint-0').textContent).toContain('X 0.400')
+    expect(screen.getByTestId('waypoint-1').textContent).toContain('X 0.100')
+  })
+})
 
 describe('CartesianPanel capability notice', () => {
   beforeEach(async () => {
@@ -152,5 +729,52 @@ describe('CartesianPanel capability notice', () => {
     expect(movel.disabled).toBe(true)
     const sync = screen.getByRole('button', { name: /同步当前位姿/ }) as HTMLButtonElement
     expect(sync.disabled).toBe(true)
+  })
+})
+
+describe('CartesianPanel motion lock during trajectory replay', () => {
+  beforeEach(async () => {
+    await i18n.changeLanguage('zh')
+  })
+
+  it('locks pads, movel/sync and waypoint actions with a hint while replay is active', async () => {
+    const onSyncCurrentPose = vi.fn().mockResolvedValue(poseA)
+    const onJogPress = vi.fn()
+    const onMovePath = vi.fn()
+    const utils = renderPanel({ onSyncCurrentPose, onJogPress, onMovePath })
+    fireEvent.click(screen.getByTestId('waypoint-add'))
+    await waitFor(() => expect(waypointRows()).toHaveLength(1))
+    fireEvent.click(screen.getByTestId('waypoint-0'))
+    expect((screen.getByTestId('waypoint-run') as HTMLButtonElement).disabled).toBe(false)
+
+    utils.rerender(panel({ onSyncCurrentPose, onJogPress, onMovePath, motionLocked: true }))
+
+    const locked = i18n.t('solo:trajectory.motionLocked')
+    expect(screen.getByTestId('cartesian-motion-locked').textContent).toContain(locked)
+    const pads = screen.getByTestId('cartesian-jog-pads') as HTMLElement
+    expect(pads.style.pointerEvents).toBe('none')
+    expect(pads.getAttribute('aria-disabled')).toBe('true')
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'X+' }))
+    expect(onJogPress).not.toHaveBeenCalled()
+
+    const sync = screen.getByRole('button', { name: /同步当前位姿/ }) as HTMLButtonElement
+    const movel = screen.getByRole('button', { name: /运动到目标位姿/ }) as HTMLButtonElement
+    expect(sync.disabled).toBe(true)
+    expect(movel.disabled).toBe(true)
+    expect(sync.title).toBe(locked)
+    expect(movel.title).toBe(locked)
+
+    const add = screen.getByTestId('waypoint-add') as HTMLButtonElement
+    const replace = screen.getByTestId('waypoint-replace') as HTMLButtonElement
+    const run = screen.getByTestId('waypoint-run') as HTMLButtonElement
+    expect(add.disabled).toBe(true)
+    expect(replace.disabled).toBe(true)
+    expect(run.disabled).toBe(true)
+    expect(add.title).toBe(locked)
+    expect(replace.title).toBe(locked)
+    expect(run.title).toBe(locked)
+
+    fireEvent.click(add)
+    expect(waypointRows()).toHaveLength(1)
   })
 })

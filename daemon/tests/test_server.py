@@ -6,6 +6,7 @@ import contextlib
 import json
 import socket
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -15,8 +16,11 @@ from fastapi.testclient import TestClient
 
 from litearm_studio_daemon.__main__ import build_parser, main
 from litearm_studio_daemon.dfu import fake as fake_engine
+from litearm_studio_daemon.errors import TrajectoryReplayError
 from litearm_studio_daemon.server import (
+    COMMAND_TIMEOUT_S,
     HTTP_PORT_TRIES,
+    MOVE_PATH_COMMAND_TIMEOUT_S,
     Daemon,
     _Client,
     _is_energy_down_frame,
@@ -24,6 +28,7 @@ from litearm_studio_daemon.server import (
     _is_loopback,
     _is_parallel_frame,
     _is_supersede_frame,
+    command_timeout_s,
     create_app,
     origin_allowed,
     pick_free_http_port,
@@ -855,6 +860,110 @@ def test_ws_command_requires_the_m_field() -> None:
         session.close()
 
 
+def test_command_timeout_is_method_aware() -> None:
+    """`move_path` 的等待上限必须大于通用 60s (32 路点 + ACK 重试 + 停稳)。"""
+    assert command_timeout_s("move_path") == MOVE_PATH_COMMAND_TIMEOUT_S
+    assert command_timeout_s("movej") == COMMAND_TIMEOUT_S
+    assert command_timeout_s("enable") == COMMAND_TIMEOUT_S
+    assert MOVE_PATH_COMMAND_TIMEOUT_S > COMMAND_TIMEOUT_S
+
+
+def test_command_timeout_covers_a_slow_movej_sync() -> None:
+    """低速就绪姿态/回零的 SDK 预算远超 60s 时, 传输层必须更晚超时。"""
+    params = {"q": [-3.0] + [0.0] * 6, "speed": 0.01}
+    timeout = command_timeout_s("movej_sync", params, {"q": [0.0] * 7})
+    sdk_budget = 3.0 / (0.01 * 1.75) + 5.0
+    assert timeout > sdk_budget
+    assert timeout > COMMAND_TIMEOUT_S
+    # 没有参数时保持默认兜底。
+    assert command_timeout_s("movej_sync") == COMMAND_TIMEOUT_S
+
+
+def _trajectory_params(duration_s: float, speed=None) -> dict:
+    params: dict = {"samples": [
+        {"t": 10.0, "q": [0.0] * 7, "dq": [0.0] * 7},
+        {"t": 10.0 + duration_s, "q": [0.0] * 7, "dq": [0.0] * 7},
+    ]}
+    if speed is not None:
+        params["speed"] = speed
+    return params
+
+
+def test_command_timeout_covers_long_trajectory_replay() -> None:
+    """流式回放按记录时长 / 倍率 + 60s 余量, 长轨迹不能再按 60s 先超时。"""
+    assert command_timeout_s("trajectory_stop") == COMMAND_TIMEOUT_S
+    # 120s 记录在 0.5x 下要 240s, 加 60s 余量 = 300s
+    assert command_timeout_s(
+        "trajectory_replay", _trajectory_params(120.0, 0.5)
+    ) == pytest.approx(300.0)
+    assert command_timeout_s(
+        "trajectory_replay", _trajectory_params(120.0, 2.0)
+    ) == pytest.approx(120.0)
+    assert command_timeout_s(
+        "trajectory_replay", _trajectory_params(120.0)
+    ) == pytest.approx(180.0)
+    assert command_timeout_s(
+        "trajectory_replay", _trajectory_params(120.0, None)
+    ) == pytest.approx(180.0)
+    # 短轨迹的时长 + 60s 余量仍高于 60s 下限
+    assert command_timeout_s(
+        "trajectory_replay", _trajectory_params(5.0)) == pytest.approx(65.0)
+    assert command_timeout_s(
+        "trajectory_replay", _trajectory_params(0.0)) == COMMAND_TIMEOUT_S
+    # 参数畸形/倍率非法时防御性回退默认值, 不抛异常
+    assert command_timeout_s("trajectory_replay") == COMMAND_TIMEOUT_S
+    assert command_timeout_s(
+        "trajectory_replay", {"samples": "x"}) == COMMAND_TIMEOUT_S
+    assert command_timeout_s(
+        "trajectory_replay",
+        {"samples": [{"t": 0}, {"t": "x"}]}) == COMMAND_TIMEOUT_S
+    assert command_timeout_s(
+        "trajectory_replay",
+        {"samples": [{"t": 1}, {"t": 0}]}) == COMMAND_TIMEOUT_S
+    assert command_timeout_s(
+        "trajectory_replay",
+        {"samples": [{"t": 0}, {"t": 10}], "speed": 0}) == COMMAND_TIMEOUT_S
+    assert command_timeout_s(
+        "trajectory_replay",
+        {"samples": [{"t": 0}, {"t": 10}], "speed": True}) == COMMAND_TIMEOUT_S
+
+
+def test_ws_move_path_uses_the_longer_command_timeout(monkeypatch) -> None:
+    """传输层对 `move_path` 必须套更长的预算, 不能按 60s 超时先回失败。"""
+    import litearm_studio_daemon.server as server_mod
+
+    session, app = _client()
+    release = threading.Event()
+    try:
+        monkeypatch.setattr(server_mod, "MOVE_PATH_COMMAND_TIMEOUT_S", 0.05)
+
+        def fake_execute(m, p=None, *, on_event=None, trace=None):
+            if m == "move_path":
+                release.wait(2.0)
+            return None
+
+        session.execute = fake_execute  # type: ignore[method-assign]
+        with TestClient(app) as client:
+            with client.websocket_connect("/ws") as ws:
+                ws.receive_json()               # hello
+                ws.receive_json()               # conn
+                ws.receive_json()               # log_meta
+                ws.send_json({"t": "cmd", "id": 3, "m": "move_path",
+                              "p": {"poses": [[0.3, 0.0, 0.4, 0.0, 0.0, 0.0]]}})
+                try:
+                    res = await_response(ws)
+                    assert res["id"] == 3
+                    assert res["ok"] is False
+                    assert res["err"]["kind"] == "CommandTimeoutError"
+                    assert res["err"]["method"] == "move_path"
+                finally:
+                    # 放掉仍在后台线程里等着的假 execute, 免得事件循环收尾时陪等。
+                    release.set()
+    finally:
+        release.set()
+        session.close()
+
+
 def test_ws_estop_does_not_wait_for_a_command_in_flight() -> None:
     """急停帧不许等在途命令 —— 传输层曾经是另一半瓶颈。
 
@@ -949,6 +1058,86 @@ def test_ws_stop_jog_does_not_wait_for_a_command_in_flight() -> None:
         session.close()
 
 
+def test_ws_trajectory_stop_does_not_wait_for_a_replay_in_flight() -> None:
+    """`trajectory_stop` 必须绕开有序队列 —— 否则停止排在几分钟的回放后面。"""
+    session, app = _client()
+    started = threading.Event()
+
+    def fake_execute(m, p=None, *, on_event=None, trace=None):
+        if m == "trajectory_replay":
+            started.set()
+            time.sleep(0.25)
+            return {"frames": 1, "lateTicks": 0, "elapsedMs": 10,
+                    "interrupted": False, "total": 2}
+        if m == "trajectory_stop":
+            return {"stopped": True}
+        return None
+
+    session.execute = fake_execute  # type: ignore[method-assign]
+    try:
+        with TestClient(app) as client:
+            with client.websocket_connect("/ws") as ws:
+                ws.receive_json()               # hello
+                ws.receive_json()               # conn
+                ws.receive_json()               # log_meta
+                ws.send_json({"t": "cmd", "id": 1, "m": "trajectory_replay",
+                              "p": {"samples": [
+                                  {"t": 0.0, "q": [0.0] * 7,
+                                   "dq": [0.0] * 7},
+                                  {"t": 0.1, "q": [0.0] * 7,
+                                   "dq": [0.0] * 7}]}})
+                assert started.wait(2.0)
+                ws.send_json({"t": "cmd", "id": 2, "m": "trajectory_stop",
+                              "p": {}})
+                first = await_response(ws)
+                assert first["t"] == "res"
+                assert first["id"] == 2, (
+                    f"trajectory_stop 应先在途回放返回, 实际先回的是 id={first.get('id')}")
+                assert first["v"] == {"stopped": True}
+    finally:
+        session.close()
+
+
+def test_ws_trajectory_replay_error_carries_replay_fields() -> None:
+    """WS 错误应答里要带 stage/sampleIndex/sampleTotal/elapsedMs 与 cause 字段。"""
+    session, app = _client()
+
+    def fake_execute(m, p=None, *, on_event=None, trace=None):
+        if m == "trajectory_replay":
+            raise TrajectoryReplayError(
+                "回放失败", stage="stream", sample_index=5, sample_total=10,
+                elapsed_ms=250,
+                cause=ValueError("boom"))
+        return None
+
+    session.execute = fake_execute  # type: ignore[method-assign]
+    try:
+        with TestClient(app) as client:
+            with client.websocket_connect("/ws") as ws:
+                ws.receive_json()               # hello
+                ws.receive_json()               # conn
+                ws.receive_json()               # log_meta
+                ws.send_json({"t": "cmd", "id": 9, "m": "trajectory_replay",
+                              "p": {"samples": [
+                                  {"t": 0.0, "q": [0.0] * 7,
+                                   "dq": [0.0] * 7},
+                                  {"t": 0.1, "q": [0.0] * 7,
+                                   "dq": [0.0] * 7}]}})
+                res = await_response(ws)
+                assert res["ok"] is False
+                err = res["err"]
+                assert err["kind"] == "TrajectoryReplayError"
+                assert err["method"] == "trajectory_replay"
+                assert err["stage"] == "stream"
+                assert err["sampleIndex"] == 5
+                assert err["sampleTotal"] == 10
+                assert err["elapsedMs"] == 250
+                assert err["causeKind"] == "ValueError"
+                assert err["causeMsg"] == "boom"
+    finally:
+        session.close()
+
+
 class _FakeGripper:
     """握手 + 命令都够用的夹爪替身；`execute` 立刻返回。"""
 
@@ -997,6 +1186,8 @@ def test_ws_superseding_movej_does_not_wait_for_the_old_movej() -> None:
 
 @pytest.mark.parametrize("raw,expected", [
     ('{"t":"cmd","id":1,"m":"movej","p":{"q":[0.1],"supersede":true}}', True),
+    ('{"t":"cmd","id":1,"m":"movej_sync","p":{"q":[0.1],"supersede":true}}', True),
+    ('{"t":"cmd","id":1,"m":"movej_sync","p":{"q":[0.1]}}', False),
     ('{"t":"cmd","id":1,"m":"movej","p":{"q":[0.1]}}', False),
     ('{"t":"cmd","id":1,"m":"movel","p":{"pose":[0,0,0,0,0,0],"supersede":true}}', False),
     ('{"t":"cmd","id":1,"m":"movej"}', False),
@@ -1045,6 +1236,8 @@ def test_gripper_frame_detection(raw: str, expected: bool) -> None:
 @pytest.mark.parametrize("raw,expected", [
     ('{"t":"cmd","id":1,"m":"get_tcp","p":{}}', True),
     ('{"t":"cmd","id":1,"m":"stop_jog","p":{}}', True),
+    ('{"t":"cmd","id":1,"m":"trajectory_stop","p":{}}', True),
+    ('{"t":"cmd","id":1,"m":"trajectory_replay","p":{}}', False),
     ('{"t":"cmd","id":1,"m":"movej","p":{}}', False),
     ('{"t":"cmd","id":1,"m":"estop","p":{}}', False),   # 安全帧走另一条判据
     ('{"t":"connect"}', False),

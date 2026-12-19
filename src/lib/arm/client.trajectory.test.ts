@@ -1,0 +1,273 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { FakeWebSocket } from '@/test/fakeWebSocket'
+import { REQUEST_TIMEOUT_MS } from './socket'
+import {
+  normalizeTrajectoryReplayProgress,
+  normalizeTrajectoryReplayResult,
+  trajectoryReplayTimeoutMs,
+  type TrajectoryReplaySample,
+} from './client'
+
+const { ArmClient } = await import('./client')
+
+function connectedClient() {
+  const client = new ArmClient()
+  client.connect()
+  const ws = FakeWebSocket.instances.at(-1)!
+  ws.open()
+  ws.receive({ t: 'hello', daemon: '0.1.0', sdk: '2.1.0' })
+  ws.receive({ t: 'conn', status: 'connected', port: '/dev/ttyACM0', firmware: 'Litearm1.8.0-7J', n: 7, cart: true, error: null })
+  return { client, ws }
+}
+
+function samples(durationS = 10): TrajectoryReplaySample[] {
+  return [
+    { t: 0, q: [0, 0, 0, 0, 0, 0, 0], dq: [0, 0, 0, 0, 0, 0, 0] },
+    { t: durationS, q: [0.1, 0, 0, 0, 0, 0, 0], dq: [0.01, 0, 0, 0, 0, 0, 0] },
+  ]
+}
+
+describe('trajectoryReplayTimeoutMs', () => {
+  it('adds 75s headroom to the scaled recorded duration', () => {
+    expect(trajectoryReplayTimeoutMs(samples(10), 1)).toBe(85_000)
+    expect(trajectoryReplayTimeoutMs(samples(10), 2)).toBe(80_000)
+    expect(trajectoryReplayTimeoutMs(samples(10), 0.5)).toBe(95_000)
+  })
+
+  it('falls back to the default request timeout for empty or invalid input', () => {
+    expect(trajectoryReplayTimeoutMs([], 1)).toBe(REQUEST_TIMEOUT_MS)
+    expect(trajectoryReplayTimeoutMs(null, 1)).toBe(REQUEST_TIMEOUT_MS)
+    expect(trajectoryReplayTimeoutMs([{ t: Number.NaN }], 1)).toBe(REQUEST_TIMEOUT_MS)
+    expect(trajectoryReplayTimeoutMs([{ t: 1 }, { t: 0 }], 1)).toBe(REQUEST_TIMEOUT_MS)
+    expect(trajectoryReplayTimeoutMs(samples(10), 0)).toBe(REQUEST_TIMEOUT_MS)
+    expect(trajectoryReplayTimeoutMs(samples(10), -1)).toBe(REQUEST_TIMEOUT_MS)
+    expect(trajectoryReplayTimeoutMs(samples(10), Number.NaN)).toBe(REQUEST_TIMEOUT_MS)
+  })
+})
+
+describe('trajectory progress/result normalizers', () => {
+  it('normalizes valid progress and defaults unknown phases to stream', () => {
+    expect(
+      normalizeTrajectoryReplayProgress({
+        phase: 'hold',
+        current: 3,
+        total: 5,
+        elapsedMs: 1_200,
+        durationMs: 2_000,
+      }),
+    ).toEqual({ phase: 'hold', current: 3, total: 5, elapsedMs: 1_200, durationMs: 2_000 })
+    expect(normalizeTrajectoryReplayProgress({ phase: 'weird' })).toEqual({
+      phase: 'stream',
+      current: 0,
+      total: 0,
+      elapsedMs: 0,
+      durationMs: 0,
+    })
+    expect(normalizeTrajectoryReplayProgress(null)).toEqual({
+      phase: 'stream',
+      current: 0,
+      total: 0,
+      elapsedMs: 0,
+      durationMs: 0,
+    })
+    expect(normalizeTrajectoryReplayProgress({ current: Number.POSITIVE_INFINITY })).toMatchObject({
+      current: 0,
+    })
+  })
+
+  it('normalizes replay results defensively', () => {
+    expect(
+      normalizeTrajectoryReplayResult({
+        frames: 120,
+        lateTicks: 2,
+        elapsedMs: 4_000,
+        interrupted: true,
+        total: 80,
+      }),
+    ).toEqual({ frames: 120, lateTicks: 2, elapsedMs: 4_000, interrupted: true, total: 80 })
+    expect(normalizeTrajectoryReplayResult({ frames: '120', interrupted: 1 })).toEqual({
+      frames: 0,
+      lateTicks: 0,
+      elapsedMs: 0,
+      interrupted: false,
+      total: 0,
+    })
+    expect(normalizeTrajectoryReplayResult(null)).toEqual({
+      frames: 0,
+      lateTicks: 0,
+      elapsedMs: 0,
+      interrupted: false,
+      total: 0,
+    })
+  })
+})
+
+describe('ArmClient trajectory replay commands', () => {
+  beforeEach(() => {
+    vi.stubGlobal('WebSocket', FakeWebSocket)
+    FakeWebSocket.instances = []
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it('sends samples and speed, guards motion, and normalizes the reply', async () => {
+    const { client, ws } = connectedClient()
+    const payload = samples(2)
+    const inFlight = client.trajectoryReplay(payload, 1.5)
+
+    expect(client.motionBusy).toBe(true)
+    const frame = ws.lastFrame('cmd')!
+    expect(frame).toMatchObject({
+      m: 'trajectory_replay',
+      p: { samples: payload, speed: 1.5 },
+    })
+
+    // 普通运动在回放 RPC 在途时被本地互斥挡住。
+    await expect(client.movej([0.1])).rejects.toThrow()
+
+    ws.receive({
+      t: 'res',
+      id: frame.id,
+      ok: true,
+      v: { frames: 200, lateTicks: 3, elapsedMs: 1_900, interrupted: false, total: 101 },
+    })
+    await expect(inFlight).resolves.toEqual({
+      frames: 200,
+      lateTicks: 3,
+      elapsedMs: 1_900,
+      interrupted: false,
+      total: 101,
+    })
+    expect(client.motionBusy).toBe(false)
+  })
+
+  it('defaults speed to 1 and surfaces structured TrajectoryReplayError fields', async () => {
+    const { client, ws } = connectedClient()
+    const inFlight = client.trajectoryReplay(samples(1))
+    const frame = ws.lastFrame('cmd')!
+    expect(frame.p).toMatchObject({ speed: 1 })
+    expect(client.motionBusy).toBe(true)
+
+    ws.receive({
+      t: 'res',
+      id: frame.id,
+      ok: false,
+      err: {
+        kind: 'TrajectoryReplayError',
+        msg: '流式回放失败',
+        stage: 'stream',
+        sampleIndex: 10,
+        sampleTotal: 50,
+        elapsedMs: 1_000,
+        causeKind: 'MotionTimeoutError',
+        causeMsg: '未到位',
+      },
+    })
+    const err = await inFlight.then(() => null, (e) => e)
+    expect(err).toBeTruthy()
+    expect(err.err).toMatchObject({
+      kind: 'TrajectoryReplayError',
+      stage: 'stream',
+      sampleIndex: 10,
+      sampleTotal: 50,
+      causeKind: 'MotionTimeoutError',
+    })
+    expect(client.motionBusy).toBe(false)
+  })
+
+  it('uses the computed timeout for long replays', async () => {
+    vi.useFakeTimers()
+    const { client } = connectedClient()
+    const inFlight = client.trajectoryReplay(samples(10), 2)
+    const outcome = inFlight.then(() => 'ok', (e: unknown) => e)
+    let done = false
+    void outcome.then(() => {
+      done = true
+    })
+
+    // 10s / 2 + 75s = 80s；79.999s 时还没超时。
+    await vi.advanceTimersByTimeAsync(79_999)
+    await Promise.resolve()
+    expect(done).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(1)
+    const err = await outcome
+    expect(err).toBeInstanceOf(Error)
+    expect((err as Error).message).toContain('80')
+    expect(client.motionBusy).toBe(false)
+  })
+
+  it('trajectoryStop bypasses the motion mutex while replay is in flight', async () => {
+    const { client, ws } = connectedClient()
+    const replay = client.trajectoryReplay(samples(10), 1)
+    const replayFrame = ws.lastFrame('cmd')!
+    expect(client.motionBusy).toBe(true)
+
+    const stop = client.trajectoryStop()
+    const stopFrame = ws.lastFrame('cmd')!
+    expect(stopFrame).toMatchObject({ m: 'trajectory_stop', p: {} })
+    expect(stopFrame.id).not.toBe(replayFrame.id)
+
+    ws.receive({ t: 'res', id: stopFrame.id, ok: true, v: { stopped: true } })
+    await expect(stop).resolves.toEqual({ stopped: true })
+    // 回放 RPC 仍在途，互斥位还归它。
+    expect(client.motionBusy).toBe(true)
+
+    ws.receive({
+      t: 'res',
+      id: replayFrame.id,
+      ok: true,
+      v: { frames: 100, lateTicks: 0, elapsedMs: 500, interrupted: true, total: 2 },
+    })
+    await expect(replay).resolves.toMatchObject({ interrupted: true })
+    expect(client.motionBusy).toBe(false)
+  })
+
+  it('normalizes trajectoryStop replies', async () => {
+    const { client, ws } = connectedClient()
+    const stop = client.trajectoryStop()
+    const frame = ws.lastFrame('cmd')!
+    ws.receive({ t: 'res', id: frame.id, ok: true, v: { stopped: 1 } })
+    await expect(stop).resolves.toEqual({ stopped: false })
+
+    const stop2 = client.trajectoryStop()
+    const frame2 = ws.lastFrame('cmd')!
+    ws.receive({ t: 'res', id: frame2.id, ok: true, v: null })
+    await expect(stop2).resolves.toEqual({ stopped: false })
+  })
+
+  it('broadcasts normalized trajectory_progress frames to subscribers', () => {
+    const { client, ws } = connectedClient()
+    const seen: unknown[] = []
+    const off = client.onTrajectoryProgress((p) => seen.push(p))
+
+    ws.receive({
+      t: 'trajectory_progress',
+      phase: 'stream',
+      current: 4,
+      total: 10,
+      elapsedMs: 900,
+      durationMs: 2_000,
+    })
+    expect(seen).toEqual([
+      { phase: 'stream', current: 4, total: 10, elapsedMs: 900, durationMs: 2_000 },
+    ])
+
+    ws.receive({ t: 'trajectory_progress', phase: 'bogus', current: 'x' })
+    expect(seen[1]).toEqual({
+      phase: 'stream',
+      current: 0,
+      total: 0,
+      elapsedMs: 0,
+      durationMs: 0,
+    })
+
+    off()
+    ws.receive({ t: 'trajectory_progress', phase: 'hold', current: 10, total: 10 })
+    expect(seen).toHaveLength(2)
+  })
+})

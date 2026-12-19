@@ -1,20 +1,11 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
 import { ControlBar } from './ControlBar'
 
 // vitest 未开 globals，RTL 的自动 cleanup 不会注册：不手动挂 afterEach 的话，
 // 上一个用例的 DOM 会留在 document 里，按钮计数会叠加。
 afterEach(cleanup)
-
-// Radix 的 Slider（速度行）会量自己的宽度（`use-size`），jsdom 没有 ResizeObserver。
-beforeAll(() => {
-  vi.stubGlobal('ResizeObserver', class {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-  })
-})
 
 beforeEach(async () => {
   // 断言里的按钮名一律从 i18n 实例取，不写死中文：默认语言跟运行环境走，
@@ -26,8 +17,6 @@ function renderBar(overrides: Partial<Parameters<typeof ControlBar>[0]> = {}) {
   const props: Parameters<typeof ControlBar>[0] = {
     enabled: false,
     toggleEnable: vi.fn(),
-    speed: 50,
-    setSpeed: vi.fn(),
     faultReason: null,
     reset: vi.fn(),
     clearFault: vi.fn(),
@@ -115,46 +104,35 @@ describe('ControlBar action row', () => {
     expect(props.clearFault).toHaveBeenCalledTimes(1)
     expect(props.zeroJoints).toHaveBeenCalledTimes(1)
   })
-})
 
-describe('ControlBar speed units', () => {
-  it('shows the concrete joint speed caps for the current percentage', () => {
-    renderBar({ speed: 50 })
+  it('locks zero gravity, home and ready pose while a trajectory replay is active', () => {
+    const { props } = renderBar({ motionLocked: true })
+    const locked = i18n.t('solo:trajectory.motionLocked')
+    const zeroG = screen.getByRole('button', { name: i18n.t('solo:modes.drag') }) as HTMLButtonElement
+    const home = screen.getByRole('button', { name: i18n.t('solo:controlBar.home') }) as HTMLButtonElement
+    const ready = screen.getByRole('button', { name: i18n.t('solo:controlBar.readyPose') }) as HTMLButtonElement
 
-    const label = screen.getByText(/J1–J4/)
-    expect(label.textContent).toContain('90')
-    expect(label.textContent).toContain('112.5')
-  })
+    expect(zeroG.disabled).toBe(true)
+    expect(home.disabled).toBe(true)
+    expect(ready.disabled).toBe(true)
+    expect(zeroG.title).toBe(locked)
+    expect(home.title).toBe(locked)
+    expect(ready.title).toBe(locked)
+    expect(screen.getByTestId('control-bar-motion-locked').textContent).toContain(locked)
 
-  it('converts a J1–J4 speed in °/s back to a percentage on blur', () => {
-    const { props } = renderBar({ speed: 50 })
-    const input = screen.getByLabelText(i18n.t('solo:controlBar.speedUnit'))
+    fireEvent.click(zeroG)
+    fireEvent.click(home)
+    fireEvent.click(ready)
+    expect(props.toggleZeroGravity).not.toHaveBeenCalled()
+    expect(props.zeroJoints).not.toHaveBeenCalled()
+    expect(props.readyPose).not.toHaveBeenCalled()
 
-    fireEvent.change(input, { target: { value: '180' } })
-    fireEvent.blur(input)
-
-    expect(props.setSpeed).toHaveBeenCalledWith(100)
-  })
-
-  it('clamps a unit input to the safe percentage range', () => {
-    const { props } = renderBar({ speed: 50 })
-    const input = screen.getByLabelText(i18n.t('solo:controlBar.speedUnit'))
-
-    fireEvent.change(input, { target: { value: '1' } })
-    fireEvent.blur(input)
-
-    expect(props.setSpeed).toHaveBeenCalledWith(1)
-  })
-
-  it('restores the current speed when the unit input is cleared and blurred', () => {
-    const { props } = renderBar({ speed: 50 })
-    const input = screen.getByLabelText(i18n.t('solo:controlBar.speedUnit')) as HTMLInputElement
-
-    // 清空后失焦不该被当成输入 0 而把速度钳到 1%（Number('') === 0，PR #279 review）。
-    fireEvent.change(input, { target: { value: '' } })
-    fireEvent.blur(input)
-
-    expect(props.setSpeed).not.toHaveBeenCalled()
-    expect(input.value).toBe('90')
+    // 使能 / 失能、复位、清除故障不是运动入口，回放期间仍然可用。
+    const enable = screen.getByRole('button', { name: i18n.t('solo:controlBar.enable') }) as HTMLButtonElement
+    const reset = screen.getByRole('button', { name: i18n.t('solo:controlBar.reset') }) as HTMLButtonElement
+    const clearFault = screen.getByRole('button', { name: i18n.t('solo:controlBar.clearFault') }) as HTMLButtonElement
+    expect(enable.disabled).toBe(false)
+    expect(reset.disabled).toBe(false)
+    expect(clearFault.disabled).toBe(false)
   })
 })

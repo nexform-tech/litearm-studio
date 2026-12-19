@@ -1,7 +1,7 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
-import { MODE_INTENT_TIMEOUT_MS } from './soloUtils'
+import { JOINT_JOG_STEP_PCT, MODE_INTENT_TIMEOUT_MS } from './soloUtils'
 
 // 这组用例渲染真实的 useSoloState，覆盖它的**自身逻辑**（点动手势、步长单位换算、模式
 // 意图对账、关节下发目标），而不是 soloUtils 里那些纯函数。useSoloState.test.ts 只测
@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   getTcpPose: vi.fn(),
   movel: vi.fn(),
   movej: vi.fn(),
+  movejSync: vi.fn(),
   stopJog: vi.fn(),
   // 连接时的调速器归一化（issue #236）会走这条；缺了 effect 里会抛 `not a function`。
   setSpeed: vi.fn(),
@@ -41,6 +42,7 @@ vi.mock('@/lib/arm', () => ({
     getTcpPose: mocks.getTcpPose,
     movel: mocks.movel,
     movej: mocks.movej,
+    movejSync: mocks.movejSync,
     stopJog: mocks.stopJog,
     setSpeed: mocks.setSpeed,
     zeroGStart: mocks.zeroGStart,
@@ -161,6 +163,7 @@ beforeEach(async () => {
   mocks.getTcpPose.mockReset().mockResolvedValue(POSE)
   mocks.movel.mockReset().mockResolvedValue(null)
   mocks.movej.mockReset().mockResolvedValue(null)
+  mocks.movejSync.mockReset().mockResolvedValue(null)
   mocks.stopJog.mockReset().mockResolvedValue(null)
   mocks.setSpeed.mockReset().mockResolvedValue(null)
   mocks.zeroGStart.mockReset().mockResolvedValue(null)
@@ -878,10 +881,8 @@ describe('useSoloState joint dispatch', () => {
     const { result } = await renderSolo()
     const first = deferred<unknown>()
     const ready = deferred<unknown>()
-    mocks.movej
-      .mockReset()
-      .mockReturnValueOnce(first.promise)
-      .mockReturnValueOnce(ready.promise)
+    mocks.movej.mockReset().mockReturnValueOnce(first.promise)
+    mocks.movejSync.mockReset().mockReturnValueOnce(ready.promise)
 
     // 滑条连松两次：第一条在途，第二条排队。
     act(() => result.current.dispatchJoint(0, 60))
@@ -891,14 +892,14 @@ describe('useSoloState joint dispatch', () => {
     // 排队期间点 Ready Pose：显式命令是最新目标，排队的滑条目标必须作废，
     // 否则第一条落地后泵会把它发出去，覆盖掉 Ready Pose（PR #283 review）。
     act(() => result.current.homeJoints())
-    expect(mocks.movej).toHaveBeenCalledTimes(2)
-    expect(mocks.movej.mock.calls[1][0]).toEqual([0, 0.5, 0, -1, 0, 0.6, 0])
+    expect(mocks.movejSync).toHaveBeenCalledTimes(1)
+    expect(mocks.movejSync.mock.calls[0][0]).toEqual([0, 0.5, 0, -1, 0, 0.6, 0])
     expectJointPct(result, [50, 75, 50, 0, 50, 80, 50])
 
     // 第一条接管命令落地后不得再发那条排队的滑条目标。
     first.reject(Object.assign(new Error('superseded by a newer motion'), { superseded: true }))
     await settle()
-    expect(mocks.movej).toHaveBeenCalledTimes(2)
+    expect(mocks.movej).toHaveBeenCalledTimes(1)
     expectJointPct(result, [50, 75, 50, 0, 50, 80, 50])
 
     ready.resolve(null)
@@ -910,21 +911,22 @@ describe('useSoloState joint dispatch', () => {
     const { result } = await renderSolo()
     const first = deferred<unknown>()
     mocks.movej.mockReset().mockReturnValueOnce(first.promise)
-    mocks.home.mockReset().mockResolvedValue(null)
+    mocks.movejSync.mockReset().mockResolvedValue(null)
 
     // 一条滑条命令在途，第二条排队。
     act(() => result.current.dispatchJoint(0, 60))
     act(() => result.current.dispatchJoint(6, 70))
     expect(mocks.movej).toHaveBeenCalledTimes(1)
 
-    // 界面以为还在途，但这条 home 恰好被接受并成功：回零已经落地，
+    // 界面以为还在途，但这条 movej_sync 恰好被接受并成功：回零已经落地，
     // 排队的滑条目标不能再发出去把臂带回滑条位置。
     mocks.motionBusy = true
     act(() => result.current.zeroJoints())
     await settle()
-    expect(mocks.home).toHaveBeenCalledTimes(1)
+    expect(mocks.movejSync).toHaveBeenCalledTimes(1)
+    expect(mocks.movejSync.mock.calls[0][0]).toEqual([0, 0, 0, 0, 0, 0, 0])
 
-    // 在途的滑条命令被 home 接管（真实客户端会把它落成 superseded）。
+    // 在途的滑条命令被回零接管（真实客户端会把它落成 superseded）。
     first.reject(Object.assign(new Error('superseded by a newer motion'), { superseded: true }))
     await settle()
     expect(mocks.movej).toHaveBeenCalledTimes(1)
@@ -940,13 +942,14 @@ describe('useSoloState joint dispatch', () => {
     mocks.movej.mockReset()
       .mockReturnValueOnce(first.promise)
       .mockReturnValueOnce(second.promise)
-    mocks.home.mockReset().mockReturnValue(home.promise)
+    mocks.movejSync.mockReset().mockReturnValue(home.promise)
 
-    // 一条滑条命令在途时点 Go Home（busy 分支），home 被接受并在途。
+    // 一条滑条命令在途时点 Go Home（busy 分支走同步零位 movej_sync），
+    // 这条回零被接受并在途。
     act(() => result.current.dispatchJoint(0, 60))
     mocks.motionBusy = true
     act(() => result.current.zeroJoints())
-    expect(mocks.home).toHaveBeenCalledTimes(1)
+    expect(mocks.movejSync).toHaveBeenCalledTimes(1)
 
     // home 在途期间操作员又拖了 J7：supersede movej 绕过运动互斥，被接受。
     act(() => result.current.dispatchJoint(6, 70))
@@ -970,11 +973,11 @@ describe('useSoloState joint dispatch', () => {
     mocks.armState = enabledArm({ q: [-0.8, 0, 0, 0, 0, 0, 0] })
     const { result } = await renderSolo()
     const move = deferred<unknown>()
-    mocks.movej.mockReset().mockReturnValue(move.promise)
+    mocks.movejSync.mockReset().mockReturnValue(move.promise)
 
     act(() => result.current.homeJoints())
 
-    const [target] = mocks.movej.mock.calls[0]
+    const [target] = mocks.movejSync.mock.calls[0]
     expect(target).toEqual([0, 0.5, 0, -1, 0, 0.6, 0])
     // J1 实测 10%，就绪姿态目标 50%：滑条显示目标，状态卡仍显示实测。
     expect(result.current.joints[0].pct).toBeCloseTo(50, 6)
@@ -991,12 +994,12 @@ describe('useSoloState joint dispatch', () => {
     expectJointPct(result, [50, 50, 50, 50, 50, 50, 70])
 
     mocks.motionBusy = true
-    mocks.home.mockReset().mockRejectedValueOnce(new Error('busy'))
+    mocks.movejSync.mockReset().mockRejectedValueOnce(new Error('busy'))
     act(() => result.current.zeroJoints())
     await settle()
 
-    // home 没有 supersede，会被拒；被拒不能把操作员正在走的那个目标抹掉。
-    expect(mocks.home).toHaveBeenCalledTimes(1)
+    // 同步回零没有 supersede，会被拒；被拒不能把操作员正在走的那个目标抹掉。
+    expect(mocks.movejSync).toHaveBeenCalledTimes(1)
     expectJointPct(result, [50, 50, 50, 50, 50, 50, 70])
     expect(mocks.toastError).toHaveBeenCalled()
     consoleError.mockRestore()
@@ -1077,6 +1080,104 @@ describe('useSoloState zero-gravity toggle', () => {
   })
 })
 
+describe('useSoloState enterZeroGravity', () => {
+  it('enters zero gravity, shows the optimistic intent and resolves true', async () => {
+    const pending = deferred<null>()
+    mocks.zeroGStart.mockImplementationOnce(() => pending.promise)
+    const { result } = await renderSolo()
+    expect(result.current.zeroGravity).toBe(false)
+
+    let request!: Promise<boolean>
+    act(() => {
+      request = result.current.enterZeroGravity()
+    })
+    expect(result.current.zeroGravity).toBe(true)
+    expect(mocks.zeroGStart).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      pending.resolve(null)
+      await expect(request).resolves.toBe(true)
+    })
+  })
+
+  it('is idempotent when the broadcast already reports zero gravity', async () => {
+    const { result, rerender } = await renderSolo()
+    mocks.armState = enabledArm({ state: 'zero_gravity' })
+    act(() => rerender())
+
+    await act(async () => {
+      await expect(result.current.enterZeroGravity()).resolves.toBe(true)
+    })
+    expect(mocks.zeroGStart).not.toHaveBeenCalled()
+  })
+
+  it('reuses an in-flight entry and does not send a second zero_g_start', async () => {
+    const pending = deferred<null>()
+    mocks.zeroGStart.mockImplementationOnce(() => pending.promise)
+    const { result } = await renderSolo()
+
+    let first!: Promise<boolean>
+    let second!: Promise<boolean>
+    act(() => {
+      first = result.current.enterZeroGravity()
+      second = result.current.enterZeroGravity()
+    })
+    expect(mocks.zeroGStart).toHaveBeenCalledTimes(1)
+    expect(second).toBe(first)
+
+    await act(async () => {
+      pending.resolve(null)
+      await expect(first).resolves.toBe(true)
+    })
+    // 广播还没翻过来，但意图仍是零重力：再次调用直接成功，不再发命令。
+    await act(async () => {
+      await expect(result.current.enterZeroGravity()).resolves.toBe(true)
+    })
+    expect(mocks.zeroGStart).toHaveBeenCalledTimes(1)
+  })
+
+  it('clears the intent, reports the error and returns false on rejection', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    mocks.zeroGStart.mockRejectedValueOnce(new Error('zero-g refused'))
+    const { result } = await renderSolo()
+
+    let request!: Promise<boolean>
+    act(() => {
+      request = result.current.enterZeroGravity()
+    })
+    expect(result.current.zeroGravity).toBe(true)
+
+    await act(async () => {
+      await expect(request).resolves.toBe(false)
+    })
+    expect(result.current.zeroGravity).toBe(false)
+    expect(mocks.zeroGStart).toHaveBeenCalledTimes(1)
+    expect(mocks.toastError).toHaveBeenCalledTimes(1)
+    expect(mocks.toastError.mock.calls[0][0]).toContain(
+      i18n.t('solo:ops.enterZeroGravity'),
+    )
+    expect(mocks.toastError.mock.calls[0][0]).toContain('zero-g refused')
+    errorSpy.mockRestore()
+  })
+
+  it('returns false without hardware calls in simulation or when disconnected', async () => {
+    const sim = await renderSolo()
+    act(() => sim.result.current.viewTabs.find((tab) => tab.key === 'sim')!.onClick())
+    await act(async () => {
+      await expect(sim.result.current.enterZeroGravity()).resolves.toBe(false)
+    })
+    expect(mocks.zeroGStart).not.toHaveBeenCalled()
+    sim.unmount()
+
+    mocks.status = 'disconnected'
+    const offline = await renderSolo()
+    await act(async () => {
+      await expect(offline.result.current.enterZeroGravity()).resolves.toBe(false)
+    })
+    expect(mocks.zeroGStart).not.toHaveBeenCalled()
+  })
+})
+
 describe('useSoloState mode-intent reconciliation', () => {
   it('clears the optimistic intent once the broadcast confirms it', async () => {
     const { result, rerender } = await renderSolo()
@@ -1130,5 +1231,81 @@ describe('useSoloState mode-intent reconciliation', () => {
     expect(result.current.zeroGravity).toBe(true)
     expect(mocks.zeroGStart).not.toHaveBeenCalled()
     expect(mocks.zeroGStop).not.toHaveBeenCalled()
+  })
+})
+
+describe('joint hold-to-jog', () => {
+  it('advances one joint at the 10% cap and stops on release', async () => {
+    const { result } = await renderSolo()
+    const beforePct = result.current.joints[0].pct
+    mocks.movej.mockClear()
+
+    act(() => result.current.startJointJog(0, 1))
+
+    expect(mocks.movej).toHaveBeenCalledTimes(1)
+    const [firstTarget, firstSpeed, firstOpts] = mocks.movej.mock.calls[0] as [
+      number[],
+      number,
+      { supersede?: boolean },
+    ]
+    expect(firstTarget).toHaveLength(7)
+    // 每拍只推进一个 JOINT_JOG_STEP_PCT（本用例限位 [-1, 1]，100% = 2 rad）。
+    expect(firstTarget[0]).toBeCloseTo(-1 + ((beforePct + JOINT_JOG_STEP_PCT) * 2) / 100, 10)
+    expect(firstSpeed).toBeCloseTo(0.1, 6)
+    expect(firstOpts).toEqual({ supersede: true })
+    expect(result.current.joints[0].pct).toBeGreaterThan(50)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300)
+    })
+    expect(mocks.movej.mock.calls.length).toBeGreaterThanOrEqual(2)
+
+    act(() => result.current.stopJointJog())
+    const callsAtRelease = mocks.movej.mock.calls.length
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500)
+    })
+    expect(mocks.movej.mock.calls.length).toBe(callsAtRelease)
+  })
+
+  it('never exceeds the global speed when the slider is lower than 10%', async () => {
+    const { result } = await renderSolo()
+    act(() => result.current.setSpeed(5))
+    mocks.movej.mockClear()
+
+    act(() => result.current.startJointJog(0, 1))
+
+    const [, speed] = mocks.movej.mock.calls[0] as [number[], number]
+    expect(speed).toBeCloseTo(0.05, 6)
+    act(() => result.current.stopJointJog())
+  })
+
+  it('does not send a motion when the arm is not enabled', async () => {
+    mocks.armState = enabledArm({ enabled: false, state: 'disabled' })
+    const { result } = await renderSolo()
+    mocks.movej.mockClear()
+
+    act(() => result.current.startJointJog(0, 1))
+
+    expect(mocks.movej).not.toHaveBeenCalled()
+    expect(mocks.toastWarning).toHaveBeenCalledWith(
+      expect.stringContaining('使能'),
+      { id: 'solo-not-enabled' },
+    )
+  })
+
+  it('moves the virtual pose in simulation without sending a command', async () => {
+    const { result } = await renderSolo()
+    act(() => result.current.viewTabs.find((tab) => tab.key === 'sim')!.onClick())
+    mocks.movej.mockClear()
+
+    act(() => result.current.startJointJog(0, 1))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300)
+    })
+    act(() => result.current.stopJointJog())
+
+    expect(mocks.movej).not.toHaveBeenCalled()
+    expect(result.current.joints[0].pct).toBeGreaterThan(50)
   })
 })

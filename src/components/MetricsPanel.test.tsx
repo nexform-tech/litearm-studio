@@ -79,6 +79,16 @@ function renderPanel(
     liveData = true,
     simMode = false,
     compact = false,
+    collapsed = false,
+    onToggleCollapsed,
+  }: {
+    activeMetric?: MetricType
+    shown?: number[]
+    liveData?: boolean
+    simMode?: boolean
+    compact?: boolean
+    collapsed?: boolean
+    onToggleCollapsed?: () => void
   } = {},
 ) {
   const chips = Array.from({ length: axisCount }, (_, i) => chip(i, shown.includes(i)))
@@ -98,6 +108,8 @@ function renderPanel(
       chips={chips}
       selectAll={selectAll}
       compact={compact}
+      collapsed={collapsed}
+      onToggleCollapsed={onToggleCollapsed}
     />,
   )
   return { chips, selectMetric, selectAll }
@@ -107,6 +119,18 @@ afterEach(() => {
   cleanup()
   captured.data = null
   captured.renders = 0
+})
+
+describe('MetricsPanel collapse control', () => {
+  it('hides the joint list and chart while collapsed', () => {
+    const onToggleCollapsed = vi.fn()
+    renderPanel(7, { collapsed: true, onToggleCollapsed })
+
+    expect(screen.queryByTestId('metric-joint-list')).toBeNull()
+    expect(screen.queryByTestId('metric-chart')).toBeNull()
+    fireEvent.click(screen.getByTestId('metrics-collapse'))
+    expect(onToggleCollapsed).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe('MetricsPanel chart follows the chip count', () => {

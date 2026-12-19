@@ -25,6 +25,7 @@ import asyncio
 import contextvars
 import json
 import logging
+import math
 import os
 import socket
 import sys
@@ -43,11 +44,13 @@ from starlette.exceptions import HTTPException
 from starlette.responses import Response
 from starlette.types import Scope
 
-from . import __version__, logread, obs, ui_language, updates, window
+from . import (__version__, logread, obs, trajectory_store, ui_language,
+               updates, window)
 from .errors import UpdateInProgressError, UpdateRequiredError, error_to_dict
 from .statemap import jsonable
 from .session import (ENERGY_DOWN_COMMANDS, READ_COMMANDS, TAKEOVER_COMMANDS,
-                      Session, is_gripper_command)
+                      Session, is_gripper_command, joint_move_timeout_s)
+from .trajectory_replay import TRAJECTORY_TIMEOUT_HEADROOM_S
 
 log = logging.getLogger("litearm_studio_daemon.server")
 
@@ -63,7 +66,67 @@ DEV_ORIGINS = frozenset({"http://localhost:5173", "http://127.0.0.1:5173"})
 #: 单条命令的等待上限 (秒) —— 兜底, 防止某条 SDK 调用在**命令执行器**上永久卡住
 #: (那样后续所有命令都会陪等)。取 60s: `home`/`movej` 在真机上最坏十几秒
 #: (`move_timeout` 默认 15s), `enable` 的重试上界约 3.3s。
+#: ⚠ `move_path` 不套这个值: daemon 为它把 SDK 等待预算抬到 120s 以上, 见
+#: `MOVE_PATH_COMMAND_TIMEOUT_S` 与 `command_timeout_s`。
 COMMAND_TIMEOUT_S = 60.0
+
+#: `move_path` 的等待上限 (秒) —— 与 daemon 的 `MOVE_PATH_TIMEOUT_MIN_S` (120s)
+#: 配套: 32 个路点 + 每帧 BEGIN/ADD 的 ACK 窗口 + 停稳等待都可能超过 60s。
+#: ⚠ 传输层超时**不会取消**工作线程里的 SDK 调用 (只会先回一条超时应答), 所以
+#: 这里的预算必须大于 SDK 侧的等待上限, 留出规划/收尾余量。
+MOVE_PATH_COMMAND_TIMEOUT_S = 180.0
+#: 传输层比 daemon 给 SDK 的等待预算多留的余量 (秒): daemon 的 `movej`/`movej_sync`
+#: 预算按行程与倍率计算 (低速就绪姿态/回零可以远超 60s), 传输层必须先等到那条
+#: 预算结束, 否则界面会先收到 `CommandTimeoutError` 而机械臂还在正常运动。
+COMMAND_TIMEOUT_HEADROOM_S = 15.0
+
+
+def command_timeout_s(method: str, params: Optional[dict] = None,
+                      state: Optional[dict] = None) -> float:
+    """单条命令在传输层的兜底等待上限。
+
+    * `move_path` 固定用 180s（与 daemon 的 `MOVE_PATH_TIMEOUT_MIN_S` 配套）；
+    * `movej`/`movej_sync` 按目标行程与倍率估算，与 daemon 的
+      `joint_move_timeout_s` 同口径，再留出传输余量；
+    * `trajectory_replay` 按记录时长 / 回放倍率加 60s 余量估算（100Hz 流式回放
+      可能长达数分钟）；
+    * 其余命令套 `COMMAND_TIMEOUT_S` 兜底。
+    """
+    if method == "move_path":
+        return MOVE_PATH_COMMAND_TIMEOUT_S
+    if method in ("movej", "movej_sync") and isinstance(params, dict):
+        q = params.get("q")
+        if isinstance(q, (list, tuple)) and q:
+            speed = params.get("speed")
+            current_q = state.get("q") if isinstance(state, dict) else None
+            budget = joint_move_timeout_s(
+                0.0, q, current_q, 1.0 if speed is None else speed)
+            return max(COMMAND_TIMEOUT_S, budget + COMMAND_TIMEOUT_HEADROOM_S)
+    if method == "trajectory_replay" and isinstance(params, dict):
+        samples = params.get("samples")
+        speed = params.get("speed")
+        if speed is None:
+            speed = 1.0
+        duration_s: Optional[float] = None
+        if (isinstance(samples, (list, tuple)) and len(samples) >= 2
+                and isinstance(samples[0], dict)
+                and isinstance(samples[-1], dict)):
+            t0 = samples[0].get("t")
+            t1 = samples[-1].get("t")
+            if (isinstance(t0, (int, float)) and not isinstance(t0, bool)
+                    and isinstance(t1, (int, float)) and not isinstance(t1, bool)
+                    and math.isfinite(t0) and math.isfinite(t1)
+                    and t1 >= t0):
+                duration_s = float(t1) - float(t0)
+        if (duration_s is not None
+                and isinstance(speed, (int, float))
+                and not isinstance(speed, bool)
+                and math.isfinite(speed)
+                and 0.1 <= float(speed) <= 2.0):
+            return max(COMMAND_TIMEOUT_S,
+                       duration_s / float(speed)
+                       + TRAJECTORY_TIMEOUT_HEADROOM_S)
+    return COMMAND_TIMEOUT_S
 
 #: 每个客户端**上行**队列的上限, 与下行队列的 256 同一条纪律 (见 `_enqueue_uplink`)。
 UPLINK_QUEUE_MAX = 256
@@ -185,6 +248,8 @@ def _is_parallel_frame(raw: str) -> bool:
       UI 上 X/Y/Z 在运动期间冻结的原因。
     * `stop_jog` —— 松手停止必须能在续段 `movel` 在途时立刻执行; 排在后面就等于
       "松手后继续走完 16×步长"。它在固件侧是受控接管, 不改变机器状态以外的语义。
+    * `trajectory_stop` —— 轨迹回放可能在 `_executor` 上流式跑几分钟, 停止请求
+      必须绕开有序队列走接管通道 (它本身不碰 SDK)。
 
     真正的 SDK 串行/同名命令配对由 `Session` 的只读通道、`_tcp_gate` 与
     `_takeover_executor` 负责。
@@ -202,7 +267,7 @@ def _is_parallel_frame(raw: str) -> bool:
 
 
 def _is_supersede_frame(raw: str) -> bool:
-    """显式标记为受控接管的 `movej` —— 它必须绕开有序队列。
+    """显式标记为受控接管的 `movej` / `movej_sync` —— 它必须绕开有序队列。
 
     否则一条 15s 的 `movej` 正被 worker `await` 时, 后面的接管帧根本取不出来,
     "允许接管"就只剩 daemon 里的准入判定, 传输层仍然把它排在旧命令后面。
@@ -213,7 +278,7 @@ def _is_supersede_frame(raw: str) -> bool:
         return False
     if not isinstance(msg, dict) or msg.get("t") != "cmd":
         return False
-    if msg.get("m") != "movej":
+    if msg.get("m") not in ("movej", "movej_sync"):
         return False
     params = msg.get("p")
     return isinstance(params, dict) and params.get("supersede") is True
@@ -1014,21 +1079,22 @@ class Daemon:
         # `Session.execute` 内部先做准入判定 (白名单/运动互斥/连接态), 那几步在提交
         # 之前完成 —— 于是"在途时第二条运动命令"是**立刻**被拒, 不是排队后被拒。
         run = execute if execute is not None else self.session.execute
+        timeout = command_timeout_s(method, params, self.session.state())
         try:
             value = await asyncio.wait_for(
                 asyncio.to_thread(run, method, params,
                                   on_event=self.broadcast_threadsafe),
-                timeout=COMMAND_TIMEOUT_S)
+                timeout=timeout)
         except asyncio.TimeoutError:
             obs.error(obs.COMMAND_TIMEOUT,
-                      body=f"{method} 超过 {COMMAND_TIMEOUT_S:.0f}s 未返回",
-                      fields={"method": method, "timeout_s": COMMAND_TIMEOUT_S,
+                      body=f"{method} 超过 {timeout:.0f}s 未返回",
+                      fields={"method": method, "timeout_s": timeout,
                               "scope": "arm"},
                       trace_id=trace_id)
             await self._send_direct(ws, client, {
                 "t": "res", "id": mid, "ok": False,
                 "err": {"kind": "CommandTimeoutError",
-                        "msg": f"{method} 超过 {COMMAND_TIMEOUT_S:.0f}s 未返回",
+                        "msg": f"{method} 超过 {timeout:.0f}s 未返回",
                         "method": method},
             })
             return
@@ -1230,7 +1296,8 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
                pick_path: Optional[Callable[[Optional[str]], Optional[str]]] = None,
                system_languages: Optional[Sequence[str]] = None,
                updater: Optional[Any] = None,
-               request_exit: Optional[Callable[[], None]] = None) -> FastAPI:
+               request_exit: Optional[Callable[[], None]] = None,
+               trajectories: Optional[trajectory_store.TrajectoryStore] = None) -> FastAPI:
     """建 FastAPI 应用 (不含绑定/启动 —— 那是 `run()` 的事)。
 
     `/api/health` 返回版本与连接状态; 给了静态目录就把它挂在 `/` 上
@@ -1244,7 +1311,10 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
     无界面运行时它是 `None`, `/api/pick-file` 如实回 `no-window`。
     `system_languages` 是桌面自己的语言列表 (见 `ui_language`), 页面第一次打开时用它
     而不是 `navigator.language`; `None` = 按本进程环境算 (只有 Linux 需要, 见下)。
+    `trajectories` 是示教轨迹库的存取对象; `None` = 按默认配置目录新建 (构造时不碰
+    磁盘, 只在请求 `/api/trajectories` 时读/写)。
     """
+    store = trajectories if trajectories is not None else trajectory_store.TrajectoryStore()
     if system_languages is None:
         # ⚠ 只在 Linux 上算: Windows 的 WebView2 与 macOS 的 WKWebView 本来就跟随
         # 系统的显示语言, 反过来用 shell 里偶然存在的 LANG 覆盖它只会更糟。
@@ -1501,6 +1571,59 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
         if not chosen:
             return JSONResponse({"ok": True, "picked": False, "reason": "cancelled"})
         return JSONResponse({"ok": True, "picked": True, "path": str(chosen)})
+
+    # ── 示教轨迹库: 权威副本放在 daemon 这一侧 (PR #292 review 第 14 条) ──────
+    #
+    # 为什么不再只靠页面的 `localStorage`: 它按**源** (scheme+host+port) 隔离, 而
+    # daemon 在 8765 被占用时会退到 8766 / 8767 —— 页面源一变, 之前录的轨迹就"消失"
+    # 了。落盘位置由 `trajectory_store.default_store_path()` 决定, 与 HTTP 端口无关,
+    # 换端口或重启 daemon 都还在; 页面那份 `localStorage` 降级成离线兜底。
+    #
+    # 同源判据与 `/ws`、`/api/export` 同一套: 别的网页不该读写本机的轨迹库。两条
+    # 路由与机械臂是否连接、有没有窗口都无关, 无界面 (`--no-open`) 下照常工作。
+    @app.api_route("/api/trajectories", methods=["GET"])
+    async def _trajectories_list(request: Request) -> JSONResponse:
+        if not _origin_ok(request):
+            return JSONResponse({"ok": False, "error": "cross-origin"}, status_code=403)
+        items = await asyncio.to_thread(store.load)
+        # 不要缓存: 页面刚 PUT 完再 GET 不能读到旧库。
+        return JSONResponse({"ok": True, "trajectories": items},
+                            headers={"cache-control": "no-store"})
+
+    @app.api_route("/api/trajectories", methods=["PUT"])
+    async def _trajectories_save(request: Request) -> JSONResponse:
+        if not _origin_ok(request):
+            return JSONResponse({"ok": False, "error": "cross-origin"}, status_code=403)
+        limit = trajectory_store.MAX_LIBRARY_BYTES
+        # 先看声明再读体: 一份声称巨大的请求不该先把我们自己的内存吃掉再拒绝。
+        declared = request.headers.get("content-length", "")
+        if declared.isdigit() and int(declared) > limit:
+            return JSONResponse({"ok": False, "error": "too-large"}, status_code=413)
+        data = await request.body()
+        if len(data) > limit:
+            return JSONResponse({"ok": False, "error": "too-large"}, status_code=413)
+        try:
+            payload = json.loads(data)
+        except (ValueError, UnicodeDecodeError):
+            return JSONResponse({"ok": False, "error": "bad-json"}, status_code=400)
+        if not isinstance(payload, dict):
+            return JSONResponse({"ok": False, "error": "bad-request",
+                                 "detail": "请求体必须是对象"}, status_code=400)
+        if not isinstance(payload.get("trajectories"), list):
+            return JSONResponse({"ok": False, "error": "bad-request",
+                                 "detail": "trajectories 必须是数组"}, status_code=400)
+        try:
+            items = trajectory_store.validate_library(payload["trajectories"])
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": "bad-request",
+                                 "detail": str(exc)}, status_code=400)
+        try:
+            await asyncio.to_thread(store.save, items)
+        except OSError as exc:
+            # 磁盘满 / 没有写权限: 如实回错误, 页面据此保留本地副本并提示。
+            return JSONResponse({"ok": False, "error": "write-failed",
+                                 "detail": str(exc)}, status_code=500)
+        return JSONResponse({"ok": True})
 
     # ── 日志历史回读 (issue #79 第 5 点 / #80) ──────────────────────────────
     #

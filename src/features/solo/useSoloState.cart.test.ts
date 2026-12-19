@@ -8,7 +8,9 @@ const mocks = vi.hoisted(() => ({
   getJointParams: vi.fn(),
   getTcpPose: vi.fn(),
   movel: vi.fn(),
+  movePath: vi.fn(),
   movej: vi.fn(),
+  movejSync: vi.fn(),
   // 连接时的调速器归一化（issue #236）会走这条；缺了 effect 里会抛 `not a function`。
   setSpeed: vi.fn(),
   toastWarning: vi.fn(),
@@ -34,7 +36,9 @@ vi.mock('@/lib/arm', () => ({
     getJointParams: mocks.getJointParams,
     getTcpPose: mocks.getTcpPose,
     movel: mocks.movel,
+    movePath: mocks.movePath,
     movej: mocks.movej,
+    movejSync: mocks.movejSync,
     setSpeed: mocks.setSpeed,
   },
   formatArmError: (e: unknown) => (e instanceof Error ? e.message : String(e)),
@@ -295,7 +299,9 @@ describe('useSoloState unavailable feedback', () => {
     mocks.getJointParams.mockReset().mockResolvedValue(LIMITS)
     mocks.getTcpPose.mockReset().mockResolvedValue([0.32, 0, 0.45, 0, 1.57, 0])
     mocks.movel.mockReset().mockResolvedValue(null)
+    mocks.movePath.mockReset().mockResolvedValue(null)
     mocks.movej.mockReset().mockResolvedValue(null)
+    mocks.movejSync.mockReset().mockResolvedValue(null)
     mocks.setSpeed.mockReset().mockResolvedValue(null)
     mocks.toastWarning.mockReset()
     mocks.toastError.mockReset()
@@ -321,9 +327,56 @@ describe('useSoloState unavailable feedback', () => {
 
     // 没有下发任何东西，但每类操作都给出了「未连接」提示；关节滑条也不该被拨动。
     expect(mocks.movej).not.toHaveBeenCalled()
+    expect(mocks.movejSync).not.toHaveBeenCalled()
     expect(mocks.movel).not.toHaveBeenCalled()
     expect(mocks.getTcpPose).not.toHaveBeenCalled()
     expect(mocks.toastWarning).toHaveBeenCalled()
+  })
+
+  it('sends a multi-point Cartesian path through move_path', async () => {
+    const { result } = await renderSolo()
+    const poses: [number, number, number, number, number, number][] = [
+      [0.3, 0, 0.4, 0, 1.57, 0],
+      [0.31, 0, 0.4, 0, 1.57, 0],
+    ]
+
+    await act(async () => {
+      await result.current.movePath(poses)
+    })
+
+    expect(mocks.movePath).toHaveBeenCalledWith(poses, 0.5)
+  })
+
+  it('refuses a path when the firmware has no Cartesian planner', async () => {
+    mocks.conn = { cart: false }
+    const { result } = await renderSolo()
+
+    await act(async () => {
+      await result.current.movePath([[0.3, 0, 0.4, 0, 1.57, 0]])
+    })
+
+    expect(mocks.movePath).not.toHaveBeenCalled()
+    expect(mocks.toastWarning).toHaveBeenCalledWith(
+      expect.stringContaining('笛卡尔'),
+      { id: 'solo-cart-unsupported' },
+    )
+  })
+
+  it('refuses more than 32 waypoints before sending anything', async () => {
+    const { result } = await renderSolo()
+    const poses = Array.from({ length: 33 }, () =>
+      [0.3, 0, 0.4, 0, 1.57, 0] as [number, number, number, number, number, number],
+    )
+
+    await act(async () => {
+      await result.current.movePath(poses)
+    })
+
+    expect(mocks.movePath).not.toHaveBeenCalled()
+    expect(mocks.toastWarning).toHaveBeenCalledWith(
+      expect.stringContaining('32'),
+      { id: 'solo-path-limit' },
+    )
   })
 
   it('warns when the arm is connected but not enabled', async () => {
@@ -336,9 +389,160 @@ describe('useSoloState unavailable feedback', () => {
     })
 
     expect(mocks.movej).not.toHaveBeenCalled()
+    expect(mocks.movejSync).not.toHaveBeenCalled()
     expect(mocks.toastWarning).toHaveBeenCalledWith(
       expect.stringContaining('使能'),
       { id: 'solo-not-enabled' },
+    )
+  })
+})
+
+describe('useSoloState waypoint execution and cartesian input validation', () => {
+  const POSE: [number, number, number, number, number, number] = [0.3, 0, 0.4, 0, 1.57, 0]
+
+  beforeEach(async () => {
+    await i18n.changeLanguage('zh')
+    mocks.getJointParams.mockReset().mockResolvedValue(LIMITS)
+    mocks.getTcpPose.mockReset().mockResolvedValue(POSE)
+    mocks.movel.mockReset().mockResolvedValue(null)
+    mocks.movePath.mockReset().mockResolvedValue(null)
+    mocks.movej.mockReset().mockResolvedValue(null)
+    mocks.movejSync.mockReset().mockResolvedValue(null)
+    mocks.setSpeed.mockReset().mockResolvedValue(null)
+    mocks.toastWarning.mockReset()
+    mocks.toastError.mockReset()
+    mocks.status = 'connected'
+    mocks.conn = { cart: true }
+    mocks.armState = ENABLED_ARM
+  })
+
+  it('returns settled true for settled, absent and null plans', async () => {
+    const { result } = await renderSolo()
+
+    for (const plan of [{ ok: true, settled: true, n_wp: 1 }, { ok: true, n_wp: 1 }, null]) {
+      mocks.movePath.mockResolvedValueOnce(plan)
+      let out: { ok: boolean; settled: boolean } | null = null
+      await act(async () => {
+        out = await result.current.movePath([POSE])
+      })
+      expect(out).toEqual({ ok: true, settled: true })
+    }
+    expect(mocks.toastWarning).not.toHaveBeenCalled()
+    expect(result.current.faultReason).toBeNull()
+  })
+
+  it('warns and records the fault when the path was planned but not settled', async () => {
+    const { result } = await renderSolo()
+    mocks.movePath.mockResolvedValueOnce({ ok: true, settled: false, n_wp: 1 })
+
+    let out: { ok: boolean; settled: boolean } | null = null
+    await act(async () => {
+      out = await result.current.movePath([POSE])
+    })
+
+    expect(out).toEqual({ ok: true, settled: false })
+    expect(mocks.toastWarning).toHaveBeenCalledWith(
+      i18n.t('solo:cartesian.waypoints.notSettled'),
+      { id: 'solo-path-not-settled' },
+    )
+    expect(mocks.toastError).not.toHaveBeenCalled()
+    expect(result.current.faultReason).toContain(i18n.t('solo:cartesian.waypoints.notSettled'))
+    expect(result.current.faultReason).toContain(i18n.t('solo:ops.cartesianPath'))
+
+    // 下一次到位成功必须把这条提示清掉。
+    mocks.movePath.mockResolvedValueOnce({ ok: true, settled: true })
+    await act(async () => {
+      out = await result.current.movePath([POSE])
+    })
+    expect(out).toEqual({ ok: true, settled: true })
+    expect(result.current.faultReason).toBeNull()
+  })
+
+  it('returns null and reports a thrown movePath error', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { result } = await renderSolo()
+    mocks.movePath.mockRejectedValueOnce(new Error('规划失败'))
+
+    let out: { ok: boolean; settled: boolean } | null = null
+    await act(async () => {
+      out = await result.current.movePath([POSE])
+    })
+
+    expect(out).toBeNull()
+    expect(result.current.faultReason).toContain('规划失败')
+    expect(mocks.toastError).toHaveBeenCalled()
+    consoleError.mockRestore()
+  })
+
+  it('refuses to run a path while in zero gravity', async () => {
+    mocks.armState = { ...ENABLED_ARM, state: 'zero_gravity' }
+    const { result } = await renderSolo()
+
+    let out: { ok: boolean; settled: boolean } | null = null
+    await act(async () => {
+      out = await result.current.movePath([POSE])
+    })
+
+    expect(out).toBeNull()
+    expect(mocks.movePath).not.toHaveBeenCalled()
+    expect(mocks.toastWarning).toHaveBeenCalledWith(
+      i18n.t('solo:cartesian.waypoints.needExitZeroGravity'),
+      { id: 'solo-path-zero-g' },
+    )
+  })
+
+  it('rejects non-finite waypoints before sending', async () => {
+    const { result } = await renderSolo()
+    const badPoses: [number, number, number, number, number, number][][] = [
+      [[0.3, Number.NaN, 0.4, 0, 1.57, 0]],
+      [[0.3, 0, 0.4, 0, Number.POSITIVE_INFINITY, 0]],
+    ]
+
+    for (const poses of badPoses) {
+      let out: { ok: boolean; settled: boolean } | null = null
+      await act(async () => {
+        out = await result.current.movePath(poses)
+      })
+      expect(out).toBeNull()
+    }
+
+    expect(mocks.movePath).not.toHaveBeenCalled()
+    expect(mocks.toastWarning).toHaveBeenCalledWith(
+      i18n.t('solo:cartesian.waypoints.invalidPose'),
+      { id: 'solo-path-invalid-pose' },
+    )
+  })
+
+  it('refuses syncCurrentTcpPose when the firmware has no Cartesian planner', async () => {
+    mocks.conn = { cart: false }
+    const { result } = await renderSolo()
+    mocks.getTcpPose.mockClear()
+
+    let out: unknown = 'not-null'
+    await act(async () => {
+      out = await result.current.syncCurrentTcpPose()
+    })
+
+    expect(out).toBeNull()
+    expect(mocks.getTcpPose).not.toHaveBeenCalled()
+    expect(mocks.toastWarning).toHaveBeenCalledWith(
+      expect.stringContaining('笛卡尔'),
+      { id: 'solo-cart-unsupported' },
+    )
+  })
+
+  it('rejects non-finite movel targets instead of sending NaN', async () => {
+    const { result } = await renderSolo()
+
+    await act(async () => {
+      await result.current.movelTarget([0.3, Number.NaN, 0.4], [0, 1.57, 0])
+      await result.current.movelTarget([0.3, 0, 0.4], [0, Number.POSITIVE_INFINITY, 0])
+    })
+
+    expect(mocks.movel).not.toHaveBeenCalled()
+    expect(mocks.toastWarning).toHaveBeenCalledWith(
+      i18n.t('solo:cartesian.waypoints.invalidPose'),
+      { id: 'solo-movel-invalid-pose' },
     )
   })
 })
