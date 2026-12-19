@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
+import { formatClock, useTimeDisplay } from '@/lib/timeDisplay'
 import { LineChart } from 'lucide-react'
 import {
   Chart as ChartJS,
@@ -150,6 +151,7 @@ export function MetricsPanel({
   compact = false,
 }: MetricsPanelProps) {
   const { t, i18n } = useTranslation(['common'])
+  const timeDisplay = useTimeDisplay().settings
 
   /** 悬停提示：由 chart.js 的 external 回调写入，画在 body 上而不是 canvas 里。 */
   const [hover, setHover] = useState<HoverTip | null>(null)
@@ -171,12 +173,8 @@ export function MetricsPanel({
   // 标签对所有指标一致：同一个 10s 滚动窗口。
   const labels = useMemo(
     () =>
-      series.map((s) =>
-        new Date(s.t).toLocaleTimeString(i18n.language.startsWith('zh') ? 'zh-CN' : 'en-US', {
-          hour12: false,
-        }),
-      ),
-    [series, i18n.language],
+      series.map((s) => formatClock(s.t, timeDisplay, i18n.language)),
+    [series, i18n.language, timeDisplay],
   )
 
   // ⚠ 提示框的状态只喂给下面那个浮层：`data` / `options` 必须 memo 住，否则鼠标每移动

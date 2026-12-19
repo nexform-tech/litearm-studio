@@ -41,7 +41,7 @@ without a translation layer, and someone who knows OTLP already knows the record
 
 | Field | Meaning |
 | --- | --- |
-| `ts` | RFC 3339, UTC, microseconds. The form every log platform parses. |
+| `ts` | RFC 3339, UTC, microseconds in the daemon's own file. The UI's JSONL export rewrites it to the display time zone from **Settings → Display** with its offset (millisecond precision); `ts_ns` is unchanged. |
 | `ts_ns` | OTLP `time_unix_nano`. Exact, and what pagination orders on. |
 | `_seq` | Monotonic write counter, per daemon run. Breaks ties inside one nanosecond. |
 | `observed_ts_ns` | OTLP `observed_time_unix_nano` — when the daemon saw it. |
@@ -84,7 +84,10 @@ that morning, which is why `/api/logs` reads the file rather than the cache.
 
 **Logs → Export JSONL** writes the records the page currently shows (the filters
 apply) in the same JSONL shape as the file above — one wire object per line, so
-the export drops into `jq`, Loki, or back into LiteArm Studio.
+the export drops into `jq`, Loki, or back into LiteArm Studio. Timestamps follow
+the display time zone chosen in **Settings → Display**: `ts` is written as ISO
+8601 with the real offset (e.g. `2026-12-19T14:03:05.123+08:00`), while `ts_ns`
+and `observed_ts_ns` stay UTC epoch nanoseconds.
 
 Where it goes is the operator's choice. The page hands the bytes to the daemon
 (`POST /api/export`); the daemon opens the native save dialog with

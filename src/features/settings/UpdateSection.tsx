@@ -8,6 +8,7 @@ import { armClient } from '@/lib/arm'
 import { useUpdateState } from '@/lib/useUpdate'
 import { updateDisabledKey, updateErrorKey } from '@/lib/update'
 import { UpdateActions } from '@/features/update/UpdateActions'
+import { formatDateTime, useTimeDisplay } from '@/lib/timeDisplay'
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -41,7 +42,8 @@ type BadgeVariant = 'default' | 'success' | 'destructive' | 'outline'
  * 在两处一致。这里额外保留版本、安装形态、上次检查时间这些"事后核对"信息。
  */
 export function UpdateSection() {
-  const { t } = useTranslation(['common', 'update'])
+  const { t, i18n } = useTranslation(['common', 'update'])
+  const timeDisplay = useTimeDisplay().settings
   const { state, checking, busy, checkNow, download, cancel, apply } = useUpdateState()
 
   const enabled = state?.enabled ?? false
@@ -50,9 +52,12 @@ export function UpdateSection() {
     : state?.distribution === 'portable'
       ? t('update:distributionPortable')
       : t('update:distributionSource')
-  const lastChecked = state?.lastCheckedAt
-    ? new Date(state.lastCheckedAt).toLocaleString()
-    : t('update:never')
+  const lastCheckedAt = state?.lastCheckedAt ? Date.parse(state.lastCheckedAt) : Number.NaN
+  const lastChecked = Number.isFinite(lastCheckedAt)
+    ? formatDateTime(lastCheckedAt, timeDisplay, i18n.language)
+    : state?.lastCheckedAt
+      ? state.lastCheckedAt
+      : t('update:never')
 
   let badgeVariant: BadgeVariant = 'outline'
   let badgeLabel = t('update:disabled')

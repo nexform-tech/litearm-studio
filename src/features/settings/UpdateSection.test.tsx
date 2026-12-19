@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
+import { setTimeDisplay } from '@/lib/timeDisplay'
 
 afterEach(cleanup)
 
@@ -256,6 +257,16 @@ describe('UpdateSection', () => {
 
     expect(screen.getByTestId('update-status').textContent).toMatch(/not reachable/)
     expect((screen.getByTestId('update-check') as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('formats the last-checked time in the chosen time zone', () => {
+    setTimeDisplay({ timeZone: 'Asia/Shanghai', hour12: false })
+    try {
+      render(<UpdateSection />)
+      expect(screen.getByText('2026-12-09 16:00:00')).toBeTruthy()
+    } finally {
+      setTimeDisplay({ timeZone: null, hour12: false })
+    }
   })
 
   it('runs a manual check from the button', () => {

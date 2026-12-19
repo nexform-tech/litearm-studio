@@ -7,6 +7,7 @@ import { telemetryDb, type TelemetrySample, type TelemetrySession } from './tele
 import { telemetryRecorder } from './telemetryRecorder'
 import { EMPTY_CSV_WIDTHS, mergeCsvWidths, telemetryCsvHeader, telemetryCsvRow } from './csv'
 import { RETENTION_MAX_MB, RETENTION_MIN_MB } from './retentionSettings'
+import { useTimeDisplay } from '@/lib/timeDisplay'
 
 const SAMPLES_LIMIT = 200
 const MAX_LIVE_SAMPLES = 500
@@ -16,6 +17,7 @@ const EXPORT_PAGE_SIZE = 5000
 
 export function useTelemetryState() {
   const { t } = useTranslation(['logs'])
+  const timeDisplay = useTimeDisplay().settings
   const { status: armStatus, conn } = useArmConnection()
   const [sessions, setSessions] = useState<TelemetrySession[]>([])
   const [selectedId, setSelectedId] = useState<number | null>(null)
@@ -216,7 +218,7 @@ export function useTelemetryState() {
         for (;;) {
           const page = await step(cursor)
           if (page.length === 0) break
-          parts.push(`${page.map((s) => telemetryCsvRow(s, widths).join(',')).join('\n')}\n`)
+          parts.push(`${page.map((s) => telemetryCsvRow(s, widths, timeDisplay).join(',')).join('\n')}\n`)
           const tail = page[page.length - 1]
           cursor = { ts: tail.ts, id: tail.id as number }
           // 写到第一遍看到的最后一条为止：录制可能还在继续，没参与定宽的新样本
@@ -236,7 +238,7 @@ export function useTelemetryState() {
     } finally {
       setExporting(null)
     }
-  }, [t])
+  }, [t, timeDisplay])
 
   const connected = armStatus === 'connected'
 
