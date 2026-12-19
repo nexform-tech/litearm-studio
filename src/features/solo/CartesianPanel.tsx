@@ -87,6 +87,10 @@ export function CartesianPanel({
   cartUnsupported = false,
   /** 不可用的成因是"探测没答上来"而非"固件确报不支持" —— 只影响那句提示怎么说。 */
   cartProbeSilent = false,
+  /** 零重力模式：位置控制关闭，固件拒绝 movel，点动与直线运动都不可用。 */
+  zeroGravity = false,
+  /** 控制器或驱动故障：固件会拒绝运动，点动与直线运动都不可用。 */
+  fault = false,
   frames,
   transCells,
   rotCells,
@@ -106,6 +110,8 @@ export function CartesianPanel({
   enabled?: boolean
   cartUnsupported?: boolean
   cartProbeSilent?: boolean
+  zeroGravity?: boolean
+  fault?: boolean
   frames: SegItem[]
   transCells: PadCell[]
   rotCells: PadCell[]
@@ -130,11 +136,12 @@ export function CartesianPanel({
   const [syncing, setSyncing] = useState(false)
   const [moving, setMoving] = useState(false)
 
-  // 面板不可用的四种原因：仿真模式（不下发指令）、未连接、未使能、固件缺少笛卡尔规划。
+  // 面板不可用的原因：仿真模式（不下发指令）、未连接、未使能、固件缺少笛卡尔规划、
+  // 零重力模式（固件拒绝 movel，零重力下臂还会继续下垂）、故障（固件拒绝运动）。
   // 未使能必须在这里挡住：固件对每条 movel 回 `ERR [3A,3]`，现场会变成一串
   // "未使能"报错（笛卡尔面板从前只看 connected，因而在使能前仍可点动）。
   // 头部控件仍然可点，便于在不可用时查看坐标系/步长设置。
-  const inactive = simMode || cartUnsupported || !connected || !enabled
+  const inactive = simMode || cartUnsupported || !connected || !enabled || zeroGravity || fault
   const disabledStyle = inactive ? { opacity: 0.45, pointerEvents: 'none' as const } : undefined
 
   const handleSyncPose = async () => {
@@ -192,6 +199,20 @@ export function CartesianPanel({
               {/* 说"固件没编"还是"没探测出来"，由 daemon 发来的成因决定 —— 两者都关掉
                   笛卡尔，但操作员的下一步一个是刷固件、一个是查链路。 */}
               {t(cartUnsupportedHintKey(cartProbeSilent))}
+            </span>
+          ) : zeroGravity ? (
+            <span
+              data-testid="cartesian-zero-gravity-notice"
+              className="rounded-full bg-warn-soft px-2 py-0.5 text-[0.6875rem] font-medium text-warn"
+            >
+              {t('solo:cartesian.zeroGravityHint')}
+            </span>
+          ) : fault ? (
+            <span
+              data-testid="cartesian-fault-notice"
+              className="rounded-full bg-warn-soft px-2 py-0.5 text-[0.6875rem] font-medium text-warn"
+            >
+              {t('solo:cartesian.faultHint')}
             </span>
           ) : null}
 

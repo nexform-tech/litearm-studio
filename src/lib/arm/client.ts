@@ -73,6 +73,23 @@ export type RobotState = {
 /** SDK 原生 6 元组 `[x, y, z, rx, ry, rz]`（计划 3.4）。 */
 export type Pose6 = [number, number, number, number, number, number]
 
+/**
+ * daemon `movel` 应答（SDK `move_l(wait=True)` 的 `CartPlan` 经 `statemap.jsonable`
+ * 序列化）。`ok` 只说明固件受理并规划出来了；`settled` 才是停稳后回读 TCP 与目标
+ * 比对（6mm / 0.03rad）的到位结论 —— `settled=false` 可能停在半路或残差超差。
+ * 旧版守护进程/测试替身可能回 `null`：那是"没有到位信息"，不是成功也不是失败。
+ */
+export type MovelResult = {
+  ok?: boolean
+  err?: number
+  n_wp?: number
+  plan_us?: number
+  started_busy?: boolean
+  settled?: boolean
+  q_final?: number[]
+  settle_err_rad?: number
+}
+
 /** 逆解结果：固件模型的 **7 轴**关节角，与所连机械臂的关节数无关
  *  （daemon 原样回传 SDK `Arm.ik()` 的输出）。 */
 export type JointVector7 = [number, number, number, number, number, number, number]
@@ -600,8 +617,11 @@ export class ArmClient {
   }
 
   /** 笛卡尔直线运动（6 元组位姿），运动中禁止再次发起。 */
-  movel(pose: Pose6, speed?: number): Promise<unknown> {
-    return this._guardMotion(() => this._sendCmd('movel', speed == null ? { pose } : { pose, speed }))
+  movel(pose: Pose6, speed?: number): Promise<MovelResult | null> {
+    return this._guardMotion(
+      () =>
+        this._sendCmd('movel', speed == null ? { pose } : { pose, speed }) as Promise<MovelResult | null>,
+    )
   }
 
   /**

@@ -79,6 +79,8 @@ export function SoloConsole() {
             enabled={vm.enabled}
             cartUnsupported={vm.cartUnsupported}
             cartProbeSilent={vm.cartProbeSilent}
+            zeroGravity={vm.cartesianZeroGravityBlocked}
+            fault={vm.fault}
             frames={vm.frames}
             transCells={vm.transCells}
             rotCells={vm.rotCells}

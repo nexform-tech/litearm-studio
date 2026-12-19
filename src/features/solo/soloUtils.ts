@@ -107,6 +107,24 @@ export function nextSegmentPoints(step: number, isRot: boolean): number {
     Math.floor(cap / perPoint + 1e-9)))
 }
 
+/**
+ * `movel` 应答是否表明这一段**没有停在目标位姿上**。
+ *
+ * daemon 的 `movel` 返回 SDK `move_l(wait=True)` 的 `CartPlan`：`ok` 只说明固件
+ * 受理了，`settled` 才是停稳后回读 TCP 与目标比对（6mm / 0.03rad）的到位结论。
+ * `settled === false`（或 `ok === false`）说明臂停在了别处或残差超差 —— 继续以固定
+ * 目标叠加下一段只会让误差越拉越大，调用方该停住并提示（issue #299）。
+ *
+ * 应答不是对象、或没有这两个字段（旧版守护进程 / 测试替身）时返回 `false`：协议没给
+ * 到位结论，不臆造失败。
+ */
+export function movelUnsettled(result: unknown): boolean {
+  if (!result || typeof result !== 'object') return false
+  const r = result as { ok?: unknown; settled?: unknown }
+  if (r.ok === false) return true
+  return r.settled === false
+}
+
 export const JOG_AXIS_MAP: Record<string, CartAxis> = {
   X: 'X', Y: 'Y', Z: 'Z', TX: 'X', TY: 'Y', TZ: 'Z',
   RX: 'RX', RY: 'RY', RZ: 'RZ', RTX: 'RX', RTY: 'RY', RTZ: 'RZ',

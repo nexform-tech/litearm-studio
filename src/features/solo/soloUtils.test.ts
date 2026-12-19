@@ -11,6 +11,7 @@ import {
   fitJoints,
   jointRangeLabel,
   jointTargetFrom,
+  movelUnsettled,
   nextSegmentPoints,
   pctToRadNum,
 } from './soloUtils'
@@ -99,6 +100,21 @@ describe('nextSegmentPoints', () => {
         .toBeLessThanOrEqual(cap + 1e-9)
     }
     expect(nextSegmentPoints(0, false)).toBe(NEXT_SEGMENT_POINTS)
+  })
+})
+
+describe('movelUnsettled', () => {
+  it('flags a segment that was accepted but did not settle on the target', () => {
+    expect(movelUnsettled({ ok: true, settled: false })).toBe(true)
+    expect(movelUnsettled({ ok: false })).toBe(true)
+  })
+
+  it('accepts settled segments and responses without settled information', () => {
+    expect(movelUnsettled({ ok: true, settled: true })).toBe(false)
+    // 旧版守护进程/测试替身没有 CartPlan 字段：不臆造失败。
+    expect(movelUnsettled(null)).toBe(false)
+    expect(movelUnsettled(undefined)).toBe(false)
+    expect(movelUnsettled({ ok: true })).toBe(false)
   })
 })
 

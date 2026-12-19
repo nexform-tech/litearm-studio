@@ -285,13 +285,11 @@ describe('useSoloState cartesian jog', () => {
     movels[0].resolve(null)
     await settle()
 
-    // 续段：getTcpPose 落地后连续点动标志置位。续段按 50mm 封顶：默认 10mm
-    // 步长 → 5 点 × 0.01 m = 0.05 m，从 POSE.x=0.3 到 0.35。
-    expect(mocks.getTcpPose).toHaveBeenCalledTimes(2)
-    poses[1].resolve(POSE)
-    await settle()
+    // 续段不再回读实测 TCP：从上一次目标（0.3 + 0.01 = 0.31）继续叠加。
+    // 续段按 50mm 封顶：默认 10mm 步长 → 5 点 × 0.01 m = 0.05 m，到 0.36。
+    expect(mocks.getTcpPose).toHaveBeenCalledTimes(1)
     expect(mocks.movel).toHaveBeenCalledTimes(2)
-    expect(mocks.movel.mock.calls[1][0][0]).toBeCloseTo(0.35, 10)
+    expect(mocks.movel.mock.calls[1][0][0]).toBeCloseTo(0.36, 10)
 
     // 松开时第二段（movel）还在途：作废这一代链路，但**不发 stop_jog** ——
     // 固件 1.12.3 在 movej 接管时会锁故障掉臂，模块级开关暂时关掉；代价是在途
@@ -302,7 +300,285 @@ describe('useSoloState cartesian jog', () => {
     await settle()
 
     // 在途段落地后不得再拉一次位姿、也不得再发一段 —— 否则操作员松手后机械臂仍在续走。
-    expect(mocks.getTcpPose).toHaveBeenCalledTimes(2)
+    expect(mocks.getTcpPose).toHaveBeenCalledTimes(1)
+    expect(mocks.movel).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps continuous rotation targets on the press-start anchor instead of the drifting measured TCP', async () => {
+    // issue #299 真机记录：旋转点动本该保持位置不变，但每段回读实测 TCP 后
+    // 0.6–1.5mm 的重力下垂被当成下一段基准，6.6s 内 Z 掉了 12.9cm。
+    // 这里让后续任何 getTcpPose 都返回明显漂移过的位姿；修复后点动链路只在按下时
+    // 读一次，后续目标必须始终钉在按下时的位置/姿态上。
+    const { result } = await renderSolo()
+    mocks.movel.mockReset()
+    const movels = controlMovel()
+    const anchor = [0.3, 0.5, 0.5, 0, 0, 0]
+    const drifted = [0.18, 0.55, 0.39, 0.44, 1.42, 2.0]
+    mocks.getTcpPose.mockReset()
+    mocks.getTcpPose.mockResolvedValueOnce(anchor).mockResolvedValue(drifted)
+
+    act(() => result.current.onJogPress('RX+'))
+    await settle()
+    expect(mocks.getTcpPose).toHaveBeenCalledTimes(1)
+    expect(mocks.movel).toHaveBeenCalledTimes(1)
+    // 首段 1 点 × 5°；续段（4 点 × 5°）在**上次目标**上继续加，而不是回锚实测。
+    const roll1 = mocks.movel.mock.calls[0][0][3]
+    expect(roll1).toBeCloseTo((5 * Math.PI) / 180, 10)
+    movels[0].resolve({ ok: true, settled: true })
+    await settle()
+    expect(mocks.movel).toHaveBeenCalledTimes(2)
+    const target2 = mocks.movel.mock.calls[1][0]
+    expect(target2[0]).toBeCloseTo(anchor[0], 10)
+    expect(target2[1]).toBeCloseTo(anchor[1], 10)
+    expect(target2[2]).toBeCloseTo(anchor[2], 10)
+    expect(target2[3]).toBeCloseTo((25 * Math.PI) / 180, 10)
+    movels[1].resolve({ ok: true, settled: true })
+    await settle()
+    expect(mocks.movel).toHaveBeenCalledTimes(3)
+    const target3 = mocks.movel.mock.calls[2][0]
+    expect(target3[0]).toBeCloseTo(anchor[0], 10)
+    expect(target3[1]).toBeCloseTo(anchor[1], 10)
+    expect(target3[2]).toBeCloseTo(anchor[2], 10)
+    expect(target3[3]).toBeCloseTo((45 * Math.PI) / 180, 10)
+
+    // 整个按住期间只读了一次实测位姿；漂移值从未进入目标。
+    expect(mocks.getTcpPose).toHaveBeenCalledTimes(1)
+    act(() => result.current.onJogRelease())
+    movels[2].resolve({ ok: true, settled: true })
+    await settle()
+    expect(mocks.movel).toHaveBeenCalledTimes(3)
+  })
+
+  it('keeps translation jog orientation fixed while advancing targets from the anchor', async () => {
+    const { result } = await renderSolo()
+    mocks.movel.mockReset()
+    const movels = controlMovel()
+    const anchor = [0.3, 0.2, 0.4, 0.25, -0.4, 0.7]
+    const drifted = [0.25, 0.25, 0.15, 0.8, 0.2, -1.0]
+    mocks.getTcpPose.mockReset()
+    mocks.getTcpPose.mockResolvedValueOnce(anchor).mockResolvedValue(drifted)
+
+    act(() => result.current.onJogPress('Z+'))
+    await settle()
+    const first = mocks.movel.mock.calls[0][0]
+    expect(first[0]).toBeCloseTo(anchor[0], 10)
+    expect(first[1]).toBeCloseTo(anchor[1], 10)
+    expect(first[2]).toBeCloseTo(anchor[2] + 0.01, 10)
+    expect(first[3]).toBeCloseTo(anchor[3], 10)
+    expect(first[4]).toBeCloseTo(anchor[4], 10)
+    expect(first[5]).toBeCloseTo(anchor[5], 10)
+
+    movels[0].resolve({ ok: true, settled: true })
+    await settle()
+    const second = mocks.movel.mock.calls[1][0]
+    expect(second[0]).toBeCloseTo(anchor[0], 10)
+    expect(second[1]).toBeCloseTo(anchor[1], 10)
+    expect(second[2]).toBeCloseTo(anchor[2] + 0.01 + 0.05, 10)
+    expect(second[3]).toBeCloseTo(anchor[3], 10)
+    expect(second[4]).toBeCloseTo(anchor[4], 10)
+    expect(second[5]).toBeCloseTo(anchor[5], 10)
+    expect(mocks.getTcpPose).toHaveBeenCalledTimes(1)
+
+    act(() => result.current.onJogRelease())
+    movels[1].resolve({ ok: true, settled: true })
+    await settle()
+    expect(mocks.movel).toHaveBeenCalledTimes(2)
+  })
+
+  it('re-anchors from the measured TCP on a new press', async () => {
+    const { result } = await renderSolo()
+    const poses = controlTcpPose()
+    mocks.movel.mockReset().mockResolvedValue({ ok: true, settled: true })
+    const firstPose = [0.3, 0, 0.4, 0, 0, 0]
+    const secondPose = [0.5, 0.1, 0.2, 0, 0, 0]
+
+    act(() => {
+      result.current.onJogPress('X+')
+      result.current.onJogRelease()
+    })
+    poses[0].resolve(firstPose)
+    await settle()
+    expect(mocks.movel).toHaveBeenCalledTimes(1)
+    expect(mocks.movel.mock.calls[0][0][0]).toBeCloseTo(0.31, 10)
+
+    // 新一次按下必须重新读取实测并以此为锚点，而不是沿用上一次按下的目标。
+    act(() => {
+      result.current.onJogPress('X+')
+      result.current.onJogRelease()
+    })
+    poses[1].resolve(secondPose)
+    await settle()
+    expect(mocks.movel).toHaveBeenCalledTimes(2)
+    const target = mocks.movel.mock.calls[1][0]
+    expect(target[0]).toBeCloseTo(0.51, 10)
+    expect(target[1]).toBeCloseTo(0.1, 10)
+    expect(target[2]).toBeCloseTo(0.2, 10)
+  })
+
+  it('re-anchors the fixed target when the operator syncs the current TCP pose', async () => {
+    const { result } = await renderSolo()
+    const poses = controlTcpPose()
+    const movels = controlMovel()
+    const anchor = [0.3, 0, 0.4, 0, 0, 0]
+    const synced = [0.5, 0.1, 0.2, 0, 0, 0]
+
+    act(() => result.current.onJogPress('X+'))
+    poses[0].resolve(anchor)
+    await settle()
+    expect(mocks.movel).toHaveBeenCalledTimes(1)
+    expect(mocks.movel.mock.calls[0][0][0]).toBeCloseTo(0.31, 10)
+
+    // 按住期间点「同步当前位姿」：下一段必须从这次实测重新锚定，而不是继续用
+    // 按下时的旧锚点（issue #299）。
+    let syncResult: { pos: [number, number, number]; rpy: [number, number, number] } | null = null
+    act(() => {
+      void result.current.syncCurrentTcpPose().then((r) => {
+        syncResult = r
+      })
+    })
+    expect(poses).toHaveLength(2)
+    poses[1].resolve(synced)
+    await settle()
+    expect(syncResult).not.toBeNull()
+    expect(syncResult!.pos).toEqual(synced.slice(0, 3))
+
+    movels[0].resolve({ ok: true, settled: true })
+    await settle()
+    expect(mocks.movel).toHaveBeenCalledTimes(2)
+    const target = mocks.movel.mock.calls[1][0]
+    expect(target[0]).toBeCloseTo(0.55, 10)
+    expect(target[1]).toBeCloseTo(synced[1], 10)
+    expect(target[2]).toBeCloseTo(synced[2], 10)
+
+    act(() => result.current.onJogRelease())
+    movels[1].resolve({ ok: true, settled: true })
+    await settle()
+    expect(mocks.movel).toHaveBeenCalledTimes(2)
+  })
+
+  it('stops the continuous jog and warns when a segment reports settled=false', async () => {
+    const { result } = await renderSolo()
+    const poses = controlTcpPose()
+    const movels = controlMovel()
+
+    act(() => result.current.onJogPress('X+'))
+    poses[0].resolve(POSE)
+    await settle()
+    expect(mocks.movel).toHaveBeenCalledTimes(1)
+
+    // daemon 的 movel 返回 SDK CartPlan：ok=true 只说明受理，settled=false 表示臂
+    // 没有停在目标上（残差超差 / 被别的运动作废）。不能把偏差默默带进下一段。
+    movels[0].resolve({ ok: true, settled: false })
+    await settle()
+    expect(mocks.movel).toHaveBeenCalledTimes(1)
+    expect(mocks.getTcpPose).toHaveBeenCalledTimes(1)
+    expect(mocks.toastWarning).toHaveBeenCalledWith(
+      i18n.t('solo:cartesian.jogUnsettled'),
+      { id: 'solo-cart-jog-unsettled' },
+    )
+
+    // 已经停住：松开也不会再续段。
+    act(() => result.current.onJogRelease())
+    await settle()
+    expect(mocks.movel).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses Cartesian jog and movel in zero gravity mode', async () => {
+    mocks.armState = enabledArm({ state: 'zero_gravity' })
+    const { result } = await renderSolo()
+    const poses = controlTcpPose()
+
+    act(() => result.current.onJogPress('X+'))
+    await settle()
+    expect(poses).toHaveLength(0)
+    expect(mocks.movel).not.toHaveBeenCalled()
+    expect(mocks.toastWarning).toHaveBeenCalledWith(
+      i18n.t('solo:cartesian.zeroGravityHint'),
+      { id: 'solo-cart-zero-gravity' },
+    )
+
+    mocks.toastWarning.mockClear()
+    await act(async () => {
+      await result.current.movelTarget([0.3, 0, 0.4], [0, 0, 0])
+    })
+    expect(mocks.movel).not.toHaveBeenCalled()
+    expect(mocks.toastWarning).toHaveBeenCalledWith(
+      i18n.t('solo:cartesian.zeroGravityHint'),
+      { id: 'solo-cart-zero-gravity' },
+    )
+  })
+
+  it('refuses Cartesian jog and movel while the arm is faulted', async () => {
+    // 逐轴 errs>=8 即使 daemon 的 faulted 位仍是 false 也算故障；state=fault 同理。
+    mocks.armState = enabledArm({ errs: [1, 1, 1, 1, 1, 1, 8], faulted: false, state: 'ready' })
+    const { result, rerender } = await renderSolo()
+    const poses = controlTcpPose()
+
+    act(() => result.current.onJogPress('Z+'))
+    await settle()
+    expect(poses).toHaveLength(0)
+    expect(mocks.movel).not.toHaveBeenCalled()
+    expect(mocks.toastWarning).toHaveBeenCalledWith(
+      i18n.t('solo:cartesian.faultHint'),
+      { id: 'solo-cart-fault' },
+    )
+
+    mocks.toastWarning.mockClear()
+    mocks.armState = enabledArm({ state: 'fault', faulted: true })
+    act(() => rerender())
+    act(() => result.current.onJogPress('Z+'))
+    await settle()
+    expect(poses).toHaveLength(0)
+    expect(mocks.movel).not.toHaveBeenCalled()
+    expect(mocks.toastWarning).toHaveBeenCalledWith(
+      i18n.t('solo:cartesian.faultHint'),
+      { id: 'solo-cart-fault' },
+    )
+
+    mocks.toastWarning.mockClear()
+    await act(async () => {
+      await result.current.movelTarget([0.3, 0, 0.4], [0, 0, 0])
+    })
+    expect(mocks.movel).not.toHaveBeenCalled()
+    expect(mocks.toastWarning).toHaveBeenCalledWith(
+      i18n.t('solo:cartesian.faultHint'),
+      { id: 'solo-cart-fault' },
+    )
+  })
+
+  it('blocks Cartesian jog as soon as zero gravity is requested, before the broadcast confirms', async () => {
+    const { result } = await renderSolo()
+    const poses = controlTcpPose()
+
+    act(() => result.current.toggleZeroGravity())
+    act(() => result.current.onJogPress('X+'))
+    await settle()
+
+    expect(poses).toHaveLength(0)
+    expect(mocks.movel).not.toHaveBeenCalled()
+    expect(mocks.toastWarning).toHaveBeenCalledWith(
+      i18n.t('solo:cartesian.zeroGravityHint'),
+      { id: 'solo-cart-zero-gravity' },
+    )
+  })
+
+  it('stops the continuous jog if the arm enters zero gravity while held', async () => {
+    const { result, rerender } = await renderSolo()
+    const poses = controlTcpPose()
+    const movels = controlMovel()
+
+    act(() => result.current.onJogPress('X+'))
+    poses[0].resolve(POSE)
+    await settle()
+    movels[0].resolve({ ok: true, settled: true })
+    await settle()
+    expect(mocks.movel).toHaveBeenCalledTimes(2)
+
+    // 在途段期间广播变成零重力：这一段落地后不得再拉下一段。
+    mocks.armState = enabledArm({ state: 'zero_gravity' })
+    act(() => rerender())
+    movels[1].resolve({ ok: true, settled: true })
+    await settle()
     expect(mocks.movel).toHaveBeenCalledTimes(2)
   })
 

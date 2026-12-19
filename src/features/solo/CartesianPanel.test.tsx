@@ -124,4 +124,33 @@ describe('CartesianPanel capability notice', () => {
     const sync = screen.getByRole('button', { name: /同步当前位姿/ }) as HTMLButtonElement
     expect(sync.disabled).toBe(true)
   })
+
+  it('disables the cartesian controls in zero gravity mode with an explanation', () => {
+    // 零重力下固件拒绝 movel，臂还会继续在重力下下垂（issue #299）。
+    renderPanel({ zeroGravity: true })
+
+    expect(screen.getByTestId('cartesian-zero-gravity-notice').textContent)
+      .toBe(i18n.t('solo:cartesian.zeroGravityHint'))
+
+    const pads = screen.getByTestId('cartesian-jog-pads') as HTMLElement
+    expect(pads.style.pointerEvents).toBe('none')
+    const movel = screen.getByRole('button', { name: /运动到目标位姿/ }) as HTMLButtonElement
+    expect(movel.disabled).toBe(true)
+    const sync = screen.getByRole('button', { name: /同步当前位姿/ }) as HTMLButtonElement
+    expect(sync.disabled).toBe(true)
+  })
+
+  it('disables the cartesian controls while faulted with an explanation', () => {
+    renderPanel({ fault: true })
+
+    expect(screen.getByTestId('cartesian-fault-notice').textContent)
+      .toBe(i18n.t('solo:cartesian.faultHint'))
+
+    const pads = screen.getByTestId('cartesian-jog-pads') as HTMLElement
+    expect(pads.style.pointerEvents).toBe('none')
+    const movel = screen.getByRole('button', { name: /运动到目标位姿/ }) as HTMLButtonElement
+    expect(movel.disabled).toBe(true)
+    const sync = screen.getByRole('button', { name: /同步当前位姿/ }) as HTMLButtonElement
+    expect(sync.disabled).toBe(true)
+  })
 })
