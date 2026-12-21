@@ -91,7 +91,7 @@ litearm-studio --fake     # 离线模式：无需硬件的完整会话
 sudo apt remove litearm-studio
 ```
 
-设置文件保留在 `~/.config/litearm-studio/`，见 § 8。
+设置文件保留在 `~/.config/litearm-studio/`，保存的轨迹与路点保留在 `~/.local/share/litearm-studio/`，见 § 8。
 
 ## 3. 在 Linux 上安装单文件版
 
@@ -231,12 +231,20 @@ ip -details link show can0
 
 程序只保存少量设置（目前是上次使用的 SocketCAN 接口），位于 `$XDG_CONFIG_HOME/litearm-studio/`，默认是 `~/.config/litearm-studio/`。
 
-卸载程序不会删除这些设置，需要手动清理：
+保存的轨迹（`trajectories.json`）与路点（`waypoints.json`）属于用户数据而非设置，位于各平台的用户数据目录：
+
+- Linux：`$XDG_DATA_HOME/litearm-studio/`，默认 `~/.local/share/litearm-studio/`
+- macOS：`~/Library/Application Support/litearm-studio/`
+- Windows：`%LOCALAPPDATA%\litearm-studio\`
+
+旧配置目录（`$XDG_CONFIG_HOME/litearm-studio/`，默认 `~/.config/litearm-studio/`）里已有的 `trajectories.json` 与 `waypoints.json` 会在首次加载时自动迁移。也可以用 `LITEARM_STUDIO_TRAJECTORIES_PATH` 与 `LITEARM_STUDIO_WAYPOINTS_PATH` 分别覆盖轨迹与路点路径；设置了覆盖路径时不会迁移旧文件。
+
+卸载程序不会删除这些文件，需要手动清理：
 
 ```bash
 sudo apt remove litearm-studio                          # 安装包方式
 rm ~/Applications/litearm-studio-0.12.0-linux-amd64     # 单文件方式
-rm -rf ~/.config/litearm-studio
+rm -rf ~/.config/litearm-studio ~/.local/share/litearm-studio
 ```
 
 ## 9. 常见问题

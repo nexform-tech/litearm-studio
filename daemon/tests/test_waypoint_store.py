@@ -31,24 +31,63 @@ def _pose(x: float = 0.1) -> list[float]:
 def test_default_store_follows_the_env_override(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(waypoint_store.STORE_ENV, str(tmp_path / "custom.json"))
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     assert default_store_path() == tmp_path / "custom.json"
 
 
-def test_default_store_follows_xdg_config_home(
+def test_default_store_follows_xdg_data_home(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(waypoint_store.STORE_ENV, raising=False)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
-    assert default_store_path() == tmp_path / "cfg" / "litearm-studio" / "waypoints.json"
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    assert default_store_path() == tmp_path / "data" / "litearm-studio" / "waypoints.json"
 
 
-def test_default_store_falls_back_to_home_config(
+def test_default_store_falls_back_to_home_data(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(waypoint_store.STORE_ENV, raising=False)
-    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
     home = tmp_path / "home"
     monkeypatch.setenv("HOME", str(home))
-    assert default_store_path() == home / ".config" / "litearm-studio" / "waypoints.json"
+    assert default_store_path() == home / ".local" / "share" / "litearm-studio" / "waypoints.json"
+
+
+def test_store_migrates_the_legacy_config_file_on_first_load(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(waypoint_store.STORE_ENV, raising=False)
+    data_dir = tmp_path / "data"
+    config_dir = tmp_path / "cfg"
+    monkeypatch.setenv("XDG_DATA_HOME", str(data_dir))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config_dir))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    legacy = config_dir / "litearm-studio" / "waypoints.json"
+    legacy.parent.mkdir(parents=True)
+    poses = [_pose(0.3), _pose(0.7)]
+    legacy.write_text(json.dumps({"poses": poses}), encoding="utf-8")
+
+    assert WaypointStore().load() == poses
+    migrated = data_dir / "litearm-studio" / "waypoints.json"
+    assert migrated.exists()
+    assert json.loads(migrated.read_text(encoding="utf-8")) == {"poses": poses}
+    assert not legacy.exists()
+
+
+def test_store_does_not_migrate_legacy_file_when_env_override_is_set(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    override = tmp_path / "custom.json"
+    monkeypatch.setenv(waypoint_store.STORE_ENV, str(override))
+    data_dir = tmp_path / "data"
+    config_dir = tmp_path / "cfg"
+    monkeypatch.setenv("XDG_DATA_HOME", str(data_dir))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config_dir))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    legacy = config_dir / "litearm-studio" / "waypoints.json"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text(json.dumps({"poses": [_pose(0.9)]}), encoding="utf-8")
+
+    assert WaypointStore().load() == []
+    assert legacy.exists()
+    assert not (data_dir / "litearm-studio" / "waypoints.json").exists()
+    assert not override.exists()
 
 
 def test_store_round_trips_the_list(tmp_path: Path) -> None:

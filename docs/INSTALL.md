@@ -127,7 +127,7 @@ desktop login. Over SSH, use § 5 instead.
 sudo apt remove litearm-studio
 ```
 
-Settings stay in `~/.config/litearm-studio/` — see § 8.
+Settings stay in `~/.config/litearm-studio/` and saved trajectories and waypoints stay in `~/.local/share/litearm-studio/` — see § 8.
 
 ## 3. Install the standalone executable on Linux
 
@@ -298,12 +298,25 @@ The program stores the few settings it remembers (currently the SocketCAN channe
 last used) under `$XDG_CONFIG_HOME/litearm-studio/`, which is
 `~/.config/litearm-studio/` by default.
 
+Saved trajectories (`trajectories.json`) and waypoints (`waypoints.json`) are user data,
+not settings, so they live under the platform data directory:
+
+- Linux: `$XDG_DATA_HOME/litearm-studio/`, default `~/.local/share/litearm-studio/`
+- macOS: `~/Library/Application Support/litearm-studio/`
+- Windows: `%LOCALAPPDATA%\litearm-studio\`
+
+On first load, `trajectories.json` and `waypoints.json` left in the old config directory
+(`$XDG_CONFIG_HOME/litearm-studio/`, default `~/.config/litearm-studio/`) are migrated
+automatically. `LITEARM_STUDIO_TRAJECTORIES_PATH` and `LITEARM_STUDIO_WAYPOINTS_PATH`
+override the respective trajectory and waypoint paths; when an override is set, the
+legacy file is not migrated.
+
 Removing the program does not remove them:
 
 ```bash
 sudo apt remove litearm-studio                          # package install
 rm ~/Applications/litearm-studio-0.12.0-linux-amd64     # standalone install
-rm -rf ~/.config/litearm-studio
+rm -rf ~/.config/litearm-studio ~/.local/share/litearm-studio
 ```
 
 ## 9. Troubleshooting
