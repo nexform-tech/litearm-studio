@@ -230,6 +230,41 @@ def _home_timeout_s(state: Any) -> float:
                max(HOME_TIMEOUT_MIN_S,
                    travel / HOME_SPEED_RAD_S + HOME_TIMEOUT_MARGIN_S))
 
+
+def exit_zero_g_and_hold(arm: Any, timeout: float = 1.0,
+                         speed: float = 0.15) -> Any:
+    """退出零重力后补一条零位移 `movej`，把臂留在持位态。
+
+    `zero_g_stop()` 只发一帧 off，之后没有命令；固件 0.1s 命令看门狗会进入
+    fail-soft hold（tau=0, kp=0.6×），臂按 `G/(0.6·kp)` 下沉/抖动。显式退出不是
+    PC 掉线，退出后应保持。轮询状态直到离开 ZERO_G；若落到 INIT 且使能、实测 q
+    有效，就 `movej` 到当前实测 q —— 固件切到 MOVE_J 后每拍自动 kick 看门狗并
+    持续给重力前馈。若已是 MOVE_J（越限回程已启动）或超时仍为 ZERO_G，不再发
+    movej。`zero_g_stop` / `movej` 异常原样上抛。
+    """
+    arm.zero_g_stop(True)
+    deadline = time.monotonic() + max(0.0, float(timeout))
+    st = None
+    while True:
+        raw = arm.get_state()
+        st = getattr(raw, "value", raw)
+        if getattr(st, "mode_name", None) != "ZERO_G":
+            break
+        if time.monotonic() >= deadline:
+            return st
+        time.sleep(0.01)
+    if (st is not None and getattr(st, "mode_name", None) == "INIT"
+            and getattr(st, "enabled", False)):
+        try:
+            q = [float(j.q) for j in (getattr(st, "joints", None) or [])]
+        except (AttributeError, TypeError, ValueError):
+            q = []
+        n = int(getattr(arm, "n", 0) or 0)
+        if q and (not n or len(q) == n) and all(math.isfinite(v) for v in q):
+            with _sdk_motion_lock(arm):
+                return arm.movej(q, speed=speed)
+    return st
+
 #: 会触发**固件整扇区擦写**的命令 —— 擦写窗口里 CPU 取指停顿, 100Hz 被动状态流会**断**,
 #: 但链路是好的。判活必须给这段时间让路, 否则"保存参数"会被读成"设备掉了"。
 #:
@@ -2474,8 +2509,12 @@ class Session:
                 # 退出零重力即结束本轮录制: 先通知录制线程收尾, 再退出拖动。
                 self._cancel_active_record()
                 self._cancel_active_replay()
-                arm.zero_g_stop()
-                self._note_zero_g(False, on_event)
+                try:
+                    exit_zero_g_and_hold(arm)
+                finally:
+                    # 退出帧已发出/退出失败后 SDK 都不再认为处于零重力中;
+                    # 即便补 hold 的 movej 抛错, 也不能让会话继续声称零重力。
+                    self._note_zero_g(False, on_event)
                 return None
             if m == "get_joint_params":
                 # ⚠ SDK 的 `all_joint_params()` 是 **N 次往返的聚合** (每轴一发一收),

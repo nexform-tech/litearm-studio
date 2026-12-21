@@ -12,6 +12,8 @@ import pathlib
 
 import pytest
 
+from litearm_studio_daemon import updates
+
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 MANIFEST_PY = ROOT / "packaging" / "update_manifest.py"
 
@@ -164,3 +166,70 @@ def test_urls_the_updater_would_reject_are_refused_at_generation(tmp_path):
         manifest.build_manifest(
             version="0.27.0", platform="linux-amd64-deb", kind="deb", asset=asset,
             notes_url="http://docs.example.test/litearm/0.27.0")
+
+
+def test_arm64_deb_manifest_uses_the_arm64_platform_key(tmp_path):
+    """The arm64 leg writes its own manifest under `linux-arm64-deb`.
+
+    The updater derives the platform key from `platform.machine()` (`aarch64` ->
+    `arm64`) and looks for `latest-linux-arm64-deb.json`; the asset it describes
+    has to be the arm64 `.deb`, not the amd64 one.
+    """
+    asset = _asset(tmp_path, "litearm-studio_0.27.0_arm64.deb")
+
+    doc = manifest.build_manifest(
+        version="0.27.0", platform="linux-arm64-deb", kind="deb", asset=asset)
+
+    assert doc["platform"] == "linux-arm64-deb"
+    assert doc["kind"] == "deb"
+    assert doc["asset"]["name"] == "litearm-studio_0.27.0_arm64.deb"
+    assert doc["asset"]["url"].endswith(
+        "/v0.27.0/litearm-studio_0.27.0_arm64.deb")
+
+
+def test_merge_combines_per_platform_manifests_into_one(tmp_path):
+    windows = tmp_path / "latest-windows-amd64.json"
+    deb = tmp_path / "latest-linux-amd64-deb.json"
+    assert manifest.main([
+        "--version", "v0.27.0", "--platform", "windows-amd64", "--kind", "exe",
+        "--asset", str(_asset(tmp_path, "litearm-studio-0.27.0-windows-amd64.exe")),
+        "--out", str(windows)]) == 0
+    assert manifest.main([
+        "--version", "v0.27.0", "--platform", "linux-amd64-deb", "--kind", "deb",
+        "--asset", str(_asset(tmp_path, "litearm-studio_0.27.0_amd64.deb")),
+        "--out", str(deb)]) == 0
+    out = tmp_path / "latest.json"
+
+    assert manifest.main(["--merge", str(windows), str(deb), "--out", str(out)]) == 0
+
+    doc = json.loads(out.read_text(encoding="utf-8"))
+    assert doc["schema"] == 2
+    assert doc["version"] == "0.27.0"
+    assert doc["tag"] == "v0.27.0"
+    assert doc["minimumVersion"] is None
+    assert sorted(doc["platforms"]) == ["linux-amd64-deb", "windows-amd64"]
+    assert doc["platforms"]["linux-amd64-deb"]["kind"] == "deb"
+    assert doc["platforms"]["windows-amd64"]["asset"]["name"] == (
+        "litearm-studio-0.27.0-windows-amd64.exe")
+    assert "platform" not in doc and "asset" not in doc
+    # 生成器写出的形状必须是 daemon 更新器认得的。
+    parsed = updates.parse_manifest(
+        out.read_bytes(), platform="linux-amd64-deb", kind="deb")
+    assert parsed.asset_name == "litearm-studio_0.27.0_amd64.deb"
+
+
+def test_merge_refuses_manifests_from_different_releases(tmp_path):
+    one = tmp_path / "latest-windows-amd64.json"
+    other = tmp_path / "latest-linux-amd64.json"
+    assert manifest.main([
+        "--version", "0.27.0", "--platform", "windows-amd64", "--kind", "exe",
+        "--asset", str(_asset(tmp_path, "litearm-studio-0.27.0-windows-amd64.exe")),
+        "--out", str(one)]) == 0
+    assert manifest.main([
+        "--version", "0.28.0", "--platform", "linux-amd64", "--kind", "exe",
+        "--asset", str(_asset(tmp_path, "litearm-studio-0.28.0-linux-amd64")),
+        "--out", str(other)]) == 0
+
+    with pytest.raises(SystemExit):
+        manifest.main([
+            "--merge", str(one), str(other), "--out", str(tmp_path / "latest.json")])

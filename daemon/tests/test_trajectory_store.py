@@ -266,6 +266,17 @@ def test_api_round_trips_events_and_keeps_old_entries(tmp_path: Path) -> None:
     assert again == loaded
 
 
+def test_validate_library_accepts_edited_deleted_and_trimmed_samples() -> None:
+    """逐点编辑、删除、裁剪首尾后的轨迹仍满足线上模型（时间戳保留、首点可 > 0）。"""
+    edited = _trajectory(samples=[
+        _sample(0.25, q=(0.2, -0.1, 0.0), dq=(0.4, -0.2, 0.0)),
+        _sample(0.75, q=(0.3, -0.05, 0.0), dq=(0.2, 0.1, 0.0)),
+    ])
+    out = validate_library([edited])
+    assert out == [edited]
+    assert set(out[0]["samples"][0]) == {"t", "q", "dq"}
+
+
 def test_validate_library_accepts_up_to_the_trajectory_cap() -> None:
     library = [_trajectory(id=f"traj-{i}") for i in range(MAX_TRAJECTORIES)]
     assert len(validate_library(library)) == MAX_TRAJECTORIES
@@ -376,6 +387,21 @@ def test_api_put_then_get_round_trips(tmp_path: Path) -> None:
     assert loaded.status_code == 200
     assert loaded.json() == {"ok": True, "trajectories": library}
     assert TrajectoryStore(path).load() == library
+
+
+def test_api_put_round_trips_an_edited_trimmed_trajectory(tmp_path: Path) -> None:
+    path = tmp_path / "trajectories.json"
+    edited = _trajectory(samples=[
+        _sample(0.3, q=(0.25, 0.0, -0.1), dq=(0.0, 0.0, 0.0)),
+        _sample(1.3, q=(0.5, 0.0, -0.1), dq=(0.2, 0.0, 0.0)),
+    ])
+    with _client(TrajectoryStore(path)) as client:
+        saved = client.put("/api/trajectories", json={"trajectories": [edited]})
+        assert saved.status_code == 200
+        loaded = client.get("/api/trajectories")
+    assert loaded.status_code == 200
+    assert loaded.json() == {"ok": True, "trajectories": [edited]}
+    assert TrajectoryStore(path).load() == [edited]
 
 
 def test_api_library_survives_a_restart_on_another_port(tmp_path: Path) -> None:

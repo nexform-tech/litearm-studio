@@ -3,22 +3,32 @@ instead of building the project from source.
 
 # Installing LiteArm Studio
 
-Every release publishes the same program for two platforms. The program is
-self-contained: it carries the Python runtime, the arm SDK, the USB DFU engine and the
-web UI. The Linux build also carries the gripper SDK; the Windows build cannot load it
-(see §6). You need no Python, no Node.js and no repository checkout.
+Every release publishes the same program for Linux (x86-64 and arm64) and Windows
+(x86-64). The program is self-contained: it carries the Python runtime, the arm SDK, the
+USB DFU engine and the web UI. The Linux build also carries the gripper SDK; the Windows
+build cannot load it (see §6). You need no Python, no Node.js and no repository checkout.
 
 ## 1. What the release files are
 
 | File | Platform | What it is |
 | :--- | :--- | :--- |
-| `litearm-studio-<version>_amd64.deb` | Ubuntu 22.04+, Debian 12+ | the package to install; see § 2 |
+| `litearm-studio-<version>_amd64.deb` | Ubuntu 22.04+, Debian 12+, x86-64 | the package to install; see § 2 |
+| `litearm-studio-<version>_arm64.deb` | Ubuntu 22.04+, Debian 12+, arm64 | the package to install; see § 2 |
 | `litearm-studio-<version>-linux-amd64` | other Linux, 64-bit x86 | the program as a plain one-file executable; see § 3 |
+| `litearm-studio-<version>-linux-arm64` | other Linux, 64-bit arm64 | the program as a plain one-file executable; see § 3 |
 | `litearm-studio-<version>-windows-amd64.exe` | 64-bit x86 Windows | the same program with an `.exe` suffix; see § 4 |
-| `<file>.sha256` | — | SHA-256 checksum of the file it is published next to |
+| `SHA256SUMS` | — | SHA-256 checksums of every file in the release |
 
-No other architecture is published. An arm64 machine cannot run these files; build from
-source instead.
+The release also carries `latest*.json` update manifests for the in-app updater; you do
+not need to download them.
+
+Only x86-64 and arm64 Linux builds are published. Pick the file that matches `uname -m`:
+`x86_64` uses `amd64`, `aarch64` uses `arm64`. Running a file built for the other
+architecture fails with `Exec format error`.
+
+The arm64 build has the same Ubuntu 22.04+ / Debian 12+ (glibc 2.35) floor as the x86-64
+build. On a Jetson Orin, use JetPack 6 (Ubuntu 22.04) or newer; Ubuntu 20.04 (JetPack 5)
+is too old.
 
 **On Ubuntu and Debian, install the `.deb`.** It is the only artifact that can do the
 three things the standalone file cannot: make itself executable, grant access to the
@@ -44,10 +54,16 @@ cd ~/Downloads
 version=0.12.0
 base="https://github.com/nexform-tech/litearm-studio/releases/download/v${version}"
 curl -LO "$base/litearm-studio_${version}_amd64.deb"
-curl -LO "$base/litearm-studio_${version}_amd64.deb.sha256"
-sha256sum -c "litearm-studio_${version}_amd64.deb.sha256"
+curl -LO "$base/SHA256SUMS"
+sha256sum -c --ignore-missing SHA256SUMS
 # litearm-studio_0.12.0_amd64.deb: OK
 ```
+
+`SHA256SUMS` lists every file in the release; `--ignore-missing` checks the files you
+downloaded and skips the rest.
+
+On an arm64 machine, use the `_arm64.deb` file: replace `amd64` with `arm64` in the
+commands in § 2.1 and § 2.2. The rest of § 2 is the same.
 
 ### 2.2 Install
 
@@ -127,20 +143,22 @@ cd ~/Applications
 version=0.12.0
 base="https://github.com/nexform-tech/litearm-studio/releases/download/v${version}"
 curl -LO "$base/litearm-studio-${version}-linux-amd64"
-curl -LO "$base/litearm-studio-${version}-linux-amd64.sha256"
+curl -LO "$base/SHA256SUMS"
 ```
+
+On an arm64 machine, use the `-linux-arm64` file: replace `amd64` with `arm64` in the
+commands above and in § 3.2 and § 3.3.
 
 ### 3.2 Verify the checksum
 
 ```bash
 cd ~/Applications
-sha256sum -c litearm-studio-0.12.0-linux-amd64.sha256
+sha256sum -c --ignore-missing SHA256SUMS
 # litearm-studio-0.12.0-linux-amd64: OK
 ```
 
-The `.sha256` file names the executable, so `sha256sum -c` only works while both files
-sit in the same directory. Do not verify a file you moved without moving its checksum
-as well.
+`SHA256SUMS` lists every file in the release, so keep it in the same directory as the
+files you verify. `--ignore-missing` skips the entries for files you did not download.
 
 ### 3.3 Make it executable and run it
 
@@ -196,7 +214,7 @@ reason arrives as a dialog box; the full record is the log file named in
 `cmd` or PowerShell — it attaches to that terminal.
 
 To verify the download, run this in the directory holding the file and compare the
-value with the content of the `.sha256` file:
+value with the line for the file in `SHA256SUMS`:
 
 ```powershell
 certutil -hashfile litearm-studio-0.12.0-windows-amd64.exe SHA256
@@ -293,7 +311,7 @@ rm -rf ~/.config/litearm-studio
 | Symptom | Cause and fix |
 | :--- | :--- |
 | `bash: ./litearm-studio-0.12.0-linux-amd64: Permission denied` | The standalone file is not executable. Run `chmod +x` on it (see § 3.3), or install the `.deb` |
-| `cannot execute binary file: Exec format error` | The file is x86-64 only, or the download was truncated by a proxy. Re-download it and check the checksum |
+| `cannot execute binary file: Exec format error` | The file was built for the other CPU architecture (`amd64` vs `arm64`), or the download was truncated by a proxy. Download the file matching `uname -m` and check the checksum |
 | `version 'GLIBC_2.35' not found` | The distribution is older than Ubuntu 22.04 / Debian 12. Build the program from source instead |
 | `apt install` refuses with `libc6 (>= 2.35)` | The same thing, reported by apt before anything is installed. Build from source |
 | The program exits immediately, mentioning extraction | `$TMPDIR` (usually `/tmp`) is mounted `noexec`. Run it with `TMPDIR=~/tmp litearm-studio` after creating that directory |

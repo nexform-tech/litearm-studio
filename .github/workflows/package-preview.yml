@@ -1,0 +1,181 @@
+# Preview packages for a pull request: builds the Linux artifacts without cutting
+# a release, so testers (for example on an arm64 Jetson Orin) can download and run
+# the arm64 `.deb` before the change is merged.
+#
+# This is the preview counterpart of the Linux legs in `.github/workflows/release.yml`.
+# The build steps are mirrored from that workflow on purpose (same pinned Ubuntu
+# 22.04 hosts, same GTK window stack, same packaging scripts and smoke test); when
+# the Linux build steps in release.yml change, mirror the change here too.
+#
+# Artifacts are uploaded to the workflow run, never to a GitHub release, and no
+# signing secrets are used. The version is a throwaway `0.0.0~preview.<sha>` so a
+# local install never looks like a published release.
+name: Package preview
+
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - '.github/workflows/release.yml'
+      - '.github/workflows/package-preview.yml'
+      - 'packaging/**'
+      - 'scripts/build-deb.sh'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-preview-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            suffix: linux-amd64
+            arch: amd64
+          - os: ubuntu-22.04-arm
+            suffix: linux-arm64
+            arch: arm64
+    runs-on: ${{ matrix.os }}
+    env:
+      # Same inputs as the release package job: the locked robot model, the forced
+      # GTK backend, and the activation/update settings from repository variables.
+      LITEARM_DESCRIPTION_MODE: locked
+      LITEARM_STUDIO_WINDOW_BACKEND: gtk
+      LITEARM_ACTIVATION_URL: ${{ vars.LITEARM_ACTIVATION_URL }}
+      LITEARM_STUDIO_UPDATE_BASE_URL: ${{ vars.LITEARM_STUDIO_UPDATE_BASE_URL }}
+      LITEARM_STUDIO_UPDATE_PUBKEY: ${{ vars.LITEARM_STUDIO_UPDATE_PUBKEY }}
+    steps:
+      - name: Checkout Studio
+        uses: actions/checkout@v4
+        with:
+          path: litearm-studio
+          submodules: recursive
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build the UI
+        working-directory: litearm-studio
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Install the window stack
+        # ⚠ Same packages as release.yml's Linux legs: the system WebKitGTK keeps the
+        # package small, and libpython3.10 gives PyInstaller the shared library to link.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-gi python3-venv libpython3.10 gir1.2-webkit2-4.1
+
+      - name: Choose the preview version
+        working-directory: litearm-studio
+        shell: bash
+        run: |
+          version="0.0.0~preview.$(git rev-parse --short HEAD)"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "LITEARM_STUDIO_VERSION=$version" >> "$GITHUB_ENV"
+          echo "preview version: $version"
+
+      - name: Install the SDK, the daemon and PyInstaller
+        working-directory: litearm-studio
+        shell: bash
+        # Same system-interpreter venv as release.yml: `python3-gi` lives in the system
+        # python's dist-packages, and `--system-site-packages` is what lets the venv see it.
+        run: |
+          /usr/bin/python3 -m venv --system-site-packages .venv-build
+          PY="$PWD/.venv-build/bin/python"
+          echo "PYTHON=$PY" >> "$GITHUB_ENV"
+          "$PY" -m pip install --upgrade pip
+          "$PY" -m pip install ./sdk/litearm-python ./sdk/litearm-tool-trajectory
+          "$PY" -m pip install ./sdk/litegrip-python
+          "$PY" -m pip install -e "daemon[test,ui]" pyinstaller
+
+      - name: Check the window backend is the one we think it is
+        working-directory: litearm-studio
+        run: |
+          "$PYTHON" -V
+          "$PYTHON" -c "import sys; print('sys.path:'); print('\n'.join(sys.path))"
+          "$PYTHON" -c "import gi; gi.require_version('WebKit2', '4.1'); \
+            from gi.repository import WebKit2; print('PyGObject and WebKit2 are visible to', '$PYTHON')"
+
+      - name: Package (one-file executable)
+        working-directory: litearm-studio
+        shell: bash
+        run: '"$PYTHON" packaging/build.py'
+
+      - name: Name the artifact (unix)
+        working-directory: litearm-studio
+        shell: bash
+        run: |
+          mkdir -p upload
+          cp packaging/dist/litearm-studio-daemon \
+             "upload/litearm-studio-${VERSION#v}-${{ matrix.suffix }}"
+
+      - name: Package the directory layout the .deb is built from
+        working-directory: litearm-studio
+        shell: bash
+        env:
+          LITEARM_STUDIO_BUNDLE_MODE: onedir
+          LITEARM_STUDIO_DISTRIBUTION: deb
+        run: '"$PYTHON" packaging/build.py'
+
+      - name: Build the Debian package
+        working-directory: litearm-studio
+        shell: bash
+        run: |
+          "$PYTHON" packaging/deb.py \
+            --binary packaging/dist/litearm-studio-daemon \
+            --version "$VERSION" \
+            --arch "${{ matrix.arch }}" \
+            --outdir upload
+
+      - name: Smoke-test the Debian package on Ubuntu 24.04 and 26.04
+        working-directory: litearm-studio
+        shell: bash
+        run: |
+          "$PYTHON" packaging/smoke.py \
+            "upload/litearm-studio_${VERSION#v}_${{ matrix.arch }}.deb"
+
+      - name: Checksums
+        working-directory: litearm-studio
+        shell: bash
+        run: '"$PYTHON" packaging/checksums.py upload'
+
+      - name: Upload the preview artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: litearm-studio-${{ matrix.suffix }}-preview
+          path: litearm-studio/upload/*
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Write the run summary
+        working-directory: litearm-studio
+        shell: bash
+        run: |
+          {
+            echo "## Preview packages: ${{ matrix.suffix }}"
+            echo
+            echo "Version: \`$VERSION\` (commit \`${GITHUB_SHA::7}\`)"
+            echo
+            echo "Download the \`litearm-studio-${{ matrix.suffix }}-preview\` artifact from this run."
+            echo
+            echo '```'
+            ls -lh upload
+            echo '```'
+            echo
+            cat upload/SHA256SUMS
+          } >> "$GITHUB_STEP_SUMMARY"

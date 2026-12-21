@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 import { SegmentedControl, type SegItem } from '../../components/SegmentedControl'
 import { DirectionPad, type PadCell } from '../../components/DirectionPad'
 import { Card } from '@/components/ui/card'
@@ -15,10 +16,8 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import {
-  AlertTriangle,
   ArrowDown,
   ArrowUp,
-  CheckCircle2,
   Compass,
   ListOrdered,
   MoveRight,
@@ -45,15 +44,13 @@ export type MovePathResult = { ok: boolean; settled: boolean }
 
 type NoticeTone = 'warn' | 'danger' | 'ok'
 
-type NoticeState = {
-  text: string
-  tone: NoticeTone
-}
+/** One stable toast id for this panel: newer notices replace older ones instead of stacking. */
+const WAYPOINT_NOTICE_ID = 'solo-waypoint-notice'
 
-const NOTICE_CLASS: Record<NoticeTone, string> = {
-  warn: 'border-warn-line bg-warn-soft text-warn',
-  danger: 'border-danger-line bg-danger-soft text-danger',
-  ok: 'border-ok-line bg-ok-soft text-ok',
+function notifyWaypoint(tone: NoticeTone, text: string) {
+  if (tone === 'ok') toast.success(text, { id: WAYPOINT_NOTICE_ID })
+  else if (tone === 'warn') toast.warning(text, { id: WAYPOINT_NOTICE_ID })
+  else toast.error(text, { id: WAYPOINT_NOTICE_ID })
 }
 
 const round4 = (v: number) => Number(v.toFixed(4))
@@ -282,7 +279,6 @@ export function CartesianPanel({
   const [selected, setSelected] = useState<number | null>(null)
   const [recordingPoint, setRecordingPoint] = useState(false)
   const [movingPath, setMovingPath] = useState(false)
-  const [notice, setNotice] = useState<NoticeState | null>(null)
   const [runConfirmOpen, setRunConfirmOpen] = useState(false)
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<number | null>(null)
@@ -376,7 +372,7 @@ export function CartesianPanel({
       if (res) {
         const pose = [...res.pos, ...res.rpy] as Pose6
         if (!isFinitePose(pose)) {
-          setNotice({ text: t('solo:cartesian.waypoints.invalidPose'), tone: 'danger' })
+          notifyWaypoint('danger', t('solo:cartesian.waypoints.invalidPose'))
           return
         }
         setTargetX(round4(res.pos[0]))
@@ -396,7 +392,7 @@ export function CartesianPanel({
     if (!onMovelTarget || movingPath || motionLocked) return
     const pose = currentPose()
     if (!isFinitePose(pose)) {
-      setNotice({ text: t('solo:cartesian.waypoints.invalidPose'), tone: 'danger' })
+      notifyWaypoint('danger', t('solo:cartesian.waypoints.invalidPose'))
       return
     }
     setMoving(true)
@@ -423,12 +419,11 @@ export function CartesianPanel({
       if (!res) return
       const pose = [...res.pos, ...res.rpy] as Pose6
       if (!isFinitePose(pose)) {
-        setNotice({ text: t('solo:cartesian.waypoints.invalidPose'), tone: 'danger' })
+        notifyWaypoint('danger', t('solo:cartesian.waypoints.invalidPose'))
         return
       }
       // 列表在读取期间被改动：丢弃这次迟到的读数。
       if (waypointsGenRef.current !== gen) return
-      setNotice(null)
       if (waypoints.length < MAX_WAYPOINTS) {
         setWaypointsPersisted([...waypoints, pose])
       }
@@ -455,11 +450,10 @@ export function CartesianPanel({
     if (selected == null || selected < 0 || selected >= waypoints.length) return
     const pose = currentPose()
     if (!isFinitePose(pose)) {
-      setNotice({ text: t('solo:cartesian.waypoints.invalidPose'), tone: 'danger' })
+      notifyWaypoint('danger', t('solo:cartesian.waypoints.invalidPose'))
       return
     }
     bumpWaypointsGen()
-    setNotice(null)
     setWaypointsPersisted(waypoints.map((p, i) => (i === selected ? pose : p)))
   }
 
@@ -491,52 +485,50 @@ export function CartesianPanel({
     bumpWaypointsGen()
     setWaypointsPersisted([])
     setSelected(null)
-    setNotice(null)
   }
 
   const requestRun = () => {
     if (!onMovePath || movingPath || recordingPoint || waypoints.length === 0) return
     if (zeroGravity) {
-      setNotice({ text: t('solo:cartesian.waypoints.needExitZeroGravity'), tone: 'warn' })
+      notifyWaypoint('warn', t('solo:cartesian.waypoints.needExitZeroGravity'))
       return
     }
     if (motionLocked) {
-      setNotice({ text: motionLockedTitle, tone: 'warn' })
+      notifyWaypoint('warn', motionLockedTitle)
       return
     }
     if (!armReady) {
-      setNotice({ text: t('solo:cartesian.waypoints.needEnabled'), tone: 'warn' })
+      notifyWaypoint('warn', t('solo:cartesian.waypoints.needEnabled'))
       return
     }
     if (waypoints.some((p) => !isFinitePose(p))) {
-      setNotice({ text: t('solo:cartesian.waypoints.invalidPose'), tone: 'danger' })
+      notifyWaypoint('danger', t('solo:cartesian.waypoints.invalidPose'))
       return
     }
-    setNotice(null)
     setRunConfirmOpen(true)
   }
 
   const runPath = async () => {
     if (!onMovePath || movingPath || motionLocked || waypoints.length === 0) return
     if (waypoints.some((p) => !isFinitePose(p))) {
-      setNotice({ text: t('solo:cartesian.waypoints.invalidPose'), tone: 'danger' })
+      notifyWaypoint('danger', t('solo:cartesian.waypoints.invalidPose'))
       return
     }
     // 快照：交给固件的顺序/数值不随后续任何状态更新变化。
     const snapshot = waypoints.map((p) => [...p] as Pose6)
-    setNotice(null)
     setMovingPath(true)
     try {
       const result = await onMovePath(snapshot)
-      if (!result || !result.ok) {
-        setNotice({ text: t('solo:cartesian.waypoints.pathFailed'), tone: 'danger' })
-      } else if (!result.settled) {
-        setNotice({ text: t('solo:cartesian.waypoints.notSettled'), tone: 'warn' })
-      } else {
-        setNotice({ text: t('solo:cartesian.waypoints.pathDone'), tone: 'ok' })
+      // null 表示 hook 已经报告过原因；settled=false 也由 hook 自己提示，
+      // 这里只负责成功与 hook 未覆盖的失败分支，避免同一句提示弹两次。
+      if (!result) return
+      if (!result.ok) {
+        notifyWaypoint('danger', t('solo:cartesian.waypoints.pathFailed'))
+      } else if (result.settled) {
+        notifyWaypoint('ok', t('solo:cartesian.waypoints.pathDone'))
       }
     } catch {
-      setNotice({ text: t('solo:cartesian.waypoints.pathFailed'), tone: 'danger' })
+      notifyWaypoint('danger', t('solo:cartesian.waypoints.pathFailed'))
     } finally {
       setMovingPath(false)
     }
@@ -545,15 +537,15 @@ export function CartesianPanel({
   const confirmRun = () => {
     setRunConfirmOpen(false)
     if (zeroGravity) {
-      setNotice({ text: t('solo:cartesian.waypoints.needExitZeroGravity'), tone: 'warn' })
+      notifyWaypoint('warn', t('solo:cartesian.waypoints.needExitZeroGravity'))
       return
     }
     if (motionLocked) {
-      setNotice({ text: motionLockedTitle, tone: 'warn' })
+      notifyWaypoint('warn', motionLockedTitle)
       return
     }
     if (!armReady) {
-      setNotice({ text: t('solo:cartesian.waypoints.needEnabled'), tone: 'warn' })
+      notifyWaypoint('warn', t('solo:cartesian.waypoints.needEnabled'))
       return
     }
     if (movingPath || recordingPoint) return
@@ -769,7 +761,7 @@ export function CartesianPanel({
           只在笛卡尔模式显示，接在两张控制卡下面，吃掉控制区的剩余高度。 */}
       <Card
         data-testid="waypoint-panel"
-        className="flex min-h-[10rem] w-full flex-1 flex-col gap-2 rounded-[0.875rem] px-3.5 py-3"
+        className="relative flex min-h-[10rem] w-full flex-1 flex-col gap-2 rounded-[0.875rem] px-3.5 py-3"
       >
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b pb-2">
           <div className="flex items-center gap-1.5 text-[0.90625rem] font-semibold text-foreground">
@@ -824,50 +816,7 @@ export function CartesianPanel({
           </div>
         </div>
 
-        {movingPath ? (
-          <div
-            data-testid="waypoint-progress"
-            role="progressbar"
-            aria-label={runningText}
-            aria-valuetext={runningText}
-            className="flex flex-col gap-1.5 rounded-[0.5625rem] border border-info-line bg-info-soft px-2.5 py-2 text-[0.71875rem] text-[var(--info)]"
-          >
-            <div className="flex items-center gap-2">
-              <span className="relative flex size-2 flex-none">
-                <span className="absolute inline-flex size-full animate-ping rounded-full bg-[var(--info)] opacity-60" />
-                <span className="relative inline-flex size-2 rounded-full bg-[var(--info)]" />
-              </span>
-              <span className="font-medium">{runningText}</span>
-            </div>
-            {/* 固件的 move_path 是单条阻塞指令，没有逐点进度：只显示不确定进度条。 */}
-            <style>{'@keyframes waypoint-indeterminate { 0% { transform: translateX(-100%); } 100% { transform: translateX(300%); } }'}</style>
-            <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-[color-mix(in_oklch,var(--info),transparent_82%)]">
-              <div
-                className="absolute inset-y-0 left-0 w-1/3 rounded-full bg-[var(--info)]"
-                style={{ animation: 'waypoint-indeterminate 1.2s ease-in-out infinite' }}
-              />
-            </div>
-          </div>
-        ) : null}
-
-        {notice ? (
-          <div
-            role="status"
-            data-testid="waypoint-notice"
-            className={cn(
-              'flex items-start gap-1.5 rounded-[0.5rem] border px-2 py-1.5 text-[0.71875rem] leading-snug',
-              NOTICE_CLASS[notice.tone],
-            )}
-          >
-            {notice.tone === 'ok' ? (
-              <CheckCircle2 className="mt-px size-3.5 flex-none" />
-            ) : (
-              <AlertTriangle className="mt-px size-3.5 flex-none" />
-            )}
-            <span className="min-w-0 flex-1 break-words">{notice.text}</span>
-          </div>
-        ) : null}
-
+        <div className="relative flex min-h-0 flex-1 flex-col">
         {waypoints.length === 0 ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-1 rounded-[0.5625rem] border border-dashed border-line-soft bg-muted/10 px-3 py-4 text-center">
             <ListOrdered className="size-5 text-muted-foreground opacity-60" />
@@ -876,7 +825,13 @@ export function CartesianPanel({
             </div>
           </div>
         ) : (
-          <div className="flex min-h-0 flex-1 flex-col divide-y overflow-y-auto rounded-[0.5625rem] border border-line-soft">
+          <div
+            className={cn(
+              'flex min-h-0 flex-1 flex-col divide-y overflow-y-auto rounded-[0.5625rem] border border-line-soft',
+              movingPath && 'pb-24',
+            )}
+            style={movingPath ? { paddingBottom: '6rem' } : undefined}
+          >
             {waypoints.map((p, i) => (
               <div
                 key={i}
@@ -963,6 +918,33 @@ export function CartesianPanel({
             ))}
           </div>
         )}
+
+        {movingPath ? (
+          <div
+            data-testid="waypoint-progress"
+            role="progressbar"
+            aria-label={runningText}
+            aria-valuetext={runningText}
+            className="absolute inset-x-2 bottom-2 z-10 flex max-h-[calc(100%_-_1rem)] flex-col gap-1.5 overflow-y-auto rounded-[0.625rem] border border-info-line bg-card px-2.5 py-2 text-[0.71875rem] text-[var(--info)] shadow-lg"
+          >
+            <div className="flex items-center gap-2">
+              <span className="relative flex size-2 flex-none">
+                <span className="absolute inline-flex size-full animate-ping rounded-full bg-[var(--info)] opacity-60" />
+                <span className="relative inline-flex size-2 rounded-full bg-[var(--info)]" />
+              </span>
+              <span className="font-medium">{runningText}</span>
+            </div>
+            {/* 固件的 move_path 是单条阻塞指令，没有逐点进度：只显示不确定进度条。 */}
+            <style>{'@keyframes waypoint-indeterminate { 0% { transform: translateX(-100%); } 100% { transform: translateX(300%); } }'}</style>
+            <div className="relative h-1.5 w-full overflow-hidden rounded-full bg-[color-mix(in_oklch,var(--info),transparent_82%)]">
+              <div
+                className="absolute inset-y-0 left-0 w-1/3 rounded-full bg-[var(--info)]"
+                style={{ animation: 'waypoint-indeterminate 1.2s ease-in-out infinite' }}
+              />
+            </div>
+          </div>
+        ) : null}
+        </div>
 
         <div className="flex items-center justify-end">
           <Button

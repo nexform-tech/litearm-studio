@@ -551,3 +551,132 @@ def test_the_build_entry_point_forwards_the_epoch_into_the_container():
     # Forwarded with a default, not only when the caller happened to export one —
     # otherwise a plain `make deb` is still not reproducible.
     assert "${SOURCE_DATE_EPOCH:-" in script
+
+
+# --------------------------------------------------------- architecture (arm64)
+
+
+def test_host_arch_asks_dpkg(monkeypatch):
+    """The default architecture comes from dpkg, not a hard-coded `amd64`.
+
+    `deb.py` used to stamp every package `Architecture: amd64`. On the arm64
+    runner (and on a Jetson Orin) that would label an arm64 bundle as an amd64
+    package, which apt refuses to install on the very machine it was built for.
+    """
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0, "arm64\n", "")
+
+    monkeypatch.setattr(deb.subprocess, "run", fake_run)
+
+    assert deb.host_arch() == "arm64"
+    assert calls == [["dpkg", "--print-architecture"]]
+
+
+@pytest.mark.parametrize(("machine", "expected"), [
+    ("aarch64", "arm64"),
+    ("arm64", "arm64"),
+    ("x86_64", "amd64"),
+    ("amd64", "amd64"),
+    ("riscv64", "riscv64"),
+])
+def test_host_arch_falls_back_to_the_machine_name(monkeypatch, machine, expected):
+    """Without dpkg, `platform.machine()` is mapped to Debian's spelling.
+
+    The kernel calls the architectures `aarch64` and `x86_64`, while Debian calls
+    them `arm64` and `amd64`; writing the raw machine name into the control file
+    would make the package uninstallable.
+    """
+    def missing_dpkg(*args, **kwargs):
+        raise OSError("dpkg not found")
+
+    monkeypatch.setattr(deb.subprocess, "run", missing_dpkg)
+    monkeypatch.setattr(deb.platform, "machine", lambda: machine)
+
+    assert deb.host_arch() == expected
+
+
+def test_host_arch_ignores_a_failed_or_empty_dpkg(monkeypatch):
+    """A non-zero exit or empty output must not become an empty Architecture field."""
+    monkeypatch.setattr(deb.platform, "machine", lambda: "aarch64")
+
+    monkeypatch.setattr(
+        deb.subprocess, "run",
+        lambda command, **kwargs: subprocess.CompletedProcess(command, 1, "", "error"))
+    assert deb.host_arch() == "arm64"
+
+    monkeypatch.setattr(
+        deb.subprocess, "run",
+        lambda command, **kwargs: subprocess.CompletedProcess(command, 0, "  \n", ""))
+    assert deb.host_arch() == "arm64"
+
+
+@needs_dpkg
+def test_builds_an_arm64_package_when_asked(tmp_path):
+    """`--arch arm64` names the file and stamps `Architecture: arm64`.
+
+    The release workflow's arm64 leg passes this explicitly; a package whose
+    Architecture disagrees with the interpreter frozen inside it is uninstallable.
+    """
+    out = tmp_path / "out"
+    assert deb.main([
+        "--binary", str(_fake_binary(tmp_path)),
+        "--version", "v0.12.0",
+        "--arch", "arm64",
+        "--outdir", str(out),
+        "--work", str(tmp_path / "work"),
+    ]) == 0
+
+    package = out / "litearm-studio_0.12.0_arm64.deb"
+    assert package.is_file()
+    fields = subprocess.run(["dpkg-deb", "-f", str(package)],
+                            capture_output=True, text=True, check=True).stdout
+    assert "Architecture: arm64" in fields
+
+
+@needs_dpkg
+def test_main_defaults_to_the_host_architecture(monkeypatch, tmp_path):
+    """Without `--arch`, a local build is stamped for the machine that built it.
+
+    `make deb` on an arm64 host must not produce an amd64 package just because
+    the old default was `amd64`.
+    """
+    monkeypatch.setattr(deb, "host_arch", lambda: "arm64")
+    out = tmp_path / "out"
+    assert deb.main([
+        "--binary", str(_fake_binary(tmp_path)),
+        "--version", "v0.12.0",
+        "--outdir", str(out),
+        "--work", str(tmp_path / "work"),
+    ]) == 0
+
+    package = out / "litearm-studio_0.12.0_arm64.deb"
+    assert package.is_file()
+    fields = subprocess.run(["dpkg-deb", "-f", str(package)],
+                            capture_output=True, text=True, check=True).stdout
+    assert "Architecture: arm64" in fields
+
+
+@needs_dpkg
+@pytest.mark.parametrize("arch", ["ARM64", "../x", "arm 64", "arm_64", "arm64/"])
+def test_an_invalid_architecture_is_refused_before_anything_is_written(
+        tmp_path, arch):
+    """The architecture becomes part of the output filename and control file.
+
+    Refusing a bad spelling before staging means a typo cannot leave a package
+    tree or a `.deb` whose name escapes the output directory.
+    """
+    out = tmp_path / "out"
+    work = tmp_path / "work"
+    with pytest.raises(SystemExit, match="invalid Debian architecture"):
+        deb.main([
+            "--binary", str(_fake_binary(tmp_path)),
+            "--version", "v0.12.0",
+            "--arch", arch,
+            "--outdir", str(out),
+            "--work", str(work),
+        ])
+    assert not out.exists()
+    assert not work.exists()

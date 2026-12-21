@@ -173,11 +173,14 @@ pnpm dev        # http://localhost:5173 —— 把 /ws 与 /api 代理到 127.0.
 
 ### 4. 预打包产物
 
-每个 release 都会附带三种东西 —— Ubuntu / Debian 用的 `.deb` 安装包、其他 Linux 与 Windows 用的
-单文件可执行程序，以及每个附件旁的 `.sha256` 校验和。它们把本地程序、`litearm` SDK 与构建好的
+每个 release 都会附带 Linux（x86-64 与 arm64）的 `.deb` 安装包与单文件可执行程序、Windows 的
+单文件可执行程序，以及一份列出全部校验和的 `SHA256SUMS`。它们把本地程序、`litearm` SDK 与构建好的
 界面都打在里面，**目标机器不需要装 Python、不需要 pnpm、也不需要克隆仓库**。
 
-Ubuntu 22.04+ / Debian 12+ 直接装 `.deb`：执行权限、串口访问与桌面图标都由它一次办好。
+Ubuntu 22.04+ / Debian 12+ 直接装 `.deb`：执行权限、串口访问与桌面图标都由它一次办好。arm64
+机器（例如运行 JetPack 6 / Ubuntu 22.04 或更新版本的 Jetson Orin）请使用 `_arm64.deb`：把下面命令中的
+`amd64` 换成 `arm64`。arm64 版的最低系统要求与 x86-64 版相同，同为 glibc 2.35；Ubuntu 20.04
+（JetPack 5）版本过低。
 
 ```bash
 cd ~/Downloads
@@ -186,8 +189,8 @@ cd ~/Downloads
 version=0.17.4
 base="https://github.com/nexform-tech/litearm-studio/releases/download/v${version}"
 curl -LO "$base/litearm-studio_${version}_amd64.deb"
-curl -LO "$base/litearm-studio_${version}_amd64.deb.sha256"
-sha256sum -c "litearm-studio_${version}_amd64.deb.sha256"   # 输出 ...: OK
+curl -LO "$base/SHA256SUMS"
+sha256sum -c --ignore-missing SHA256SUMS   # 输出 ...: OK
 sudo apt install "./litearm-studio_${version}_amd64.deb"
 litearm-studio --fake     # 离线，不碰硬件
 ```
@@ -195,19 +198,20 @@ litearm-studio --fake     # 离线，不碰硬件
 `version` 是个**会过期的数字**：照抄一个旧值不会报错，`curl` 照样下得到那份旧构建，
 装完才发现比最新版少了好几个版本的功能。装之前扫一眼 releases 页。
 
-每个 release 的三种附件命名固定为 `litearm-studio_<版本>_amd64.deb`、
-`litearm-studio-<版本>-linux-amd64`、`litearm-studio-<版本>-windows-amd64.exe`，各自都带
-`.sha256`。
+每个 release 的五种附件命名固定为 `litearm-studio_<版本>_amd64.deb`、
+`litearm-studio_<版本>_arm64.deb`、`litearm-studio-<版本>-linux-amd64`、
+`litearm-studio-<版本>-linux-arm64`、`litearm-studio-<版本>-windows-amd64.exe`，全部列在
+`SHA256SUMS` 里。
 
 其他发行版与 Windows 用单文件可执行程序：它下载后**没有执行权限**，先 `chmod +x`；Linux 版需要
-glibc 2.35 及以上。
+glibc 2.35 及以上。arm64 机器请把下面命令中的 `linux-amd64` 换成 `linux-arm64`。
 
 ```bash
 mkdir -p ~/Applications && cd ~/Applications
 # $base 与 $version 沿用上面的赋值
 curl -LO "$base/litearm-studio-${version}-linux-amd64"
-curl -LO "$base/litearm-studio-${version}-linux-amd64.sha256"
-sha256sum -c "litearm-studio-${version}-linux-amd64.sha256"   # 输出 ...: OK
+curl -LO "$base/SHA256SUMS"
+sha256sum -c --ignore-missing SHA256SUMS   # 输出 ...: OK
 chmod +x "litearm-studio-${version}-linux-amd64"
 ./"litearm-studio-${version}-linux-amd64" --fake     # 离线，不碰硬件
 ./"litearm-studio-${version}-linux-amd64"            # 真机，自动发现 USB 设备
@@ -215,7 +219,7 @@ chmod +x "litearm-studio-${version}-linux-amd64"
 
 完整的环境要求、串口权限与首次激活步骤见 [docs/INSTALL_ZH.md](docs/INSTALL_ZH.md)。
 
-发布附件由 `.github/workflows/release.yml` 的 `package` job 产出；自己构建则先 `pnpm build`
+发布附件由 `.github/workflows/release.yml` 的 `package` 与 `publish` job 产出；自己构建则先 `pnpm build`
 再执行 `python packaging/build.py`。
 
 Windows 可执行文件使用 `assets/litearm.ico` 作为图标。该文件已入库，正常构建不需要重新生成；

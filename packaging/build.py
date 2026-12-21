@@ -150,8 +150,8 @@ def activation_build_args(url: str) -> list[str]:
 def resolve_distribution() -> str:
     """`LITEARM_STUDIO_DISTRIBUTION` > `portable`。只认 `portable` / `deb`。
 
-    `.deb` 构建必须显式说自己是 deb：更新器据此选择 `latest-<platform>-deb.json`
-    和包管理器安装路径。写错一个值要**当场失败**，不能静默按 portable 走 —— 那会
+    `.deb` 构建必须显式说自己是 deb：更新器据此在清单里选择 `-deb` 条目（旧格式是
+    `latest-<platform>-deb.json`）和包管理器安装路径。写错一个值要**当场失败**，不能静默按 portable 走 —— 那会
     让一个 dpkg 拥有的安装被当成"可以自己替换文件"。
     """
     value = os.environ.get(DISTRIBUTION_ENV, "").strip().lower()
@@ -174,7 +174,8 @@ def resolve_update_base_url() -> str:
         return ""
     if not url.startswith(("http://", "https://")):
         raise SystemExit(f"{UPDATE_BASE_URL_ENV} 必须是 http(s) 地址，实得 {url!r}")
-    # 统一成带尾斜杠的 base；更新器按 `<base>/latest-<platform>.json` 拼。
+    # 统一成带尾斜杠的 base；更新器按 `<base>/latest.json` 拼（旧 release 回退到
+    # `<base>/latest-<platform>.json`）。
     return url.rstrip("/") + "/"
 
 
