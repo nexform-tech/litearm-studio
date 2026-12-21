@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { SegmentedControl, type SegItem } from '../../components/SegmentedControl'
 import { DirectionPad, type PadCell } from '../../components/DirectionPad'
@@ -40,7 +40,24 @@ function StepPicker({
   )
 }
 
-/** 目标位姿的一个数字输入：标签在上、输入在下，窄栏里两列也放得下。 */
+/** 只接受普通十进制（含科学计数法）；`-`、空串、`-0.` 之类输入到一半的草稿不算数字。 */
+const POSE_NUMBER_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/
+
+/** 解析输入框草稿：合法时返回数值，中间态/非法输入返回 null（保留上一个有效值）。 */
+function parsePoseDraft(raw: string): number | null {
+  const trimmed = raw.trim()
+  if (!POSE_NUMBER_RE.test(trimmed)) return null
+  const n = Number(trimmed)
+  return Number.isFinite(n) ? n : null
+}
+
+/**
+ * 目标位姿的一个数字输入：标签在上，下面是 − / + 步进与输入框同组。
+ *
+ * 用本地字符串草稿 + `type="text"`：`type="number"` 在输入 `-` 时会把值报成空串，
+ * 受控写回 `0` 会把负号和小数位顶掉（issue #285）；原生 spinner 又小又不受控。
+ * 输入到合法数字时立刻同步给上层，中间态只留在草稿里；失焦/回车恢复规范显示。
+ */
 function PoseField({
   label,
   value,
@@ -49,20 +66,79 @@ function PoseField({
 }: {
   label: string
   value: number
-  step: string
+  step: number
   onChange: (v: number) => void
 }) {
+  const id = useId()
+  const [draft, setDraft] = useState<string | null>(null)
+  const shown = draft ?? String(value)
+
+  const handleChange = (raw: string) => {
+    setDraft(raw)
+    const parsed = parsePoseDraft(raw)
+    if (parsed !== null) onChange(parsed)
+  }
+
+  const commit = () => {
+    if (draft == null) return
+    const parsed = parsePoseDraft(draft)
+    setDraft(null)
+    if (parsed !== null) onChange(parsed)
+  }
+
+  const nudge = (dir: -1 | 1) => {
+    const base = parsePoseDraft(draft ?? '') ?? value
+    // 步长是 0.005/0.05 这类小数，固定到 6 位避免 0.1 + 0.2 式的浮点尾数。
+    const next = Number((base + dir * step).toFixed(6))
+    setDraft(null)
+    onChange(next)
+  }
+
   return (
-    <label className="flex min-w-0 flex-col gap-1">
-      <span className="truncate font-mono text-[0.6875rem] text-muted-foreground">{label}</span>
-      <Input
-        type="number"
-        step={step}
-        value={value}
-        onChange={(e) => onChange(Number(e.target.value))}
-        className="h-8 font-mono"
-      />
-    </label>
+    <div className="flex min-w-0 flex-col gap-1">
+      <label htmlFor={id} className="truncate font-mono text-[0.6875rem] text-muted-foreground">
+        {label}
+      </label>
+      <div className="flex h-8 min-w-0 items-center overflow-hidden rounded-lg border border-input bg-transparent transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50">
+        <button
+          type="button"
+          aria-label={`${label} −`}
+          title={`${label} −`}
+          onClick={() => nudge(-1)}
+          className="flex h-full w-6 flex-none cursor-pointer items-center justify-center text-[0.9375rem] leading-none text-muted-foreground transition-colors hover:bg-[var(--hover)] hover:text-foreground"
+        >
+          −
+        </button>
+        <Input
+          id={id}
+          type="text"
+          inputMode="decimal"
+          autoComplete="off"
+          spellCheck={false}
+          value={shown}
+          onChange={(e) => handleChange(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault()
+              e.currentTarget.blur()
+            } else if (e.key === 'Escape') {
+              setDraft(null)
+            }
+          }}
+          className="h-full w-auto min-w-0 flex-1 rounded-none border-0 bg-transparent px-1 py-0 text-center font-mono text-[0.8125rem] focus-visible:ring-0 dark:bg-transparent"
+        />
+        <button
+          type="button"
+          aria-label={`${label} +`}
+          title={`${label} +`}
+          onClick={() => nudge(1)}
+          className="flex h-full w-6 flex-none cursor-pointer items-center justify-center text-[0.9375rem] leading-none text-muted-foreground transition-colors hover:bg-[var(--hover)] hover:text-foreground"
+        >
+          +
+        </button>
+      </div>
+    </div>
   )
 }
 
@@ -135,6 +211,8 @@ export function CartesianPanel({
   const [targetYaw, setTargetYaw] = useState<number>(0)
   const [syncing, setSyncing] = useState(false)
   const [moving, setMoving] = useState(false)
+  // 同步当前位姿会整体替换六个目标值；递增后重挂输入组，丢掉正在编辑的草稿。
+  const [poseRevision, setPoseRevision] = useState(0)
 
   // 面板不可用的原因：仿真模式（不下发指令）、未连接、未使能、固件缺少笛卡尔规划、
   // 零重力模式（固件拒绝 movel，零重力下臂还会继续下垂）、故障（固件拒绝运动）。
@@ -156,6 +234,7 @@ export function CartesianPanel({
         setTargetRoll(Number(res.rpy[0].toFixed(4)))
         setTargetPitch(Number(res.rpy[1].toFixed(4)))
         setTargetYaw(Number(res.rpy[2].toFixed(4)))
+        setPoseRevision((n) => n + 1)
       }
     } finally {
       setSyncing(false)
@@ -265,13 +344,13 @@ export function CartesianPanel({
         </Button>
 
         {/* 输入组在两段之间居中：上边是标题与同步、下边是 movel 动作 */}
-        <div className="my-auto grid grid-cols-2 gap-x-2.5 gap-y-2.5" style={disabledStyle}>
-          <PoseField label="X (m)" value={targetX} step="0.005" onChange={setTargetX} />
-          <PoseField label="Y (m)" value={targetY} step="0.005" onChange={setTargetY} />
-          <PoseField label="Z (m)" value={targetZ} step="0.005" onChange={setTargetZ} />
-          <PoseField label="Roll (rad)" value={targetRoll} step="0.05" onChange={setTargetRoll} />
-          <PoseField label="Pitch (rad)" value={targetPitch} step="0.05" onChange={setTargetPitch} />
-          <PoseField label="Yaw (rad)" value={targetYaw} step="0.05" onChange={setTargetYaw} />
+        <div key={poseRevision} className="my-auto grid grid-cols-2 gap-x-2.5 gap-y-2.5" style={disabledStyle}>
+          <PoseField label="X (m)" value={targetX} step={0.005} onChange={setTargetX} />
+          <PoseField label="Y (m)" value={targetY} step={0.005} onChange={setTargetY} />
+          <PoseField label="Z (m)" value={targetZ} step={0.005} onChange={setTargetZ} />
+          <PoseField label="Roll (rad)" value={targetRoll} step={0.05} onChange={setTargetRoll} />
+          <PoseField label="Pitch (rad)" value={targetPitch} step={0.05} onChange={setTargetPitch} />
+          <PoseField label="Yaw (rad)" value={targetYaw} step={0.05} onChange={setTargetYaw} />
         </div>
 
         <Button

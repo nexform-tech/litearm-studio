@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
 import type { PadCell } from '@/components/DirectionPad'
@@ -152,5 +152,108 @@ describe('CartesianPanel capability notice', () => {
     expect(movel.disabled).toBe(true)
     const sync = screen.getByRole('button', { name: /同步当前位姿/ }) as HTMLButtonElement
     expect(sync.disabled).toBe(true)
+  })
+})
+
+describe('CartesianPanel target pose fields', () => {
+  beforeEach(async () => {
+    await i18n.changeLanguage('zh')
+  })
+
+  const field = (label: string) => screen.getByLabelText(label) as HTMLInputElement
+
+  it('accepts negative values and intermediate drafts in every pose field', () => {
+    const onMovelTarget = vi.fn().mockResolvedValue(undefined)
+    renderPanel({ onMovelTarget })
+
+    for (const label of ['X (m)', 'Y (m)', 'Z (m)', 'Roll (rad)', 'Pitch (rad)', 'Yaw (rad)']) {
+      const input = field(label)
+      // 不用 type="number"：原生 spinner 又小又不受控，而且 WebKit/Chromium 会把
+      // 单独的 "-" 报成空串。
+      expect(input.type).toBe('text')
+      expect(input.inputMode).toBe('decimal')
+
+      for (const draft of ['-', '-0', '-0.', '-0.3']) {
+        fireEvent.change(input, { target: { value: draft } })
+        expect(input.value).toBe(draft)
+      }
+    }
+
+    fireEvent.click(screen.getByRole('button', { name: /运动到目标位姿/ }))
+    expect(onMovelTarget).toHaveBeenCalledWith([-0.3, -0.3, -0.3], [-0.3, -0.3, -0.3])
+  })
+
+  it('keeps the last valid value when the draft is empty or only a sign', () => {
+    const onMovelTarget = vi.fn().mockResolvedValue(undefined)
+    renderPanel({ onMovelTarget })
+
+    const roll = field('Roll (rad)')
+    fireEvent.change(roll, { target: { value: '-0.3' } })
+    fireEvent.change(roll, { target: { value: '-' } })
+    expect(roll.value).toBe('-')
+
+    // 中间态不覆盖已提交的值：失焦后回到上一个合法值，movel 也用它。
+    fireEvent.blur(roll)
+    expect(roll.value).toBe('-0.3')
+
+    fireEvent.change(roll, { target: { value: '' } })
+    fireEvent.blur(roll)
+    expect(roll.value).toBe('-0.3')
+
+    fireEvent.click(screen.getByRole('button', { name: /运动到目标位姿/ }))
+    expect(onMovelTarget).toHaveBeenCalledWith([0.32, 0, 0.45], [-0.3, 1.57, 0])
+  })
+
+  it('steps with the in-panel buttons, including below zero', () => {
+    const onMovelTarget = vi.fn().mockResolvedValue(undefined)
+    renderPanel({ onMovelTarget })
+
+    const yaw = field('Yaw (rad)')
+    fireEvent.click(screen.getByRole('button', { name: 'Yaw (rad) −' }))
+    expect(yaw.value).toBe('-0.05')
+    fireEvent.click(screen.getByRole('button', { name: 'Yaw (rad) −' }))
+    expect(yaw.value).toBe('-0.1')
+    fireEvent.click(screen.getByRole('button', { name: 'Yaw (rad) +' }))
+    expect(yaw.value).toBe('-0.05')
+
+    // 0.32 - 0.005 不应带出浮点尾数。
+    fireEvent.click(screen.getByRole('button', { name: 'X (m) −' }))
+    expect(field('X (m)').value).toBe('0.315')
+
+    fireEvent.click(screen.getByRole('button', { name: /运动到目标位姿/ }))
+    expect(onMovelTarget).toHaveBeenCalledWith([0.315, 0, 0.45], [0, 1.57, -0.05])
+  })
+
+  it('commits on Enter and discards an invalid draft on Escape', () => {
+    renderPanel()
+
+    const x = field('X (m)')
+    x.focus()
+    fireEvent.change(x, { target: { value: '-1.5' } })
+    fireEvent.keyDown(x, { key: 'Enter' })
+    expect(x.value).toBe('-1.5')
+
+    fireEvent.change(x, { target: { value: '-' } })
+    fireEvent.keyDown(x, { key: 'Escape' })
+    expect(x.value).toBe('-1.5')
+  })
+
+  it('replaces fields and drops an in-progress draft when syncing the current pose', async () => {
+    const onSyncCurrentPose = vi.fn().mockResolvedValue({
+      pos: [0.1, -0.2, 0.3],
+      rpy: [-0.4, 0.5, -0.6],
+    })
+    const onMovelTarget = vi.fn().mockResolvedValue(undefined)
+    renderPanel({ onSyncCurrentPose, onMovelTarget })
+
+    fireEvent.change(field('X (m)'), { target: { value: '-' } })
+    fireEvent.click(screen.getByRole('button', { name: /同步当前位姿/ }))
+
+    await waitFor(() => expect(field('X (m)').value).toBe('0.1'))
+    expect(field('Y (m)').value).toBe('-0.2')
+    expect(field('Roll (rad)').value).toBe('-0.4')
+
+    fireEvent.click(screen.getByRole('button', { name: /运动到目标位姿/ }))
+    expect(onMovelTarget).toHaveBeenCalledWith([0.1, -0.2, 0.3], [-0.4, 0.5, -0.6])
   })
 })
