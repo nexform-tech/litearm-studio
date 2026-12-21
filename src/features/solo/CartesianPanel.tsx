@@ -31,6 +31,14 @@ import {
 import { cn } from '@/lib/utils'
 import type { Pose6 } from '@/lib/arm'
 import { cartUnsupportedHintKey } from './soloUtils'
+import {
+  isFinitePose,
+  loadWaypoints,
+  loadWaypointsFromDaemon,
+  MAX_WAYPOINTS,
+  saveWaypoints,
+  saveWaypointsToDaemon,
+} from './waypoints'
 
 /** Result of `onMovePath`: null means blocked/failed (the hook already reported it). */
 export type MovePathResult = { ok: boolean; settled: boolean }
@@ -49,11 +57,6 @@ const NOTICE_CLASS: Record<NoticeTone, string> = {
 }
 
 const round4 = (v: number) => Number(v.toFixed(4))
-
-/** 六个值必须都是有限数：空串、NaN、Infinity 都不能进入运动指令。 */
-function isFinitePose(pose: readonly number[]): boolean {
-  return pose.length === 6 && pose.every((v) => Number.isFinite(v))
-}
 
 /** 步长选择器：标题行右侧的「平移: 10 mm / 旋转: 5 °」。 */
 function StepPicker({
@@ -275,7 +278,7 @@ export function CartesianPanel({
   const [moving, setMoving] = useState(false)
   // 同步当前位姿会整体替换六个目标值；递增后重挂输入组，丢掉正在编辑的草稿。
   const [poseRevision, setPoseRevision] = useState(0)
-  const [waypoints, setWaypoints] = useState<Pose6[]>([])
+  const [waypoints, setWaypoints] = useState<Pose6[]>(() => loadWaypoints())
   const [selected, setSelected] = useState<number | null>(null)
   const [recordingPoint, setRecordingPoint] = useState(false)
   const [movingPath, setMovingPath] = useState(false)
@@ -290,6 +293,45 @@ export function CartesianPanel({
   const bumpWaypointsGen = () => {
     waypointsGenRef.current += 1
   }
+  /** 路点列表的修改代数：迟到的 daemon 首次读取不得覆盖之后发生的修改。 */
+  const waypointsVersionRef = useRef(0)
+  const mountedRef = useRef(true)
+  /** 串行化 daemon 写入，避免较旧的 PUT 晚于较新的 PUT 落盘。 */
+  const persistChainRef = useRef<Promise<unknown>>(Promise.resolve())
+
+  const setWaypointsPersisted = (next: Pose6[]) => {
+    waypointsVersionRef.current += 1
+    setWaypoints(next)
+    saveWaypoints(next)
+    persistChainRef.current = persistChainRef.current
+      .then(() => saveWaypointsToDaemon(next))
+      .catch(() => false)
+  }
+
+  // 首次挂载：先用 localStorage 同步渲染，再向本地 daemon 读权威路点列表。
+  // daemon 为空而本地有有效路点时迁移上传；读不到就继续用本地缓存。
+  useEffect(() => {
+    mountedRef.current = true
+    const gen = waypointsVersionRef.current
+    const local = loadWaypoints()
+    void (async () => {
+      const daemon = await loadWaypointsFromDaemon()
+      if (!mountedRef.current || waypointsVersionRef.current !== gen) return
+      if (daemon === null) return
+      if (daemon.length === 0 && local.length > 0) {
+        const uploaded = await saveWaypointsToDaemon(local)
+        if (!mountedRef.current || waypointsVersionRef.current !== gen) return
+        if (uploaded) saveWaypoints(local)
+        return
+      }
+      waypointsVersionRef.current += 1
+      setWaypoints(daemon)
+      saveWaypoints(daemon)
+    })()
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   // 面板不可用的原因：仿真模式（不下发指令）、未连接、未使能、固件缺少笛卡尔规划、
   // 零重力模式（固件拒绝 movel，零重力下臂还会继续下垂）、故障（固件拒绝运动）。
@@ -368,7 +410,7 @@ export function CartesianPanel({
   const recordCurrentPoint = async () => {
     if (
       !onSyncCurrentPose ||
-      waypoints.length >= 32 ||
+      waypoints.length >= MAX_WAYPOINTS ||
       movingPath ||
       motionLocked ||
       recordingPoint
@@ -387,9 +429,9 @@ export function CartesianPanel({
       // 列表在读取期间被改动：丢弃这次迟到的读数。
       if (waypointsGenRef.current !== gen) return
       setNotice(null)
-      setWaypoints((prev) =>
-        prev.length >= 32 ? prev : [...prev, pose],
-      )
+      if (waypoints.length < MAX_WAYPOINTS) {
+        setWaypointsPersisted([...waypoints, pose])
+      }
     } finally {
       setRecordingPoint(false)
     }
@@ -418,14 +460,14 @@ export function CartesianPanel({
     }
     bumpWaypointsGen()
     setNotice(null)
-    setWaypoints((prev) => prev.map((p, i) => (i === selected ? pose : p)))
+    setWaypointsPersisted(waypoints.map((p, i) => (i === selected ? pose : p)))
   }
 
   const removeWaypoint = (index: number) => {
     if (movingPath) return
     if (index < 0 || index >= waypoints.length) return
     bumpWaypointsGen()
-    setWaypoints((prev) => prev.filter((_, i) => i !== index))
+    setWaypointsPersisted(waypoints.filter((_, i) => i !== index))
     setSelected((prev) => {
       if (prev == null) return prev
       if (prev === index) return null
@@ -438,18 +480,16 @@ export function CartesianPanel({
     const target = index + delta
     if (target < 0 || target >= waypoints.length) return
     bumpWaypointsGen()
-    setWaypoints((prev) => {
-      const next = [...prev]
-      ;[next[index], next[target]] = [next[target], next[index]]
-      return next
-    })
+    const next = [...waypoints]
+    ;[next[index], next[target]] = [next[target], next[index]]
+    setWaypointsPersisted(next)
     setSelected((prev) => (prev === index ? target : prev === target ? index : prev))
   }
 
   const clearWaypoints = () => {
     if (movingPath) return
     bumpWaypointsGen()
-    setWaypoints([])
+    setWaypointsPersisted([])
     setSelected(null)
     setNotice(null)
   }
@@ -557,7 +597,7 @@ export function CartesianPanel({
     zeroGravity ||
     motionLocked ||
     !armReady ||
-    waypoints.length >= 32 ||
+    waypoints.length >= MAX_WAYPOINTS ||
     !onSyncCurrentPose
   const replaceDisabled =
     movingPath ||
@@ -577,7 +617,7 @@ export function CartesianPanel({
   const clearDisabled = movingPath || recordingPoint || waypoints.length === 0
 
   const recordTitle = waypointGateTitle(
-    waypoints.length >= 32 ? t('solo:cartesian.waypoints.atLimit') : undefined,
+    waypoints.length >= MAX_WAYPOINTS ? t('solo:cartesian.waypoints.atLimit') : undefined,
   )
   const replaceTitle = waypointGateTitle(t('solo:cartesian.waypoints.replaceHint'))
   const runTitle = waypointGateTitle(

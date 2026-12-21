@@ -45,7 +45,7 @@ from starlette.responses import Response
 from starlette.types import Scope
 
 from . import (__version__, display_settings_store, logread, obs, trajectory_store,
-               ui_language, updates, window)
+               ui_language, updates, waypoint_store, window)
 from .errors import UpdateInProgressError, UpdateRequiredError, error_to_dict
 from .statemap import jsonable
 from .session import (ENERGY_DOWN_COMMANDS, READ_COMMANDS, TAKEOVER_COMMANDS,
@@ -1303,7 +1303,8 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
                updater: Optional[Any] = None,
                request_exit: Optional[Callable[[], None]] = None,
                display_settings: Optional[display_settings_store.DisplaySettingsStore] = None,
-               trajectories: Optional[trajectory_store.TrajectoryStore] = None) -> FastAPI:
+               trajectories: Optional[trajectory_store.TrajectoryStore] = None,
+               waypoints: Optional[waypoint_store.WaypointStore] = None) -> FastAPI:
     """建 FastAPI 应用 (不含绑定/启动 —— 那是 `run()` 的事)。
 
     `/api/health` 返回版本与连接状态; 给了静态目录就把它挂在 `/` 上
@@ -1320,7 +1321,7 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
     `display_settings` 是界面时间显示设置的存取对象; `None` = 按默认配置目录新建
     (构造时不碰磁盘, 只在请求 `/api/display-settings` 时读/写)。
     `trajectories` 是示教轨迹库的存取对象; `None` = 按默认配置目录新建 (构造时不碰
-    磁盘, 只在请求 `/api/trajectories` 时读/写)。
+    磁盘, 只在请求 `/api/trajectories` 时读/写)。`waypoints` 同理。
     """
     settings_store = (
         display_settings
@@ -1328,6 +1329,8 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
         else display_settings_store.DisplaySettingsStore()
     )
     store = trajectories if trajectories is not None else trajectory_store.TrajectoryStore()
+    waypoint_store_obj = (waypoints if waypoints is not None
+                          else waypoint_store.WaypointStore())
     if system_languages is None:
         # ⚠ 只在 Linux 上算: Windows 的 WebView2 与 macOS 的 WKWebView 本来就跟随
         # 系统的显示语言, 反过来用 shell 里偶然存在的 LANG 覆盖它只会更糟。
@@ -1676,6 +1679,46 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
             await asyncio.to_thread(store.save, items)
         except OSError as exc:
             # 磁盘满 / 没有写权限: 如实回错误, 页面据此保留本地副本并提示。
+            return JSONResponse({"ok": False, "error": "write-failed",
+                                 "detail": str(exc)}, status_code=500)
+        return JSONResponse({"ok": True})
+
+    # ── 笛卡尔路点列表: 与示教轨迹库同一套同源/落盘规则 ─────────────────────
+    @app.api_route("/api/waypoints", methods=["GET"])
+    async def _waypoints_list(request: Request) -> JSONResponse:
+        if not _origin_ok(request):
+            return JSONResponse({"ok": False, "error": "cross-origin"}, status_code=403)
+        poses = await asyncio.to_thread(waypoint_store_obj.load)
+        return JSONResponse({"ok": True, "poses": poses},
+                            headers={"cache-control": "no-store"})
+
+    @app.api_route("/api/waypoints", methods=["PUT"])
+    async def _waypoints_save(request: Request) -> JSONResponse:
+        if not _origin_ok(request):
+            return JSONResponse({"ok": False, "error": "cross-origin"}, status_code=403)
+        limit = waypoint_store.MAX_POSES_BYTES
+        declared = request.headers.get("content-length", "")
+        if declared.isdigit() and int(declared) > limit:
+            return JSONResponse({"ok": False, "error": "too-large"}, status_code=413)
+        data = await request.body()
+        if len(data) > limit:
+            return JSONResponse({"ok": False, "error": "too-large"}, status_code=413)
+        try:
+            payload = json.loads(data)
+        except (ValueError, UnicodeDecodeError):
+            return JSONResponse({"ok": False, "error": "bad-json"}, status_code=400)
+        if not isinstance(payload, dict) or not isinstance(payload.get("poses"), list):
+            return JSONResponse({"ok": False, "error": "bad-request",
+                                 "detail": "请求体需为 {poses: [[x,y,z,rx,ry,rz], …]}"},
+                                status_code=400)
+        try:
+            poses = waypoint_store.validate_poses(payload["poses"])
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": "bad-request",
+                                 "detail": str(exc)}, status_code=400)
+        try:
+            await asyncio.to_thread(waypoint_store_obj.save, poses)
+        except OSError as exc:
             return JSONResponse({"ok": False, "error": "write-failed",
                                  "detail": str(exc)}, status_code=500)
         return JSONResponse({"ok": True})

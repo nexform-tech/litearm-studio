@@ -8,13 +8,15 @@
  * 浏览器 localStorage 只作后备与缓存；v2 模型与旧 v1（只有 `points`）不兼容，旧键丢弃。
  */
 
+import { DAEMON_STORE_TIMEOUT_MS, daemonStoreRequest } from '@/lib/daemonStore'
+
 export const TRAJECTORY_STORAGE_KEY = 'litearm_trajectories_v2'
 export const MAX_TRAJECTORIES = 10
 export const MAX_TRAJECTORY_SAMPLES = 60_000
 export const REPLAY_SPEED_OPTIONS = [0.5, 1, 1.5, 2] as const
 export const DEFAULT_REPLAY_SPEED = 1
 /** daemon 轨迹接口的兜底超时（毫秒）：纯浏览器/dev 环境下没有该接口，不能让界面一直等。 */
-export const TRAJECTORY_STORE_TIMEOUT_MS = 3_000
+export const TRAJECTORY_STORE_TIMEOUT_MS = DAEMON_STORE_TIMEOUT_MS
 
 export type TrajectorySample = {
   /** 相对录制起点的秒数：首点 0，之后严格递增。 */
@@ -118,47 +120,6 @@ export function saveTrajectories(
 
 const TRAJECTORY_STORE_URL = '/api/trajectories'
 
-function responseOk(res: Response): boolean {
-  if (typeof res.ok === 'boolean') return res.ok
-  return typeof res.status === 'number' && res.status >= 200 && res.status < 300
-}
-
-/** 向 `/api/trajectories` 发请求；不可用、非 2xx、坏应答或超时都返回 `fallback`。 */
-async function daemonRequest<T>(
-  init: RequestInit,
-  fallback: T,
-  parse: (body: unknown) => T,
-): Promise<T> {
-  const doFetch = typeof fetch === 'function' ? fetch : null
-  if (!doFetch) return fallback
-  const controller = new AbortController()
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const timeout = new Promise<T>((resolve) => {
-    timer = setTimeout(() => {
-      controller.abort()
-      resolve(fallback)
-    }, TRAJECTORY_STORE_TIMEOUT_MS)
-  })
-  const request = (async (): Promise<T> => {
-    try {
-      const res = await doFetch(TRAJECTORY_STORE_URL, {
-        ...init,
-        cache: 'no-store',
-        signal: controller.signal,
-      })
-      if (!responseOk(res)) return fallback
-      return parse(await res.json())
-    } catch {
-      return fallback
-    }
-  })()
-  try {
-    return await Promise.race([request, timeout])
-  } finally {
-    if (timer !== undefined) clearTimeout(timer)
-  }
-}
-
 /**
  * 从本地 daemon 读取轨迹库（`GET /api/trajectories`）。
  *
@@ -166,7 +127,7 @@ async function daemonRequest<T>(
  * 应答形状不对或超时时返回 `null`，调用方据此保留 localStorage 里的缓存。
  */
 export function loadTrajectoriesFromDaemon(): Promise<Trajectory[] | null> {
-  return daemonRequest({ method: 'GET' }, null, (body) => {
+  return daemonStoreRequest(TRAJECTORY_STORE_URL, { method: 'GET' }, null, (body) => {
     if (!body || typeof body !== 'object') return null
     const r = body as Record<string, unknown>
     if (r.ok !== true || !Array.isArray(r.trajectories)) return null
@@ -179,7 +140,8 @@ export function loadTrajectoriesFromDaemon(): Promise<Trajectory[] | null> {
  * 仅当 HTTP 成功且应答 `ok === true` 时返回 true；任何错误都返回 false，由调用方回退到 localStorage。
  */
 export function saveTrajectoriesToDaemon(trajectories: Trajectory[]): Promise<boolean> {
-  return daemonRequest(
+  return daemonStoreRequest(
+    TRAJECTORY_STORE_URL,
     {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },

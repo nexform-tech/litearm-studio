@@ -237,7 +237,7 @@ Supports spatial pose adjustments referenced to the end-effector tool:
 - Record current: append the live TCP pose to the waypoint list at the bottom of the Cartesian control area. Up to 32 points; at the limit the button is disabled and says so;
 - List: shows the index and pose; hover a row for the full 4-decimal pose. Click a row to load it into the target fields (rounded to 4 decimals), then use Replace selected to edit it; `↑` / `↓` reorder and the trash-can delete button removes the row after confirmation;
 - Run waypoints: opens a confirmation dialog showing the point count, the global speed (up to 100%) and a warning that the arm first moves to waypoint #1. On confirm the firmware executes `move_path` through the list in order. It is a single blocking command with no per-point feedback, so the panel shows an indeterminate progress bar while running. When it returns, the panel reports completion, a warning if the arm did not confirm settling at the last waypoint, or failure; the STOP button stops the path. Editing and other motion controls are locked while the path is running;
-- Clear: asks for confirmation, then removes every waypoint. Waypoints survive switching between Joint and Cartesian mode, but live only in the current page session and are lost on refresh or navigation.
+- Clear: asks for confirmation, then removes every waypoint. The waypoint list is persisted by the local daemon in `waypoints.json` under its config directory, independent of the webview port/origin; browser local storage is a fallback/cache, and existing local waypoints are migrated on first load. Waypoints survive a refresh, restart or port change, and switching between Joint and Cartesian mode.
 
 ---
 

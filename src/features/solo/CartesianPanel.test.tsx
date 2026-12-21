@@ -4,10 +4,20 @@ import i18n from '@/i18n'
 import type { PadCell } from '@/components/DirectionPad'
 import type { SegItem } from '@/components/SegmentedControl'
 import { CartesianPanel, type MovePathResult } from './CartesianPanel'
+import { WAYPOINT_STORAGE_KEY } from './waypoints'
 
 // vitest 未开 globals，RTL 的自动 cleanup 不会注册：不手动挂 afterEach 的话，
 // 上一个用例的 DOM 会留在 document 里，queryByText 会命中别人的节点。
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
+
+beforeEach(() => {
+  localStorage.clear()
+  // 默认模拟纯浏览器/dev：没有本地 daemon 接口，走 localStorage 兜底。
+  vi.stubGlobal('fetch', undefined)
+})
 
 // 面板本身没有 i18n 之外的依赖；sonner 只是被 transitively 引到，替掉免得真弹窗。
 vi.mock('sonner', () => ({
@@ -879,5 +889,113 @@ describe('CartesianPanel motion lock during trajectory replay', () => {
 
     fireEvent.click(add)
     expect(waypointRows()).toHaveLength(1)
+  })
+})
+
+
+function okResponse(body: unknown): Response {
+  return { ok: true, status: 200, json: async () => body } as unknown as Response
+}
+
+describe('CartesianPanel waypoint persistence', () => {
+  beforeEach(async () => {
+    await i18n.changeLanguage('zh')
+  })
+
+  it('persists recorded waypoints to localStorage across unmount and remount', async () => {
+    const onSyncCurrentPose = vi.fn().mockResolvedValue(poseA)
+    const first = renderPanel({ onSyncCurrentPose })
+    fireEvent.click(screen.getByTestId('waypoint-add'))
+    await waitFor(() => expect(waypointRows()).toHaveLength(1))
+
+    expect(JSON.parse(localStorage.getItem(WAYPOINT_STORAGE_KEY) ?? '[]')).toEqual([toPose(poseA)])
+    first.unmount()
+
+    renderPanel()
+    expect(waypointRows()).toHaveLength(1)
+    expect(screen.getByTestId('waypoint-0').textContent).toContain('X 0.100')
+  })
+
+  it('loads the daemon waypoint list as authoritative on mount', async () => {
+    const fetchMock = vi.fn(async () => okResponse({ ok: true, poses: [toPose(poseB)] }))
+    vi.stubGlobal('fetch', fetchMock)
+    renderPanel()
+    await waitFor(() => expect(waypointRows()).toHaveLength(1))
+    expect(screen.getByTestId('waypoint-0').textContent).toContain('X 0.400')
+    expect(JSON.parse(localStorage.getItem(WAYPOINT_STORAGE_KEY) ?? '[]')).toEqual([toPose(poseB)])
+  })
+
+  it('migrates local waypoints to the daemon when the daemon list is empty', async () => {
+    localStorage.setItem(WAYPOINT_STORAGE_KEY, JSON.stringify([toPose(poseA)]))
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) =>
+      init?.method === 'PUT' ? okResponse({ ok: true }) : okResponse({ ok: true, poses: [] }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    renderPanel()
+    expect(waypointRows()).toHaveLength(1)
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/waypoints',
+        expect.objectContaining({ method: 'PUT' }),
+      ),
+    )
+    const putCall = fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT')
+    expect(JSON.parse((putCall![1] as RequestInit).body as string)).toEqual({
+      poses: [toPose(poseA)],
+    })
+  })
+
+  it('persists edits, reorder, delete and clear to the daemon and localStorage', async () => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) =>
+      init?.method === 'PUT' ? okResponse({ ok: true }) : okResponse({ ok: false }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    await seedWaypoints([poseA, poseB])
+
+    fireEvent.click(screen.getByTestId('waypoint-0'))
+    fireEvent.click(screen.getByTestId('waypoint-replace'))
+    const replaced = toPose(poseA)
+    expect(JSON.parse(localStorage.getItem(WAYPOINT_STORAGE_KEY) ?? '[]')).toEqual([
+      replaced,
+      toPose(poseB),
+    ])
+
+    fireEvent.click(rowButton(0, i18n.t('solo:cartesian.waypoints.down')))
+    expect(JSON.parse(localStorage.getItem(WAYPOINT_STORAGE_KEY) ?? '[]')).toEqual([
+      toPose(poseB),
+      replaced,
+    ])
+
+    fireEvent.click(rowButton(0, i18n.t('solo:cartesian.waypoints.remove')))
+    fireEvent.click(screen.getByTestId('waypoint-delete-confirm'))
+    expect(JSON.parse(localStorage.getItem(WAYPOINT_STORAGE_KEY) ?? '[]')).toEqual([replaced])
+
+    fireEvent.click(screen.getByTestId('waypoint-clear'))
+    fireEvent.click(screen.getByTestId('waypoint-clear-confirm'))
+    expect(JSON.parse(localStorage.getItem(WAYPOINT_STORAGE_KEY) ?? '[]')).toEqual([])
+    await waitFor(() => {
+      const puts = fetchMock.mock.calls.filter(([, init]) => init?.method === 'PUT')
+      expect(puts.length).toBeGreaterThanOrEqual(4)
+      expect(JSON.parse((puts.at(-1)![1] as RequestInit).body as string)).toEqual({ poses: [] })
+    })
+  })
+
+  it('does not let a late daemon load overwrite a newer local change', async () => {
+    const load = deferred<Response>()
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) =>
+      init?.method === 'PUT' ? Promise.resolve(okResponse({ ok: true })) : load.promise,
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const onSyncCurrentPose = vi.fn().mockResolvedValue(poseA)
+    renderPanel({ onSyncCurrentPose })
+    fireEvent.click(screen.getByTestId('waypoint-add'))
+    await waitFor(() => expect(waypointRows()).toHaveLength(1))
+
+    await act(async () => {
+      load.resolve(okResponse({ ok: true, poses: [toPose(poseB)] }))
+      for (let i = 0; i < 10; i++) await Promise.resolve()
+    })
+    expect(waypointRows()).toHaveLength(1)
+    expect(screen.getByTestId('waypoint-0').textContent).toContain('X 0.100')
   })
 })
