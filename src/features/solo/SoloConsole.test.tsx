@@ -249,6 +249,25 @@ describe('SoloConsole replay motion lock', () => {
     expect(unlockedJointSpace?.motionLocked).toBe(false)
     expect(unlockedCartesian?.motionLocked).toBe(false)
   })
+
+  it('releases motion locks when an exit-before-replay transition aborts', async () => {
+    await i18n.changeLanguage('zh')
+    render(<SoloConsole />)
+
+    act(() => {
+      trajectoryProps.onReplayActiveChange?.(true)
+    })
+    expect((motionProps.controlBar as Record<string, unknown> | null)?.motionLocked).toBe(true)
+    expect((motionProps.jointSpace as Record<string, unknown> | null)?.motionLocked).toBe(true)
+    expect((cartesianProps.latest as Record<string, unknown> | null)?.motionLocked).toBe(true)
+
+    act(() => {
+      trajectoryProps.onReplayActiveChange?.(false)
+    })
+    expect((motionProps.controlBar as Record<string, unknown> | null)?.motionLocked).toBe(false)
+    expect((motionProps.jointSpace as Record<string, unknown> | null)?.motionLocked).toBe(false)
+    expect((cartesianProps.latest as Record<string, unknown> | null)?.motionLocked).toBe(false)
+  })
 })
 
 // 切换关节/笛卡尔模式时示教轨迹面板不能卸载，否则录制/回放中的轨迹会丢失。

@@ -677,7 +677,13 @@ export function TrajectoryPanel({
       setNotice({ text: t('trajectory.needEnabled'), tone: 'warn' })
       return
     }
-    if (recording || replayingRef.current !== null || exitingZeroGravityRef.current) return
+    if (
+      recording ||
+      replayingRef.current !== null ||
+      exitingZeroGravityRef.current ||
+      enteringZeroGravityRef.current
+    )
+      return
     if (trajectory.samples.length < 2) return
     cancelEnteringZeroGravity()
     setReplaySpeed(DEFAULT_REPLAY_SPEED)
@@ -770,9 +776,11 @@ export function TrajectoryPanel({
       simModeRef.current ||
       faultRef.current ||
       recordingRef.current ||
-      replayingRef.current !== null
+      replayingRef.current !== null ||
+      enteringZeroGravityRef.current
     ) {
       onReplayActiveChangeRef.current?.(false)
+      setNotice({ text: t('trajectory.exitZeroGravityFailed'), tone: 'danger' })
       return
     }
     void startReplay(trajectory, speed)
@@ -786,7 +794,13 @@ export function TrajectoryPanel({
       setNotice({ text: t('trajectory.needEnabled'), tone: 'warn' })
       return
     }
-    if (recording || replayingRef.current !== null || exitingZeroGravityRef.current) return
+    if (
+      recording ||
+      replayingRef.current !== null ||
+      exitingZeroGravityRef.current ||
+      enteringZeroGravityRef.current
+    )
+      return
     if (zeroGravity) {
       // 弹窗已先关闭，退出零重力与回放期间急停按钮始终可达。
       void beginReplayExit(trajectory, replaySpeed)
@@ -1044,20 +1058,23 @@ export function TrajectoryPanel({
           {library.map((trajectory, index) => {
             const isReplaying = replayingId === trajectory.id
             const replayDisabled =
-              !isReplaying && (!armReady || recording || replayFlowBusy)
+              !isReplaying &&
+              (!armReady || recording || replayFlowBusy || enteringZeroGravity)
             const replayTitle = isReplaying
               ? stopping
                 ? t('trajectory.stopping')
                 : t('trajectory.stopReplay')
-              : exitingZeroGravity
-                ? t('trajectory.exitingZeroGravity')
-                : !armReady
-                  ? t('trajectory.needEnabled')
-                  : recording || replayActive
-                    ? t('trajectory.motionLocked')
-                    : zeroGravity
-                      ? t('trajectory.replayWillExitZeroGravity')
-                      : t('trajectory.replay')
+              : enteringZeroGravity
+                ? t('trajectory.enteringZeroGravity')
+                : exitingZeroGravity
+                  ? t('trajectory.exitingZeroGravity')
+                  : !armReady
+                    ? t('trajectory.needEnabled')
+                    : recording || replayActive
+                      ? t('trajectory.motionLocked')
+                      : zeroGravity
+                        ? t('trajectory.replayWillExitZeroGravity')
+                        : t('trajectory.replay')
             return (
               <div
                 key={trajectory.id}
