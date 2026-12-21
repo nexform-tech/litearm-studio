@@ -403,9 +403,11 @@ class WorkerLoop:
         #: this counter while the motor is enabled is the failure the loop
         #: exists to prevent.
         self.ticks = 0
-        #: Commands the worker has drained and applied.  Lets a caller that
-        #: queued a command (e.g. trajectory replay waiting on a grasp) tell
-        #: "the worker has seen it" from "the old state is still showing".
+        #: Commands the worker has drained and started applying.  Lets a caller
+        #: that queued a command (e.g. trajectory replay waiting on a grasp)
+        #: tell "the worker has taken it" from "the old state is still
+        #: showing".  Incremented *before* ``_apply`` so a blocking delegated
+        #: open/close (which holds the tick thread for seconds) still acks.
         self.applied_commands = 0
 
         self._stop = threading.Event()
@@ -1053,13 +1055,15 @@ class WorkerLoop:
         if not drained:
             return
         for command in cmd.coalesce(drained):
+            # Ack before _apply: a delegated open/close blocks this thread for
+            # the whole SDK ramp, and a waiter must not mistake that for a
+            # command the worker never picked up.
+            self.applied_commands += 1
             try:
                 self._apply(command)
             except Exception as exc:  # noqa: BLE001 - reported, never fatal
                 self._alert("error", f"命令失败「{command.describe()}」: {exc}",
                             kind=exception_kind(exc))
-            finally:
-                self.applied_commands += 1
 
     def _apply(self, command: AnyCommand) -> None:  # noqa: C901 - a dispatch table
         self._log("debug", f"命令: {command.describe()}")
