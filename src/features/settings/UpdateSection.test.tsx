@@ -7,6 +7,7 @@ afterEach(cleanup)
 
 const mocks = vi.hoisted(() => ({
   state: { current: null as unknown },
+  loading: false,
   checking: false,
   busy: false,
   checkNow: vi.fn(),
@@ -18,6 +19,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/lib/useUpdate', () => ({
   useUpdateState: () => ({
     state: mocks.state.current,
+    loading: mocks.loading,
     checking: mocks.checking,
     busy: mocks.busy,
     visible: false,
@@ -79,6 +81,7 @@ const READY = {
 beforeEach(async () => {
   vi.clearAllMocks()
   mocks.state.current = AVAILABLE
+  mocks.loading = false
   mocks.checking = false
   mocks.busy = false
   await i18n.changeLanguage('en')
@@ -253,10 +256,65 @@ describe('UpdateSection', () => {
 
   it('tells the operator when the daemon is not reachable', () => {
     mocks.state.current = null
+    mocks.loading = false
     render(<UpdateSection />)
 
     expect(screen.getByTestId('update-status').textContent).toMatch(/not reachable/)
+    // 徽标与下面的提示都要说清 daemon 不可达（不是只在一处冒出来）。
+    expect(screen.getAllByText(/local daemon is not reachable/)).toHaveLength(2)
     expect((screen.getByTestId('update-check') as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  // ── 首次读取在途时不是"连不上本地程序"（issue #313）────────────────────────
+
+  it('shows a neutral reading state while the update status is loading', () => {
+    mocks.state.current = null
+    mocks.loading = true
+    render(<UpdateSection />)
+
+    const badge = screen.getByTestId('update-status')
+    expect(badge.getAttribute('data-variant')).toBe('outline')
+    expect(badge.textContent).toMatch(/reading update status|正在读取更新状态/i)
+    expect(badge.textContent).not.toMatch(/not reachable|连不上/i)
+    expect(screen.queryByText(/local daemon is not reachable|连不上本地程序/)).toBeNull()
+    expect((screen.getByTestId('update-check') as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('shows the unavailable message only after the fetch resolves with failure', () => {
+    mocks.state.current = null
+    mocks.loading = false
+    render(<UpdateSection />)
+
+    const badge = screen.getByTestId('update-status')
+    expect(badge.getAttribute('data-variant')).toBe('outline')
+    expect(badge.textContent).toMatch(/not reachable/)
+    expect(screen.getAllByText(/local daemon is not reachable/)).toHaveLength(2)
+  })
+
+  it('shows the real status once the fetch resolves', () => {
+    mocks.state.current = { ...AVAILABLE, status: 'up-to-date', latest: null }
+    mocks.loading = false
+    render(<UpdateSection />)
+
+    const badge = screen.getByTestId('update-status')
+    expect(badge.getAttribute('data-variant')).toBe('success')
+    expect(badge.textContent).toMatch(/Up to date/)
+  })
+
+  it('starts neutral again when the tab is re-entered', () => {
+    // 切页签会重挂载这一段，hook 重新开始读取 —— 不能一上来就显示上次的不可用结论。
+    mocks.state.current = null
+    mocks.loading = false
+    const first = render(<UpdateSection />)
+    expect(screen.getByTestId('update-status').textContent).toMatch(/not reachable/)
+    first.unmount()
+
+    mocks.state.current = null
+    mocks.loading = true
+    render(<UpdateSection />)
+    const badge = screen.getByTestId('update-status')
+    expect(badge.textContent).toMatch(/reading update status|正在读取更新状态/i)
+    expect(badge.textContent).not.toMatch(/not reachable|连不上/i)
   })
 
   it('formats the last-checked time in the chosen time zone', () => {

@@ -32,6 +32,7 @@ const SUMMARY = {
 }
 
 function baseVm(over: Record<string, unknown> = {}) {
+  const engineReady = 'engineReady' in over ? over.engineReady === true : true
   return {
     connected: true,
     upgrading: false,
@@ -39,7 +40,8 @@ function baseVm(over: Record<string, unknown> = {}) {
     port: '/dev/ttyACM0',
     armEnabled: false,
     engine: { ready: true, label: 'libusb-package: /x/libusb-1.0.so' },
-    engineReady: true,
+    engineReady,
+    engineStatus: engineReady ? 'ready' : 'unavailable',
     dfuPresent: false,
     dfuLocation: '',
     summary: null,
@@ -109,6 +111,67 @@ describe('FirmwareSection', () => {
     expect(screen.getAllByText(/pyusb/).length).toBeGreaterThan(0)
     expect(screen.getByTestId('firmware-start-reason').textContent)
       .toMatch(/烧录引擎不可用|flashing engine is unavailable/i)
+  })
+
+  // ── 状态请求在途 ≠ 状态是坏的（issue #313）──────────────────────────────────
+
+  it('shows a neutral checking badge while the engine status is in flight', () => {
+    mocks.vm = baseVm({ engine: null, engineReady: false, engineStatus: 'checking' })
+    render(<FirmwareSection />)
+
+    const badge = screen.getByTestId('firmware-engine')
+    expect(badge.getAttribute('data-variant')).toBe('outline')
+    expect(badge.textContent).toMatch(/checking the flashing engine|正在检查烧录引擎/i)
+    // 请求还没回来，绝不能先闪红字"控制器未连接"。
+    expect(badge.textContent).not.toMatch(/controller offline|控制器未连接|unavailable|不可用/i)
+  })
+
+  it('describes flashing-engine availability instead of controller connectivity', () => {
+    mocks.vm = baseVm({
+      engineReady: false,
+      engine: { ready: false, label: '未安装 pyusb (pip install pyusb)' },
+    })
+    render(<FirmwareSection />)
+
+    const badge = screen.getByTestId('firmware-engine')
+    expect(badge.getAttribute('data-variant')).toBe('destructive')
+    expect(badge.textContent).toMatch(/flashing engine unavailable|烧录引擎不可用/i)
+    // 旧实现复用了 `common:statusOffline`（"控制器未连接…"），把引擎问题说成了掉线。
+    expect(badge.textContent).not.toMatch(/controller offline|控制器未连接/i)
+  })
+
+  it('shows a destructive error badge only after the status request fails', () => {
+    mocks.vm = baseVm({ engine: null, engineReady: false, engineStatus: 'error' })
+    render(<FirmwareSection />)
+
+    const badge = screen.getByTestId('firmware-engine')
+    expect(badge.getAttribute('data-variant')).toBe('destructive')
+    expect(badge.textContent).toMatch(/flashing engine|could not read|无法读取烧录引擎状态/i)
+    expect(badge.textContent).not.toMatch(/controller offline|控制器未连接/i)
+  })
+
+  it('shows the ready badge once the engine status resolves', () => {
+    mocks.vm = baseVm()
+    render(<FirmwareSection />)
+
+    const badge = screen.getByTestId('firmware-engine')
+    expect(badge.getAttribute('data-variant')).toBe('success')
+    expect(badge.textContent).toMatch(/ready|就绪/i)
+  })
+
+  it('starts neutral again when the tab is re-entered after a failure', () => {
+    // 切页签会卸载并重挂载这一段，hook 回到 checking —— 重进时不能再闪一次红色失败态。
+    mocks.vm = baseVm({ engine: null, engineReady: false, engineStatus: 'error' })
+    const first = render(<FirmwareSection />)
+    expect(screen.getByTestId('firmware-engine').getAttribute('data-variant'))
+      .toBe('destructive')
+    first.unmount()
+
+    mocks.vm = baseVm({ engine: null, engineReady: false, engineStatus: 'checking' })
+    render(<FirmwareSection />)
+    const badge = screen.getByTestId('firmware-engine')
+    expect(badge.getAttribute('data-variant')).toBe('outline')
+    expect(badge.textContent).toMatch(/checking the flashing engine|正在检查烧录引擎/i)
   })
 
   it('names every blocking condition, and clears each one as it is resolved', () => {

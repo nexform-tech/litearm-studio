@@ -77,6 +77,16 @@ const NEWER = {
   latest: { ...AVAILABLE.latest, version: '0.28.0' },
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   vi.useFakeTimers()
@@ -87,6 +97,74 @@ afterEach(() => {
 })
 
 describe('useUpdateState', () => {
+  // ── 首次读取在途 ≠ 读失败（issue #313）────────────────────────────────────
+
+  it('starts loading and exposes the state only after the fetch resolves', async () => {
+    const pending = deferred<unknown>()
+    mocks.fetchUpdateState.mockReturnValueOnce(pending.promise)
+    const { result } = renderHook(() => useUpdateState())
+
+    expect(result.current.loading).toBe(true)
+    expect(result.current.state).toBeNull()
+
+    await act(async () => {
+      pending.resolve(AVAILABLE)
+      await pending.promise
+    })
+    expect(result.current.loading).toBe(false)
+    expect(result.current.state?.status).toBe('available')
+  })
+
+  it('finishes loading when the initial fetch reports the daemon unreachable', async () => {
+    mocks.fetchUpdateState.mockResolvedValueOnce(null)
+    const { result } = renderHook(() => useUpdateState())
+
+    expect(result.current.loading).toBe(true)
+
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(result.current.loading).toBe(false)
+    expect(result.current.state).toBeNull()
+  })
+
+  it('finishes loading even when the initial fetch rejects', async () => {
+    mocks.fetchUpdateState.mockRejectedValueOnce(new Error('boom'))
+    const { result } = renderHook(() => useUpdateState())
+
+    expect(result.current.loading).toBe(true)
+
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(result.current.loading).toBe(false)
+    expect(result.current.state).toBeNull()
+  })
+
+  it('starts loading again on remount before the state is fetched', async () => {
+    const first = deferred<unknown>()
+    mocks.fetchUpdateState.mockReturnValueOnce(first.promise)
+    const one = renderHook(() => useUpdateState())
+    expect(one.result.current.loading).toBe(true)
+    one.unmount()
+
+    const second = deferred<unknown>()
+    mocks.fetchUpdateState.mockReturnValueOnce(second.promise)
+    const two = renderHook(() => useUpdateState())
+    expect(two.result.current.loading).toBe(true)
+    expect(two.result.current.state).toBeNull()
+
+    await act(async () => {
+      second.resolve(AVAILABLE)
+      await second.promise
+    })
+    expect(two.result.current.loading).toBe(false)
+    expect(two.result.current.state?.status).toBe('available')
+  })
+
   it('polls while the daemon is checking, then stops at the result', async () => {
     mocks.fetchUpdateState
       .mockResolvedValueOnce(CHECKING)

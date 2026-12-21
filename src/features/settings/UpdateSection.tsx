@@ -9,6 +9,7 @@ import { useUpdateState } from '@/lib/useUpdate'
 import { updateDisabledKey, updateErrorKey } from '@/lib/update'
 import { UpdateActions } from '@/features/update/UpdateActions'
 import { formatDateTime, useTimeDisplay } from '@/lib/timeDisplay'
+import { cn } from '@/lib/utils'
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -44,7 +45,7 @@ type BadgeVariant = 'default' | 'success' | 'destructive' | 'outline'
 export function UpdateSection() {
   const { t, i18n } = useTranslation(['common', 'update'])
   const timeDisplay = useTimeDisplay().settings
-  const { state, checking, busy, checkNow, download, cancel, apply } = useUpdateState()
+  const { state, loading, checking, busy, checkNow, download, cancel, apply } = useUpdateState()
 
   const enabled = state?.enabled ?? false
   const distribution = state?.distribution === 'deb'
@@ -59,10 +60,15 @@ export function UpdateSection() {
       ? state.lastCheckedAt
       : t('update:never')
 
+  // `state === null` 有两种含义：首次读取还在路上（loading）与读取失败（daemon 不可达）。
+  // ⚠ 只有后者才允许说"连不上本地程序"；前者显示中性读取态，避免每次切进页签闪一下
+  //   不可用提示（issue #313）。
   let badgeVariant: BadgeVariant = 'outline'
   let badgeLabel = t('update:disabled')
+  let badgeMuted = false
   if (state === null) {
-    badgeLabel = t('update:unavailable')
+    badgeMuted = loading
+    badgeLabel = loading ? t('update:readingStatus') : t('update:unavailable')
   } else if (state.status === 'available' && state.latest) {
     badgeVariant = 'default'
     badgeLabel = t('update:availableVersion', { version: state.latest.version })
@@ -102,7 +108,10 @@ export function UpdateSection() {
           <Badge
             data-testid="update-status"
             variant={badgeVariant}
-            className="h-auto gap-1.5 rounded-full px-2.5 py-0.5 text-[0.71875rem] font-semibold"
+            className={cn(
+              'h-auto gap-1.5 rounded-full px-2.5 py-0.5 text-[0.71875rem] font-semibold',
+              badgeMuted && 'text-muted-foreground',
+            )}
           >
             {badgeLabel}
           </Badge>
@@ -127,7 +136,7 @@ export function UpdateSection() {
       </div>
 
       {state === null ? (
-        <Notice>{t('update:unavailable')}</Notice>
+        <Notice>{loading ? t('update:readingStatus') : t('update:unavailable')}</Notice>
       ) : !state.enabled ? (
         <Notice>{t(updateDisabledKey(state.reason))}</Notice>
       ) : (

@@ -62,6 +62,16 @@ const SUMMARY = {
 
 const file = () => new File([':00000001FF\n'], 'fw.hex')
 
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
 describe('useFirmwareUpgrade', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -80,7 +90,85 @@ describe('useFirmwareUpgrade', () => {
   it('reports engine readiness before anything is picked', async () => {
     const { result } = renderHook(() => useFirmwareUpgrade())
     await waitFor(() => expect(result.current.engineReady).toBe(true))
+    expect(result.current.engineStatus).toBe('ready')
     expect(result.current.engine?.label).toContain('libusb')
+  })
+
+  // ── 请求在途 / 已解析失败 / 已解析不可用 是三种状态（issue #313）─────────────
+
+  it('starts in checking and only reports readiness after the status request resolves', async () => {
+    const pending = deferred<unknown>()
+    mocks.firmwareStatus.mockReturnValueOnce(pending.promise)
+    const { result } = renderHook(() => useFirmwareUpgrade())
+
+    expect(result.current.engineStatus).toBe('checking')
+    expect(result.current.engineReady).toBe(false)
+
+    await act(async () => {
+      pending.resolve({
+        job: null, engine: 'libusb-package: /x/libusb-1.0.so', engineReady: true,
+        running: false,
+      })
+      await pending.promise
+    })
+    await waitFor(() => expect(result.current.engineStatus).toBe('ready'))
+    expect(result.current.engineReady).toBe(true)
+  })
+
+  it('reports the engine unavailable only after the status request resolves', async () => {
+    const pending = deferred<unknown>()
+    mocks.firmwareStatus.mockReturnValueOnce(pending.promise)
+    const { result } = renderHook(() => useFirmwareUpgrade())
+
+    expect(result.current.engineStatus).toBe('checking')
+
+    await act(async () => {
+      pending.resolve({
+        job: null, engine: '未安装 pyusb (pip install pyusb)', engineReady: false,
+        running: false,
+      })
+      await pending.promise
+    })
+    await waitFor(() => expect(result.current.engineStatus).toBe('unavailable'))
+    expect(result.current.engineReady).toBe(false)
+    expect(result.current.engine?.label).toContain('pyusb')
+  })
+
+  it('reports an error only after the status request fails', async () => {
+    const pending = deferred<unknown>()
+    mocks.firmwareStatus.mockReturnValueOnce(pending.promise)
+    const { result } = renderHook(() => useFirmwareUpgrade())
+
+    expect(result.current.engineStatus).toBe('checking')
+
+    await act(async () => {
+      pending.reject(new Error('daemon unavailable'))
+      await pending.promise.catch(() => undefined)
+    })
+    await waitFor(() => expect(result.current.engineStatus).toBe('error'))
+    expect(result.current.engine).toBeNull()
+    expect(result.current.engineReady).toBe(false)
+  })
+
+  it('returns to checking on remount instead of remembering the previous result', async () => {
+    mocks.firmwareStatus.mockRejectedValueOnce(new Error('daemon unavailable'))
+    const first = renderHook(() => useFirmwareUpgrade())
+    await waitFor(() => expect(first.result.current.engineStatus).toBe('error'))
+    first.unmount()
+
+    const pending = deferred<unknown>()
+    mocks.firmwareStatus.mockReturnValueOnce(pending.promise)
+    const second = renderHook(() => useFirmwareUpgrade())
+    expect(second.result.current.engineStatus).toBe('checking')
+
+    await act(async () => {
+      pending.resolve({
+        job: null, engine: 'libusb-package: /x/libusb-1.0.so', engineReady: true,
+        running: false,
+      })
+      await pending.promise
+    })
+    await waitFor(() => expect(second.result.current.engineStatus).toBe('ready'))
   })
 
   it('reports whether a board is sitting in the bootloader', async () => {

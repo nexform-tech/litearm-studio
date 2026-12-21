@@ -60,6 +60,11 @@ describe('i18n Internationalization', () => {
     expect(i18n.t('settings:activation.consentTitle')).toBe('激活注册信息同意书')
     expect(i18n.t('settings:activation.consentItemVersions')).toContain('版本')
     expect(i18n.t('common:errors.activationUnreachable')).toContain('激活服务')
+    // 固件升级徽标说的是烧录引擎（issue #313），不是控制器连接；加载中与失败也各有文案。
+    expect(i18n.t('settings:firmware.engineChecking')).toContain('烧录引擎')
+    expect(i18n.t('settings:firmware.engineUnavailable')).toContain('烧录引擎')
+    expect(i18n.t('settings:firmware.engineCheckFailed')).toContain('烧录引擎')
+    expect(i18n.t('update:readingStatus')).toContain('更新状态')
   })
 
   it('switches to English (en) and returns corresponding keys', async () => {
@@ -102,6 +107,10 @@ describe('i18n Internationalization', () => {
     expect(i18n.t('settings:activation.consentAgreeLabel')).toContain('agree')
     expect(i18n.t('settings:activation.consentTitle')).toBe('Activation Registration Consent')
     expect(i18n.t('common:errors.activationUnreachable')).toContain('activation service')
+    expect(i18n.t('settings:firmware.engineChecking')).toContain('flashing engine')
+    expect(i18n.t('settings:firmware.engineUnavailable')).toContain('Flashing engine')
+    expect(i18n.t('settings:firmware.engineCheckFailed')).toContain('flashing engine')
+    expect(i18n.t('update:readingStatus')).toContain('update status')
   })
 
   it('updates document.documentElement.lang on language change', async () => {

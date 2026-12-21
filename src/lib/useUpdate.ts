@@ -31,6 +31,13 @@ const ACTIVE_STATUSES = new Set(['checking', 'downloading', 'applying'])
  */
 export function useUpdateState() {
   const [state, setState] = useState<UpdateState | null>(null)
+  /**
+   * 首次读取 `/api/update` 是否还在路上。
+   *
+   * ⚠ `state === null` 同时表示"还没读到"与"读失败（daemon 不可达）"；没有这个标志，
+   *   页面会在挂载/切回页签时把 `null` 直接画成"连不上本地程序"（issue #313）。
+   */
+  const [loading, setLoading] = useState(true)
   const [dismissedVersion, setDismissedVersion] = useState<string | null>(null)
   /**
    * 挂载代号。异步请求回来时如果代号变了（卸载、或 StrictMode 的第一次挂载被清掉），
@@ -41,9 +48,16 @@ export function useUpdateState() {
   useEffect(() => {
     const gen = ++generation.current
     let cancelled = false
-    void fetchUpdateState().then((next) => {
-      if (!cancelled && generation.current === gen) setState(next)
-    })
+    const settle = (next: UpdateState | null) => {
+      if (cancelled || generation.current !== gen) return
+      setState(next)
+      setLoading(false)
+    }
+    void fetchUpdateState()
+      .then(settle)
+      // `fetchUpdateState` 自己吞掉失败并返回 `null`；这里再兜一层，保证异常也不会让
+      // `loading` 永远停在 true。
+      .catch(() => settle(null))
     return () => {
       cancelled = true
       if (generation.current === gen) generation.current += 1
@@ -125,6 +139,7 @@ export function useUpdateState() {
 
   return {
     state,
+    loading,
     checking,
     busy,
     visible,

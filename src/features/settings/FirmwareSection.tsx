@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Progress } from '@/components/ui/progress'
 import { FIRMWARE_PHASE_KEYS, formatFirmwareReason } from '@/lib/arm'
+import { cn } from '@/lib/utils'
 import { useFirmwareUpgrade } from './useFirmwareUpgrade'
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
@@ -152,6 +153,38 @@ export function FirmwareSection() {
     running,
   ])
 
+  // 引擎状态徽标：请求在途时给中性"检查中"，只有拿到结果（或请求确实失败）才显示
+  // 红/绿 —— 否则每次切进页签都会先闪一下"控制器未连接"（issue #313）。
+  // ⚠ 文案说的是**烧录引擎**，不是控制器连接；控制器离线由顶栏与下面的提示单独说明。
+  const engineBadge: {
+    variant: 'success' | 'destructive' | 'outline'
+    label: string
+    muted: boolean
+  } = (() => {
+    if (vm.engineStatus === 'ready') {
+      return { variant: 'success', label: t('common:ready'), muted: false }
+    }
+    if (vm.engineStatus === 'unavailable') {
+      return {
+        variant: 'destructive',
+        label: t('settings:firmware.engineUnavailable'),
+        muted: false,
+      }
+    }
+    if (vm.engineStatus === 'error') {
+      return {
+        variant: 'destructive',
+        label: t('settings:firmware.engineCheckFailed'),
+        muted: false,
+      }
+    }
+    return {
+      variant: 'outline',
+      label: t('settings:firmware.engineChecking'),
+      muted: true,
+    }
+  })()
+
   const phaseLabel = vm.progress
     ? t(`settings:firmware.phase.${FIRMWARE_PHASE_KEYS[vm.progress.phase] ?? 'unknown'}`)
     : ''
@@ -171,11 +204,14 @@ export function FirmwareSection() {
           </div>
           <Badge
             data-testid="firmware-engine"
-            variant={vm.engineReady ? 'success' : 'destructive'}
-            className="h-auto flex-none gap-1.5 rounded-full px-2.5 py-0.5 text-[0.71875rem] font-semibold"
+            variant={engineBadge.variant}
+            className={cn(
+              'h-auto flex-none gap-1.5 rounded-full px-2.5 py-0.5 text-[0.71875rem] font-semibold',
+              engineBadge.muted && 'text-muted-foreground',
+            )}
           >
             <Cpu className="size-3" />
-            {vm.engineReady ? t('common:ready') : t('common:statusOffline')}
+            {engineBadge.label}
           </Badge>
         </div>
 
