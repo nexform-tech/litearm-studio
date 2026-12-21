@@ -66,9 +66,10 @@ TRAJECTORY_SPEED_LIMIT_RAD_S = 1.75
 #: 采样点数量上限 —— 60000 ≈ 100Hz × 10 分钟。
 TRAJECTORY_MIN_SAMPLES = 2
 TRAJECTORY_MAX_SAMPLES = 60000
-#: 回放倍率范围 (1.0 = 记录时节奏)。
+#: 回放倍率范围 (1.0 = 记录时节奏)。只允许放慢: >1 会压缩时间轴并放大 dq 前馈,
+#: 固件 joint-follow 的速度表跟不上时轨迹会变形 (PR #292 review)。
 TRAJECTORY_MIN_SPEED = 0.1
-TRAJECTORY_MAX_SPEED = 2.0
+TRAJECTORY_MAX_SPEED = 1.0
 #: 每 N 帧查一次缓存的故障位。
 TRAJECTORY_FAULT_CHECK_EVERY = 10
 #: 接近/保持预算的下限与余量 (秒)。

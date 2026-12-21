@@ -151,7 +151,9 @@ def _stream(arm, plan, clock=None, sleep=None, **kwargs):
     {"samples": _samples_basic(), "speed": float("nan")},
     {"samples": _samples_basic(), "speed": float("inf")},
     {"samples": _samples_basic(), "speed": 0.09},
-    {"samples": _samples_basic(), "speed": 2.01},
+    {"samples": _samples_basic(), "speed": 1.01},
+    {"samples": _samples_basic(), "speed": 1.5},
+    {"samples": _samples_basic(), "speed": 2.0},
 ])
 def test_validation_rejects_bad_params(params) -> None:
     with pytest.raises(ValueError) as exc:
@@ -167,7 +169,11 @@ def test_validation_speed_defaults_and_boundaries() -> None:
     assert tr.validate_trajectory_params(
         {"samples": _samples_basic(), "speed": 0.1}).speed == 0.1
     assert tr.validate_trajectory_params(
-        {"samples": _samples_basic(), "speed": 2.0}).speed == 2.0
+        {"samples": _samples_basic(), "speed": 0.25}).speed == 0.25
+    # 只允许放慢 (≤1×)：加速会让轨迹变形。
+    assert tr.TRAJECTORY_MAX_SPEED == 1.0
+    assert tr.validate_trajectory_params(
+        {"samples": _samples_basic(), "speed": 1.0}).speed == 1.0
 
 
 def test_validation_checks_arm_joint_count() -> None:
@@ -224,7 +230,7 @@ def test_sample_index_and_tick_count() -> None:
 
 
 def test_streaming_scales_dq_and_tick_count_for_speed() -> None:
-    for speed, expected_frames in ((2.0, 6), (0.5, 21)):
+    for speed, expected_frames in ((1.0, 11), (0.5, 21)):
         arm = FakeArm(n=2)
         plan = _plan(_samples_basic(2), speed=speed)
         result = _stream(arm, plan)
@@ -759,6 +765,8 @@ def test_session_replay_validates_before_any_hardware_call(
         # 关节数与 arm.n=7 不一致
         {"samples": [{"t": 0.0, "q": [0.0] * 6, "dq": [0.0] * 6},
                      {"t": 0.1, "q": [0.0] * 6, "dq": [0.0] * 6}]},
+        {"samples": _session_samples(),
+         "speed": 1.5},
         {"samples": _session_samples(),
          "speed": 2.5},
         {"samples": _session_samples(), "speed": True},

@@ -786,11 +786,15 @@ describe('TrajectoryPanel replay', () => {
       i18n.t('solo:trajectory.replayEstimatedDuration', { time: '10s' }),
     )
 
-    // 选 2×：预计时长减半。
-    fireEvent.click(screen.getByTestId('trajectory-replay-speed-2'))
-    expect(screen.getByTestId('trajectory-replay-speed-2').getAttribute('aria-checked')).toBe('true')
+    // 不提供加速选项 (1.5×/2× 会让轨迹变形)。
+    expect(screen.queryByTestId('trajectory-replay-speed-1.5')).toBeNull()
+    expect(screen.queryByTestId('trajectory-replay-speed-2')).toBeNull()
+
+    // 选 0.5×：预计时长翻倍。
+    fireEvent.click(screen.getByTestId('trajectory-replay-speed-0.5'))
+    expect(screen.getByTestId('trajectory-replay-speed-0.5').getAttribute('aria-checked')).toBe('true')
     expect(screen.getByTestId('trajectory-replay-estimate').textContent).toBe(
-      i18n.t('solo:trajectory.replayEstimatedDuration', { time: '5s' }),
+      i18n.t('solo:trajectory.replayEstimatedDuration', { time: '20s' }),
     )
     expect(mocks.trajectoryReplay).not.toHaveBeenCalled()
 
@@ -805,14 +809,14 @@ describe('TrajectoryPanel replay', () => {
     expect(screen.getByTestId('trajectory-replay-estimate').textContent).toBe(
       i18n.t('solo:trajectory.replayEstimatedDuration', { time: '10s' }),
     )
-    fireEvent.click(screen.getByTestId('trajectory-replay-speed-1.5'))
+    fireEvent.click(screen.getByTestId('trajectory-replay-speed-0.25'))
     expect(screen.getByTestId('trajectory-replay-estimate').textContent).toBe(
-      i18n.t('solo:trajectory.replayEstimatedDuration', { time: formatDuration(10_000 / 1.5) }),
+      i18n.t('solo:trajectory.replayEstimatedDuration', { time: formatDuration(10_000 / 0.25) }),
     )
     await confirmReplay()
     expect(mocks.trajectoryReplay).toHaveBeenCalledTimes(1)
     expect(mocks.trajectoryReplay.mock.calls[0][0]).toEqual(longTrajectory.samples)
-    expect(mocks.trajectoryReplay.mock.calls[0][1]).toBe(1.5)
+    expect(mocks.trajectoryReplay.mock.calls[0][1]).toBe(0.25)
   })
 
   it('passes the default 1× multiplier to trajectoryReplay without using the global speed', async () => {

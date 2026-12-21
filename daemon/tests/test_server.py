@@ -896,9 +896,14 @@ def test_command_timeout_covers_long_trajectory_replay() -> None:
     assert command_timeout_s(
         "trajectory_replay", _trajectory_params(120.0, 0.5)
     ) == pytest.approx(300.0)
+    # 120s 记录在 0.75x 下要 160s, 加 60s 余量 = 220s
+    assert command_timeout_s(
+        "trajectory_replay", _trajectory_params(120.0, 0.75)
+    ) == pytest.approx(220.0)
+    # 加速 (>1x) 已不再允许: 视为非法倍率, 回退默认超时
     assert command_timeout_s(
         "trajectory_replay", _trajectory_params(120.0, 2.0)
-    ) == pytest.approx(120.0)
+    ) == COMMAND_TIMEOUT_S
     assert command_timeout_s(
         "trajectory_replay", _trajectory_params(120.0)
     ) == pytest.approx(180.0)

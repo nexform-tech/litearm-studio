@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { SegmentedControl, type SegItem } from '../../components/SegmentedControl'
 import { DirectionPad, type PadCell } from '../../components/DirectionPad'

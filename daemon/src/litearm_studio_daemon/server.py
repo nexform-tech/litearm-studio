@@ -50,7 +50,8 @@ from .errors import UpdateInProgressError, UpdateRequiredError, error_to_dict
 from .statemap import jsonable
 from .session import (ENERGY_DOWN_COMMANDS, READ_COMMANDS, TAKEOVER_COMMANDS,
                       Session, is_gripper_command, joint_move_timeout_s)
-from .trajectory_replay import (TRAJECTORY_RECORD_TIMEOUT_S,
+from .trajectory_replay import (TRAJECTORY_MAX_SPEED, TRAJECTORY_MIN_SPEED,
+                                TRAJECTORY_RECORD_TIMEOUT_S,
                                 TRAJECTORY_TIMEOUT_HEADROOM_S)
 
 log = logging.getLogger("litearm_studio_daemon.server")
@@ -127,7 +128,7 @@ def command_timeout_s(method: str, params: Optional[dict] = None,
                 and isinstance(speed, (int, float))
                 and not isinstance(speed, bool)
                 and math.isfinite(speed)
-                and 0.1 <= float(speed) <= 2.0):
+                and TRAJECTORY_MIN_SPEED <= float(speed) <= TRAJECTORY_MAX_SPEED):
             return max(COMMAND_TIMEOUT_S,
                        duration_s / float(speed)
                        + TRAJECTORY_TIMEOUT_HEADROOM_S)

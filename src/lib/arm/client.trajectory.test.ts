@@ -33,7 +33,7 @@ function samples(durationS = 10): TrajectoryReplaySample[] {
 describe('trajectoryReplayTimeoutMs', () => {
   it('adds 75s headroom to the scaled recorded duration', () => {
     expect(trajectoryReplayTimeoutMs(samples(10), 1)).toBe(85_000)
-    expect(trajectoryReplayTimeoutMs(samples(10), 2)).toBe(80_000)
+    expect(trajectoryReplayTimeoutMs(samples(10), 0.75)).toBe(88_333)
     expect(trajectoryReplayTimeoutMs(samples(10), 0.5)).toBe(95_000)
   })
 
@@ -155,13 +155,13 @@ describe('ArmClient trajectory replay commands', () => {
   it('sends samples and speed, guards motion, and normalizes the reply', async () => {
     const { client, ws } = connectedClient()
     const payload = samples(2)
-    const inFlight = client.trajectoryReplay(payload, 1.5)
+    const inFlight = client.trajectoryReplay(payload, 0.5)
 
     expect(client.motionBusy).toBe(true)
     const frame = ws.lastFrame('cmd')!
     expect(frame).toMatchObject({
       m: 'trajectory_replay',
-      p: { samples: payload, speed: 1.5 },
+      p: { samples: payload, speed: 0.5 },
     })
 
     // 普通运动在回放 RPC 在途时被本地互斥挡住。
@@ -220,22 +220,22 @@ describe('ArmClient trajectory replay commands', () => {
   it('uses the computed timeout for long replays', async () => {
     vi.useFakeTimers()
     const { client } = connectedClient()
-    const inFlight = client.trajectoryReplay(samples(10), 2)
+    const inFlight = client.trajectoryReplay(samples(10), 0.5)
     const outcome = inFlight.then(() => 'ok', (e: unknown) => e)
     let done = false
     void outcome.then(() => {
       done = true
     })
 
-    // 10s / 2 + 75s = 80s；79.999s 时还没超时。
-    await vi.advanceTimersByTimeAsync(79_999)
+    // 10s / 0.5 + 75s = 95s；94.999s 时还没超时。
+    await vi.advanceTimersByTimeAsync(94_999)
     await Promise.resolve()
     expect(done).toBe(false)
 
     await vi.advanceTimersByTimeAsync(1)
     const err = await outcome
     expect(err).toBeInstanceOf(Error)
-    expect((err as Error).message).toContain('80')
+    expect((err as Error).message).toContain('95')
     expect(client.motionBusy).toBe(false)
   })
 

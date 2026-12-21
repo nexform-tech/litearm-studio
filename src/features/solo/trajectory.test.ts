@@ -61,11 +61,13 @@ describe('trajectory duration helpers', () => {
   })
 
   it('scales the recorded duration by the replay speed multiplier', () => {
-    expect(REPLAY_SPEED_OPTIONS).toEqual([0.5, 1, 1.5, 2])
+    // 只允许放慢 (≤1×)：加速会让固件 joint-follow 跟不上、轨迹变形。
+    expect(REPLAY_SPEED_OPTIONS).toEqual([0.25, 0.5, 0.75, 1])
+    expect(REPLAY_SPEED_OPTIONS.every((s) => s <= 1)).toBe(true)
     expect(DEFAULT_REPLAY_SPEED).toBe(1)
+    expect(estimatedReplayDurationMs(10_000, 0.25)).toBe(40_000)
     expect(estimatedReplayDurationMs(10_000, 0.5)).toBe(20_000)
     expect(estimatedReplayDurationMs(10_000, 1)).toBe(10_000)
-    expect(estimatedReplayDurationMs(10_000, 2)).toBe(5_000)
     expect(estimatedReplayDurationMs(10_000, 0)).toBe(10_000)
     expect(estimatedReplayDurationMs(Number.NaN, 2)).toBe(0)
   })

@@ -13,7 +13,12 @@ import { DAEMON_STORE_TIMEOUT_MS, daemonStoreRequest } from '@/lib/daemonStore'
 export const TRAJECTORY_STORAGE_KEY = 'litearm_trajectories_v2'
 export const MAX_TRAJECTORIES = 10
 export const MAX_TRAJECTORY_SAMPLES = 60_000
-export const REPLAY_SPEED_OPTIONS = [0.5, 1, 1.5, 2] as const
+/**
+ * 回放倍率只能放慢（≤1×）：加速会压缩时间轴并把 `dq` 前馈按倍率放大，固件
+ * joint-follow 的速度表跟不上时会产生超调/切弯，走出录制时没有经过的点位
+ * （PR #292 review）。daemon 侧的 `TRAJECTORY_MAX_SPEED` 同步限制为 1.0。
+ */
+export const REPLAY_SPEED_OPTIONS = [0.25, 0.5, 0.75, 1] as const
 export const DEFAULT_REPLAY_SPEED = 1
 /** daemon 轨迹接口的兜底超时（毫秒）：纯浏览器/dev 环境下没有该接口，不能让界面一直等。 */
 export const TRAJECTORY_STORE_TIMEOUT_MS = DAEMON_STORE_TIMEOUT_MS
