@@ -21,6 +21,12 @@ import threading
 from pathlib import Path
 from typing import Any, List, Optional
 
+from litearm_tool_trajectory import (
+    Sample as ToolSample,
+    Trajectory as ToolTrajectory,
+    TrajectoryFormatError,
+)
+
 log = logging.getLogger("litearm_studio_daemon.trajectory_store")
 
 #: Environment override for the trajectory library's location.
@@ -61,42 +67,35 @@ def _finite_number(value: Any) -> Any:
     return value
 
 
-def _validate_sample(index: int, sample: Any, prev_t: Any,
-                     joint_count: Optional[int]) -> dict:
-    where = f"第 {index} 条轨迹"
-    if not isinstance(sample, dict):
-        raise ValueError(f"{where}的采样点必须是对象")
-    t = _finite_number(sample.get("t"))
-    if t is None:
-        raise ValueError(f"{where}的采样点 t 必须是有限数值")
-    if t < 0:
-        raise ValueError(f"{where}的采样点 t 不能为负数")
-    if prev_t is not None and t <= prev_t:
-        raise ValueError(f"{where}的采样点 t 必须严格递增")
+def _all_numbers(values: list) -> bool:
+    return all(isinstance(v, (int, float)) and not isinstance(v, bool)
+               for v in values)
 
-    q = sample.get("q")
-    dq = sample.get("dq")
-    if not isinstance(q, list) or not q:
-        raise ValueError(f"{where}的采样点 q 必须是非空数值数组")
-    if not isinstance(dq, list) or not dq:
-        raise ValueError(f"{where}的采样点 dq 必须是非空数值数组")
-    if len(q) != len(dq):
-        raise ValueError(f"{where}的采样点 q 与 dq 长度必须一致")
-    if joint_count is not None and len(q) != joint_count:
-        raise ValueError(f"{where}各采样点的关节数必须一致")
-    q_out: List[Any] = []
-    for value in q:
-        number = _finite_number(value)
-        if number is None:
-            raise ValueError(f"{where}的采样点 q 只能包含有限数值")
-        q_out.append(number)
-    dq_out: List[Any] = []
-    for value in dq:
-        number = _finite_number(value)
-        if number is None:
-            raise ValueError(f"{where}的采样点 dq 只能包含有限数值")
-        dq_out.append(number)
-    return {"t": t, "q": q_out, "dq": dq_out}
+
+def _validate_samples(where: str, samples: list) -> List[dict]:
+    """样本级规则 (有限数/严格递增/关节数一致) 交给共享的轨迹模型校验。"""
+    try:
+        raw: List[ToolSample] = []
+        for sample in samples:
+            if not isinstance(sample, dict):
+                raise ValueError("采样点必须是对象")
+            t, q, dq = sample.get("t"), sample.get("q"), sample.get("dq")
+            if not isinstance(q, list) or not isinstance(dq, list):
+                raise ValueError("采样点 q / dq 必须是数组")
+            if (isinstance(t, bool) or not isinstance(t, (int, float))
+                    or not _all_numbers(q) or not _all_numbers(dq)):
+                raise ValueError("采样点只能包含有限数值")
+            raw.append(ToolSample(t=t, q=tuple(q), dq=tuple(dq)))
+        if raw[0].t < 0:
+            raise ValueError("采样点 t 不能为负数")
+        ToolTrajectory(samples=raw, n_joints=len(raw[0].q) or 1)
+    except (TrajectoryFormatError, TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"{where}的采样点无效: {exc}") from exc
+    return [
+        {"t": float(s.t), "q": [float(v) for v in s.q],
+         "dq": [float(v) for v in s.dq]}
+        for s in raw
+    ]
 
 
 def _validate_trajectory(index: int, raw: Any) -> dict:
@@ -120,21 +119,11 @@ def _validate_trajectory(index: int, raw: Any) -> dict:
     if len(samples) > MAX_TRAJECTORY_SAMPLES:
         raise ValueError(
             f"{where}的采样点不能超过 {MAX_TRAJECTORY_SAMPLES} 个")
-
-    out_samples: List[dict] = []
-    prev_t: Any = None
-    joint_count: Optional[int] = None
-    for sample_index, sample in enumerate(samples, start=1):
-        normalized = _validate_sample(index, sample, prev_t, joint_count)
-        if joint_count is None:
-            joint_count = len(normalized["q"])
-        prev_t = normalized["t"]
-        out_samples.append(normalized)
     return {
         "id": traj_id,
         "name": name,
         "createdAt": created_at,
-        "samples": out_samples,
+        "samples": _validate_samples(where, samples),
     }
 
 

@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import base64
 import binascii
-import contextlib
 import logging
 import math
 import secrets
@@ -49,6 +48,8 @@ from . import dfu
 from . import obs
 from . import ports
 from . import trajectory_replay
+from .sdk_motion import call_with_move_timeout as _call_with_move_timeout
+from .sdk_motion import sdk_motion_lock as _sdk_motion_lock
 from .errors import (NOT_CONNECTED_DFU_PRESENT, NOT_CONNECTED_NO_SESSION,
                      FirmwareUpgradeError, MotionBusyError,
                      NotConnectedCommandError, PortChangeWhileConnectedError,
@@ -199,48 +200,6 @@ def joint_move_timeout_s(current: Any, target: Any, current_q: Any,
         travel = max(abs(a) for a in tgt) + math.pi
     needed = travel / (v * MOVEJ_SPEED_LIMIT_RAD_S) + MOVEJ_TIMEOUT_MARGIN_S
     return max(base, needed)
-
-
-def _sdk_motion_lock(arm: Any) -> Any:
-    """SDK 正向运动锁（`Arm._motion_serial`，RLock）；没有就退化为空上下文。
-
-    SDK 的 `movej`/`movej_sync`/`move_l`/`move_path`/`home` 都用
-    `_serialize_positive_motion` 持这把 RLock 包住整条运动（含 `_arrive`）。
-    我们在这里再取一次同一把锁有两个目的:
-
-    * 在途运动结束后再采样当前 q / 计算等待预算，而不是拿按下瞬间的旧值；
-    * 临时抬高 `arm.move_timeout` 的窗口与 SDK 调用互斥，避免并发改写。
-
-    ⚠ 必须是 RLock（SDK 里就是）: 持锁后调 `arm.movej()` 会再次进入同一把锁。
-    """
-    lock = getattr(arm, "_motion_serial", None)
-    if lock is not None and isinstance(lock, type(threading.RLock())):
-        return lock
-    return contextlib.nullcontext()
-
-
-def _call_with_move_timeout(arm: Any, budget: float,
-                            fn: Callable[[], Any]) -> Any:
-    """在 `arm.move_timeout` 至少为 `budget` 的情况下调用 `fn`，结束恢复原值。
-
-    调用方须持有 :func:`_sdk_motion_lock`（同一把 SDK 运动锁），否则并发的
-    运动调用会在等待窗口上互相覆盖。
-    """
-    had_timeout = hasattr(arm, "move_timeout")
-    prev_timeout = getattr(arm, "move_timeout", None)
-    try:
-        current = float(prev_timeout)
-    except (TypeError, ValueError):
-        current = 0.0
-    if budget > current:
-        arm.move_timeout = budget
-    try:
-        return fn()
-    finally:
-        if had_timeout:
-            arm.move_timeout = prev_timeout
-        elif hasattr(arm, "move_timeout"):
-            delattr(arm, "move_timeout")
 
 
 def _move_path_timeout_s(current: Any) -> float:

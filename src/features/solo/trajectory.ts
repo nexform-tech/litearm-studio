@@ -49,17 +49,8 @@ export function estimatedReplayDurationMs(recordedMs: number, speed: number): nu
   return recordedMs / speed
 }
 
-function isSample(raw: unknown, jointCount: number, prevT: number | null): raw is TrajectorySample {
-  if (!raw || typeof raw !== 'object') return false
-  const s = raw as Record<string, unknown>
-  if (typeof s.t !== 'number' || !Number.isFinite(s.t) || s.t < 0) return false
-  if (prevT !== null && s.t <= prevT) return false
-  if (!Array.isArray(s.q) || s.q.length === 0 || s.q.length !== jointCount) return false
-  if (!Array.isArray(s.dq) || s.dq.length !== jointCount) return false
-  return (
-    s.q.every((v) => typeof v === 'number' && Number.isFinite(v)) &&
-    s.dq.every((v) => typeof v === 'number' && Number.isFinite(v))
-  )
+function isFiniteNumber(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v)
 }
 
 function isTrajectory(value: unknown): value is Trajectory {
@@ -68,21 +59,25 @@ function isTrajectory(value: unknown): value is Trajectory {
   if (
     typeof t.id !== 'string' ||
     typeof t.name !== 'string' ||
-    typeof t.createdAt !== 'number' ||
-    !Number.isFinite(t.createdAt) ||
+    !isFiniteNumber(t.createdAt) ||
     !Array.isArray(t.samples) ||
     t.samples.length < 2 ||
     t.samples.length > MAX_TRAJECTORY_SAMPLES
   ) {
     return false
   }
-  const first = t.samples[0] as Record<string, unknown> | null | undefined
-  if (!first || !Array.isArray(first.q) || first.q.length === 0) return false
-  const jointCount = first.q.length
   let prevT: number | null = null
+  let jointCount = 0
   for (const raw of t.samples) {
-    if (!isSample(raw, jointCount, prevT)) return false
-    prevT = (raw as TrajectorySample).t
+    if (!raw || typeof raw !== 'object') return false
+    const s = raw as Record<string, unknown>
+    if (!isFiniteNumber(s.t) || s.t < 0 || (prevT !== null && s.t <= prevT)) return false
+    if (!Array.isArray(s.q) || !Array.isArray(s.dq)) return false
+    if (s.q.length === 0 || s.q.length !== s.dq.length) return false
+    if (!s.q.every(isFiniteNumber) || !s.dq.every(isFiniteNumber)) return false
+    if (jointCount === 0) jointCount = s.q.length
+    else if (s.q.length !== jointCount) return false
+    prevT = s.t
   }
   return true
 }
@@ -128,38 +123,33 @@ function responseOk(res: Response): boolean {
   return typeof res.status === 'number' && res.status >= 200 && res.status < 300
 }
 
-/**
- * 从本地 daemon 读取轨迹库（`GET /api/trajectories`）。
- *
- * 返回校验过滤后的列表（最多 10 条）；纯浏览器 dev 环境、daemon 不可用、非 2xx、
- * 应答形状不对或超时时返回 `null`，调用方据此保留 localStorage 里的缓存。
- */
-export async function loadTrajectoriesFromDaemon(): Promise<Trajectory[] | null> {
+/** 向 `/api/trajectories` 发请求；不可用、非 2xx、坏应答或超时都返回 `fallback`。 */
+async function daemonRequest<T>(
+  init: RequestInit,
+  fallback: T,
+  parse: (body: unknown) => T,
+): Promise<T> {
   const doFetch = typeof fetch === 'function' ? fetch : null
-  if (!doFetch) return null
+  if (!doFetch) return fallback
   const controller = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
-  const timeout = new Promise<null>((resolve) => {
+  const timeout = new Promise<T>((resolve) => {
     timer = setTimeout(() => {
       controller.abort()
-      resolve(null)
+      resolve(fallback)
     }, TRAJECTORY_STORE_TIMEOUT_MS)
   })
-  const request = (async (): Promise<Trajectory[] | null> => {
+  const request = (async (): Promise<T> => {
     try {
       const res = await doFetch(TRAJECTORY_STORE_URL, {
-        method: 'GET',
+        ...init,
         cache: 'no-store',
         signal: controller.signal,
       })
-      if (!responseOk(res)) return null
-      const body: unknown = await res.json()
-      if (!body || typeof body !== 'object') return null
-      const r = body as Record<string, unknown>
-      if (r.ok !== true || !Array.isArray(r.trajectories)) return null
-      return normalizeTrajectoryList(r.trajectories)
+      if (!responseOk(res)) return fallback
+      return parse(await res.json())
     } catch {
-      return null
+      return fallback
     }
   })()
   try {
@@ -170,41 +160,35 @@ export async function loadTrajectoriesFromDaemon(): Promise<Trajectory[] | null>
 }
 
 /**
+ * 从本地 daemon 读取轨迹库（`GET /api/trajectories`）。
+ *
+ * 返回校验过滤后的列表（最多 10 条）；纯浏览器 dev 环境、daemon 不可用、非 2xx、
+ * 应答形状不对或超时时返回 `null`，调用方据此保留 localStorage 里的缓存。
+ */
+export function loadTrajectoriesFromDaemon(): Promise<Trajectory[] | null> {
+  return daemonRequest({ method: 'GET' }, null, (body) => {
+    if (!body || typeof body !== 'object') return null
+    const r = body as Record<string, unknown>
+    if (r.ok !== true || !Array.isArray(r.trajectories)) return null
+    return normalizeTrajectoryList(r.trajectories)
+  })
+}
+
+/**
  * 把轨迹库写入本地 daemon（`PUT /api/trajectories`）。
  * 仅当 HTTP 成功且应答 `ok === true` 时返回 true；任何错误都返回 false，由调用方回退到 localStorage。
  */
-export async function saveTrajectoriesToDaemon(trajectories: Trajectory[]): Promise<boolean> {
-  const doFetch = typeof fetch === 'function' ? fetch : null
-  if (!doFetch) return false
-  const controller = new AbortController()
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const timeout = new Promise<boolean>((resolve) => {
-    timer = setTimeout(() => {
-      controller.abort()
-      resolve(false)
-    }, TRAJECTORY_STORE_TIMEOUT_MS)
-  })
-  const request = (async (): Promise<boolean> => {
-    try {
-      const res = await doFetch(TRAJECTORY_STORE_URL, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ trajectories }),
-        cache: 'no-store',
-        signal: controller.signal,
-      })
-      if (!responseOk(res)) return false
-      const body: unknown = await res.json()
-      return !!body && typeof body === 'object' && (body as Record<string, unknown>).ok === true
-    } catch {
-      return false
-    }
-  })()
-  try {
-    return await Promise.race([request, timeout])
-  } finally {
-    if (timer !== undefined) clearTimeout(timer)
-  }
+export function saveTrajectoriesToDaemon(trajectories: Trajectory[]): Promise<boolean> {
+  return daemonRequest(
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ trajectories }),
+    },
+    false,
+    (body) =>
+      !!body && typeof body === 'object' && (body as Record<string, unknown>).ok === true,
+  )
 }
 
 export function canAddTrajectory(list: Trajectory[]): boolean {

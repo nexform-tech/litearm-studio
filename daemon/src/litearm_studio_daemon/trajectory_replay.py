@@ -18,7 +18,6 @@
 from __future__ import annotations
 
 import bisect
-import contextlib
 import logging
 import math
 import threading
@@ -33,11 +32,14 @@ from litearm_tool_trajectory import (
     RecordingError as ToolRecordingError,
     Sample as ToolSample,
     Trajectory as ToolTrajectory,
+    TrajectoryFormatError,
     play as tool_play,
     record as tool_record,
 )
 
 from .errors import TrajectoryRecordError, TrajectoryReplayError
+from .sdk_motion import exact_move_timeout as _exact_move_timeout
+from .sdk_motion import sdk_motion_lock as _sdk_motion_lock
 
 log = logging.getLogger("litearm_studio_daemon.trajectory_replay")
 
@@ -106,55 +108,43 @@ class TrajectoryPlan:
 
 # ---------------------------------------------------------------------- 状态读取
 
-def _state_field(state: Any, name: str, default: Any = None) -> Any:
-    """从 SDK `RobotState` 或测试桩的 dict 里读一个字段。"""
+def _field(state: Any, name: str, default: Any = None) -> Any:
     if state is None:
         return default
-    if isinstance(state, dict):
-        return state.get(name, default)
-    return getattr(state, name, default)
+    return state.get(name, default) if isinstance(state, dict) else getattr(state, name, default)
 
 
 def state_q(state: Any) -> Optional[List[float]]:
     """最近状态里的关节角 (有限数值的列表); 读不到/格式不对返回 `None`。"""
-    q = _state_field(state, "q")
+    q = _field(state, "q")
     if not isinstance(q, (list, tuple)) or not q:
         return None
-    out: List[float] = []
-    for v in q:
-        if isinstance(v, bool) or not isinstance(v, (int, float)):
-            return None
-        f = float(v)
-        if not math.isfinite(f):
-            return None
-        out.append(f)
-    return out
-
-
-def _state_q(state: Any, n: int) -> Optional[List[float]]:
-    q = state_q(state)
-    if q is None or len(q) != n:
+    if any(isinstance(v, bool) for v in q):
         return None
-    return q
+    try:
+        out = [float(v) for v in q]
+    except (TypeError, ValueError):
+        return None
+    return out if all(math.isfinite(v) for v in out) else None
 
 
-def _state_flag(state: Any, name: str, default: bool = False) -> bool:
-    val = _state_field(state, name, None)
-    if val is None:
-        return bool(default)
-    return bool(val)
+def _q(state: Any, n: int) -> Optional[List[float]]:
+    q = state_q(state)
+    return q if q is not None and len(q) == n else None
 
 
-def _state_enabled_ok(state: Any) -> bool:
-    """接近/保持超时容忍里的「使能」判据。
-
-    缺字段的测试桩按使能处理 (真 SDK 状态帧一定带 `enabled`, 缺失只会出现在测试桩里)。
-    """
-    return _state_flag(state, "enabled", default=True)
+def _flag(state: Any, name: str, default: bool = False) -> bool:
+    val = _field(state, name, None)
+    return bool(default) if val is None else bool(val)
 
 
-def _state_faulted(state: Any) -> bool:
-    return _state_flag(state, "faulted", default=False)
+def _enabled_ok(state: Any) -> bool:
+    """接近/保持超时容忍里的「使能」判据（缺字段的测试桩按使能处理）。"""
+    return _flag(state, "enabled", default=True)
+
+
+def _faulted(state: Any) -> bool:
+    return _flag(state, "faulted", default=False)
 
 
 def _latest_state(get_state: Optional[Callable[[], Any]]) -> Any:
@@ -166,13 +156,11 @@ def _latest_state(get_state: Optional[Callable[[], Any]]) -> Any:
         return None
 
 
-def _as_attr_state(state: Any) -> Any:
+def _attr_state(state: Any) -> Any:
     """工具按属性读状态 (`getattr(state, "enabled", ...)`), dict 转成命名空间。"""
     if state is None:
         return SimpleNamespace(enabled=True, faulted=False, fault_detail="")
-    if isinstance(state, dict):
-        return SimpleNamespace(**state)
-    return state
+    return SimpleNamespace(**state) if isinstance(state, dict) else state
 
 
 def _emit_progress(on_progress: Optional[Callable[[dict], None]],
@@ -196,11 +184,16 @@ def _finite_number(value: Any, label: str) -> float:
     return v
 
 
+def _all_numbers(values: Sequence[Any]) -> bool:
+    return all(isinstance(v, (int, float)) and not isinstance(v, bool)
+               for v in values)
+
+
 def validate_trajectory_params(params: Any, *, n_joints: int = 0) -> TrajectoryPlan:
     """校验 `trajectory_replay` 请求参数 → :class:`TrajectoryPlan`。
 
-    一切校验都在**任何硬件动作之前**完成; 非法参数只抛中文 `ValueError`。
-    校验通过后交给 `litearm_tool_trajectory.Trajectory` 做模型层复核。
+    只做 studio 线上格式的规则与中文报错；样本形状、有限数、严格递增与关节数
+    一致性由 `litearm_tool_trajectory.Trajectory` 复核。
     """
     if not isinstance(params, dict):
         raise ValueError("trajectory_replay 需要 samples: [{t, q, dq}, …]")
@@ -216,59 +209,38 @@ def validate_trajectory_params(params: Any, *, n_joints: int = 0) -> TrajectoryP
             f"(收到 {len(samples)})")
 
     speed_raw = params.get("speed")
-    if speed_raw is None:
-        speed = 1.0
-    else:
-        speed = _finite_number(speed_raw, "trajectory_replay 的 speed")
-        if not (TRAJECTORY_MIN_SPEED <= speed <= TRAJECTORY_MAX_SPEED):
-            raise ValueError(
-                f"trajectory_replay 的 speed 需在 "
-                f"{TRAJECTORY_MIN_SPEED:g}..{TRAJECTORY_MAX_SPEED:g}")
+    speed = (1.0 if speed_raw is None
+             else _finite_number(speed_raw, "trajectory_replay 的 speed"))
+    if not (TRAJECTORY_MIN_SPEED <= speed <= TRAJECTORY_MAX_SPEED):
+        raise ValueError(
+            f"trajectory_replay 的 speed 需在 "
+            f"{TRAJECTORY_MIN_SPEED:g}..{TRAJECTORY_MAX_SPEED:g}")
 
-    out: List[ToolSample] = []
-    prev_t: Optional[float] = None
-    joint_n: Optional[int] = None
+    raw: List[ToolSample] = []
     for i, sample in enumerate(samples):
-        if not isinstance(sample, dict):
+        if not isinstance(sample, dict) or not {"t", "q", "dq"} <= sample.keys():
             raise ValueError(f"samples[{i}] 需是对象 {{t, q, dq}}")
-        if "t" not in sample:
+        t, q, dq = sample["t"], sample["q"], sample["dq"]
+        if isinstance(t, bool) or not isinstance(t, (int, float)):
             raise ValueError(f"samples[{i}].t 需数值")
-        t = _finite_number(sample.get("t"), f"samples[{i}].t")
-        if i == 0 and t < 0.0:
-            raise ValueError("samples[0].t 需 >= 0")
-        if prev_t is not None and not (t > prev_t):
-            raise ValueError(
-                f"samples[{i}].t 需严格递增 (前一点 t={prev_t:g}, 当前 {t:g})")
-        q_raw = sample.get("q")
-        dq_raw = sample.get("dq")
-        if not isinstance(q_raw, (list, tuple)) or not q_raw:
-            raise ValueError(f"samples[{i}].q 需是非空数值数组")
-        if not isinstance(dq_raw, (list, tuple)) or not dq_raw:
-            raise ValueError(f"samples[{i}].dq 需是非空数值数组")
-        q = [_finite_number(v, f"samples[{i}].q[{j}]")
-             for j, v in enumerate(q_raw)]
-        dq = [_finite_number(v, f"samples[{i}].dq[{j}]")
-              for j, v in enumerate(dq_raw)]
-        if len(q) != len(dq):
-            raise ValueError(
-                f"samples[{i}] 的 q 与 dq 长度不一致 ({len(q)} vs {len(dq)})")
-        if joint_n is None:
-            joint_n = len(q)
-            if n_joints > 0 and joint_n != n_joints:
-                raise ValueError(
-                    f"轨迹关节数 {joint_n} 与机械臂 {n_joints} 不一致")
-        elif len(q) != joint_n:
-            raise ValueError(
-                f"samples[{i}] 的关节数 {len(q)} 与 samples[0] 的 {joint_n} 不一致")
-        out.append(ToolSample(t=t, q=tuple(q), dq=tuple(dq)))
-        prev_t = t
-
-    trajectory = ToolTrajectory(
-        samples=out,
-        n_joints=joint_n,
-        source="studio",
-        rate_hz=TRAJECTORY_STREAM_RATE_HZ,
-    )
+        if (not isinstance(q, (list, tuple)) or not isinstance(dq, (list, tuple))
+                or not _all_numbers(q) or not _all_numbers(dq)):
+            raise ValueError(f"samples[{i}] 的 q / dq 需是数值数组")
+        try:
+            raw.append(ToolSample(t=t, q=tuple(q), dq=tuple(dq)))
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError(f"samples[{i}] 需是有限数值: {exc}") from exc
+    if raw[0].t < 0.0:
+        raise ValueError("samples[0].t 需 >= 0")
+    try:
+        trajectory = ToolTrajectory(
+            samples=raw, n_joints=len(raw[0].q) or 1,
+            source="studio", rate_hz=TRAJECTORY_STREAM_RATE_HZ)
+    except TrajectoryFormatError as exc:
+        raise ValueError(f"trajectory_replay 参数无效: {exc}") from exc
+    if n_joints > 0 and trajectory.n_joints != n_joints:
+        raise ValueError(
+            f"轨迹关节数 {trajectory.n_joints} 与机械臂 {n_joints} 不一致")
     return TrajectoryPlan(trajectory=trajectory, speed=speed)
 
 
@@ -281,10 +253,10 @@ def check_replay_preconditions(state: Any, *, zero_g_active: bool,
             sample_total=int(total), elapsed_ms=0)
 
     if state is not None:
-        enabled_val = _state_field(state, "enabled", None)
+        enabled_val = _field(state, "enabled", None)
         if enabled_val is not None and not bool(enabled_val):
             _fail("机械臂未使能，无法回放轨迹")
-        if _state_faulted(state):
+        if _faulted(state):
             _fail("机械臂处于故障状态，无法回放轨迹")
     if zero_g_active:
         zero_g_cls = getattr(litearm, "ZeroGActiveError", None)
@@ -299,11 +271,7 @@ def check_replay_preconditions(state: Any, *, zero_g_active: bool,
 def sample_index_at(times: Sequence[float], traj_t: float, total: int) -> int:
     """当前轨迹时间对应的 1 基采样序号 (t <= traj_t 的采样点数, 夹在 1..total)。"""
     idx = bisect.bisect_right(times, traj_t)
-    if idx < 1:
-        return 1
-    if idx > total:
-        return total
-    return int(idx)
+    return int(max(1, min(total, idx)))
 
 
 def tick_count(duration_s: float, speed: float,
@@ -312,53 +280,38 @@ def tick_count(duration_s: float, speed: float,
     return int(math.ceil(duration_s / speed * rate_hz - 1e-9)) + 1
 
 
-# ---------------------------------------------------------------------- SDK 辅助
-
-def _sdk_motion_lock(arm: Any) -> Any:
-    """SDK 正向运动锁 (`Arm._motion_serial`), 没有就退化为空上下文。"""
-    lock = getattr(arm, "_motion_serial", None)
-    if lock is not None and isinstance(lock, type(threading.RLock())):
-        return lock
-    return contextlib.nullcontext()
-
-
-@contextlib.contextmanager
-def _exact_move_timeout(arm: Any, budget: float):
-    """调用期间把 `arm.move_timeout` **精确**设为 `budget` (可高可低), 结束恢复原样。"""
-    had = hasattr(arm, "move_timeout")
-    prev = getattr(arm, "move_timeout", None)
-    try:
-        setattr(arm, "move_timeout", float(budget))
-    except Exception:  # noqa: BLE001 - 某些测试假臂不允许写属性
-        log.debug("无法写入假臂的 move_timeout (忽略)", exc_info=True)
-        yield
-        return
-    try:
-        yield
-    finally:
-        if had:
-            try:
-                setattr(arm, "move_timeout", prev)
-            except Exception:  # noqa: BLE001
-                pass
-        else:
-            try:
-                delattr(arm, "move_timeout")
-            except Exception:  # noqa: BLE001
-                pass
-
-
 # ---------------------------------------------------------------------- 回放代理
 
-class _PlaybackArm:
+class _ArmProxy:
+    """转发未覆盖的属性/方法到真实 Arm；子类只写需要观察或改写的接口。"""
+
+    def __init__(self, arm: Any) -> None:
+        self._arm = arm
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._arm, name)
+
+    @property
+    def n(self) -> int:
+        return int(getattr(self._arm, "n", 0) or 0)
+
+    def enable(self, *args: Any, **kwargs: Any) -> Any:
+        fn = getattr(self._arm, "enable", None)
+        return fn(*args, **kwargs) if fn is not None else None
+
+    def disable(self, *args: Any, **kwargs: Any) -> Any:
+        fn = getattr(self._arm, "disable", None)
+        return fn(*args, **kwargs) if fn is not None else None
+
+
+class _PlaybackArm(_ArmProxy):
     """交给 `litearm_tool_trajectory.play()` 的 Arm 代理。
 
     工具只看到普通 Arm 接口；本代理把 studio 的策略织进去:
 
     * 状态读取走 daemon 缓存 (`get_state`), 不额外读串口;
-    * `movej_sync` 首次调用是接近起点, 流式之后是结尾保持 (保持走 `movej`,
-      与既有行为一致): 按行程设置 `arm.move_timeout`, 超时后按缓存状态容忍
-      稳态残差;
+    * `movej_sync` 首次调用是接近起点, 流式之后是结尾保持 (保持走 `movej`):
+      按行程设置 `arm.move_timeout`, 超时后按缓存状态容忍稳态残差;
     * 流式失败或机械臂故障时拦下结尾保持;
     * `joint_follow` 的节拍用来发 `trajectory_progress` 进度帧并记录失败位置。
     """
@@ -371,8 +324,7 @@ class _PlaybackArm:
                  approach_tolerance_rad: float,
                  hold_tolerance_rad: float,
                  rate_hz: float) -> None:
-        self._arm = arm
-        self._plan = plan
+        super().__init__(arm)
         self._get_state = get_state
         self._on_progress = on_progress
         self._approach_speed = float(approach_speed)
@@ -380,10 +332,9 @@ class _PlaybackArm:
         self._approach_tol = float(approach_tolerance_rad)
         self._hold_tol = float(hold_tolerance_rad)
         self._rate_hz = float(rate_hz)
-        samples = plan.samples
-        self._samples = samples
-        self._total = len(samples)
-        self._times = [s.t for s in samples]
+        self._samples = plan.samples
+        self._total = len(self._samples)
+        self._times = [s.t for s in self._samples]
         self._duration = plan.duration
         self._duration_ms = int(round(self._duration * 1000.0))
         self._speed = float(plan.speed)
@@ -396,24 +347,8 @@ class _PlaybackArm:
         self.stream_failed = False
         self.hold_error: Optional[BaseException] = None
 
-    @property
-    def n(self) -> int:
-        return int(getattr(self._arm, "n", 0) or 0)
-
-    @property
-    def firmware(self) -> Any:
-        return getattr(self._arm, "firmware", None)
-
     def get_state(self, refresh: bool = False, timeout: float = 0.5) -> Any:
-        return _as_attr_state(_latest_state(self._get_state))
-
-    def enable(self, *args: Any, **kwargs: Any) -> Any:
-        fn = getattr(self._arm, "enable", None)
-        return fn(*args, **kwargs) if fn is not None else None
-
-    def disable(self, *args: Any, **kwargs: Any) -> Any:
-        fn = getattr(self._arm, "disable", None)
-        return fn(*args, **kwargs) if fn is not None else None
+        return _attr_state(_latest_state(self._get_state))
 
     def _emit(self, phase: str, current: int, elapsed_ms: int) -> None:
         _emit_progress(self._on_progress, {
@@ -426,8 +361,7 @@ class _PlaybackArm:
         })
 
     def _travel(self, target: Sequence[float], fallback_estimate: bool) -> float:
-        state = _latest_state(self._get_state)
-        q = _state_q(state, len(target))
+        q = _q(_latest_state(self._get_state), len(target))
         if q is not None:
             return max(abs(a - b) for a, b in zip(q, target))
         if fallback_estimate:
@@ -437,11 +371,11 @@ class _PlaybackArm:
 
     def _tolerated(self, target: Sequence[float], tolerance: float) -> bool:
         state = _latest_state(self._get_state)
-        q = _state_q(state, len(target))
+        q = _q(state, len(target))
         residual = (max(abs(a - b) for a, b in zip(q, target))
                     if q is not None else float("inf"))
-        return (state is not None and _state_enabled_ok(state)
-                and not _state_faulted(state) and residual <= tolerance)
+        return (state is not None and _enabled_ok(state)
+                and not _faulted(state) and residual <= tolerance)
 
     def _call_move(self, primary: str, fallback: str,
                    target: Sequence[float], speed: float) -> None:
@@ -488,12 +422,12 @@ class _PlaybackArm:
 
     def _hold(self, target: List[float], speed: float) -> None:
         state = _latest_state(self._get_state)
-        if self.stream_failed or _state_faulted(state):
+        if self.stream_failed or _faulted(state):
             # 流式失败或机械臂故障后不许发保持 (可能掩盖故障或发不安全的目标)。
             return
         # 保持目标取最近实测关节角 (读不到才退回工具给的末采样点): 流式结束时
         # 臂可能还落后于最后目标, 直接保持到实测位置比再拽一下更安全。
-        measured = _state_q(state, len(target))
+        measured = _q(state, len(target))
         hold_target = measured if measured is not None else target
         self.phase = "hold"
         self._emit("hold", self._total, self._duration_ms)
@@ -551,8 +485,7 @@ def _map_tool_playback_error(exc: ToolPlaybackError,
     if proxy.frames > 0 or proxy.phase == "stream":
         current = proxy.last_current
         elapsed = proxy.last_elapsed
-        state = _latest_state(proxy._get_state)
-        detail = str(_state_field(state, "fault_detail", "") or "")
+        detail = str(_field(_latest_state(proxy._get_state), "fault_detail", "") or "")
         message = f"轨迹回放在第 {current}/{total} 个采样点检测到机械臂故障"
         if detail:
             message += f": {detail}"
@@ -672,7 +605,7 @@ def stream_trajectory(
 
 # ---------------------------------------------------------------------- 录制代理
 
-class _RecordArm:
+class _RecordArm(_ArmProxy):
     """交给 `litearm_tool_trajectory.record()` 的 Arm 代理。
 
     录制由工具在 daemon 侧按 100Hz 轮询 SDK 被动状态帧 (带 SDK 帧时间戳),
@@ -683,7 +616,7 @@ class _RecordArm:
                  stop_event: Optional[threading.Event],
                  on_progress: Optional[Callable[[dict], None]],
                  max_samples: Optional[int]) -> None:
-        self._arm = arm
+        super().__init__(arm)
         self._stop_event = stop_event
         self._on_progress = on_progress
         self._max_samples = max_samples
@@ -691,26 +624,6 @@ class _RecordArm:
         self._first_stamp: Optional[float] = None
         self._last_stamp: Optional[float] = None
         self.count = 0
-
-    @property
-    def n(self) -> int:
-        return int(getattr(self._arm, "n", 0) or 0)
-
-    @property
-    def firmware(self) -> Any:
-        return getattr(self._arm, "firmware", None)
-
-    def enable(self, *args: Any, **kwargs: Any) -> Any:
-        return self._arm.enable(*args, **kwargs)
-
-    def disable(self, *args: Any, **kwargs: Any) -> Any:
-        return self._arm.disable(*args, **kwargs)
-
-    def zero_g(self, *args: Any, **kwargs: Any) -> Any:
-        return self._arm.zero_g(*args, **kwargs)
-
-    def set_gravity_vector(self, *args: Any, **kwargs: Any) -> Any:
-        return self._arm.set_gravity_vector(*args, **kwargs)
 
     def get_state(self, refresh: bool = False, timeout: float = 0.5) -> Any:
         msg = self._arm.get_state(refresh=refresh, timeout=timeout)
