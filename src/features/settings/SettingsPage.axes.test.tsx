@@ -180,6 +180,12 @@ describe('SettingsPage axis scaling', () => {
     expect(screen.queryByTestId('firmware-section')).toBeNull()
   })
 
+  it('opens the display tab from ?tab=display', () => {
+    renderAt('/settings?tab=display')
+    expect(screen.getByRole('tab', { name: /显示/ }).getAttribute('aria-selected')).toBe('true')
+    expect(screen.getByTestId('display-current-time')).toBeDefined()
+  })
+
   it('writes the selected tab back into ?tab=, so a refresh keeps it', async () => {
     // ⚠ 只"读"不"写"是不够的：那样 `?tab=` 只是首次挂载的初值（`defaultValue`），
     //   操作员切到「固件升级」再刷新会掉回默认页签 —— 看上去像那次切换没生效。

@@ -197,5 +197,6 @@
     "updateRequired": "当前版本必须更新后才能操作机械臂。请到「设置 → 关于与更新」安装更新。",
     "updateInProgress": "更新正在安装，程序即将重启；请等新版本启动完成后再操作机械臂。"
   },
+  "currentTime": "当前时间",
   "zero_gravity": "零重力"
 }

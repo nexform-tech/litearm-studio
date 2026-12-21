@@ -15,6 +15,7 @@
     "gripper": "Gripper & bus",
     "activation": "Activation",
     "firmware": "Firmware update",
+    "display": "Display",
     "about": "About & updates"
   },
   "payload": {
@@ -215,6 +216,22 @@
     "warningTitle": "Update finished, but one thing needs checking",
     "failedTitle": "Update failed",
     "goControl": "Check the state on the control page"
+  },
+  "display": {
+    "title": "Time display",
+    "desc": "Choose the time zone and 12/24-hour format used for timestamps in the interface and exports. This only changes display and export formatting; it does not change the controller.",
+    "currentTime": "Current time",
+    "timeZone": "Time zone",
+    "followSystemZone": "Follow system ({{zone}})",
+    "customZone": "Custom time zone",
+    "zoneLabel": "IANA time zone",
+    "zonePlaceholder": "e.g. Asia/Shanghai",
+    "apply": "Apply",
+    "invalidZone": "Time zone \"{{zone}}\" is not valid; reverted to the system time zone.",
+    "hourFormat": "Hour format",
+    "hour24": "24-hour",
+    "hour12": "12-hour",
+    "noZoneMatch": "No matching time zone"
   },
   "toast": {
     "readFailed": "Failed to read controller parameters: {{message}}",

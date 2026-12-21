@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LogsPage } from './LogsPage'
+import { setTimeDisplay } from '@/lib/timeDisplay'
 import '@/i18n'
 
 /**
@@ -431,6 +432,30 @@ describe('LogsPage — exporting', () => {
       'arm.command.older',
       'arm.command.newer',
     ])
+  })
+
+  it('renders and exports timestamps in the chosen time zone', async () => {
+    // issue #290：日志时间列与导出 JSONL 都跟着设置里的时区走；ts_ns 保持纪元纳秒不动。
+    setTimeDisplay({ timeZone: 'Asia/Shanghai', hour12: false })
+    try {
+      const fetchMock = vi.fn(async () => saved('/home/operator/Downloads/litearm-logs-x.jsonl'))
+      vi.stubGlobal('fetch', fetchMock)
+      render(<LogsPage />)
+
+      expect(await screen.findByText('19:13:02.123')).toBeTruthy()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Export JSONL' }))
+      await waitFor(() => expect(fetchMock).toHaveBeenCalled())
+      const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+      expect(url).toMatch(/name=litearm-logs-\d{8}-\d{6}\.jsonl$/)
+      const first = JSON.parse(
+        (await (init.body as Blob).text()).split('\n')[0],
+      ) as Record<string, unknown>
+      expect(first.ts).toBe('2026-05-07T19:13:02.123+08:00')
+      expect(first.ts_ns).toBe(1_778_152_382_123_456_000)
+    } finally {
+      setTimeDisplay({ timeZone: null, hour12: false })
+    }
   })
 
   it('says the export failed instead of claiming it worked', async () => {

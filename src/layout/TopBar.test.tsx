@@ -198,6 +198,11 @@ describe('TopBar live arm state', () => {
     expect(screen.getByText(i18n.t('common:disabled'))).toBeDefined()
   })
 
+  it('shows the top-bar clock on the right', () => {
+    render(<TopBar />)
+    expect(screen.getByTestId('topbar-clock')).toBeDefined()
+  })
+
   it('keeps the fault readout next to the two new ones', () => {
     mocks.armState.current = { enabled: true, state: 'fault', errs: [8] }
     render(<TopBar />)

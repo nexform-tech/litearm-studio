@@ -197,5 +197,6 @@
     "updateRequired": "A required update must be installed before the arm can move. Open Settings → About & updates and install it.",
     "updateInProgress": "An update is being installed and the application will restart shortly. Wait for the new version to open before moving the arm."
   },
+  "currentTime": "Current time",
   "zero_gravity": "Zero-gravity"
 }

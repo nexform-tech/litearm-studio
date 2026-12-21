@@ -15,6 +15,7 @@
     "gripper": "夹爪与总线",
     "activation": "授权激活",
     "firmware": "固件升级",
+    "display": "显示",
     "about": "关于与更新"
   },
   "payload": {
@@ -215,6 +216,22 @@
     "warningTitle": "升级完成，但有一件事要核对",
     "failedTitle": "升级失败",
     "goControl": "去控制台确认状态"
+  },
+  "display": {
+    "title": "时间显示",
+    "desc": "选择界面与导出里时间戳使用的时区和 12/24 小时制。只改变显示与导出格式，不修改控制器。",
+    "currentTime": "当前时间",
+    "timeZone": "时区",
+    "followSystemZone": "跟随系统（{{zone}}）",
+    "customZone": "指定时区",
+    "zoneLabel": "IANA 时区名称",
+    "zonePlaceholder": "例如 Asia/Shanghai",
+    "apply": "应用",
+    "invalidZone": "时区「{{zone}}」无效，已回退到系统时区。",
+    "hourFormat": "时间格式",
+    "hour24": "24 小时制",
+    "hour12": "12 小时制",
+    "noZoneMatch": "没有匹配的时区"
   },
   "toast": {
     "readFailed": "读取控制器参数失败：{{message}}",
