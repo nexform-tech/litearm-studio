@@ -52,6 +52,8 @@
     "replayFailedAtSample": "回放失败（第 {{index}}/{{total}} 点）：{{message}}",
     "replayFailedAtStage": "回放失败（{{stage}}）：{{message}}",
     "replayFailedLabel": "回放失败",
+    "replayDone": "回放完成",
+    "dismiss": "关闭回放状态",
     "replayStage": {
       "approach": "接近起点",
       "stream": "流式回放",

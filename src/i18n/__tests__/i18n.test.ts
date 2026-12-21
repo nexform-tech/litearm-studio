@@ -60,6 +60,8 @@ describe('i18n Internationalization', () => {
     expect(i18n.t('settings:activation.consentTitle')).toBe('激活注册信息同意书')
     expect(i18n.t('settings:activation.consentItemVersions')).toContain('版本')
     expect(i18n.t('common:errors.activationUnreachable')).toContain('激活服务')
+    expect(i18n.t('solo:trajectory.dismiss')).toBe('关闭回放状态')
+    expect(i18n.t('solo:trajectory.replayDone')).toBe('回放完成')
   })
 
   it('switches to English (en) and returns corresponding keys', async () => {
@@ -102,6 +104,8 @@ describe('i18n Internationalization', () => {
     expect(i18n.t('settings:activation.consentAgreeLabel')).toContain('agree')
     expect(i18n.t('settings:activation.consentTitle')).toBe('Activation Registration Consent')
     expect(i18n.t('common:errors.activationUnreachable')).toContain('activation service')
+    expect(i18n.t('solo:trajectory.dismiss')).toBe('Dismiss replay status')
+    expect(i18n.t('solo:trajectory.replayDone')).toBe('Replay completed')
   })
 
   it('updates document.documentElement.lang on language change', async () => {

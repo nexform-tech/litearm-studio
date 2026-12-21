@@ -78,7 +78,18 @@ vi.mock('./trajectory', async (importOriginal) => {
   }
 })
 
+const toastMocks = vi.hoisted(() => ({
+  success: vi.fn(),
+  warning: vi.fn(),
+  error: vi.fn(),
+  info: vi.fn(),
+}))
+
+vi.mock('sonner', () => ({ toast: toastMocks }))
+
 const { TrajectoryPanel } = await import('./TrajectoryPanel')
+
+const NOTICE_ID = 'solo-trajectory-notice'
 
 let now = 1_000
 
@@ -258,6 +269,10 @@ beforeEach(async () => {
   // 默认模拟纯浏览器/dev：daemon 轨迹接口不可用，维持 localStorage 回退行为。
   mocks.loadDaemon.mockReset().mockResolvedValue(null)
   mocks.saveDaemon.mockReset().mockResolvedValue(false)
+  toastMocks.success.mockReset()
+  toastMocks.warning.mockReset()
+  toastMocks.error.mockReset()
+  toastMocks.info.mockReset()
   now = 1_000
   vi.useFakeTimers()
   vi.setSystemTime(new Date(2026, 4, 6, 9, 0, 0))
@@ -373,8 +388,10 @@ describe('TrajectoryPanel recording', () => {
 
     expect(mocks.enterZeroGravity).toHaveBeenCalledTimes(1)
     expect(mocks.trajectoryRecord).not.toHaveBeenCalled()
-    expect(screen.getByTestId('trajectory-notice').textContent).toBe(
+    expect(screen.queryByTestId('trajectory-notice')).toBeNull()
+    expect(toastMocks.error).toHaveBeenLastCalledWith(
       i18n.t('solo:trajectory.enterZeroGravityFailed'),
+      { id: NOTICE_ID },
     )
     expect(screen.queryByTestId('trajectory-stop')).toBeNull()
     const btn = screen.getByTestId('trajectory-record') as HTMLButtonElement
@@ -388,8 +405,10 @@ describe('TrajectoryPanel recording', () => {
     await clickAndFlush(screen.getByTestId('trajectory-record'))
 
     expect(mocks.trajectoryRecord).not.toHaveBeenCalled()
-    expect(screen.getByTestId('trajectory-notice').textContent).toBe(
+    expect(screen.queryByTestId('trajectory-notice')).toBeNull()
+    expect(toastMocks.error).toHaveBeenLastCalledWith(
       i18n.t('solo:trajectory.enterZeroGravityFailed'),
+      { id: NOTICE_ID },
     )
     expect(screen.queryByTestId('trajectory-stop')).toBeNull()
   })
@@ -540,7 +559,11 @@ describe('TrajectoryPanel recording', () => {
     fireEvent.click(screen.getByTestId('trajectory-stop'))
     await resolveDeferred(rec, recordResult([sample(0, 0)]))
 
-    expect(screen.getByText(i18n.t('solo:trajectory.tooShort'))).toBeTruthy()
+    expect(screen.queryByTestId('trajectory-notice')).toBeNull()
+    expect(toastMocks.warning).toHaveBeenLastCalledWith(
+      i18n.t('solo:trajectory.tooShort'),
+      { id: NOTICE_ID },
+    )
     expect(screen.queryByTestId('trajectory-pending')).toBeNull()
   })
 
@@ -552,7 +575,11 @@ describe('TrajectoryPanel recording', () => {
     await rejectDeferred(rec, { kind: 'TrajectoryRecordError', msg: '机械臂未使能，无法录制轨迹' })
 
     expect(screen.queryByTestId('trajectory-stop')).toBeNull()
-    expect(screen.getByTestId('trajectory-notice').textContent).toContain('机械臂未使能')
+    expect(screen.queryByTestId('trajectory-notice')).toBeNull()
+    expect(toastMocks.error).toHaveBeenLastCalledWith(
+      expect.stringContaining('机械臂未使能'),
+      { id: NOTICE_ID },
+    )
   })
 
   it('discards a recording when zero gravity ends and stops the daemon', async () => {
@@ -574,7 +601,11 @@ describe('TrajectoryPanel recording', () => {
 
     expect(mocks.trajectoryRecordStop).toHaveBeenCalledTimes(1)
     expect(screen.queryByTestId('trajectory-stop')).toBeNull()
-    expect(screen.getByText(i18n.t('solo:trajectory.dragEnded'))).toBeTruthy()
+    expect(screen.queryByTestId('trajectory-notice')).toBeNull()
+    expect(toastMocks.warning).toHaveBeenLastCalledWith(
+      i18n.t('solo:trajectory.dragEnded'),
+      { id: NOTICE_ID },
+    )
     // 迟到的录制结果不应进入待保存状态。
     await resolveDeferred(rec, recordResult([sample(0, 0), sample(0.1, 0.1)]))
     expect(screen.queryByTestId('trajectory-pending')).toBeNull()
@@ -599,7 +630,11 @@ describe('TrajectoryPanel recording', () => {
 
     expect(mocks.trajectoryRecordStop).toHaveBeenCalledTimes(1)
     expect(screen.queryByTestId('trajectory-stop')).toBeNull()
-    expect(screen.getByText(i18n.t('solo:trajectory.faultStopped'))).toBeTruthy()
+    expect(screen.queryByTestId('trajectory-notice')).toBeNull()
+    expect(toastMocks.error).toHaveBeenLastCalledWith(
+      i18n.t('solo:trajectory.faultStopped'),
+      { id: NOTICE_ID },
+    )
     await resolveDeferred(rec, recordResult([sample(0, 0), sample(0.1, 0.1)]))
     expect(screen.queryByTestId('trajectory-pending')).toBeNull()
   })
@@ -619,7 +654,11 @@ describe('TrajectoryPanel recording', () => {
       />,
     )
     expect(mocks.trajectoryRecordStop).toHaveBeenCalledTimes(1)
-    expect(screen.getByText(i18n.t('solo:trajectory.recordingAborted'))).toBeTruthy()
+    expect(screen.queryByTestId('trajectory-notice')).toBeNull()
+    expect(toastMocks.warning).toHaveBeenLastCalledWith(
+      i18n.t('solo:trajectory.recordingAborted'),
+      { id: NOTICE_ID },
+    )
     await resolveDeferred(rec, recordResult([sample(0, 0), sample(0.1, 0.1)]))
     expect(screen.queryByTestId('trajectory-pending')).toBeNull()
   })
@@ -639,7 +678,10 @@ describe('TrajectoryPanel recording', () => {
       />,
     )
     expect(mocks.trajectoryRecordStop).not.toHaveBeenCalled()
-    expect(screen.getByText(i18n.t('solo:trajectory.recordingAborted'))).toBeTruthy()
+    expect(toastMocks.warning).toHaveBeenLastCalledWith(
+      i18n.t('solo:trajectory.recordingAborted'),
+      { id: NOTICE_ID },
+    )
     await resolveDeferred(rec, recordResult([sample(0, 0), sample(0.1, 0.1)]))
   })
 
@@ -661,7 +703,11 @@ describe('TrajectoryPanel recording', () => {
     })
     fireEvent.click(screen.getByTestId('trajectory-save'))
 
-    expect(screen.getByText(i18n.t('solo:trajectory.libraryFull'))).toBeTruthy()
+    expect(screen.queryByTestId('trajectory-notice')).toBeNull()
+    expect(toastMocks.warning).toHaveBeenLastCalledWith(
+      i18n.t('solo:trajectory.libraryFull'),
+      { id: NOTICE_ID },
+    )
     expect(screen.getByTestId('trajectory-name')).toBeTruthy()
     const stored = JSON.parse(
       localStorage.getItem(TRAJECTORY_STORAGE_KEY) ?? '[]',
@@ -691,7 +737,11 @@ describe('TrajectoryPanel recording', () => {
     spy.mockRestore()
 
     expect(mocks.saveDaemon).toHaveBeenCalledTimes(1)
-    expect(screen.getByText(i18n.t('solo:trajectory.saveFailed'))).toBeTruthy()
+    expect(screen.queryByTestId('trajectory-notice')).toBeNull()
+    expect(toastMocks.error).toHaveBeenLastCalledWith(
+      i18n.t('solo:trajectory.saveFailed'),
+      { id: NOTICE_ID },
+    )
     expect(screen.getByTestId('trajectory-name')).toBeTruthy()
     expect(localStorage.getItem(TRAJECTORY_STORAGE_KEY)).toBeNull()
   })
@@ -884,9 +934,38 @@ describe('TrajectoryPanel replay', () => {
 
     await resolveDeferred(replay, okResult({ frames: 200, elapsedMs: 2_000, total: 3 }))
     expect(screen.queryByTestId('trajectory-replay-panel')).toBeNull()
+    expect(screen.queryByTestId('trajectory-notice')).toBeNull()
+    expect(toastMocks.success).toHaveBeenLastCalledWith(
+      i18n.t('solo:trajectory.replayDone'),
+      { id: NOTICE_ID },
+    )
     expect(active).toHaveBeenLastCalledWith(false)
     expect(replayButton()).toBeTruthy()
     expect(mocks.trajectoryStop).not.toHaveBeenCalled()
+  })
+
+  it('floats the replay progress strip over the list body without an in-flow notice', async () => {
+    seed([saved])
+    const replay = deferred<TrajectoryReplayResult>()
+    mocks.trajectoryReplay.mockImplementationOnce(() => replay.promise)
+    renderPanel({ zeroGravity: false })
+
+    fireEvent.click(replayButton())
+    await confirmReplay()
+
+    expect(screen.queryByTestId('trajectory-notice')).toBeNull()
+    const strip = screen.getByTestId('trajectory-replay-panel')
+    expect(strip.className).toContain('absolute')
+    expect(strip.className).toContain('z-10')
+    expect(strip.className).toContain('bg-card')
+    expect(strip.className).toContain('shadow')
+    expect(strip.className).not.toContain('backdrop')
+    expect(strip.getAttribute('role')).toBe('status')
+    expect(strip.parentElement?.className).toContain('relative')
+    expect(screen.getByTestId('trajectory-panel').className).toContain('relative')
+    // The strip lives inside the list body, below the header and pending row.
+    expect(strip.parentElement?.contains(screen.getByTestId('trajectory-row-saved'))).toBe(true)
+    await resolveDeferred(replay, okResult())
   })
 
   it('treats an interrupted result as stopped/cancelled', async () => {
@@ -898,8 +977,12 @@ describe('TrajectoryPanel replay', () => {
     await confirmReplay()
 
     expect(screen.queryByTestId('trajectory-replay-panel')).toBeNull()
-    expect(screen.getByText(i18n.t('solo:trajectory.stopped'))).toBeTruthy()
-    expect(screen.queryByText(/回放失败/)).toBeNull()
+    expect(toastMocks.success).toHaveBeenLastCalledWith(
+      i18n.t('solo:trajectory.stopped'),
+      { id: NOTICE_ID },
+    )
+    expect(screen.queryByTestId('trajectory-notice')).toBeNull()
+    expect(screen.queryByTestId('trajectory-replay-failure')).toBeNull()
     expect(active).toHaveBeenLastCalledWith(false)
   })
 
@@ -944,9 +1027,15 @@ describe('TrajectoryPanel replay', () => {
       total: 50,
       message: i18n.t('common:errors.motionTimeout'),
     })
-    expect(screen.getByTestId('trajectory-notice').textContent).toBe(expected)
-    // 失败后进度面板保留最后一次进度，并标成失败。
-    expect(screen.getByTestId('trajectory-replay-panel')).toBeTruthy()
+    expect(screen.queryByTestId('trajectory-notice')).toBeNull()
+    expect(toastMocks.error).toHaveBeenLastCalledWith(expected, { id: NOTICE_ID })
+    // 失败后进度面板保留最后一次进度、失败详情，并浮在列表上方。
+    const strip = screen.getByTestId('trajectory-replay-panel')
+    expect(strip.className).toContain('absolute')
+    expect(strip.className).toContain('z-10')
+    expect(strip.className).toContain('bg-card')
+    expect(strip.getAttribute('role')).toBe('alert')
+    expect(screen.getByTestId('trajectory-replay-failure').textContent).toBe(expected)
     const progress = screen.getByTestId('trajectory-progress')
     expect(progress.getAttribute('aria-valuenow')).toBe('10')
     expect(progress.getAttribute('aria-valuemax')).toBe('50')
@@ -957,6 +1046,33 @@ describe('TrajectoryPanel replay', () => {
     // 回放已不再进行：其它行的回放/改名/删除恢复可用，运动锁释放。
     expect(active).toHaveBeenLastCalledWith(false)
     expect(replayButton().disabled).toBe(false)
+  })
+
+  it('keeps failure details until dismissed and clears them on the next replay', async () => {
+    seed([saved])
+    mocks.trajectoryReplay
+      .mockRejectedValueOnce(new Error('controller busy'))
+      .mockResolvedValueOnce(okResult())
+    renderPanel({ zeroGravity: false })
+
+    fireEvent.click(replayButton())
+    await confirmReplay()
+
+    const expected = i18n.t('solo:trajectory.replayFailed', { message: 'controller busy' })
+    expect(screen.getByTestId('trajectory-replay-failure').textContent).toBe(expected)
+    const dismiss = screen.getByRole('button', { name: i18n.t('solo:trajectory.dismiss') })
+    fireEvent.click(dismiss)
+    expect(screen.queryByTestId('trajectory-replay-panel')).toBeNull()
+    expect(screen.queryByTestId('trajectory-replay-failure')).toBeNull()
+
+    fireEvent.click(replayButton())
+    await confirmReplay()
+    expect(screen.queryByTestId('trajectory-replay-failure')).toBeNull()
+    expect(screen.queryByTestId('trajectory-replay-panel')).toBeNull()
+    expect(toastMocks.success).toHaveBeenLastCalledWith(
+      i18n.t('solo:trajectory.replayDone'),
+      { id: NOTICE_ID },
+    )
   })
 
   it('formats structured failures without a stage or with a raw cause message', async () => {
@@ -975,12 +1091,14 @@ describe('TrajectoryPanel replay', () => {
     fireEvent.click(replayButton())
     await confirmReplay()
 
-    expect(screen.getByTestId('trajectory-notice').textContent).toBe(
+    expect(screen.queryByTestId('trajectory-notice')).toBeNull()
+    expect(toastMocks.error).toHaveBeenLastCalledWith(
       i18n.t('solo:trajectory.replayFailedAtSample', {
         index: 2,
         total: 5,
         message: 'J6 抖动超限',
       }),
+      { id: NOTICE_ID },
     )
   })
 
@@ -991,10 +1109,14 @@ describe('TrajectoryPanel replay', () => {
     fireEvent.click(replayButton())
     await confirmReplay()
 
-    expect(screen.getByTestId('trajectory-notice').textContent).toBe(
+    expect(toastMocks.error).toHaveBeenLastCalledWith(
       i18n.t('solo:trajectory.replayFailed', { message: 'controller busy' }),
+      { id: NOTICE_ID },
     )
     expect(screen.getByTestId('trajectory-replay-panel')).toBeTruthy()
+    expect(screen.getByTestId('trajectory-replay-failure').textContent).toBe(
+      i18n.t('solo:trajectory.replayFailed', { message: 'controller busy' }),
+    )
     expect(screen.getByTestId('trajectory-progress')).toBeTruthy()
   })
 
@@ -1009,10 +1131,11 @@ describe('TrajectoryPanel replay', () => {
     fireEvent.click(replayButton())
     await confirmReplay()
 
-    expect(screen.getByTestId('trajectory-notice').textContent).toBe(
+    expect(toastMocks.error).toHaveBeenLastCalledWith(
       i18n.t('solo:trajectory.replayFailed', {
         message: i18n.t('common:errors.transportError'),
       }),
+      { id: NOTICE_ID },
     )
   })
 
@@ -1044,14 +1167,20 @@ describe('TrajectoryPanel replay', () => {
 
     await resolveDeferred(stop, { stopped: true })
     expect(screen.queryByTestId('trajectory-replay-panel')).toBeNull()
-    expect(screen.getByText(i18n.t('solo:trajectory.stopped'))).toBeTruthy()
+    expect(toastMocks.success).toHaveBeenCalledTimes(1)
+    expect(toastMocks.success).toHaveBeenLastCalledWith(
+      i18n.t('solo:trajectory.stopped'),
+      { id: NOTICE_ID },
+    )
     expect(active).toHaveBeenLastCalledWith(false)
     expect(replayButton()).toBeTruthy()
 
     // 在途的 trajectory_replay 应答晚到：已被过期丢弃，不覆盖停止提示。
     await resolveDeferred(replay, okResult({ interrupted: true }))
-    expect(screen.getByTestId('trajectory-notice').textContent).toBe(
+    expect(toastMocks.success).toHaveBeenCalledTimes(1)
+    expect(toastMocks.success).toHaveBeenLastCalledWith(
       i18n.t('solo:trajectory.stopped'),
+      { id: NOTICE_ID },
     )
     expect(active).toHaveBeenCalledTimes(2)
   })
@@ -1067,8 +1196,11 @@ describe('TrajectoryPanel replay', () => {
     await clickAndFlush(stopReplayButton())
 
     expect(screen.queryByTestId('trajectory-replay-panel')).toBeNull()
-    expect(screen.getByText(i18n.t('solo:trajectory.stopped'))).toBeTruthy()
-    expect(screen.queryByText(/停止回放失败/)).toBeNull()
+    expect(toastMocks.success).toHaveBeenLastCalledWith(
+      i18n.t('solo:trajectory.stopped'),
+      { id: NOTICE_ID },
+    )
+    expect(toastMocks.error).not.toHaveBeenCalled()
   })
 
   it('shows stop failure, clears stopping, and keeps replay active so the operator can retry', async () => {
@@ -1085,8 +1217,10 @@ describe('TrajectoryPanel replay', () => {
     fireEvent.click(stopReplayButton())
 
     await rejectDeferred(stop, new Error('stop timeout'))
-    expect(screen.getByTestId('trajectory-notice').textContent).toBe(
+    expect(screen.queryByTestId('trajectory-notice')).toBeNull()
+    expect(toastMocks.error).toHaveBeenLastCalledWith(
       i18n.t('solo:trajectory.stopFailed', { message: 'stop timeout' }),
+      { id: NOTICE_ID },
     )
     // 停止失败：仍在回放中，进度保留，按钮可再次点击重试，运动锁不释放。
     expect(screen.getByTestId('trajectory-progress')).toBeTruthy()
@@ -1099,7 +1233,10 @@ describe('TrajectoryPanel replay', () => {
     expect(mocks.trajectoryStop).toHaveBeenCalledTimes(2)
     await resolveDeferred(retryStop, { stopped: true })
     expect(screen.queryByTestId('trajectory-replay-panel')).toBeNull()
-    expect(screen.getByText(i18n.t('solo:trajectory.stopped'))).toBeTruthy()
+    expect(toastMocks.success).toHaveBeenLastCalledWith(
+      i18n.t('solo:trajectory.stopped'),
+      { id: NOTICE_ID },
+    )
     expect(active).toHaveBeenLastCalledWith(false)
   })
 
@@ -1128,11 +1265,18 @@ describe('TrajectoryPanel replay', () => {
     )
 
     expect(mocks.trajectoryStop).toHaveBeenCalledTimes(1)
-    expect(screen.getByText(i18n.t('solo:trajectory.faultStopped'))).toBeTruthy()
+    expect(toastMocks.error).toHaveBeenLastCalledWith(
+      i18n.t('solo:trajectory.faultStopped'),
+      { id: NOTICE_ID },
+    )
     expect(screen.queryByTestId('trajectory-replay-panel')).toBeNull()
     expect(active).toHaveBeenLastCalledWith(false)
     await rejectDeferred(replay, new Error('late failure'))
-    expect(screen.getByText(i18n.t('solo:trajectory.faultStopped'))).toBeTruthy()
+    expect(toastMocks.error).toHaveBeenCalledTimes(1)
+    expect(toastMocks.error).toHaveBeenLastCalledWith(
+      i18n.t('solo:trajectory.faultStopped'),
+      { id: NOTICE_ID },
+    )
   })
 
   it('cancels replay and calls trajectoryStop when zero gravity turns on', async () => {
@@ -1159,7 +1303,8 @@ describe('TrajectoryPanel replay', () => {
     expect(replayButton().disabled).toBe(true)
     expect(replayButton().title).toBe(i18n.t('solo:trajectory.needExitZeroGravity'))
     await resolveDeferred(replay, okResult({ interrupted: true }))
-    expect(screen.queryByText(i18n.t('solo:trajectory.stopped'))).toBeNull()
+    expect(toastMocks.success).not.toHaveBeenCalled()
+    expect(toastMocks.error).not.toHaveBeenCalled()
   })
 
   it('calls trajectoryStop on disable but not on disconnect or sim mode', async () => {
@@ -1349,7 +1494,11 @@ describe('TrajectoryPanel library', () => {
     spy.mockRestore()
 
     expect(mocks.saveDaemon).toHaveBeenCalledTimes(1)
-    expect(screen.getByText(i18n.t('solo:trajectory.saveFailed'))).toBeTruthy()
+    expect(screen.queryByTestId('trajectory-notice')).toBeNull()
+    expect(toastMocks.error).toHaveBeenLastCalledWith(
+      i18n.t('solo:trajectory.saveFailed'),
+      { id: NOTICE_ID },
+    )
     expect(screen.getByText('Saved path')).toBeTruthy()
     expect(screen.queryByText('New name')).toBeNull()
   })
@@ -1445,7 +1594,10 @@ describe('TrajectoryPanel daemon library sync', () => {
     expect(sent).toHaveLength(1)
     expect(sent[0].name).toBe('Daemon path')
     expect(screen.getByText('Daemon path')).toBeTruthy()
-    expect(screen.getByText(i18n.t('solo:trajectory.saved'))).toBeTruthy()
+    expect(toastMocks.success).toHaveBeenLastCalledWith(
+      i18n.t('solo:trajectory.saved'),
+      { id: NOTICE_ID },
+    )
     const cached = JSON.parse(
       localStorage.getItem(TRAJECTORY_STORAGE_KEY) ?? '[]',
     ) as Trajectory[]
@@ -1465,7 +1617,7 @@ describe('TrajectoryPanel daemon library sync', () => {
     spy.mockRestore()
 
     expect(screen.getByText('Daemon only')).toBeTruthy()
-    expect(screen.queryByText(i18n.t('solo:trajectory.saveFailed'))).toBeNull()
+    expect(toastMocks.error).not.toHaveBeenCalled()
   })
 
   it('persists rename and delete through the daemon and caches localStorage', async () => {
@@ -1569,16 +1721,21 @@ describe('TrajectoryPanel daemon library sync', () => {
       stage: i18n.t('solo:trajectory.replayStage.precondition'),
       message: 'check failed',
     })
-    expect(screen.getByTestId('trajectory-notice').textContent).toBe(precheck)
-    expect(screen.getByTestId('trajectory-notice').textContent).not.toContain('precondition')
+    expect(screen.queryByTestId('trajectory-notice')).toBeNull()
+    expect(toastMocks.error).toHaveBeenLastCalledWith(precheck, { id: NOTICE_ID })
+    expect(screen.getByTestId('trajectory-replay-failure').textContent).toBe(precheck)
+    expect(screen.getByTestId('trajectory-replay-failure').textContent).not.toContain(
+      'precondition',
+    )
 
     fireEvent.click(replayButton())
     await confirmReplay()
-    expect(screen.getByTestId('trajectory-notice').textContent).toBe(
+    expect(toastMocks.error).toHaveBeenLastCalledWith(
       i18n.t('solo:trajectory.replayFailedAtStage', {
         stage: i18n.t('solo:trajectory.replayStage.stop'),
         message: 'hold failed',
       }),
+      { id: NOTICE_ID },
     )
   })
 })
