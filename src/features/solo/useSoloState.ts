@@ -9,7 +9,6 @@ import { jogPose, rpyToMat3, mat3ToRpy, type Mat3 } from '@/lib/arm/geometry'
 import {
   ARM_OPERATIONAL_STATES,
   FIRST_SEGMENT_POINTS,
-  HOME_JOINTS,
   HOME_SYNC_SPEED,
   JOINT_JOG_INTERVAL_MS,
   JOINT_JOG_SPEED,
@@ -23,6 +22,7 @@ import {
   ZERO_JOINTS,
   cartUnsupportedHintKey,
   describeArmFault,
+  describeReadyPoseError,
   fitJointPct,
   fitJoints,
   isOutsideJointLimits,
@@ -31,9 +31,13 @@ import {
   nextSegmentPoints,
   normalizeLimits,
   parseJog,
+  readStoredReadyPose,
   readStoredSpeed,
+  resolveReadyPose,
+  validateReadyPose,
+  writeStoredReadyPose,
 } from './soloUtils'
-import type { JointLimits } from './soloUtils'
+import type { JointLimits, StoredReadyPose } from './soloUtils'
 
 // 兼容旧公开入口：纯函数/常量已迁移到 ./soloUtils，这里保持 re-export，
 // 避免外部（含测试）在拆分后改动 import 路径。
@@ -41,6 +45,15 @@ export { HOME_JOINTS, JOINT_LIMITS, ZERO_JOINTS, normalizeLimits, pctToRad, pctT
 
 type Frame = 'base' | 'tool'
 type ArmMode = '位置' | '零重力'
+
+/** 「将当前姿态设为就绪/折叠姿态」被禁用的原因。 */
+export type ReadyPoseSaveBlockedReason =
+  | 'sim'
+  | 'notConnected'
+  | 'faulted'
+  | 'notEnabled'
+  | 'moving'
+  | null
 
 /** 一条关节目标下发任务（滑条松手 / 就绪姿态 / 回零）。 */
 type JointDispatchJob = {
@@ -137,6 +150,11 @@ export function useSoloState() {
     }
   }, [s.speed])
 
+  // ── 就绪/折叠姿态持久化（issue #291）：只读写本地存储，不发送运动指令 ──
+  const [storedReadyPose, setStoredReadyPose] = useState<StoredReadyPose>(() =>
+    readStoredReadyPose(),
+  )
+
   const { status: armStatus, conn, motionBusy } = useArmConnection()
   const armState = useArmState()
   const connected = armStatus === 'connected'
@@ -201,6 +219,13 @@ export function useSoloState() {
   // 滑条 0–100 的弧度映射：优先用 daemon get_joint_params 的实际软限位，
   // 未连接/拿不到时回退到固件出厂默认那张表（见 `soloUtils.JOINT_LIMITS`）。
   const [jointLimits, setJointLimits] = useState<JointLimits[] | null>(null)
+
+  // 当前生效的就绪/折叠姿态：保存的自定义姿态按当前轴数与软限位重新校验，
+  // 轴数不匹配或越限时回退出厂默认 HOME_JOINTS（按轴数裁剪/补齐）。
+  const readyPose = useMemo(
+    () => resolveReadyPose(storedReadyPose, jointCount, jointLimits),
+    [storedReadyPose, jointCount, jointLimits],
+  )
 
   useEffect(() => {
     if (!connected) {
@@ -945,6 +970,70 @@ export function useSoloState() {
 
   const currentModeName = realMode === '位置' ? t('solo:modes.position') : t('solo:modes.drag')
 
+  // 「将当前姿态设为就绪/折叠姿态」的禁用原因：仿真、未连接、故障、未使能、运动中。
+  const readyPoseSaveBlockedReason: ReadyPoseSaveBlockedReason = !s.real
+    ? 'sim'
+    : !connected
+      ? 'notConnected'
+      : realFaulted
+        ? 'faulted'
+        : !enableOn
+          ? 'notEnabled'
+          : moving
+            ? 'moving'
+            : null
+
+  /** 把当前实测关节角保存为就绪/折叠姿态（仅写本地存储，不发任何运动指令）。
+   *  成功返回 null；被拒时返回给操作员看的原因（同时弹 warning）。 */
+  const saveReadyPose = (): string | null => {
+    let message: string | null = null
+    if (readyPoseSaveBlockedReason) {
+      switch (readyPoseSaveBlockedReason) {
+        case 'sim':
+          message = t('solo:controlBar.readyPoseSaveDisabledSim')
+          break
+        case 'notConnected':
+          message = t('solo:controlBar.readyPoseSaveDisabledNotConnected')
+          break
+        case 'faulted':
+          message = t('solo:controlBar.readyPoseSaveDisabledFaulted')
+          break
+        case 'notEnabled':
+          message = t('solo:controlBar.readyPoseSaveDisabledNotEnabled')
+          break
+        case 'moving':
+          message = t('solo:controlBar.readyPoseSaveDisabledMoving')
+          break
+      }
+    } else {
+      const measured = armState?.q
+      if (!Array.isArray(measured) || measured.length === 0) {
+        message = t('solo:controlBar.readyPoseNoPose')
+      } else {
+        const checked = validateReadyPose(measured.slice(0, jointCount), jointCount, jointLimits)
+        if (!checked.ok) {
+          message = describeReadyPoseError(t, checked)
+        } else {
+          const next: StoredReadyPose = { custom: true, joints: checked.joints }
+          writeStoredReadyPose(next)
+          setStoredReadyPose(next)
+          toast.success(t('solo:controlBar.readyPoseSaved'), { id: 'solo-ready-pose-saved' })
+          return null
+        }
+      }
+    }
+    toast.warning(message, { id: 'solo-ready-pose-save-rejected' })
+    return message
+  }
+
+  /** 恢复出厂就绪姿态（HOME_JOINTS）；只改本地存储，不发送运动指令。 */
+  const restoreDefaultReadyPose = () => {
+    const next: StoredReadyPose = { custom: false, joints: null }
+    writeStoredReadyPose(next)
+    setStoredReadyPose(next)
+    toast.success(t('solo:controlBar.readyPoseRestored'), { id: 'solo-ready-pose-restored' })
+  }
+
   return {
     // top-of-card view mode
     viewBadge: `${currentModeName} · ${s.real ? t('common:real') : t('common:sim')}`,
@@ -1038,6 +1127,12 @@ export function useSoloState() {
       clearJointTarget()
       armClient.reset().catch((err) => reportError('solo:controlBar.reset', err))
     },
+    /** 当前就绪/折叠姿态是否为操作员自定义（否则为出厂默认）。 */
+    readyPoseCustom: readyPose.custom,
+    /** 「保存当前姿态」被禁用的原因；null 表示可以保存。 */
+    readyPoseSaveBlockedReason,
+    saveReadyPose,
+    restoreDefaultReadyPose,
     homeJoints: () => {
       // 未连接 / 仿真 / 未使能时不要把滑条先拨到目标再静默不动 —— 那会让操作员
       // 以为姿态已经变了。先给提示，再决定要不要下发。
@@ -1046,8 +1141,8 @@ export function useSoloState() {
         toast.warning(t('common:errors.notEnabled'), { id: 'solo-not-enabled' })
         return
       }
-      // 就绪姿态 Home [0, 0.5, 0, -1, 0, 0.6, 0]（按当前轴数裁剪/补齐）
-      const target = fitJoints(HOME_JOINTS, jointCount)
+      // 就绪/折叠姿态：自定义姿态（校验通过时）或出厂默认 HOME_JOINTS（按轴数裁剪/补齐）。
+      const target = readyPose.joints
       // 就绪姿态本身也要在滑条上保持到落地：它和滑条松手一样是 supersede 接管，
       // 不能只写一下 jointPct 就被下一帧广播盖回实测（review finding）。
       // ⚠ 这里**只**发这条运动的倍率，不写固件调速器：后者是全局且持续的上限，

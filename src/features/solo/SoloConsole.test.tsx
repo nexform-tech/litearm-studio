@@ -13,6 +13,8 @@ const soloState = vi.hoisted(() => ({
   speed: 50,
   setSpeed: vi.fn(),
   enterZeroGravity: vi.fn().mockResolvedValue(true),
+  saveReadyPose: vi.fn(() => null),
+  restoreDefaultReadyPose: vi.fn(),
 }))
 const motionProps = vi.hoisted(() => ({
   controlBar: null as Record<string, unknown> | null,
@@ -44,6 +46,10 @@ vi.mock('./useSoloState', () => ({
       fault: false,
       realConnected: true,
       enterZeroGravity: soloState.enterZeroGravity,
+      readyPoseCustom: true,
+      readyPoseSaveBlockedReason: null,
+      saveReadyPose: soloState.saveReadyPose,
+      restoreDefaultReadyPose: soloState.restoreDefaultReadyPose,
     }
   },
 }))
@@ -121,6 +127,8 @@ beforeEach(() => {
   soloState.speed = 50
   soloState.setSpeed.mockClear()
   soloState.enterZeroGravity.mockClear()
+  soloState.saveReadyPose.mockClear()
+  soloState.restoreDefaultReadyPose.mockClear()
   metricsProps.latest = null
   window.localStorage.clear()
 })
@@ -164,6 +172,20 @@ describe('SoloConsole cartesian props', () => {
     expect(latest?.fault).toBe(false)
     expect(latest?.speed).toBe(50)
     expect(latest?.motionLocked).toBe(false)
+  })
+})
+
+describe('SoloConsole ready pose customization props', () => {
+  it('wires the custom ready pose state and handlers to the control bar', async () => {
+    await i18n.changeLanguage('zh')
+    motionProps.controlBar = null
+    render(<SoloConsole />)
+
+    const controlBar = motionProps.controlBar as Record<string, unknown> | null
+    expect(controlBar?.readyPoseCustom).toBe(true)
+    expect(controlBar?.readyPoseSaveBlockedReason).toBeNull()
+    expect(controlBar?.onSaveReadyPose).toBe(soloState.saveReadyPose)
+    expect(controlBar?.onRestoreDefaultReadyPose).toBe(soloState.restoreDefaultReadyPose)
   })
 })
 
