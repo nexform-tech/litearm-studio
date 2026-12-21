@@ -381,7 +381,7 @@ describe('TrajectoryPanel recording', () => {
     expect(stored[0].samples[1].t).toBe(1)
   })
 
-  it('does not record when entering zero gravity returns false', async () => {
+  it('does not duplicate the hook error toast when entering zero gravity returns false', async () => {
     mocks.enterZeroGravity.mockResolvedValueOnce(false)
     renderPanel({ zeroGravity: false })
     await clickAndFlush(screen.getByTestId('trajectory-record'))
@@ -389,10 +389,8 @@ describe('TrajectoryPanel recording', () => {
     expect(mocks.enterZeroGravity).toHaveBeenCalledTimes(1)
     expect(mocks.trajectoryRecord).not.toHaveBeenCalled()
     expect(screen.queryByTestId('trajectory-notice')).toBeNull()
-    expect(toastMocks.error).toHaveBeenLastCalledWith(
-      i18n.t('solo:trajectory.enterZeroGravityFailed'),
-      { id: NOTICE_ID },
-    )
+    // The hook (useSoloState) already toasts the concrete failure; the panel stays quiet.
+    expect(toastMocks.error).not.toHaveBeenCalled()
     expect(screen.queryByTestId('trajectory-stop')).toBeNull()
     const btn = screen.getByTestId('trajectory-record') as HTMLButtonElement
     expect(btn.disabled).toBe(false)
@@ -965,7 +963,43 @@ describe('TrajectoryPanel replay', () => {
     expect(screen.getByTestId('trajectory-panel').className).toContain('relative')
     // The strip lives inside the list body, below the header and pending row.
     expect(strip.parentElement?.contains(screen.getByTestId('trajectory-row-saved'))).toBe(true)
+    // Scroll padding keeps rows scrollable above the floating strip.
+    const list = screen.getByTestId('trajectory-row-saved').parentElement
+    expect(list?.className).toContain('pb-24')
+    expect(list?.style.paddingBottom).toBe('6rem')
     await resolveDeferred(replay, okResult())
+    expect(screen.getByTestId('trajectory-row-saved').parentElement?.className).not.toContain('pb-24')
+    expect(screen.getByTestId('trajectory-row-saved').parentElement?.style.paddingBottom).toBe('')
+  })
+
+  it('pads the scroll list so the last row and its stop button stay reachable under the strip', async () => {
+    const second = makeTrajectory({
+      id: 'second',
+      name: 'Second path',
+      samples: [sample(0, 0.2), sample(1, 0.3)],
+    })
+    seed([saved, second])
+    const replay = deferred<TrajectoryReplayResult>()
+    mocks.trajectoryReplay.mockImplementationOnce(() => replay.promise)
+    renderPanel({ zeroGravity: false })
+
+    startReplayOnRow('second')
+    await confirmReplay()
+
+    const lastRow = screen.getByTestId('trajectory-row-second')
+    const list = lastRow.parentElement
+    expect(list?.className).toContain('overflow-y-auto')
+    expect(list?.className).toContain('pb-24')
+    const stop = within(lastRow).getByRole('button', {
+      name: i18n.t('solo:trajectory.stopReplay'),
+    }) as HTMLButtonElement
+    expect(stop.disabled).toBe(false)
+    expect(screen.getByTestId('trajectory-replay-panel').className).toContain('absolute')
+
+    await resolveDeferred(replay, okResult())
+    expect(screen.getByTestId('trajectory-row-second').parentElement?.className).not.toContain(
+      'pb-24',
+    )
   })
 
   it('treats an interrupted result as stopped/cancelled', async () => {
@@ -1036,6 +1070,8 @@ describe('TrajectoryPanel replay', () => {
     expect(strip.className).toContain('bg-card')
     expect(strip.getAttribute('role')).toBe('alert')
     expect(screen.getByTestId('trajectory-replay-failure').textContent).toBe(expected)
+    expect(screen.getByTestId('trajectory-row-saved').parentElement?.className).toContain('pb-48')
+    expect(screen.getByTestId('trajectory-row-saved').parentElement?.style.paddingBottom).toBe('12rem')
     const progress = screen.getByTestId('trajectory-progress')
     expect(progress.getAttribute('aria-valuenow')).toBe('10')
     expect(progress.getAttribute('aria-valuemax')).toBe('50')
@@ -1060,10 +1096,12 @@ describe('TrajectoryPanel replay', () => {
 
     const expected = i18n.t('solo:trajectory.replayFailed', { message: 'controller busy' })
     expect(screen.getByTestId('trajectory-replay-failure').textContent).toBe(expected)
+    expect(screen.getByTestId('trajectory-row-saved').parentElement?.className).toContain('pb-48')
     const dismiss = screen.getByRole('button', { name: i18n.t('solo:trajectory.dismiss') })
     fireEvent.click(dismiss)
     expect(screen.queryByTestId('trajectory-replay-panel')).toBeNull()
     expect(screen.queryByTestId('trajectory-replay-failure')).toBeNull()
+    expect(screen.getByTestId('trajectory-row-saved').parentElement?.className).not.toContain('pb-48')
 
     fireEvent.click(replayButton())
     await confirmReplay()

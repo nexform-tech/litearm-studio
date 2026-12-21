@@ -825,7 +825,13 @@ export function CartesianPanel({
             </div>
           </div>
         ) : (
-          <div className="flex min-h-0 flex-1 flex-col divide-y overflow-y-auto rounded-[0.5625rem] border border-line-soft">
+          <div
+            className={cn(
+              'flex min-h-0 flex-1 flex-col divide-y overflow-y-auto rounded-[0.5625rem] border border-line-soft',
+              movingPath && 'pb-24',
+            )}
+            style={movingPath ? { paddingBottom: '6rem' } : undefined}
+          >
             {waypoints.map((p, i) => (
               <div
                 key={i}
@@ -919,7 +925,7 @@ export function CartesianPanel({
             role="progressbar"
             aria-label={runningText}
             aria-valuetext={runningText}
-            className="absolute inset-x-2 bottom-2 z-10 flex flex-col gap-1.5 rounded-[0.625rem] border border-info-line bg-card px-2.5 py-2 text-[0.71875rem] text-[var(--info)] shadow-lg"
+            className="absolute inset-x-2 bottom-2 z-10 flex max-h-[calc(100%_-_1rem)] flex-col gap-1.5 overflow-y-auto rounded-[0.625rem] border border-info-line bg-card px-2.5 py-2 text-[0.71875rem] text-[var(--info)] shadow-lg"
           >
             <div className="flex items-center gap-2">
               <span className="relative flex size-2 flex-none">

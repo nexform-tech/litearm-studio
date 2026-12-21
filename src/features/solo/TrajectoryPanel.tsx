@@ -70,7 +70,10 @@ export type TrajectoryPanelProps = {
   /** Controller or drive fault: stops recording/replay and blocks starting them. */
   fault: boolean
   simMode: boolean
-  /** 录制前若尚未进入零重力，自动进入零重力；成功返回 true，失败/不可用返回 false。 */
+  /**
+   * 录制前若尚未进入零重力，自动进入零重力；成功返回 true，失败/不可用返回 false。
+   * 失败原因由该回调的属主（useSoloState）负责 toast，面板不重复提示。
+   */
   onEnterZeroGravity: () => Promise<boolean>
   /** 回放真正开始/结束时通知父级，用于锁定其它运动入口。 */
   onReplayActiveChange?: (active: boolean) => void
@@ -208,6 +211,7 @@ export function TrajectoryPanel({
   const [replayFailed, setReplayFailed] = useState(false)
   /** Structured failure text kept in the floating strip until dismissed or a new action. */
   const [replayFailure, setReplayFailure] = useState<string | null>(null)
+  const [replayStripHeight, setReplayStripHeight] = useState(0)
   const [progressName, setProgressName] = useState<string | null>(null)
   const [replayTarget, setReplayTarget] = useState<Trajectory | null>(null)
   const [replaySpeed, setReplaySpeed] = useState<number>(DEFAULT_REPLAY_SPEED)
@@ -221,6 +225,7 @@ export function TrajectoryPanel({
   const stoppingRef = useRef(false)
   const replayFailedRef = useRef(false)
   const mountedRef = useRef(true)
+  const replayStripRef = useRef<HTMLDivElement | null>(null)
   const enteringZeroGravityRef = useRef(false)
   const enterZeroGravityGenRef = useRef(0)
   /** 本地轨迹库的修改代数：迟到的 daemon 首次读取不得覆盖之后发生的保存/改名/删除。 */
@@ -449,17 +454,20 @@ export function TrajectoryPanel({
       enteringZeroGravityRef.current = true
       setEnteringZeroGravity(true)
       let ok = false
+      let rejected = false
       try {
         ok = await onEnterZeroGravity()
       } catch {
-        ok = false
+        rejected = true
       }
       // 组件已卸载，或等待期间被故障/断线/回放/卸载作废：不开始录制。
       if (!mountedRef.current || enterZeroGravityGenRef.current !== gen) return
       enteringZeroGravityRef.current = false
       setEnteringZeroGravity(false)
       if (!ok) {
-        notifyTrajectory('danger', t('trajectory.enterZeroGravityFailed'))
+        // Resolving false means the hook already reported the concrete failure
+        // (opFailed toast); only report here when the callback threw without it.
+        if (rejected) notifyTrajectory('danger', t('trajectory.enterZeroGravityFailed'))
         return
       }
       if (
@@ -729,6 +737,26 @@ export function TrajectoryPanel({
   const dialogRecordedMs = replayTarget ? trajectoryDurationMs(replayTarget) : 0
   const dialogEstimatedMs = estimatedReplayDurationMs(dialogRecordedMs, replaySpeed)
 
+  // The strip floats over the list, so pad the scroll content by its measured height:
+  // the last row (and its Stop replay button) stays scrollable above the strip.
+  useEffect(() => {
+    if (!showProgress) {
+      setReplayStripHeight(0)
+      return
+    }
+    const el = replayStripRef.current
+    if (!el) return
+    const update = () => {
+      const next = Math.ceil(el.getBoundingClientRect().height || el.offsetHeight || 0)
+      setReplayStripHeight((prev) => (prev === next ? prev : next))
+    }
+    update()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(update)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [showProgress, replayFailed, replayFailure])
+
   return (
     <Card
       data-testid="trajectory-panel"
@@ -858,7 +886,24 @@ export function TrajectoryPanel({
           </div>
         </div>
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col divide-y divide-line-soft overflow-y-auto rounded-[0.5625rem] border border-line-soft">
+        <div
+          className={cn(
+            'flex min-h-0 flex-1 flex-col divide-y divide-line-soft overflow-y-auto rounded-[0.5625rem] border border-line-soft',
+            showProgress && (replayFailed ? 'pb-48' : 'pb-24'),
+          )}
+          style={
+            showProgress
+              ? {
+                  paddingBottom:
+                    replayStripHeight > 0
+                      ? replayStripHeight + 16
+                      : replayFailed
+                        ? '12rem'
+                        : '6rem',
+                }
+              : undefined
+          }
+        >
           {library.map((trajectory, index) => {
             const isReplaying = replayingId === trajectory.id
             const replayDisabled =
@@ -962,6 +1007,7 @@ export function TrajectoryPanel({
 
       {showProgress && progress ? (
         <div
+          ref={replayStripRef}
           data-testid="trajectory-replay-panel"
           role={replayFailed ? 'alert' : 'status'}
           className={cn(

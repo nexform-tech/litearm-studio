@@ -416,6 +416,12 @@ describe('CartesianPanel waypoint execution', () => {
     expect(progress.parentElement?.className).toContain('relative')
     expect(screen.getByTestId('waypoint-panel').className).toContain('relative')
     expect(progress.parentElement?.contains(screen.getByTestId('waypoint-0'))).toBe(true)
+    expect(progress.className).toContain('max-h-')
+    expect(progress.className).toContain('overflow-y-auto')
+    const list = screen.getByTestId('waypoint-0').parentElement
+    expect(list?.className).toContain('overflow-y-auto')
+    expect(list?.className).toContain('pb-24')
+    expect(list?.style.paddingBottom).toBe('6rem')
 
     await act(async () => {
       pending.resolve({ ok: true, settled: true })
@@ -424,6 +430,8 @@ describe('CartesianPanel waypoint execution', () => {
 
     expect(screen.queryByTestId('waypoint-progress')).toBeNull()
     expect(screen.queryByTestId('waypoint-notice')).toBeNull()
+    expect(screen.getByTestId('waypoint-0').parentElement?.className).not.toContain('pb-24')
+    expect(screen.getByTestId('waypoint-0').parentElement?.style.paddingBottom).toBe('')
     expect(toastMocks.success).toHaveBeenLastCalledWith(
       i18n.t('solo:cartesian.waypoints.pathDone'),
       { id: NOTICE_ID },
