@@ -933,6 +933,25 @@ def test_command_timeout_covers_long_trajectory_replay() -> None:
         {"samples": [{"t": 0}, {"t": 10}], "speed": True}) == COMMAND_TIMEOUT_S
 
 
+def test_command_timeout_adds_budget_for_gripper_events() -> None:
+    base = _trajectory_params(10.0, 1.0)
+    events = [
+        {"sampleIndex": 0, "action": "grasp", "forceN": 20},
+        {"sampleIndex": 1, "action": "release"},
+    ]
+    # 10s + 60s headroom + 2 * (30s event timeout + 10s headroom) = 150s
+    assert command_timeout_s(
+        "trajectory_replay", {**base, "events": events}
+    ) == pytest.approx(150.0)
+    assert command_timeout_s(
+        "trajectory_replay", {**base, "events": []}
+    ) == pytest.approx(70.0)
+    # Malformed events list adds no budget (validation rejects it later).
+    assert command_timeout_s(
+        "trajectory_replay", {**base, "events": "nope"}
+    ) == pytest.approx(70.0)
+
+
 def test_ws_move_path_uses_the_longer_command_timeout(monkeypatch) -> None:
     """传输层对 `move_path` 必须套更长的预算, 不能按 60s 超时先回失败。"""
     import litearm_studio_daemon.server as server_mod
@@ -1141,6 +1160,66 @@ def test_ws_trajectory_replay_error_carries_replay_fields() -> None:
                 assert err["causeMsg"] == "boom"
     finally:
         session.close()
+
+
+def test_ws_trajectory_replay_error_carries_gripper_event_fields() -> None:
+    """夹爪事件失败的 WS 错误要带 eventIndex/eventTotal/eventAction/eventForceN。"""
+    session, app = _client()
+
+    def fake_execute(m, p=None, *, on_event=None, trace=None):
+        if m == "trajectory_replay":
+            raise TrajectoryReplayError(
+                "夹爪夹取失败", stage="gripper", sample_index=5,
+                sample_total=10, elapsed_ms=250, event_index=2,
+                event_total=3, event_action="grasp", event_force_n=20.0)
+        return None
+
+    session.execute = fake_execute  # type: ignore[method-assign]
+    try:
+        with TestClient(app) as client:
+            with client.websocket_connect("/ws") as ws:
+                ws.receive_json()               # hello
+                ws.receive_json()               # conn
+                ws.receive_json()               # log_meta
+                ws.send_json({"t": "cmd", "id": 9, "m": "trajectory_replay",
+                              "p": {"samples": [
+                                  {"t": 0.0, "q": [0.0] * 7,
+                                   "dq": [0.0] * 7},
+                                  {"t": 0.1, "q": [0.0] * 7,
+                                   "dq": [0.0] * 7}]}})
+                res = await_response(ws)
+                err = res["err"]
+                assert res["ok"] is False
+                assert err["stage"] == "gripper"
+                assert err["eventIndex"] == 2
+                assert err["eventTotal"] == 3
+                assert err["eventAction"] == "grasp"
+                assert err["eventForceN"] == 20.0
+                assert err["sampleIndex"] == 5
+                assert err["sampleTotal"] == 10
+    finally:
+        session.close()
+
+
+def test_daemon_wires_the_gripper_into_the_arm_session() -> None:
+    """轨迹回放的夹爪事件要从 Daemon 注入的同一个夹爪会话走。"""
+    session = Session(port_finder=lambda: None)
+    fake_gripper = _FakeGripper()
+    app = create_app(session, gripper=fake_gripper, version=VERSION,
+                     repo_dist=Path("/nonexistent-ui"))
+    try:
+        assert session._gripper is fake_gripper
+    finally:
+        session.close()
+
+    session2 = Session(port_finder=lambda: None)
+    app2 = create_app(session2, version=VERSION,
+                      repo_dist=Path("/nonexistent-ui"))
+    try:
+        assert session2._gripper is None
+    finally:
+        session2.close()
+    del app, app2
 
 
 class _FakeGripper:

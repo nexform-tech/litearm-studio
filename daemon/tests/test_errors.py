@@ -6,6 +6,7 @@ from litearm.errors import CommandRejectedError, TransportError
 
 from litearm_studio_daemon.errors import (
     DaemonError,
+    GripperEstoppedError,
     MotionBusyError,
     NotConnectedCommandError,
     TrajectoryReplayError,
@@ -92,6 +93,30 @@ def test_trajectory_replay_error_serializes_progress_and_cause() -> None:
         "causeCmd": 0x08,
         "causeCode": 0x03,
     }
+
+
+def test_trajectory_replay_error_serializes_gripper_event_fields() -> None:
+    exc = TrajectoryReplayError(
+        "夹爪夹取失败", stage="gripper", sample_index=7, sample_total=20,
+        elapsed_ms=300, event_index=2, event_total=3,
+        event_action="grasp", event_force_n=20.0,
+        cause=GripperEstoppedError("夹爪急停已触发"))
+    out = error_to_dict(exc, method="trajectory_replay")
+    assert out["stage"] == "gripper"
+    assert out["eventIndex"] == 2
+    assert out["eventTotal"] == 3
+    assert out["eventAction"] == "grasp"
+    assert out["eventForceN"] == 20.0
+    assert out["sampleIndex"] == 7 and out["sampleTotal"] == 20
+    assert out["causeKind"] == "GripperEstoppedError"
+    # Zero/absent event metadata and non-finite force are not emitted.
+    plain = error_to_dict(TrajectoryReplayError(
+        "x", stage="gripper", event_action="release",
+        event_force_n=float("nan")))
+    assert "eventIndex" not in plain and "eventTotal" not in plain
+    assert "eventForceN" not in plain
+    assert plain["eventAction"] == "release"
+    assert "eventIndex" not in error_to_dict(TrajectoryReplayError("x"))
 
 
 def test_trajectory_replay_error_cause_without_cmd_and_bool_metadata() -> None:

@@ -403,6 +403,10 @@ class WorkerLoop:
         #: this counter while the motor is enabled is the failure the loop
         #: exists to prevent.
         self.ticks = 0
+        #: Commands the worker has drained and applied.  Lets a caller that
+        #: queued a command (e.g. trajectory replay waiting on a grasp) tell
+        #: "the worker has seen it" from "the old state is still showing".
+        self.applied_commands = 0
 
         self._stop = threading.Event()
         self._estop = threading.Event()
@@ -1054,6 +1058,8 @@ class WorkerLoop:
             except Exception as exc:  # noqa: BLE001 - reported, never fatal
                 self._alert("error", f"命令失败「{command.describe()}」: {exc}",
                             kind=exception_kind(exc))
+            finally:
+                self.applied_commands += 1
 
     def _apply(self, command: AnyCommand) -> None:  # noqa: C901 - a dispatch table
         self._log("debug", f"命令: {command.describe()}")

@@ -732,6 +732,9 @@ class Session:
         self._active_replay: Optional[_ActiveReplay] = None
         #: 在途的轨迹录制控制块 (见 `trajectory_record` / `trajectory_record_stop`)。
         self._active_record: Optional[_ActiveRecord] = None
+        #: 夹爪会话 (由 `Daemon` 注入; `None` = 本进程没有夹爪 —— 非 Linux 或
+        #: `--no-gripper`)。轨迹回放只通过这个引用执行夹爪事件, 不直接 import。
+        self._gripper: Optional[Any] = None
         #: 回放时钟/sleep 注入点 (单测用; `None` = 真实 `time.monotonic`/`time.sleep`)。
         self._trajectory_clock: Optional[Callable[[], float]] = None
         self._trajectory_sleep: Optional[Callable[[float], None]] = None
@@ -2147,6 +2150,18 @@ class Session:
                  level=None if notable else "DEBUG", span_id=span,
                  trace_id=obs.current_trace() if trace is _TRACE_UNSET else trace)
 
+    def set_gripper(self, gripper: Optional[Any]) -> None:
+        """注入夹爪会话 (由 `Daemon` 在构造时接线; `None` = 本进程没有夹爪)。"""
+        with self._lock:
+            self._gripper = gripper
+
+    def _cancel_active_replay(self) -> None:
+        """通知在途回放收尾 (不阻塞; 安全命令禁用/急停/退出零重力时用)。"""
+        with self._lock:
+            replay = self._active_replay
+        if replay is not None:
+            replay.cancel.set()
+
     def _replay_stop_wait_s(self) -> float:
         """`trajectory_stop` 的等待上限 (秒) —— 默认 15s, 单测可覆盖。"""
         if self._trajectory_stop_wait_s is not None:
@@ -2202,6 +2217,8 @@ class Session:
                             replay.elapsed_ms = int(elapsed)
             self._broadcast(frame)
 
+        with self._lock:
+            gripper = self._gripper
         return trajectory_replay.stream_trajectory(
             arm, plan,
             stop_event=replay.cancel if replay is not None else None,
@@ -2209,6 +2226,7 @@ class Session:
             on_progress=on_progress,
             clock=self._trajectory_clock,
             sleep=self._trajectory_sleep,
+            gripper=gripper,
         )
 
     def _stop_trajectory(self) -> dict:
@@ -2331,10 +2349,12 @@ class Session:
                 return None
             if m == "disable":
                 self._cancel_active_record()
+                self._cancel_active_replay()
                 arm.disable()
                 return None
             if m == "estop":
                 self._cancel_active_record()
+                self._cancel_active_replay()
                 arm.emergency_stop()
                 return None
             if m == "clear_faults":
@@ -2440,6 +2460,7 @@ class Session:
             if m == "zero_g_stop":
                 # 退出零重力即结束本轮录制: 先通知录制线程收尾, 再退出拖动。
                 self._cancel_active_record()
+                self._cancel_active_replay()
                 arm.zero_g_stop()
                 self._note_zero_g(False, on_event)
                 return None

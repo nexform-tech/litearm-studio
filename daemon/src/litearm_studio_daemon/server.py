@@ -50,7 +50,9 @@ from .errors import UpdateInProgressError, UpdateRequiredError, error_to_dict
 from .statemap import jsonable
 from .session import (ENERGY_DOWN_COMMANDS, READ_COMMANDS, TAKEOVER_COMMANDS,
                       Session, is_gripper_command, joint_move_timeout_s)
-from .trajectory_replay import (TRAJECTORY_MAX_SPEED, TRAJECTORY_MIN_SPEED,
+from .trajectory_replay import (TRAJECTORY_GRIPPER_EVENT_HEADROOM_S,
+                                TRAJECTORY_GRIPPER_EVENT_TIMEOUT_S,
+                                TRAJECTORY_MAX_SPEED, TRAJECTORY_MIN_SPEED,
                                 TRAJECTORY_RECORD_TIMEOUT_S,
                                 TRAJECTORY_TIMEOUT_HEADROOM_S)
 
@@ -129,9 +131,15 @@ def command_timeout_s(method: str, params: Optional[dict] = None,
                 and not isinstance(speed, bool)
                 and math.isfinite(speed)
                 and TRAJECTORY_MIN_SPEED <= float(speed) <= TRAJECTORY_MAX_SPEED):
+            events = params.get("events")
+            event_count = len(events) if isinstance(events, (list, tuple)) else 0
+            event_budget = event_count * (
+                TRAJECTORY_GRIPPER_EVENT_TIMEOUT_S
+                + TRAJECTORY_GRIPPER_EVENT_HEADROOM_S)
             return max(COMMAND_TIMEOUT_S,
                        duration_s / float(speed)
-                       + TRAJECTORY_TIMEOUT_HEADROOM_S)
+                       + TRAJECTORY_TIMEOUT_HEADROOM_S
+                       + event_budget)
     return COMMAND_TIMEOUT_S
 
 #: 每个客户端**上行**队列的上限, 与下行队列的 256 同一条纪律 (见 `_enqueue_uplink`)。
@@ -426,6 +434,11 @@ class Daemon:
         # 已通过检查、还在 `to_thread` 里排队的命令可能赶在安装占位之前进入执行器。
         # 把同一个闸门放进两个会话的准入临界区, 两个方向就都封住了。
         session.set_command_gate(self._command_blocked_by_apply)
+        # 轨迹回放里的夹爪事件走同一个夹爪会话; 没有夹爪会话时传 None,
+        # 含事件的轨迹在回放前置检查里明确拒绝 (纯运动轨迹不受影响)。
+        set_gripper = getattr(session, "set_gripper", None)
+        if callable(set_gripper):
+            set_gripper(gripper)
         # 会话事件 (可能来自轮询线程/执行器线程) → 事件循环的桥
         session.add_listener(self._on_session_event)
         if gripper is not None:

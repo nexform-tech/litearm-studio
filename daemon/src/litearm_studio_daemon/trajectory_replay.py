@@ -37,9 +37,18 @@ from litearm_tool_trajectory import (
     record as tool_record,
 )
 
-from .errors import TrajectoryRecordError, TrajectoryReplayError
+from .errors import (
+    GripperCalibrationError,
+    GripperEstoppedError,
+    GripperFaultActiveError,
+    GripperLinkError,
+    GripperNotConnectedError,
+    TrajectoryRecordError,
+    TrajectoryReplayError,
+)
 from .sdk_motion import exact_move_timeout as _exact_move_timeout
 from .sdk_motion import sdk_motion_lock as _sdk_motion_lock
+from .trajectory_events import normalize_events
 
 log = logging.getLogger("litearm_studio_daemon.trajectory_replay")
 
@@ -77,14 +86,33 @@ TRAJECTORY_APPROACH_TIMEOUT_MIN_S = 1.5
 TRAJECTORY_APPROACH_TIMEOUT_MARGIN_S = 1.5
 TRAJECTORY_HOLD_TIMEOUT_MIN_S = 2.0
 TRAJECTORY_HOLD_TIMEOUT_MARGIN_S = 1.5
+#: 单个夹爪事件 (抓取/放开) 的等待上限 (秒)。夹爪在 5 mm/s 慢速下走完
+#: 85 mm 行程约 17 s, 再留出加速/建力余量; 超时会中止回放并报告。
+TRAJECTORY_GRIPPER_EVENT_TIMEOUT_S = 30.0
+#: 服务层/前端为每个夹爪事件额外预留的超时余量 (秒)。
+TRAJECTORY_GRIPPER_EVENT_HEADROOM_S = 10.0
+#: 等夹爪 worker 真正取走命令的上限 (秒); 正常只需一个 5ms tick。
+TRAJECTORY_GRIPPER_ACK_TIMEOUT_S = 2.0
+#: 等待夹爪结果时的状态轮询间隔 (秒); 同时也是保持臂伺服环的节拍。
+TRAJECTORY_GRIPPER_POLL_S = 0.01
+
+
+@dataclass(frozen=True)
+class TrajectoryEvent:
+    """A gripper action attached to a 0-based trajectory sample index."""
+
+    sample_index: int
+    action: str                    # "grasp" | "release"
+    force_n: Optional[float] = None
 
 
 @dataclass(frozen=True)
 class TrajectoryPlan:
-    """校验后的回放输入: 工具模型 + 回放倍率。"""
+    """校验后的回放输入: 工具模型 + 回放倍率 + 可选的夹爪事件。"""
 
     trajectory: ToolTrajectory
     speed: float
+    events: Tuple[TrajectoryEvent, ...] = ()
 
     @property
     def samples(self) -> Tuple[ToolSample, ...]:
@@ -242,7 +270,26 @@ def validate_trajectory_params(params: Any, *, n_joints: int = 0) -> TrajectoryP
     if n_joints > 0 and trajectory.n_joints != n_joints:
         raise ValueError(
             f"轨迹关节数 {trajectory.n_joints} 与机械臂 {n_joints} 不一致")
-    return TrajectoryPlan(trajectory=trajectory, speed=speed)
+
+    events_raw = params.get("events")
+    events: List[TrajectoryEvent] = []
+    if events_raw is not None:
+        try:
+            normalized = normalize_events(
+                events_raw, len(raw), where="trajectory_replay")
+        except ValueError as exc:
+            raise ValueError(f"trajectory_replay 的 events 无效: {exc}") from exc
+        events = [
+            TrajectoryEvent(
+                sample_index=int(item["sampleIndex"]),
+                action=str(item["action"]),
+                force_n=(float(item["forceN"])
+                         if item.get("forceN") is not None else None),
+            )
+            for item in normalized
+        ]
+    return TrajectoryPlan(trajectory=trajectory, speed=speed,
+                          events=tuple(events))
 
 
 def check_replay_preconditions(state: Any, *, zero_g_active: bool,
@@ -265,6 +312,223 @@ def check_replay_preconditions(state: Any, *, zero_g_active: bool,
         if zero_g_cls is not None:
             raise zero_g_cls(message)
         _fail(message)
+
+
+# ---------------------------------------------------------------------- 夹爪事件
+
+def _gripper_state(gripper: Any) -> Optional[dict]:
+    fn = getattr(gripper, "state", None)
+    if not callable(fn):
+        return None
+    try:
+        state = fn()
+    except Exception:  # noqa: BLE001 - 读不到状态按"未知"处理
+        return None
+    return state if isinstance(state, dict) else None
+
+
+def _gripper_flag(gripper: Any, name: str) -> Optional[bool]:
+    fn = getattr(gripper, name, None)
+    if isinstance(fn, bool):
+        return fn
+    if callable(fn):
+        try:
+            return bool(fn())
+        except Exception:  # noqa: BLE001
+            return False
+    return None
+
+
+def _gripper_connected(gripper: Any) -> bool:
+    if gripper is None:
+        return False
+    flag = _gripper_flag(gripper, "connected")
+    return True if flag is None else flag
+
+
+def _gripper_estopped(gripper: Any) -> bool:
+    flag = _gripper_flag(gripper, "estopped")
+    return bool(flag)
+
+
+def _gripper_enabled(gripper: Any, state: Any) -> bool:
+    if isinstance(state, dict) and isinstance(state.get("enabled"), bool):
+        return bool(state["enabled"])
+    flag = _gripper_flag(gripper, "enabled")
+    return bool(flag)
+
+
+def _gripper_faulted(state: Any) -> bool:
+    if not isinstance(state, dict):
+        return False
+    if state.get("state") == "fault":
+        return True
+    code = state.get("errorCode")
+    return (isinstance(code, int) and not isinstance(code, bool)
+            and code not in (0, 1))
+
+
+def _gripper_grasping(state: Any) -> bool:
+    return isinstance(state, dict) and (
+        state.get("grasped") is True or state.get("state") == "grasping")
+
+
+def _gripper_moving(state: Any) -> bool:
+    return isinstance(state, dict) and state.get("state") == "moving"
+
+
+def _gripper_settled_not_grasping(state: Any) -> bool:
+    return (isinstance(state, dict)
+            and not _gripper_grasping(state)
+            and not _gripper_moving(state)
+            and state.get("state") in ("holding", "ready"))
+
+
+def _gripper_connection_problem(
+        gripper: Any, state: Any) -> Optional[Tuple[str, BaseException]]:
+    if not _gripper_connected(gripper):
+        return ("夹爪连接已断开", GripperNotConnectedError("夹爪连接已断开"))
+    if _gripper_estopped(gripper) or (
+            isinstance(state, dict) and state.get("state") == "stopped"):
+        return ("夹爪急停已触发", GripperEstoppedError("夹爪急停已触发"))
+    return None
+
+
+def _gripper_state_problem(
+        gripper: Any, state: Any) -> Optional[Tuple[str, Optional[BaseException]]]:
+    if not isinstance(state, dict):
+        return ("尚未收到夹爪状态帧", None)
+    if not _gripper_enabled(gripper, state):
+        return ("夹爪已失能", None)
+    if _gripper_faulted(state):
+        code = state.get("errorCode")
+        code_int = (int(code) if isinstance(code, int)
+                    and not isinstance(code, bool) else 0)
+        text = f"夹爪驱动故障 (0x{code_int:X})" if code_int else "夹爪驱动故障"
+        return (text, GripperFaultActiveError(code_int, text))
+    return None
+
+
+def _event_label(plan: TrajectoryPlan, event: TrajectoryEvent,
+                 event_index: int) -> str:
+    if event.action == "grasp":
+        action = (f"夹取 {event.force_n:g} N"
+                  if event.force_n is not None else "夹取")
+    else:
+        action = "放开（张开夹爪）"
+    return (f"夹爪事件 {event_index}/{len(plan.events)}: {action}，"
+            f"采样点 {event.sample_index + 1}/{plan.total}")
+
+
+def _event_elapsed_ms(plan: TrajectoryPlan, event: TrajectoryEvent) -> int:
+    samples = plan.samples
+    if not samples:
+        return 0
+    t0 = samples[0].t
+    t = samples[event.sample_index].t
+    return int(round(max(0.0, min(plan.duration, t - t0)) * 1000.0))
+
+
+def _event_error(plan: TrajectoryPlan, event: TrajectoryEvent, event_index: int,
+                 message: str, *, elapsed_ms: Optional[int] = None,
+                 cause: Optional[BaseException] = None,
+                 stage: str = "gripper") -> TrajectoryReplayError:
+    if elapsed_ms is None:
+        elapsed_ms = _event_elapsed_ms(plan, event)
+    return TrajectoryReplayError(
+        f"{message}（{_event_label(plan, event, event_index)}）",
+        stage=stage, sample_index=event.sample_index + 1,
+        sample_total=plan.total, elapsed_ms=int(elapsed_ms),
+        event_index=int(event_index), event_total=len(plan.events),
+        event_action=event.action,
+        event_force_n=(event.force_n if event.action == "grasp" else None),
+        cause=cause)
+
+
+def _cause_from_alert(alert: dict) -> BaseException:
+    kind = alert.get("kind")
+    text = str(alert.get("text") or "夹爪动作失败")
+    code = alert.get("code")
+    code_int = (int(code) if isinstance(code, int)
+                and not isinstance(code, bool) else 0)
+    if kind == "GripperEstoppedError":
+        return GripperEstoppedError(text)
+    if kind == "GripperCalibrationError":
+        return GripperCalibrationError(text)
+    if kind == "GripperFaultActiveError":
+        return GripperFaultActiveError(code_int, text)
+    if kind == "GripperLinkError":
+        return GripperLinkError(text)
+    if kind == "GripperNotConnectedError":
+        return GripperNotConnectedError(text)
+    return ValueError(text)
+
+
+def _safe_stop_gripper(gripper: Any) -> None:
+    """Best-effort stop for an in-flight gripper action when replay aborts."""
+    if gripper is None:
+        return
+    try:
+        state = _gripper_state(gripper)
+        if not _gripper_connected(gripper):
+            return
+        if _gripper_estopped(gripper) or _gripper_faulted(state):
+            return
+        execute = getattr(gripper, "execute", None)
+        if callable(execute):
+            execute("gripper.stop", {})
+    except Exception:  # noqa: BLE001 - abort path must still report the cause
+        log.warning("中止轨迹回放时停止夹爪失败 (已忽略)", exc_info=True)
+
+
+def check_gripper_preconditions(gripper: Optional[Any],
+                                plan: TrajectoryPlan, *,
+                                total: Optional[int] = None) -> None:
+    """Refuse an event-carrying trajectory before the arm moves if no gripper.
+
+    Motion-only trajectories (``plan.events`` empty) are untouched: no gripper
+    session is required.  With events, the gripper must exist, be connected,
+    enabled, not stopped/faulted, and (for grasp) have a measured calibration.
+    """
+    if not plan.events:
+        return
+    total = plan.total if total is None else int(total)
+    first_event = plan.events[0]
+
+    def fail(message: str, *, event: TrajectoryEvent = first_event,
+             event_index: int = 1,
+             cause: Optional[BaseException] = None) -> None:
+        raise TrajectoryReplayError(
+            f"{message}（{_event_label(plan, event, event_index)}）",
+            stage="precondition", sample_index=event.sample_index + 1,
+            sample_total=total, elapsed_ms=0,
+            event_index=event_index, event_total=len(plan.events),
+            event_action=event.action,
+            event_force_n=(event.force_n if event.action == "grasp" else None),
+            cause=cause)
+
+    if gripper is None:
+        fail("轨迹包含夹爪抓取/放开事件，但本进程没有夹爪会话"
+             "（非 Linux 平台或 --no-gripper），无法回放")
+    state = _gripper_state(gripper)
+    problem = _gripper_connection_problem(gripper, state)
+    if problem is not None:
+        fail(problem[0], cause=problem[1])
+    problem = _gripper_state_problem(gripper, state)
+    if problem is not None:
+        fail(problem[0], cause=problem[1])
+    gate = state.get("gate") if isinstance(state, dict) else None
+    if isinstance(gate, str) and gate:
+        reason = state.get("gateReason") or gate
+        if gate not in ("READY", "TEMPLATE"):
+            fail(f"夹爪标定未就绪（{reason}），无法回放包含夹爪事件的轨迹",
+                 cause=GripperCalibrationError(str(reason)))
+        if gate == "TEMPLATE":
+            for idx, event in enumerate(plan.events, start=1):
+                if event.action == "grasp":
+                    fail(f"夹爪标定未就绪（{reason}），无法执行夹取事件",
+                         event=event, event_index=idx,
+                         cause=GripperCalibrationError(str(reason)))
 
 
 # ---------------------------------------------------------------------- 节拍
@@ -324,7 +588,13 @@ class _PlaybackArm(_ArmProxy):
                  hold_speed: float,
                  approach_tolerance_rad: float,
                  hold_tolerance_rad: float,
-                 rate_hz: float) -> None:
+                 rate_hz: float,
+                 gripper: Optional[Any] = None,
+                 stop_event: Optional[threading.Event] = None,
+                 clock: Callable[[], float],
+                 sleep: Callable[[float], None],
+                 gripper_event_timeout_s: float,
+                 gripper_poll_s: float) -> None:
         super().__init__(arm)
         self._get_state = get_state
         self._on_progress = on_progress
@@ -340,26 +610,39 @@ class _PlaybackArm(_ArmProxy):
         self._duration_ms = int(round(self._duration * 1000.0))
         self._speed = float(plan.speed)
         self._n_ticks = tick_count(self._duration, self._speed, self._rate_hz)
+        self._plan = plan
+        self._events = tuple(plan.events)
+        self._next_event = 0
+        self._gripper = gripper
+        self._stop_event = stop_event
+        self._clock = clock
+        self._sleep = sleep
+        self._gripper_event_timeout_s = float(gripper_event_timeout_s)
+        self._gripper_poll_s = float(gripper_poll_s)
         self.phase: Optional[str] = None
         self.frames = 0
         self.last_current = 1
         self.last_elapsed = 0
         self.last_traj_t = 0.0
         self.stream_failed = False
+        self.stopped_during_event = False
         self.hold_error: Optional[BaseException] = None
 
     def get_state(self, refresh: bool = False, timeout: float = 0.5) -> Any:
         return _attr_state(_latest_state(self._get_state))
 
-    def _emit(self, phase: str, current: int, elapsed_ms: int) -> None:
-        _emit_progress(self._on_progress, {
+    def _emit(self, phase: str, current: int, elapsed_ms: int,
+              **extra: Any) -> None:
+        frame: dict = {
             "t": "trajectory_progress",
             "phase": phase,
             "current": int(max(1, min(self._total, current))),
             "total": int(self._total),
             "elapsedMs": int(max(0, min(self._duration_ms, elapsed_ms))),
             "durationMs": int(self._duration_ms),
-        })
+        }
+        frame.update(extra)
+        _emit_progress(self._on_progress, frame)
 
     def _travel(self, target: Sequence[float], fallback_estimate: bool) -> float:
         q = _q(_latest_state(self._get_state), len(target))
@@ -423,8 +706,8 @@ class _PlaybackArm(_ArmProxy):
 
     def _hold(self, target: List[float], speed: float) -> None:
         state = _latest_state(self._get_state)
-        if self.stream_failed or _faulted(state):
-            # 流式失败或机械臂故障后不许发保持 (可能掩盖故障或发不安全的目标)。
+        if self.stream_failed or _faulted(state) or not _enabled_ok(state):
+            # 流式失败、机械臂故障或已失能后不许发保持 (可能掩盖故障或发不安全的目标)。
             return
         # 保持目标取最近实测关节角 (读不到才退回工具给的末采样点): 流式结束时
         # 臂可能还落后于最后目标, 直接保持到实测位置比再拽一下更安全。
@@ -478,6 +761,294 @@ class _PlaybackArm(_ArmProxy):
         self.frames += 1
         if tick == 0 or (tick + 1) % 10 == 0 or tick == self._n_ticks - 1:
             self._emit("stream", current, elapsed_ms)
+        if self._events and not self.stopped_during_event:
+            self._check_gripper_health_before_event(current, elapsed_ms)
+            self._run_due_events(current, q, dq, kp, kd, elapsed_ms)
+
+    # ------------------------------------------------------------------ 夹爪事件
+    def _check_gripper_health_before_event(self, current: int,
+                                           elapsed_ms: int) -> None:
+        """Abort promptly if the gripper stops/faults/disconnects mid-stream."""
+        if self._next_event >= len(self._events):
+            return
+        if self._stop_event is not None and self._stop_event.is_set():
+            return
+        event = self._events[self._next_event]
+        event_index = self._next_event + 1
+        state = _gripper_state(self._gripper)
+        problem = _gripper_connection_problem(self._gripper, state)
+        if problem is None:
+            problem = _gripper_state_problem(self._gripper, state)
+        if problem is None:
+            return
+        message, cause = problem
+        raise _event_error(
+            self._plan, event, event_index,
+            f"夹爪不可用，轨迹回放中止: {message}",
+            elapsed_ms=elapsed_ms, cause=cause)
+
+    def _run_due_events(self, current: int, q: Sequence[float],
+                        dq: Sequence[float], kp: Sequence[float],
+                        kd: Sequence[float], elapsed_ms: int) -> None:
+        while self._next_event < len(self._events):
+            event = self._events[self._next_event]
+            if current < event.sample_index + 1:
+                return
+            event_index = self._next_event + 1
+            if self._stop_event is not None and self._stop_event.is_set():
+                self.stopped_during_event = True
+                self._next_event = len(self._events)
+                return
+            stopped = self._run_gripper_event(
+                event, event_index, q, dq, kp, kd, elapsed_ms)
+            if stopped:
+                self.stopped_during_event = True
+                self._next_event = len(self._events)
+                return
+            self._next_event += 1
+
+    def _run_gripper_event(self, event: TrajectoryEvent, event_index: int,
+                           q: Sequence[float], dq: Sequence[float],
+                           kp: Sequence[float], kd: Sequence[float],
+                           stream_elapsed_ms: int) -> bool:
+        """Execute one grasp/release and wait for the gripper's real outcome.
+
+        Returns ``True`` when a replay stop interrupted the wait (the caller
+        marks the replay interrupted); raises ``TrajectoryReplayError`` with
+        ``stage="gripper"`` on fault/stop/disconnect/timeout/failed grasp.
+        """
+        del dq
+        gripper = self._gripper
+        plan = self._plan
+        event_ms = _event_elapsed_ms(plan, event)
+        self.last_current = event.sample_index + 1
+        self.last_elapsed = event_ms
+        extra: dict = {
+            "eventIndex": int(event_index),
+            "eventTotal": int(len(self._events)),
+            "eventAction": event.action,
+        }
+        if event.action == "grasp" and event.force_n is not None:
+            extra["eventForceN"] = float(event.force_n)
+        self._emit("gripper", event.sample_index + 1, event_ms, **extra)
+        del stream_elapsed_ms
+
+        if self._stop_event is not None and self._stop_event.is_set():
+            return True
+        state = _gripper_state(gripper)
+        problem = _gripper_connection_problem(gripper, state)
+        if problem is None:
+            problem = _gripper_state_problem(gripper, state)
+        if problem is not None:
+            message, cause = problem
+            raise _event_error(plan, event, event_index,
+                               f"夹爪不可用: {message}", cause=cause)
+
+        before = state if isinstance(state, dict) else {}
+        before_grasping = _gripper_grasping(before)
+        before_signature = (before.get("state"), before.get("grasped"))
+        method = "gripper.grasp" if event.action == "grasp" else "gripper.open"
+        params = ({"forceN": float(event.force_n)}
+                  if event.action == "grasp" else {})
+
+        applied_fn = getattr(gripper, "applied_commands", None)
+        frame_fn = getattr(gripper, "frame_seq", None)
+        ack_needed = callable(applied_fn)
+        frame_needed = callable(frame_fn)
+        ack_before = self._counter(applied_fn) if ack_needed else 0
+        frame_before = self._counter(frame_fn) if frame_needed else 0
+
+        alerts: List[dict] = []
+        alerts_lock = threading.Lock()
+
+        def _on_frame(frame: Any) -> None:
+            if not isinstance(frame, dict) or frame.get("t") != "gripper_alert":
+                return
+            level = str(frame.get("level", "")).lower()
+            if level in ("warn", "warning", "error", "fatal"):
+                with alerts_lock:
+                    alerts.append(dict(frame))
+
+        listener = None
+        add_listener = getattr(gripper, "add_listener", None)
+        remove_listener = getattr(gripper, "remove_listener", None)
+        if callable(add_listener):
+            try:
+                add_listener(_on_frame)
+                listener = _on_frame
+            except Exception:  # noqa: BLE001 - alerts are best-effort
+                listener = None
+
+        try:
+            execute = getattr(gripper, "execute", None)
+            if not callable(execute):
+                raise _event_error(
+                    plan, event, event_index, "夹爪会话不支持执行命令")
+            try:
+                execute(method, params)
+            except Exception as exc:  # noqa: BLE001 - reported with event info
+                raise _event_error(
+                    plan, event, event_index,
+                    f"夹爪命令被拒绝: {type(exc).__name__}: {exc}",
+                    cause=exc) from exc
+            return self._wait_gripper_event(
+                event, event_index, method, params,
+                before, before_grasping, before_signature,
+                ack_needed, frame_needed, ack_before, frame_before,
+                alerts, alerts_lock,
+                q, kp, kd, event_ms)
+        finally:
+            if listener is not None and callable(remove_listener):
+                try:
+                    remove_listener(listener)
+                except Exception:  # noqa: BLE001
+                    pass
+
+    def _counter(self, fn: Any) -> int:
+        try:
+            value = fn()
+        except Exception:  # noqa: BLE001
+            return 0
+        return int(value) if isinstance(value, int) and not isinstance(value, bool) else 0
+
+    def _wait_gripper_event(
+        self, event: TrajectoryEvent, event_index: int,
+        method: str, params: dict,
+        before: dict, before_grasping: bool, before_signature: tuple,
+        ack_needed: bool, frame_needed: bool,
+        ack_before: int, frame_before: int,
+        alerts: List[dict], alerts_lock: threading.Lock,
+        q: Sequence[float], kp: Sequence[float], kd: Sequence[float],
+        event_ms: int) -> bool:
+        del method, params
+        plan = self._plan
+        gripper = self._gripper
+        applied_fn = getattr(gripper, "applied_commands", None) if ack_needed else None
+        frame_fn = getattr(gripper, "frame_seq", None) if frame_needed else None
+        grasp = event.action == "grasp"
+        action_text = ("夹取" if grasp else "张开")
+        q_hold = [float(v) for v in self._samples[event.sample_index].q]
+        zero_dq = [0.0] * len(q_hold)
+        kp_list = [float(v) for v in kp]
+        kd_list = [float(v) for v in kd]
+        started = self._clock()
+        deadline = started + self._gripper_event_timeout_s
+        ack_deadline = min(deadline, started + TRAJECTORY_GRIPPER_ACK_TIMEOUT_S)
+        ack_done = not ack_needed
+        frame_baseline = frame_before if frame_needed else None
+        saw_moving = False
+        had_counter = ack_needed or frame_needed
+
+        while True:
+            if self._stop_event is not None and self._stop_event.is_set():
+                _safe_stop_gripper(gripper)
+                return True
+            with alerts_lock:
+                alert = alerts[0] if alerts else None
+            if alert is not None:
+                text = str(alert.get("text") or "夹爪动作失败")
+                _safe_stop_gripper(gripper)
+                raise _event_error(
+                    plan, event, event_index,
+                    f"夹爪{action_text}被拒绝或失败: {text}",
+                    elapsed_ms=event_ms, cause=_cause_from_alert(alert))
+
+            arm_state = _latest_state(self._get_state)
+            if arm_state is not None:
+                if _faulted(arm_state):
+                    _safe_stop_gripper(gripper)
+                    detail = str(_field(arm_state, "fault_detail", "") or "")
+                    message = "夹爪事件执行期间机械臂故障"
+                    if detail:
+                        message += f": {detail}"
+                    raise _event_error(plan, event, event_index, message,
+                                       elapsed_ms=event_ms)
+                if not _enabled_ok(arm_state):
+                    _safe_stop_gripper(gripper)
+                    raise _event_error(
+                        plan, event, event_index,
+                        "夹爪事件执行期间机械臂已失能", elapsed_ms=event_ms)
+
+            state = _gripper_state(gripper)
+            problem = _gripper_connection_problem(gripper, state)
+            if problem is not None:
+                message, cause = problem
+                raise _event_error(plan, event, event_index, message,
+                                   elapsed_ms=event_ms, cause=cause)
+            if isinstance(state, dict):
+                state_problem = _gripper_state_problem(gripper, state)
+                if state_problem is not None:
+                    message, cause = state_problem
+                    _safe_stop_gripper(gripper)
+                    raise _event_error(plan, event, event_index, message,
+                                       elapsed_ms=event_ms, cause=cause)
+                if _gripper_moving(state):
+                    saw_moving = True
+
+            now_counter = self._counter(applied_fn) if ack_needed else 0
+            now_frame = self._counter(frame_fn) if frame_needed else 0
+            if ack_needed and not ack_done and now_counter > ack_before:
+                ack_done = True
+                # Require a telemetry frame published after the command was
+                # applied so state() cannot show the pre-command snapshot.
+                frame_baseline = now_frame
+            frame_done = ((not frame_needed)
+                          or (frame_baseline is not None
+                              and now_frame > frame_baseline))
+            confirmed = ack_done and frame_done
+
+            if isinstance(state, dict) and confirmed:
+                state_signature = (state.get("state"), state.get("grasped"))
+                state_changed = state_signature != before_signature
+                if grasp:
+                    if _gripper_grasping(state):
+                        return False
+                    if _gripper_settled_not_grasping(state):
+                        # With an explicit command ack + fresh frame this is a
+                        # real failed grasp (stalled/refused); without counters
+                        # require evidence the command actually moved the FSM.
+                        if had_counter or saw_moving or state_changed or before_grasping:
+                            raise _event_error(
+                                plan, event, event_index,
+                                "夹爪夹取失败：未进入力控夹持状态",
+                                elapsed_ms=event_ms)
+                else:
+                    if _gripper_settled_not_grasping(state):
+                        return False
+
+            now = self._clock()
+            if ack_needed and not ack_done and now >= ack_deadline:
+                _safe_stop_gripper(gripper)
+                raise _event_error(
+                    plan, event, event_index,
+                    f"等待夹爪取走{action_text}命令超时", elapsed_ms=event_ms)
+            if now >= deadline:
+                _safe_stop_gripper(gripper)
+                raise _event_error(
+                    plan, event, event_index,
+                    f"等待夹爪{action_text}完成超时 "
+                    f"({self._gripper_event_timeout_s:g}s)",
+                    elapsed_ms=event_ms)
+
+            # Keep the arm's joint-follow servo loop alive while the gripper
+            # acts; otherwise the firmware fails soft after 0.1 s without a
+            # command and the arm stops holding the event pose.
+            try:
+                self._arm.joint_follow(q_hold, zero_dq, kp_list, kd_list)
+            except litearm.TransportError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                _safe_stop_gripper(gripper)
+                raise _event_error(
+                    plan, event, event_index,
+                    f"夹爪事件期间机械臂保持失败: {type(exc).__name__}: {exc}",
+                    elapsed_ms=event_ms, cause=exc) from exc
+
+            remaining = deadline - now
+            step = self._gripper_poll_s
+            if remaining > 0.0:
+                step = min(step, remaining)
+            self._sleep(max(0.0, step))
 
 
 def _map_tool_playback_error(exc: ToolPlaybackError,
@@ -545,22 +1116,34 @@ def stream_trajectory(
     approach_tolerance_rad: float = TRAJECTORY_APPROACH_TOLERANCE_RAD,
     hold_tolerance_rad: float = TRAJECTORY_HOLD_TOLERANCE_RAD,
     fault_check_every: int = TRAJECTORY_FAULT_CHECK_EVERY,
+    gripper: Optional[Any] = None,
+    gripper_event_timeout_s: float = TRAJECTORY_GRIPPER_EVENT_TIMEOUT_S,
+    gripper_poll_s: float = TRAJECTORY_GRIPPER_POLL_S,
 ) -> dict:
     """按 `plan` 流式驱动机械臂; 返回线上 `res.v` 形状的结果字典。
 
     引擎是 `litearm_tool_trajectory.play()`; 接近/流式/保持的策略与进度由
     :class:`_PlaybackArm` 代理提供。`litearm.TransportError` 始终原样上抛。
+
+    `plan.events` 非空时, 每个事件会在到达对应采样点后通过 `gripper` 执行并
+    等待真实结果 (夹爪命令是排队返回的), 期间持续发送 `joint_follow` 保持臂
+    的伺服环; 没有夹爪会话会在任何运动之前以 `precondition` 拒绝。
     """
     clock = time.monotonic if clock is None else clock
     sleep = time.sleep if sleep is None else sleep
     total = plan.total
     duration_ms = int(round(plan.duration * 1000.0))
+    if plan.events and not (stop_event is not None and stop_event.is_set()):
+        check_gripper_preconditions(gripper, plan, total=total)
     proxy = _PlaybackArm(
         arm, plan,
         get_state=get_state, on_progress=on_progress,
         approach_speed=approach_speed, hold_speed=hold_speed,
         approach_tolerance_rad=approach_tolerance_rad,
-        hold_tolerance_rad=hold_tolerance_rad, rate_hz=rate_hz)
+        hold_tolerance_rad=hold_tolerance_rad, rate_hz=rate_hz,
+        gripper=gripper, stop_event=stop_event, clock=clock, sleep=sleep,
+        gripper_event_timeout_s=gripper_event_timeout_s,
+        gripper_poll_s=gripper_poll_s)
 
     try:
         stats = tool_play(
@@ -599,7 +1182,7 @@ def stream_trajectory(
         "frames": int(stats.frames),
         "lateTicks": int(stats.late_ticks),
         "elapsedMs": int(round(stats.elapsed_s * 1000.0)),
-        "interrupted": bool(stats.interrupted),
+        "interrupted": bool(stats.interrupted or proxy.stopped_during_event),
         "total": int(total),
     }
 

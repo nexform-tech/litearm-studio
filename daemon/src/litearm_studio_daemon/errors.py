@@ -15,6 +15,7 @@
 """
 from __future__ import annotations
 
+import math
 from typing import Any, Optional
 
 #: 本进程自造的错误类 (`UnknownCommandError` / `MotionBusyError` 等) 也走 `kind`,
@@ -63,6 +64,27 @@ def error_to_dict(exc: BaseException, method: Optional[str] = None) -> dict:
         if isinstance(val, bool) or not isinstance(val, int):
             continue
         out[key] = int(val)
+    # 夹爪事件失败 (stage="gripper") 带事件序号/动作/目标力, 界面据此说清
+    # 是哪一条事件、夹取多少牛顿失败。同样"有才填, 不猜"。
+    for attr, key in (("event_index", "eventIndex"),
+                      ("event_total", "eventTotal")):
+        val = getattr(exc, attr, None)
+        if isinstance(val, bool) or not isinstance(val, int):
+            continue
+        if int(val) > 0:
+            out[key] = int(val)
+    event_action = getattr(exc, "event_action", None)
+    if isinstance(event_action, str) and event_action:
+        out["eventAction"] = event_action
+    event_force_n = getattr(exc, "event_force_n", None)
+    if (not isinstance(event_force_n, bool)
+            and isinstance(event_force_n, (int, float))):
+        try:
+            finite = math.isfinite(float(event_force_n))
+        except OverflowError:
+            finite = False
+        if finite:
+            out["eventForceN"] = float(event_force_n)
     cause = getattr(exc, "cause", None)
     if cause is not None:
         out["causeKind"] = type(cause).__name__
@@ -89,9 +111,11 @@ class TrajectoryReplayError(DaemonError):
 
     除了可读的 `msg`, 还带进度定位:
 
-    * `stage` —— `precondition` | `approach` | `stream` | `hold` | `stop`；
+    * `stage` —— `precondition` | `approach` | `stream` | `gripper` | `hold` | `stop`；
     * `sample_index` / `sample_total` —— 失败时所在的 1 基采样点与总数；
     * `elapsed_ms` —— 失败时的轨迹时间 (毫秒)；
+    * `event_index` / `event_total` / `event_action` / `event_force_n` —— 夹爪
+      事件失败 (stage=`gripper`) 时所在事件 (1 基) 与动作/目标力；
     * `cause` —— 原始 SDK 异常 (若有; `error_to_dict` 会拆成 `causeKind`/`causeMsg`
       以及可能的 `causeCmd`/`causeCode`)。
     """
@@ -99,12 +123,19 @@ class TrajectoryReplayError(DaemonError):
     def __init__(self, message: str = "", *, stage: str = "",
                  sample_index: int = 1, sample_total: int = 0,
                  elapsed_ms: int = 0,
+                 event_index: int = 0, event_total: int = 0,
+                 event_action: str = "",
+                 event_force_n: Optional[float] = None,
                  cause: Optional[BaseException] = None):
         super().__init__(message)
         self.stage = str(stage)
         self.sample_index = int(sample_index)
         self.sample_total = int(sample_total)
         self.elapsed_ms = int(elapsed_ms)
+        self.event_index = int(event_index)
+        self.event_total = int(event_total)
+        self.event_action = str(event_action)
+        self.event_force_n = event_force_n
         self.cause = cause
 
 

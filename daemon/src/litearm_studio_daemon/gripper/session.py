@@ -247,6 +247,9 @@ class GripperSession:
         self._command_gate: Optional[Callable[[str], bool]] = None
         #: When a ``grasp`` with a hold time should let go, or ``None``.
         self._release_at: Optional[float] = None
+        #: Telemetry frame sequence: incremented on every published state frame
+        #: so a waiter can require a frame newer than the command it queued.
+        self._frame_seq = 0
         self._closed = False
 
         self._signals = _Signals(self)
@@ -675,6 +678,7 @@ class GripperSession:
     def _on_telemetry(self, frame: TelemetryFrame) -> None:
         with self._lock:
             self._last_frame = frame
+            self._frame_seq += 1
             release_at = self._release_at
         self._emit_state()
         if release_at is not None and time.monotonic() >= release_at:
@@ -1185,6 +1189,16 @@ class GripperSession:
     def estopped(self) -> bool:
         loop = self._loop
         return bool(loop is not None and loop.estopped)
+
+    def applied_commands(self) -> int:
+        """How many queued commands the worker has drained and applied."""
+        loop = self._loop
+        return int(getattr(loop, "applied_commands", 0)) if loop is not None else 0
+
+    def frame_seq(self) -> int:
+        """Sequence number of the last published telemetry/state frame."""
+        with self._lock:
+            return int(self._frame_seq)
 
     def heartbeat(self) -> None:
         """Tell the loop an operator's client is still there.
