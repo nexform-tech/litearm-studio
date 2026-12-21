@@ -336,7 +336,7 @@ litearm-studio-daemon --no-gripper
 **本地出包就一条命令**（需要 Docker）：
 
 ```bash
-make deb        # → packaging/dist/litearm-studio_<版本>_amd64.deb
+make deb        # → packaging/dist/litearm-studio_<版本>_<架构>.deb（amd64 或 arm64，跟随构建机）
 ```
 
 它做三件事：构建界面（`pnpm build`）、在**准备好的 Ubuntu 22.04 容器**里跑
@@ -367,7 +367,7 @@ make deb-image                            # 改过 packaging/deb.Dockerfile 之�
 换过构建镜像、动过打包脚本之后，拿发布产物当基准核一遍清单：
 
 ```bash
-gh release download v0.17.5 --pattern 'litearm-studio_0.17.5_amd64.deb'
+gh release download v0.17.5 --pattern 'litearm-studio_0.17.5_amd64.deb'   # arm64 换成 _arm64.deb
 pip install pyinstaller                     # 只有这个脚本需要它
 python scripts/compare_bundles.py litearm-studio_0.17.5_amd64.deb \
     packaging/dist/litearm-studio_*_amd64.deb \

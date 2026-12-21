@@ -43,13 +43,16 @@ STM32 固件 ──USB CDC（1d50:606f）──> CAN ──> 电机
 
 | 平台 | 文件 | 运行方式 |
 | :--- | :--- | :--- |
-| Ubuntu / Debian | `litearm-studio-<版本号>_amd64.deb` | `sudo apt install ./litearm-studio-<版本号>_amd64.deb` |
-| Windows | `litearm-studio-<版本号>-windows-amd64.exe` | 双击运行 |
-| 其他 Linux | `litearm-studio-<版本号>-linux-amd64` | `chmod +x` 后运行 |
+| Ubuntu / Debian（x86-64） | `litearm-studio-<版本号>_amd64.deb` | `sudo apt install ./litearm-studio-<版本号>_amd64.deb` |
+| Ubuntu / Debian（arm64） | `litearm-studio-<版本号>_arm64.deb` | `sudo apt install ./litearm-studio-<版本号>_arm64.deb` |
+| Windows（x86-64） | `litearm-studio-<版本号>-windows-amd64.exe` | 双击运行 |
+| 其他 Linux（x86-64） | `litearm-studio-<版本号>-linux-amd64` | `chmod +x` 后运行 |
+| 其他 Linux（arm64） | `litearm-studio-<版本号>-linux-arm64` | `chmod +x` 后运行 |
 
 `.deb` 还会装上桌面入口和 udev 规则，装了它就不必把用户加进 `dialout` 组。单文件版下载后没有
-执行权限，且需要 glibc 2.35 及以上（Ubuntu 22.04+、Debian 12+）；下载命令、校验方法、串口权限
-与首次激活见 [INSTALL_ZH.md](INSTALL_ZH.md)。
+执行权限，且需要 glibc 2.35 及以上（Ubuntu 22.04+、Debian 12+），x86-64 与 arm64 相同。arm64
+设备请按 `uname -m` 的输出（`aarch64`）选择对应文件；例如 Jetson Orin 需要 JetPack 6
+（Ubuntu 22.04）或更新版本。下载命令、校验方法、串口权限与首次激活见 [INSTALL_ZH.md](INSTALL_ZH.md)。
 
 程序是**自包含**的：不需要预装 Python，也不需要浏览器——本地程序会打开**自己的嵌入式应用窗口**。那个窗口属于这个程序，**关掉它就是退出程序**并释放串口。程序**不会**在退出时主动失能——机械臂保持退出时的状态；要让电机掉力矩，请先按「失能」或「STOP」。刷新页面不会退出。启动后会打印实际监听的地址，默认 `http://127.0.0.1:8765/`；端口被占用时会自动往后找并打印新端口，**以打印出的地址为准**。
 
