@@ -1,8 +1,17 @@
-import { Feather, House, Power, RotateCcw, Target, TriangleAlert } from 'lucide-react'
+import { useState } from 'react'
+import { ChevronDown, Feather, House, Power, RotateCcw, Target, TriangleAlert } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
 import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import { Toggle } from '@/components/ui/toggle'
 
 /** 一行六颗等宽大按钮（使能 / 零重力 / 复位 / 清除故障 / 回零点 / 就绪姿态），撑满卡片宽度。
@@ -66,6 +75,10 @@ export function ControlBar({
   toggleZeroGravity,
   readyPose,
   motionLocked = false,
+  readyPoseCustom = false,
+  readyPoseSaveBlockedReason = null,
+  onSaveReadyPose,
+  onRestoreDefaultReadyPose,
 }: {
   enabled: boolean
   toggleEnable: () => void
@@ -81,9 +94,55 @@ export function ControlBar({
   readyPose: () => void
   /** 示教轨迹回放进行中：锁定零重力、回零点与就绪姿态这些运动入口。 */
   motionLocked?: boolean
+  /** 当前就绪/折叠姿态是否为操作员自定义（否则为出厂默认）。 */
+  readyPoseCustom?: boolean
+  /** 「将当前姿态设为就绪/折叠姿态」被禁用的原因；null 表示可保存。 */
+  readyPoseSaveBlockedReason?: 'sim' | 'notConnected' | 'faulted' | 'notEnabled' | 'moving' | null
+  /** 保存当前实测姿态为就绪/折叠姿态；成功返回 null，被拒返回给操作员看的原因。 */
+  onSaveReadyPose?: () => string | null
+  /** 恢复出厂就绪姿态；不发送运动指令。 */
+  onRestoreDefaultReadyPose?: () => void
 }) {
   const { t } = useTranslation('solo')
   const lockedTitle = t('trajectory.motionLocked')
+  const [readyDialogOpen, setReadyDialogOpen] = useState(false)
+  const [confirmSaveOpen, setConfirmSaveOpen] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
+
+  const closeReadyDialog = () => {
+    setReadyDialogOpen(false)
+    setConfirmSaveOpen(false)
+    setSaveError(null)
+  }
+
+  const saveBlockedTitle =
+    readyPoseSaveBlockedReason === 'sim'
+      ? t('controlBar.readyPoseSaveDisabledSim')
+      : readyPoseSaveBlockedReason === 'notConnected'
+        ? t('controlBar.readyPoseSaveDisabledNotConnected')
+        : readyPoseSaveBlockedReason === 'faulted'
+          ? t('controlBar.readyPoseSaveDisabledFaulted')
+          : readyPoseSaveBlockedReason === 'notEnabled'
+            ? t('controlBar.readyPoseSaveDisabledNotEnabled')
+            : readyPoseSaveBlockedReason === 'moving'
+              ? t('controlBar.readyPoseSaveDisabledMoving')
+              : null
+  const saveDisabled = motionLocked || readyPoseSaveBlockedReason !== null
+  const saveDisabledTitle = motionLocked ? lockedTitle : (saveBlockedTitle ?? undefined)
+
+  const confirmSave = () => {
+    const error = onSaveReadyPose?.() ?? null
+    if (error) {
+      setSaveError(error)
+      return
+    }
+    closeReadyDialog()
+  }
+
+  const restoreDefault = () => {
+    onRestoreDefaultReadyPose?.()
+    closeReadyDialog()
+  }
 
   return (
     <Card className="@container flex-none flex-col gap-2.5 rounded-[0.875rem] px-[0.8125rem] py-[0.6875rem]">
@@ -160,18 +219,154 @@ export function ControlBar({
           {t('controlBar.home')}
         </Button>
 
-        <Button
-          type="button"
-          variant="outline"
-          onClick={readyPose}
-          disabled={motionLocked}
-          title={motionLocked ? lockedTitle : t('controlBar.readyPoseTitle')}
-          className={BIG_BUTTON}
-        >
-          <Target className={ICON} />
-          {t('controlBar.readyPose')}
-        </Button>
+        <div className="flex min-w-0">
+          <Button
+            type="button"
+            variant="outline"
+            onClick={readyPose}
+            disabled={motionLocked}
+            title={
+              motionLocked
+                ? lockedTitle
+                : readyPoseCustom
+                  ? t('controlBar.readyPoseTitleCustom')
+                  : t('controlBar.readyPoseTitle')
+            }
+            data-ready-pose={readyPoseCustom ? 'custom' : 'default'}
+            className={cn(BIG_BUTTON, 'w-auto! flex-1 rounded-r-none!')}
+          >
+            <Target className={ICON} />
+            {t('controlBar.readyPose')}
+            {readyPoseCustom ? (
+              <span
+                data-testid="ready-pose-custom-indicator"
+                aria-hidden="true"
+                className="size-1.5 flex-none rounded-full bg-[var(--info)]"
+              />
+            ) : null}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => {
+              setSaveError(null)
+              setConfirmSaveOpen(false)
+              setReadyDialogOpen(true)
+            }}
+            title={t('controlBar.readyPoseOptions')}
+            aria-label={t('controlBar.readyPoseOptions')}
+            data-testid="ready-pose-options"
+            className="h-11! w-6! min-w-0 flex-none cursor-pointer rounded-[0.6875rem]! rounded-l-none! border-l-0! px-0! font-semibold!"
+          >
+            <ChevronDown className={ICON} />
+          </Button>
+        </div>
       </div>
+
+      <Dialog
+        open={readyDialogOpen}
+        onOpenChange={(open) => {
+          if (open) {
+            setSaveError(null)
+            setConfirmSaveOpen(false)
+            setReadyDialogOpen(true)
+          } else {
+            closeReadyDialog()
+          }
+        }}
+      >
+        <DialogContent data-testid="ready-pose-dialog">
+          <DialogHeader>
+            <DialogTitle>
+              {confirmSaveOpen
+                ? t('controlBar.readyPoseSaveConfirmTitle')
+                : t('controlBar.readyPoseDialogTitle')}
+            </DialogTitle>
+            <DialogDescription>
+              {confirmSaveOpen
+                ? t('controlBar.readyPoseSaveConfirmBody')
+                : readyPoseCustom
+                  ? t('controlBar.readyPoseStateCustom')
+                  : t('controlBar.readyPoseStateDefault')}
+            </DialogDescription>
+          </DialogHeader>
+          {saveError ? (
+            <p
+              role="alert"
+              data-testid="ready-pose-error"
+              className="rounded-[0.5rem] bg-danger-soft px-2.5 py-1.5 text-[0.78125rem] leading-[1.4] text-danger"
+            >
+              {saveError}
+            </p>
+          ) : null}
+          <DialogFooter>
+            {confirmSaveOpen ? (
+              <>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="ready-pose-confirm-cancel"
+                  onClick={() => {
+                    setSaveError(null)
+                    setConfirmSaveOpen(false)
+                  }}
+                >
+                  {t('common:cancel')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  data-testid="ready-pose-confirm-save"
+                  onClick={confirmSave}
+                >
+                  {t('controlBar.readyPoseSaveConfirmAction')}
+                </Button>
+              </>
+            ) : (
+              <>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="ready-pose-close"
+                  onClick={closeReadyDialog}
+                >
+                  {t('common:close')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="ready-pose-restore-default"
+                  disabled={!readyPoseCustom}
+                  title={
+                    readyPoseCustom
+                      ? t('controlBar.readyPoseRestoreDefault')
+                      : t('controlBar.readyPoseRestoreDefaultDisabled')
+                  }
+                  onClick={restoreDefault}
+                >
+                  {t('controlBar.readyPoseRestoreDefault')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  data-testid="ready-pose-save-current"
+                  disabled={saveDisabled}
+                  title={saveDisabledTitle}
+                  onClick={() => {
+                    setSaveError(null)
+                    setConfirmSaveOpen(true)
+                  }}
+                >
+                  {t('controlBar.readyPoseSaveCurrent')}
+                </Button>
+              </>
+            )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {motionLocked ? (
         <div
