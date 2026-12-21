@@ -2123,6 +2123,10 @@ class Session:
         }
         if exc is not None:
             fields["error_kind"] = type(exc).__name__
+        elif m == "trajectory_replay" and isinstance(value, dict):
+            # 回放结果是几个小标量 (frames/lateTicks/elapsedMs/interrupted/total):
+            # 保留数值本身, 而不是 `describe_value` 的 dict 键名摘要。
+            fields["result"] = obs.redact.sanitize(value)
         else:
             fields["result"] = obs.describe_value(value)
         if exc is None:

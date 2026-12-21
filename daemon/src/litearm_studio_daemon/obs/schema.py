@@ -204,6 +204,8 @@ EVENTS: Final[Tuple[Tuple[str, str, str, str], ...]] = (
      "命令失败"),
     ("arm.command.superseded", KIND_COMMAND, "DEBUG",
      "命令被更新的目标取代"),
+    ("arm.trajectory.handoff", KIND_COMMAND, "INFO",
+     "轨迹回放结尾交接 (joint_follow → 保持)"),
 
     # -- activation
     ("arm.activate.succeeded", KIND_COMMAND, "INFO",
@@ -320,6 +322,7 @@ RECOVER_ERROR: Final[str] = "session.link.recover_error"
 COMMAND_SUCCEEDED: Final[str] = "arm.command.succeeded"
 COMMAND_FAILED: Final[str] = "arm.command.failed"
 COMMAND_SUPERSEDED: Final[str] = "arm.command.superseded"
+TRAJECTORY_HANDOFF: Final[str] = "arm.trajectory.handoff"
 
 ACTIVATE_SUCCEEDED: Final[str] = "arm.activate.succeeded"
 ACTIVATE_FAILED: Final[str] = "arm.activate.failed"
@@ -372,6 +375,7 @@ NOTABLE_COMMANDS: Final[frozenset] = frozenset({
     "enable", "disable", "estop", "home", "movej", "movej_sync", "movel", "move_path", "reset",
     "clear_faults", "save_params", "reset_factory_params", "zero_g_start",
     "zero_g_stop", "activate", "firmware_upgrade", "firmware_cancel",
+    "trajectory_replay",
 })
 
 

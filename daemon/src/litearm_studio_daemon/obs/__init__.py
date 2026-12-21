@@ -93,6 +93,7 @@ from .schema import (  # re-exported: emitters use `obs.CONNECT_STARTED`
     SESSION_CLOSED,
     STARTUP_REFUSED,
     STATE_SAMPLE,
+    TRAJECTORY_HANDOFF,
     UPGRADE_CRASHED,
     UPGRADE_FINISHED,
     UPGRADE_STARTED,

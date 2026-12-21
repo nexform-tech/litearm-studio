@@ -37,6 +37,7 @@ from litearm_tool_trajectory import (
     record as tool_record,
 )
 
+from . import obs
 from .errors import TrajectoryRecordError, TrajectoryReplayError
 from .sdk_motion import exact_move_timeout as _exact_move_timeout
 from .sdk_motion import sdk_motion_lock as _sdk_motion_lock
@@ -51,6 +52,10 @@ TRAJECTORY_KD = 1.0
 #: 接近起点与结尾保持的速度 (SDK `speed` 0..1)。
 TRAJECTORY_APPROACH_SPEED = 0.5
 TRAJECTORY_HOLD_SPEED = 0.3
+#: 结尾切到 MOVE_J 保持前, 用 `joint_follow` 在最后参考点驻留的时长 (秒)。
+#: 让固件参考与实测速度在软增益下收敛后再切换, 避免增益阶跃在末点激起抖动
+#: (issue #316)。取消/停止时不驻留, 保持停止响应。
+TRAJECTORY_HOLD_SETTLE_S = 0.2
 #: 接近/保持超时后的稳态残差容忍 (rad) —— 略大于 SDK 0.03 rad 的到位门限,
 #: 覆盖重力下垂造成的稳态误差; 超出才算真没到位。
 TRAJECTORY_APPROACH_TOLERANCE_RAD = 0.10
@@ -313,6 +318,8 @@ class _PlaybackArm(_ArmProxy):
     * 状态读取走 daemon 缓存 (`get_state`), 不额外读串口;
     * `movej_sync` 首次调用是接近起点, 流式之后是结尾保持 (保持走 `movej`):
       按行程设置 `arm.move_timeout`, 超时后按缓存状态容忍稳态残差;
+    * 结尾保持目标取最后下发的 `joint_follow` 参考点 (不用缓存里的实测 q),
+      切换前先在软增益下驻留一小段, 使参考/速度连续再交接 (issue #316);
     * 流式失败或机械臂故障时拦下结尾保持;
     * `joint_follow` 的节拍用来发 `trajectory_progress` 进度帧并记录失败位置。
     """
@@ -324,7 +331,10 @@ class _PlaybackArm(_ArmProxy):
                  hold_speed: float,
                  approach_tolerance_rad: float,
                  hold_tolerance_rad: float,
-                 rate_hz: float) -> None:
+                 rate_hz: float,
+                 clock: Optional[Callable[[], float]] = None,
+                 sleep: Optional[Callable[[float], None]] = None,
+                 stop_event: Optional[threading.Event] = None) -> None:
         super().__init__(arm)
         self._get_state = get_state
         self._on_progress = on_progress
@@ -333,6 +343,9 @@ class _PlaybackArm(_ArmProxy):
         self._approach_tol = float(approach_tolerance_rad)
         self._hold_tol = float(hold_tolerance_rad)
         self._rate_hz = float(rate_hz)
+        self._clock = time.monotonic if clock is None else clock
+        self._sleep = time.sleep if sleep is None else sleep
+        self._stop_event = stop_event
         self._samples = plan.samples
         self._total = len(self._samples)
         self._times = [s.t for s in self._samples]
@@ -347,6 +360,10 @@ class _PlaybackArm(_ArmProxy):
         self.last_traj_t = 0.0
         self.stream_failed = False
         self.hold_error: Optional[BaseException] = None
+        self.last_stream_target: Optional[List[float]] = None
+        self._last_kp: Optional[List[float]] = None
+        self._last_kd: Optional[List[float]] = None
+        self.settle_frames = 0
 
     def get_state(self, refresh: bool = False, timeout: float = 0.5) -> Any:
         return _attr_state(_latest_state(self._get_state))
@@ -421,18 +438,107 @@ class _PlaybackArm(_ArmProxy):
                 return
             raise
 
+    def _stop_requested(self) -> bool:
+        return self._stop_event is not None and self._stop_event.is_set()
+
+    @staticmethod
+    def _residual(measured: Optional[Sequence[float]],
+                  target: Sequence[float]) -> Optional[float]:
+        if measured is None or len(measured) != len(target):
+            return None
+        return max(abs(float(a) - float(b)) for a, b in zip(measured, target))
+
+    def _hold_target(self, target: List[float]) -> List[float]:
+        """结尾保持目标: 最后下发的 `joint_follow` 参考点 (不是实测快照)。"""
+        last = self.last_stream_target
+        if last is not None and len(last) == len(target):
+            return list(last)
+        return list(target)
+
+    def _settle(self, target: List[float]) -> None:
+        """在末参考点按流式软增益驻留一小段, 让固件参考与速度收敛后再切 MOVE_J。"""
+        n = len(target)
+        kp = (self._last_kp if self._last_kp is not None and len(self._last_kp) == n
+              else [TRAJECTORY_KP] * n)
+        kd = (self._last_kd if self._last_kd is not None and len(self._last_kd) == n
+              else [TRAJECTORY_KD] * n)
+        dq = [0.0] * n
+        frames = max(1, int(round(TRAJECTORY_HOLD_SETTLE_S * self._rate_hz)))
+        period = 1.0 / self._rate_hz
+        deadline = self._clock()
+        for _ in range(frames):
+            if self._stop_requested():
+                break
+            self._arm.joint_follow(list(target), list(dq), list(kp), list(kd))
+            self.settle_frames += 1
+            if _faulted(_latest_state(self._get_state)):
+                break
+            deadline += period
+            now = self._clock()
+            delay = deadline - now
+            if delay > 0.0:
+                self._sleep(delay)
+            else:
+                deadline = now
+
+    def _emit_handoff(self, hold_target: List[float],
+                      measured: Optional[List[float]],
+                      initial_residual: Optional[float],
+                      speed: float) -> None:
+        residual = self._residual(measured, hold_target)
+        if residual is not None:
+            body = (f"轨迹回放结尾交接: 保持目标=最后流式参考, "
+                    f"残差={residual:.3f} rad")
+        else:
+            body = "轨迹回放结尾交接: 保持目标=最后流式参考 (无实测状态)"
+        obs.emit(
+            obs.TRAJECTORY_HANDOFF,
+            body=body,
+            fields={
+                "method": "trajectory_replay",
+                "hold_target": list(hold_target),
+                "measured_q": list(measured) if measured is not None else None,
+                "residual_rad": residual,
+                "initial_residual_rad": initial_residual,
+                "settle_frames": int(self.settle_frames),
+                "settle_ms": int(round(self.settle_frames / self._rate_hz * 1000.0)),
+                "hold_speed": float(speed),
+                "speed": float(self._speed),
+                "sample_total": int(self._total),
+            })
+
     def _hold(self, target: List[float], speed: float) -> None:
         state = _latest_state(self._get_state)
         if self.stream_failed or _faulted(state):
             # 流式失败或机械臂故障后不许发保持 (可能掩盖故障或发不安全的目标)。
             return
-        # 保持目标取最近实测关节角 (读不到才退回工具给的末采样点): 流式结束时
-        # 臂可能还落后于最后目标, 直接保持到实测位置比再拽一下更安全。
-        measured = _q(state, len(target))
-        hold_target = measured if measured is not None else target
+        # 保持目标取最后下发的 joint_follow 参考点, 不取缓存里的实测 q:
+        # 固件 MOVE_J 的 S 曲线从当前参考 q_ref 起步, 目标若是滞后/过期的实测
+        # 快照会在交接时把参考反向拽回去并激起抖动 (issue #316)。
+        hold_target = self._hold_target(target)
+        initial_residual = self._residual(
+            _q(state, len(hold_target)), hold_target)
         self.phase = "hold"
         self._emit("hold", self._total, self._duration_ms)
-        travel = self._travel(hold_target, fallback_estimate=False)
+        # 切换前先用 joint_follow 在末参考点驻留一小段 (取消/停止时不驻留,
+        # 保持停止响应), 让参考与速度在软增益下收敛, 减小增益阶跃。
+        if not self._stop_requested():
+            try:
+                self._settle(hold_target)
+            except Exception as exc:  # noqa: BLE001 - 工具会吞掉保持异常, 这里记下
+                self.hold_error = exc
+                raise
+        state = _latest_state(self._get_state)
+        if _faulted(state):
+            detail = str(_field(state, "fault_detail", "") or "")
+            exc = litearm.MotorFaultError(
+                "结尾保持前检测到机械臂故障" + (f": {detail}" if detail else ""))
+            self.hold_error = exc
+            raise exc
+        measured = _q(state, len(hold_target))
+        self._emit_handoff(hold_target, measured, initial_residual, speed)
+        residual = self._residual(measured, hold_target)
+        travel = residual if residual is not None else 0.0
         budget = max(
             TRAJECTORY_HOLD_TIMEOUT_MIN_S,
             travel / (self._hold_speed * TRAJECTORY_SPEED_LIMIT_RAD_S)
@@ -475,6 +581,9 @@ class _PlaybackArm(_ArmProxy):
         except Exception:
             self.stream_failed = True
             raise
+        self.last_stream_target = [float(v) for v in q]
+        self._last_kp = [float(v) for v in kp]
+        self._last_kd = [float(v) for v in kd]
         self.frames += 1
         if tick == 0 or (tick + 1) % 10 == 0 or tick == self._n_ticks - 1:
             self._emit("stream", current, elapsed_ms)
@@ -560,7 +669,8 @@ def stream_trajectory(
         get_state=get_state, on_progress=on_progress,
         approach_speed=approach_speed, hold_speed=hold_speed,
         approach_tolerance_rad=approach_tolerance_rad,
-        hold_tolerance_rad=hold_tolerance_rad, rate_hz=rate_hz)
+        hold_tolerance_rad=hold_tolerance_rad, rate_hz=rate_hz,
+        clock=clock, sleep=sleep, stop_event=stop_event)
 
     try:
         stats = tool_play(

@@ -170,6 +170,57 @@ def test_a_command_records_method_arguments_and_outcome(logging_daemon) -> None:
     assert entry["span_id"]
 
 
+def test_trajectory_replay_success_is_info_with_handoff_event(
+        logging_daemon, monkeypatch) -> None:
+    session, tmp_path = logging_daemon
+
+    class FakeClock:
+        def __init__(self) -> None:
+            self.now = 0.0
+
+        def __call__(self) -> float:
+            return self.now
+
+        def sleep(self, dt: float) -> None:
+            self.now += max(0.0, float(dt))
+
+    session.execute("enable", {})
+    assert _wait(lambda: (session.state() or {}).get("enabled") is True)
+    clock = FakeClock()
+    session._trajectory_clock = clock
+    session._trajectory_sleep = clock.sleep
+    arm = session._arm
+    monkeypatch.setattr(arm, "movej_sync", lambda q, speed=1.0: None)
+    monkeypatch.setattr(arm, "movej", lambda q, speed=1.0: None)
+    monkeypatch.setattr(arm, "joint_follow", lambda q, dq, kp, kd: None)
+    try:
+        result = session.execute("trajectory_replay", {
+            "samples": [
+                {"t": 0.0, "q": [0.0] * 7, "dq": [0.0] * 7},
+                {"t": 0.01, "q": [0.1] * 7, "dq": [0.0] * 7},
+            ],
+            "speed": 1.0,
+        })
+    finally:
+        session._trajectory_clock = None
+        session._trajectory_sleep = None
+    rows = records(tmp_path)
+    ok = [row for row in rows
+          if row["event"] == obs.COMMAND_SUCCEEDED
+          and row["fields"]["method"] == "trajectory_replay"]
+    assert ok
+    entry = ok[0]
+    assert entry["severity"] == "INFO"
+    assert entry["fields"]["args"] == {"speed": 1.0, "sample_count": 2}
+    assert entry["fields"]["result"]["frames"] == result["frames"]
+    assert entry["fields"]["result"]["total"] == 2
+    assert entry["fields"]["result"]["interrupted"] is False
+    handoff = find(rows, obs.TRAJECTORY_HANDOFF)
+    assert handoff
+    assert handoff[0]["fields"]["sample_total"] == 2
+    assert handoff[0]["fields"]["hold_target"] == pytest.approx([0.1] * 7)
+
+
 def test_a_failed_command_is_an_error_record(logging_daemon) -> None:
     session, tmp_path = logging_daemon
     with pytest.raises(Exception):
