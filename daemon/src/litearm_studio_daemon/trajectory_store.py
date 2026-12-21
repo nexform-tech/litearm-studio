@@ -3,11 +3,16 @@
 为什么不再只放页面的 `localStorage` (PR #292 review 第 14 条): `localStorage` 按
 **源** (scheme + host + port) 隔离。daemon 在 8765 被占用时会退到 8766 / 8767
 (`ports` / `server.run`), 页面源跟着变, 之前存的轨迹就"不见了" —— 操作员会以为
-录好的示教被删了。放到本地程序的配置目录之后, 换端口、重启 daemon 都还认得那份库;
+录好的示教被删了。放到本地程序的用户数据目录之后, 换端口、重启 daemon 都还认得那份库;
 页面那份 `localStorage` 降级为离线兜底 (前端负责)。
 
-文件位置与机械臂端口记录同构 (`$XDG_CONFIG_HOME/litearm-studio/trajectories.json`),
-用 `LITEARM_STUDIO_TRAJECTORIES_PATH` 覆盖 —— 测试与"配置放别处"的操作员都要能改。
+文件放在平台的用户数据目录 (`paths.default_data_dir()`): Linux
+`$XDG_DATA_HOME/litearm-studio`, 默认 `~/.local/share/litearm-studio`; macOS
+`~/Library/Application Support/litearm-studio`; Windows
+`%LOCALAPPDATA%\\litearm-studio`。用 `LITEARM_STUDIO_TRAJECTORIES_PATH` 覆盖 ——
+测试与"数据放别处"的操作员都要能改。旧版本放在配置目录
+(`$XDG_CONFIG_HOME/litearm-studio` / `~/.config/litearm-studio`) 的那份在第一次
+`load()` 时自动迁移过来 (`paths.migrate_legacy_file`)。
 读一份坏文件**不抛**: 认不出来就当作空库, 不弄崩 daemon 也不删文件。
 """
 from __future__ import annotations
@@ -21,6 +26,7 @@ import threading
 from pathlib import Path
 from typing import Any, List, Optional
 
+from . import paths
 from litearm_tool_trajectory import (
     Sample as ToolSample,
     Trajectory as ToolTrajectory,
@@ -42,13 +48,18 @@ MAX_LIBRARY_BYTES = 32 * 1024 * 1024
 
 
 def default_store_path() -> Path:
-    """``$XDG_CONFIG_HOME/litearm-studio/trajectories.json``, expanded."""
-    override = os.environ.get(STORE_ENV)
+    """``paths.default_data_dir()/trajectories.json``, or the env override.
+
+    Linux ``$XDG_DATA_HOME/litearm-studio`` (default
+    ``~/.local/share/litearm-studio``), macOS
+    ``~/Library/Application Support/litearm-studio``, Windows
+    ``%LOCALAPPDATA%\\litearm-studio``.  Existing files in the legacy config
+    directory are migrated automatically on first load.
+    """
+    override = os.environ.get(STORE_ENV, "").strip()
     if override:
         return Path(override).expanduser()
-    base = os.environ.get("XDG_CONFIG_HOME")
-    root = Path(base).expanduser() if base else Path.home() / ".config"
-    return root / "litearm-studio" / "trajectories.json"
+    return paths.default_data_dir() / "trajectories.json"
 
 
 def _finite_number(value: Any) -> Any:
@@ -145,18 +156,25 @@ def validate_library(value: Any) -> List[dict]:
 class TrajectoryStore:
     """轨迹库的文件存取 —— 读写都在锁里, 写盘用临时文件 + ``os.replace``。
 
-    ⚠ 构造**不碰磁盘**: 无界面/未录制时不该因为配置目录不可写就让 daemon 起不来;
+    ⚠ 构造**不碰磁盘**: 无界面/未录制时不该因为数据目录不可写就让 daemon 起不来;
     也只有真正请求 `/api/trajectories` 时才需要这份文件。
     """
 
     def __init__(self, path: Optional[Path] = None) -> None:
         self.path = Path(path) if path is not None else default_store_path()
+        self._legacy_path = (
+            paths.legacy_store_path("trajectories.json")
+            if path is None and not os.environ.get(STORE_ENV, "").strip()
+            else None
+        )
         self._lock = threading.Lock()
 
     # ------------------------------------------------------------------ reading
     def load(self) -> List[dict]:
         """读回整份轨迹库; 缺失/损坏/形状不对一律当作空库 (并记一条警告)。"""
         with self._lock:
+            if self._legacy_path is not None:
+                paths.migrate_legacy_file(self.path, self._legacy_path)
             try:
                 text = self.path.read_text(encoding="utf-8")
             except FileNotFoundError:

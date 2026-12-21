@@ -2,9 +2,13 @@
 
 与示教轨迹库 (`trajectory_store.py`) 同一条理由: `localStorage` 按**源** (scheme +
 host + port) 隔离, daemon 在 8765 被占用时会退到 8766 / 8767, 页面源一变, 之前记的
-路点就"不见了"。这里把当前工作路点列表存到
-`$XDG_CONFIG_HOME/litearm-studio/waypoints.json`, 用 `LITEARM_STUDIO_WAYPOINTS_PATH`
-覆盖 —— 换端口、重启 daemon 都还认得。
+路点就"不见了"。这里把当前工作路点列表存到平台的用户数据目录
+(`paths.default_data_dir()`): Linux `$XDG_DATA_HOME/litearm-studio`, 默认
+`~/.local/share/litearm-studio`; macOS `~/Library/Application Support/litearm-studio`;
+Windows `%LOCALAPPDATA%\\litearm-studio`。用 `LITEARM_STUDIO_WAYPOINTS_PATH`
+覆盖 —— 换端口、重启 daemon 都还认得。旧版本放在配置目录
+(`$XDG_CONFIG_HOME/litearm-studio` / `~/.config/litearm-studio`) 的那份在第一次
+`load()` 时自动迁移过来 (`paths.migrate_legacy_file`)。
 
 读一份坏文件**不抛**: 认不出来就当作空列表, 不弄崩 daemon 也不删文件。
 """
@@ -19,6 +23,8 @@ import threading
 from pathlib import Path
 from typing import Any, List, Optional
 
+from . import paths
+
 log = logging.getLogger("litearm_studio_daemon.waypoint_store")
 
 #: Environment override for the waypoint list's location.
@@ -31,13 +37,17 @@ MAX_POSES_BYTES = 64 * 1024
 
 
 def default_store_path() -> Path:
-    """``$XDG_CONFIG_HOME/litearm-studio/waypoints.json``, expanded."""
-    override = os.environ.get(STORE_ENV)
+    """平台用户数据目录下的 ``waypoints.json``, expanded.
+
+    Linux `$XDG_DATA_HOME/litearm-studio`, 默认 `~/.local/share/litearm-studio`;
+    macOS `~/Library/Application Support/litearm-studio`;
+    Windows `%LOCALAPPDATA%\\litearm-studio`。`LITEARM_STUDIO_WAYPOINTS_PATH`
+    覆盖默认位置 (此时不迁移旧配置目录里的文件)。
+    """
+    override = os.environ.get(STORE_ENV, "").strip()
     if override:
         return Path(override).expanduser()
-    base = os.environ.get("XDG_CONFIG_HOME")
-    root = Path(base).expanduser() if base else Path.home() / ".config"
-    return root / "litearm-studio" / "waypoints.json"
+    return paths.default_data_dir() / "waypoints.json"
 
 
 def _finite_number(value: Any) -> Any:
@@ -77,17 +87,25 @@ def validate_poses(value: Any) -> List[List[Any]]:
 class WaypointStore:
     """路点列表的文件存取 —— 读写都在锁里, 写盘用临时文件 + ``os.replace``。
 
-    ⚠ 构造**不碰磁盘**: 没有路点时不该因为配置目录不可写就让 daemon 起不来;
+    ⚠ 构造**不碰磁盘**: 没有路点时不该因为数据目录不可写就让 daemon 起不来;
     也只有真正请求 `/api/waypoints` 时才需要这份文件。
     """
 
     def __init__(self, path: Optional[Path] = None) -> None:
         self.path = Path(path) if path is not None else default_store_path()
+        # 只有用默认位置 (且没被环境变量覆盖) 时才迁移旧配置目录里的文件。
+        self._legacy_path = (
+            paths.legacy_store_path("waypoints.json")
+            if path is None and not os.environ.get(STORE_ENV, "").strip()
+            else None
+        )
         self._lock = threading.Lock()
 
     def load(self) -> List[List[Any]]:
         """读回路点列表; 缺失/损坏/形状不对一律当作空列表 (并记一条警告)。"""
         with self._lock:
+            if self._legacy_path is not None:
+                paths.migrate_legacy_file(self.path, self._legacy_path)
             try:
                 text = self.path.read_text(encoding="utf-8")
             except FileNotFoundError:

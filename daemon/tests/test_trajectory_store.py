@@ -52,25 +52,57 @@ def _with_samples(samples):
 def test_default_store_follows_the_env_override(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(trajectory_store.STORE_ENV, str(tmp_path / "custom.json"))
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     assert default_store_path() == tmp_path / "custom.json"
 
 
-def test_default_store_follows_xdg_config_home(
+def test_default_store_follows_xdg_data_home(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(trajectory_store.STORE_ENV, raising=False)
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
     assert (default_store_path()
-            == tmp_path / "cfg" / "litearm-studio" / "trajectories.json")
+            == tmp_path / "data" / "litearm-studio" / "trajectories.json")
 
 
-def test_default_store_falls_back_to_home_config(
+def test_default_store_falls_back_to_home_local_share(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(trajectory_store.STORE_ENV, raising=False)
-    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
     home = tmp_path / "home"
     monkeypatch.setenv("HOME", str(home))
-    assert default_store_path() == home / ".config" / "litearm-studio" / "trajectories.json"
+    assert (default_store_path()
+            == home / ".local" / "share" / "litearm-studio" / "trajectories.json")
+
+
+def test_store_migrates_a_legacy_config_file_on_load(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(trajectory_store.STORE_ENV, raising=False)
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    legacy = tmp_path / "cfg" / "litearm-studio" / "trajectories.json"
+    legacy.parent.mkdir(parents=True)
+    library = [_trajectory()]
+    legacy.write_text(json.dumps(library), encoding="utf-8")
+    new_path = tmp_path / "data" / "litearm-studio" / "trajectories.json"
+
+    assert TrajectoryStore().load() == library
+    assert new_path.exists()
+    assert json.loads(new_path.read_text(encoding="utf-8")) == library
+    assert not legacy.exists()
+
+
+def test_store_does_not_migrate_legacy_file_with_env_override(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(trajectory_store.STORE_ENV, str(tmp_path / "custom.json"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "cfg"))
+    legacy = tmp_path / "cfg" / "litearm-studio" / "trajectories.json"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text(json.dumps([_trajectory()]), encoding="utf-8")
+
+    assert TrajectoryStore().load() == []
+    assert legacy.exists()
+    assert not (tmp_path / "custom.json").exists()
 
 
 def test_store_round_trips_the_library(tmp_path: Path) -> None:
