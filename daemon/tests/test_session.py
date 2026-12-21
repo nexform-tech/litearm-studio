@@ -1535,6 +1535,56 @@ def test_zero_gravity_ends_when_the_sdk_says_it_ended(fake_session: Session) -> 
         assert fake_session._zero_g_active_locked() is False
 
 
+@pytest.mark.parametrize("method", ["disable", "estop"])
+def test_energy_down_stops_zero_gravity_keepalive(
+        fake_session: Session, method: str) -> None:
+    """失能/急停必须停 SDK 零重力保活并清会话记录, 否则后续命令被守卫拦住 (#324)。"""
+    fake_session.execute("enable", {})
+    fake_session.execute("zero_g_start", {})
+    assert _wait(lambda: (fake_session.state() or {}).get("state") == "zero_gravity")
+    arm = fake_session._arm
+
+    fake_session.execute(method, {})
+
+    assert arm.zero_g_active is False
+    assert fake_session._zero_g_since is None
+    assert _wait(lambda: (fake_session.state() or {}).get("state") != "zero_gravity")
+
+    # 固件已离开零重力 ⇒ 后续 enable 不能再被 SDK 的 ZeroGActiveError 拦住。
+    assert fake_session.execute("enable", {}) is None
+    assert _wait(lambda: (fake_session.state() or {}).get("state") != "zero_gravity")
+
+
+def test_energy_down_cleanup_failure_does_not_mask_disable(
+        fake_session: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    """zero_g_stop 抛错时 disable 仍须成功、降能量帧已发、会话零重力记录已清。"""
+    fake_session.execute("enable", {})
+    fake_session.execute("zero_g_start", {})
+    assert _wait(lambda: (fake_session.state() or {}).get("state") == "zero_gravity")
+    arm = fake_session._arm
+    calls: list[str] = []
+    real_disable = arm.disable
+    real_stop = arm.zero_g_stop
+
+    def recording_disable() -> None:
+        calls.append("disable")
+        real_disable()
+
+    def failing_stop(*args, **kwargs) -> None:
+        real_stop(*args, **kwargs)   # SDK 真实报错路径同样先清 active 再抛
+        raise RuntimeError("零重力退出帧发送失败")
+
+    monkeypatch.setattr(arm, "disable", recording_disable)
+    monkeypatch.setattr(arm, "zero_g_stop", failing_stop)
+
+    assert fake_session.execute("disable", {}) is None
+
+    assert calls == ["disable"]
+    assert arm.zero_g_active is False
+    assert fake_session._zero_g_since is None
+    assert (fake_session.state() or {}).get("state") != "zero_gravity"
+
+
 # ------------------------------------------------------------------ 状态推送
 
 def test_state_push_rate_feeds_the_3d_preview() -> None:
