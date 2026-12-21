@@ -42,7 +42,7 @@ The relevant facts come from the repository at the time of writing:
 | A second launch reuses an existing daemon only when the version and the session kind match (`instance.is_same_instance`). | A restart must wait for the old process to exit; otherwise the new version starts a second daemon and the old one keeps the serial port. |
 | Closing the window exits the program. Exit releases the serial port and does not disable the arm, but it always disables the gripper (`server._teardown`). | Restarting during a grasp drops the object. Restarting mid-motion is unsafe. |
 | `activation.py` is currently the only module that makes outbound requests, and its documentation says so. | The updater adds a second outbound path. The security and privacy documentation must change with it. |
-| The release workflow builds on `ubuntu-22.04` and `windows-latest` in a matrix, and each leg uploads its own assets. | A per-platform update manifest can be generated and uploaded by each leg without a shared job. |
+| The release workflow builds on `ubuntu-22.04`, `ubuntu-22.04-arm` and `windows-latest` in a matrix. | The build legs hand their artifacts to one `publish` job, which writes the checksums and the update manifest once. |
 | The Windows executable is not code-signed; `docs/INSTALL.md` documents the SmartScreen prompt. | An automatic update can launch an unsigned executable. Code signing is a separate decision and is recommended. |
 | The repository and its releases are on GitHub, which may be slow or unreachable in some customer networks. | The default manifest can be on GitHub, but the updater must support a mirror base URL. |
 
@@ -65,16 +65,17 @@ release notes for the first OTA release must say this explicitly.
 
 ## 3. Recommended design
 
-The recommendation is a small updater in the daemon, a per-platform manifest
-attached to every GitHub release, a startup check through the
-`releases/latest/download` route, and platform-specific installers.
+The recommendation is a small updater in the daemon, one manifest attached to
+every GitHub release, a startup check through the `releases/latest/download`
+route, and platform-specific installers.
 
 ### 3.1 Update flow
 
 ```
 startup
   └─ daemon.updates.Updater (background thread)
-       ├─ GET {base}latest-<platform>.json over HTTPS, 5 s timeout
+       ├─ GET {base}latest.json over HTTPS, 5 s timeout
+       │    (on HTTP 404: GET {base}latest-<platform>.json)
        ├─ validate the manifest and compare versions
        ├─ keep the state in memory and expose it through /api/update
        └─ optionally broadcast one update notification frame over the WebSocket
@@ -94,38 +95,62 @@ silent: it writes a log record and leaves the UI without an update notice.
 
 ### 3.2 Release manifest
 
-Generate one manifest per platform and attach it to the release:
+Each release carries one manifest, `latest.json`, covering every platform:
 
 ```json
 {
-  "schema": 1,
-  "platform": "windows-amd64",
-  "kind": "exe",
+  "schema": 2,
   "channel": "stable",
   "version": "0.27.0",
   "tag": "v0.27.0",
   "notesUrl": "https://github.com/nexform-tech/litearm-studio/releases/tag/v0.27.0",
   "minimumVersion": null,
-  "asset": {
-    "name": "litearm-studio-0.27.0-windows-amd64.exe",
-    "url": "https://github.com/nexform-tech/litearm-studio/releases/download/v0.27.0/litearm-studio-0.27.0-windows-amd64.exe",
-    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-    "size": 21897752
+  "platforms": {
+    "windows-amd64": {
+      "kind": "exe",
+      "asset": {
+        "name": "litearm-studio-0.27.0-windows-amd64.exe",
+        "url": "https://github.com/nexform-tech/litearm-studio/releases/download/v0.27.0/litearm-studio-0.27.0-windows-amd64.exe",
+        "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "size": 21897752
+      }
+    },
+    "linux-amd64-deb": {
+      "kind": "deb",
+      "asset": {
+        "name": "litearm-studio_0.27.0_amd64.deb",
+        "url": "https://github.com/nexform-tech/litearm-studio/releases/download/v0.27.0/litearm-studio_0.27.0_amd64.deb",
+        "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "size": 21897752
+      }
+    }
   }
 }
 ```
 
-The file names are fixed per platform:
+The `platforms` map has one entry per platform key:
 
-| Platform key | Manifest asset | Used by |
-| :--- | :--- | :--- |
-| `windows-amd64` | `latest-windows-amd64.json` | Windows one-file executable |
-| `linux-amd64` | `latest-linux-amd64.json` | Linux portable one-file executable |
-| `linux-amd64-deb` | `latest-linux-amd64-deb.json` | Debian package installed under `/usr/lib/litearm-studio` |
+| Platform key | Used by |
+| :--- | :--- |
+| `windows-amd64` | Windows one-file executable |
+| `linux-amd64` | Linux portable one-file executable, x86-64 |
+| `linux-amd64-deb` | Debian package installed under `/usr/lib/litearm-studio`, x86-64 |
+| `linux-arm64` | Linux portable one-file executable, arm64 |
+| `linux-arm64-deb` | Debian package installed under `/usr/lib/litearm-studio`, arm64 |
 
 The client derives `platform` from `sys.platform` and `platform.machine()`. It
-must reject an unknown platform and a manifest whose `platform` or `kind` does
-not match the running installation.
+must reject an unknown platform and an entry whose `kind` does not match the
+running installation.
+
+**Per-platform manifests and the transition.** Releases up to v0.33.x carry
+only schema 1 manifests, one file per platform (`latest-<platform>.json`),
+with `platform`, `kind` and `asset` at the top level. The client tries
+`latest.json` first and falls back to `latest-<platform>.json` only on HTTP
+404, so it keeps updating from old releases and from a mirror that has not
+synced the combined file yet. The release workflow publishes both shapes
+during the transition; once clients older than the combined-manifest support
+have been upgraded, the per-platform files are dropped from new releases.
+Dropping them earlier would strand the clients that only know schema 1.
 
 **Signing keys.** A signed manifest carries an optional `signature` object:
 
@@ -176,8 +201,11 @@ than enforcing it.
 
 The manifest must stay backward compatible. The manifest generator on the
 release branch may be newer than the updater installed on a customer machine.
-Keep `schema: 1` and add only optional fields; remove or rename a required
-field only after every supported client has been forced past the old schema.
+Schema 1 stays accepted: add only optional fields to it, and remove or rename
+a required field only after every supported client has been forced past the
+old schema. A new schema, such as 2 for the combined manifest, is a separate
+document; clients that do not know it are served the old file during the
+transition.
 
 ### 3.3 Daemon changes
 
@@ -185,7 +213,8 @@ Add `daemon/src/litearm_studio_daemon/updates.py`. The module has four jobs:
 
 1. Parse and validate the manifest. Reject a non-HTTPS URL, a malformed
    version, a short or non-hex `sha256`, a non-positive `size`, an unknown
-   `schema`, and a platform or kind mismatch.
+   `schema`, a platform or kind mismatch, and a combined manifest that has no
+   entry for this platform.
 2. Own the state machine:
    `disabled | idle | checking | up-to-date | available | downloading | ready |
    applying | error`.
@@ -421,45 +450,45 @@ same actions.
 
 ### 3.5 Release workflow changes
 
-Add `packaging/update_manifest.py`. It reads an asset file, computes its
-SHA-256 and size, and writes one manifest. Run it after `Checksums` and before
-`Attach artifacts`, so the manifest files are not hashed by
-`packaging/checksums.py`:
+The `package` job builds the artifacts on a three-leg matrix and hands each
+leg's files to a single `publish` job as workflow artifacts. The `publish` job
+sees every artifact, so it writes the release metadata once:
+
+1. `packaging/checksums.py upload` writes one `SHA256SUMS` file with one
+   `<hex>  <name>` line per artifact. Users verify a download with
+   `sha256sum -c --ignore-missing SHA256SUMS`. Earlier releases published a
+   `.sha256` sidecar next to each artifact because the matrix legs raced to
+   overwrite a shared file; one publish job removes the race.
+2. `packaging/update_manifest.py` writes one schema 1 manifest per platform into
+   a scratch directory and then merges them into the schema 2 `latest.json`:
 
 ```bash
-# Working directory: repository root, after Packaging and Checksums.
+# Working directory: repository root, with every artifact in upload/.
 python packaging/update_manifest.py \
   --version "$VERSION" \
   --platform windows-amd64 \
   --kind exe \
   --asset "upload/litearm-studio-${VERSION#v}-windows-amd64.exe" \
-  --out upload/latest-windows-amd64.json
+  --out "$legacy/latest-windows-amd64.json"
+
+python packaging/update_manifest.py --merge "$legacy"/latest-*.json \
+  --out upload/latest.json
 ```
 
-The Linux leg writes two manifests:
-
-```bash
-# Working directory: repository root, after Packaging and Checksums.
-python packaging/update_manifest.py \
-  --version "$VERSION" \
-  --platform linux-amd64 \
-  --kind exe \
-  --asset "upload/litearm-studio-${VERSION#v}-linux-amd64" \
-  --out upload/latest-linux-amd64.json
-
-python packaging/update_manifest.py \
-  --version "$VERSION" \
-  --platform linux-amd64-deb \
-  --kind deb \
-  --asset "upload/litearm-studio_${VERSION#v}_amd64.deb" \
-  --out upload/latest-linux-amd64-deb.json
-```
+3. `packaging/sign_update_manifest.py --sign` signs `upload/latest.json` and,
+   while the transition lasts, the per-platform manifests copied into `upload/`.
+4. `gh release upload "$VERSION" upload/* --clobber` attaches the artifacts,
+   `SHA256SUMS` and the manifests together.
 
 The `package` job's second build, the one used for the `.deb`, sets
 `LITEARM_STUDIO_DISTRIBUTION: deb`. The default `portable` covers the Windows
 and Linux one-file builds. The manifest generator must not run before the
-artifact it hashes exists; the current step order already produces and names
-the artifacts first.
+artifact it hashes exists; the publish job runs it after all legs finish.
+
+While old clients are still in the field, the publish job copies the five
+per-platform manifests into `upload/` so they are signed and published.
+Removing that `cp` line leaves each release with five artifacts,
+`SHA256SUMS` and `latest.json`.
 
 ## 4. Security, privacy, and safety
 
@@ -531,10 +560,11 @@ request. Add 30–50% to the estimates above for tests and review.
   self-hosted manifest and a China CDN are the longer-term answer. The manifest
   can point at a mirror while the manifest itself stays on the vendor's domain.
 - **`releases/latest` and a partially published release.** `latest` returns the
-  newest release, and a release whose package job failed may be missing one
-  platform's manifest. The client then sees no update for that platform rather
-  than a broken one. A self-hosted manifest that is updated only after all
-  assets are uploaded removes this window.
+  newest release. The release itself is created before the package legs finish;
+  the `publish` job attaches the artifacts and manifests only after all three
+  legs succeed, so a failed leg leaves the release without assets rather than
+  with a manifest for only some platforms. A self-hosted manifest that is
+  updated only after all assets are uploaded removes the remaining window.
 - **Windows SmartScreen and antivirus.** The executable is unsigned. A
   downloaded file written by Python may not carry the Mark of the Web, but
   antivirus can still quarantine it. Re-check that the file exists and matches

@@ -1,19 +1,30 @@
-# Release for this repository. Two jobs:
+# Release for this repository. Four jobs:
 #
+#   guard   — refuses to release while description.lock.json is behind upstream.
 #   release — versioning only. The shared template workflow reads the merged
 #             commit prefixes, pushes the tag and creates the GitHub release.
 #             It decides the version; nothing here may.
-#   package — builds the artifacts and attaches them to that release. It runs
-#             only when `release` produced a new tag, and only then: a push to
-#             main that releases nothing must not spend two runners on a build.
+#   package — builds the artifacts (matrix) and hands them to `publish` as
+#             workflow artifacts. It runs only when `release` produced a new
+#             tag, and only then: a push to main that releases nothing must not
+#             spend three runners on a build.
+#   publish — collects every leg's artifacts, writes the checksums and the
+#             update manifest once, signs them and attaches the result to the
+#             release. One job sees every file, so the aggregate `SHA256SUMS`
+#             and `latest.json` cannot be overwritten by a racing leg, and a
+#             release never carries only some platforms' manifests.
 #
-# The `package` job builds per platform (matrix):
-#   · ubuntu-22.04 — the one-file portable executable, plus a `.deb` built from a
-#     second, directory-shaped build (`LITEARM_STUDIO_BUNDLE_MODE=onedir`). The
-#     `.deb` is the only artifact that can set the serial-port permission and
+# The `package` job builds per platform and CPU architecture (matrix):
+#   · ubuntu-22.04 — the x86-64 Linux one-file portable executable, plus a `.deb`
+#     built from a second, directory-shaped build (`LITEARM_STUDIO_BUNDLE_MODE=onedir`).
+#     The `.deb` is the only artifact that can set the serial-port permission and
 #     register a desktop entry. The host is pinned because the package declares a
 #     `libc6 (>= 2.35)` floor, so it must not be built on anything newer either.
-#   · windows-latest — the one-file `.exe`.
+#   · ubuntu-22.04-arm — the same Linux artifacts for arm64 (for example Jetson
+#     Orin running Ubuntu 22.04). Built natively on the arm64 runner, never
+#     cross-compiled: PyInstaller freezes the interpreter it runs on, and the
+#     smoke test has to start the package on the same architecture.
+#   · windows-latest — the one-file `.exe` (x86-64).
 #
 # The window backend is written per platform rather than detected, on purpose:
 # the Linux leg borrows the system WebKitGTK, and a build host missing it fails
@@ -71,8 +82,9 @@ jobs:
     # Pin to a moving major tag (`@v1`), or to a commit SHA for maximum safety.
     uses: nexform-tech/workflows/.github/workflows/release.yml@v1
 
-  # 打包 (计划 Phase 5): Windows / Linux 各一个单文件可执行程序, 挂到刚发的 release。
-  # 只有真的发了新版才跑 (`needs.release.outputs.new_tag`), 否则纯属浪费 runner。
+  # 打包 (计划 Phase 5): Windows / Linux (x86-64 与 arm64) 各一个单文件可执行程序,
+  # 挂到刚发的 release。只有真的发了新版才跑 (`needs.release.outputs.new_tag`),
+  # 否则纯属浪费 runner。
   package:
     needs: release
     if: needs.release.outputs.new_tag != ''
@@ -82,18 +94,24 @@ jobs:
         include:
           - os: ubuntu-22.04
             suffix: linux-amd64
+            arch: amd64
             # ⚠ 窗口后端逐平台写死, 不靠自动判据: Linux 借系统的 WebKitGTK（见下面的
             # apt 那步）, 其余平台用系统自带的内核。写死之后, 构建机上少了谁都会
             # **当场失败**, 而不是换一个体积差 4 倍的后端悄悄发出去。
             # ⚠ 之所以放在 matrix 而不是直接写表达式: `runner` 上下文在 job 一级的
             # `env` 里不合法（`matrix` 合法）—— 见 `LITEARM_STUDIO_WINDOW_BACKEND`。
             window_backend: gtk
+          - os: ubuntu-22.04-arm
+            suffix: linux-arm64
+            arch: arm64
+            window_backend: gtk
           - os: windows-latest
             suffix: windows-amd64.exe
+            arch: amd64
             window_backend: native
     runs-on: ${{ matrix.os }}
     permissions:
-      contents: write # attach artifacts to the GitHub release
+      contents: read # artifacts go to the publish job, not to the release
     env:
       VERSION: ${{ needs.release.outputs.new_tag }}
       # ⚠ 这三个是**冻结产物的输入**, 不是某一步的私事: 这个 job 会构建两次包 —— 便携的
@@ -109,17 +127,15 @@ jobs:
       # 不设置 = 用 daemon 里的内置生产地址（见 activation.PRODUCTION_ACTIVATION_URL）。
       LITEARM_ACTIVATION_URL: ${{ vars.LITEARM_ACTIVATION_URL }}
       # 更新清单的 base：不设置 = 用 daemon 内置的 GitHub releases/latest/download
-      # 地址。设置成镜像时，客户端去镜像读 latest-*.json；镜像上的清单与产物由镜像
-      # 运营方同步（清单里的 asset.url 默认仍指向 GitHub，可在生成时用 --asset-url
-      # 改写）。见 updates.PRODUCTION_UPDATE_BASE_URL。
+      # 地址。设置成镜像时，客户端去镜像读 latest.json（旧 release 回退到
+      # latest-<platform>.json）；镜像上的清单与产物由镜像运营方同步（清单里的
+      # asset.url 默认仍指向 GitHub，可在生成时用 --asset-url 改写）。见
+      # updates.PRODUCTION_UPDATE_BASE_URL。
       LITEARM_STUDIO_UPDATE_BASE_URL: ${{ vars.LITEARM_STUDIO_UPDATE_BASE_URL }}
       # 更新清单验签公钥（公开信息，放仓库变量）。设置后这个构建**只**接受带有效
       # 签名的清单；不设置 = 保持只依赖 HTTPS + SHA-256 的旧行为。私钥放 secret
-      # `LITEARM_STUDIO_UPDATE_SIGNING_KEY`，由下面的签名步骤使用。
+      # `LITEARM_STUDIO_UPDATE_SIGNING_KEY`，由 publish job 的签名步骤使用。
       LITEARM_STUDIO_UPDATE_PUBKEY: ${{ vars.LITEARM_STUDIO_UPDATE_PUBKEY }}
-      # 强制更新策略：设置成 X.Y.Z 后，低于它的客户端会收到 `required` 并拒绝运动
-      # 命令。不设置 = 不强制。清单生成时写进 `minimumVersion`。
-      LITEARM_STUDIO_MINIMUM_VERSION: ${{ vars.LITEARM_STUDIO_MINIMUM_VERSION }}
       # ⚠ 机器人模型也是产物输入: 本地构建会自动跟随上游最新 tag, 发布构建必须按
       # description.lock.json 取那一版 —— 这个 tag 发布了哪份模型, 事后要能重建出来。
       LITEARM_DESCRIPTION_MODE: locked
@@ -163,7 +179,9 @@ jobs:
         # 静默换成自带 Qt 的 243 MB 产物（见 packaging/build.py）。
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3-gi python3-venv gir1.2-webkit2-4.1
+          # ⚠ `libpython3.10` 与 `packaging/deb.Dockerfile` 同一条理由: `python3-venv`
+          # 不保证带来 PyInstaller 冻结时链接的共享库 (最小镜像里没有), 两个架构都显式装。
+          sudo apt-get install -y python3-gi python3-venv libpython3.10 gir1.2-webkit2-4.1
 
       - name: Install the SDK, the daemon and PyInstaller
         working-directory: litearm-studio
@@ -261,21 +279,23 @@ jobs:
           "$PYTHON" packaging/deb.py \
             --binary packaging/dist/litearm-studio-daemon \
             --version "$VERSION" \
+            --arch "${{ matrix.arch }}" \
             --outdir upload
 
       # The package is built on 22.04 (the glibc floor) but has to start on newer
       # LTS releases, where the system GTK/WebKit stack is newer. v0.25.0 shipped
       # 22.04's libstdc++ inside the bundle, which shadowed the target's copy and
       # stopped the window from opening on 26.04; only starting the package on the
-      # target release catches that. This runs before the checksums and the upload,
-      # so a package that cannot open its window is never attached to a release.
+      # target release catches that. This runs before the artifact is handed to
+      # the publish job, so a package that cannot open its window is never
+      # attached to a release.
       - name: Smoke-test the Debian package on Ubuntu 24.04 and 26.04
         if: runner.os == 'Linux'
         working-directory: litearm-studio
         shell: bash
         run: |
           "$PYTHON" packaging/smoke.py \
-            "upload/litearm-studio_${VERSION#v}_amd64.deb"
+            "upload/litearm-studio_${VERSION#v}_${{ matrix.arch }}.deb"
 
       - name: Name the artifact (windows)
         if: runner.os == 'Windows'
@@ -286,50 +306,88 @@ jobs:
           $v = "$env:VERSION".TrimStart('v')
           Copy-Item packaging/dist/litearm-studio-daemon.exe "upload/litearm-studio-$v-${{ matrix.suffix }}"
 
-      # 产物的 sha256 也一起发出去, 便于安装侧校验。纯 Python 脚本而不是内联 shell:
-      # Windows 的默认 shell 是 pwsh, `python - <<'PY'` 在那边是语法错误 (实测 CI 被它判失败)。
+      - name: Hand the artifacts to the publish job
+        uses: actions/upload-artifact@v4
+        with:
+          name: litearm-studio-${{ matrix.suffix }}
+          path: litearm-studio/upload/*
+          if-no-files-found: error
+          retention-days: 1
+
+  # 汇总发布: 三个 package leg 的产物都到齐后才跑。校验和、更新清单、签名都在
+  # 这里一次做完, 再一起挂到 release —— 一个 job 看得到全部文件, 所以不存在
+  # 多 leg 抢写同一个聚合文件, 也不会出现只发了部分平台清单的 release。
+  publish:
+    needs: [release, package]
+    if: needs.release.outputs.new_tag != ''
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write # attach artifacts to the GitHub release
+    env:
+      VERSION: ${{ needs.release.outputs.new_tag }}
+      # 强制更新策略：设置成 X.Y.Z 后，低于它的客户端会收到 `required` 并拒绝运动
+      # 命令。不设置 = 不强制。清单生成时写进 `minimumVersion`。
+      LITEARM_STUDIO_MINIMUM_VERSION: ${{ vars.LITEARM_STUDIO_MINIMUM_VERSION }}
+      # 验签步骤用它核对"签出来的清单能被内置这个公钥的客户端接受"。
+      LITEARM_STUDIO_UPDATE_PUBKEY: ${{ vars.LITEARM_STUDIO_UPDATE_PUBKEY }}
+    steps:
+      - name: Checkout Studio
+        uses: actions/checkout@v4
+        with:
+          path: litearm-studio
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install the signing dependency
+        # 只有签名脚本需要 cryptography; 这里不需要打包那套 venv 和 SDK。
+        run: python -m pip install cryptography
+
+      - name: Download the built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: litearm-studio/upload
+          merge-multiple: true
+
+      # 一份 `SHA256SUMS` 列出所有产物的 sha256（`sha256sum -c --ignore-missing`）。
       - name: Checksums
         working-directory: litearm-studio
+        shell: bash
         run: python packaging/checksums.py upload
 
-      # 更新清单：每个平台一份，附加到 release。放在 Checksums **之后**，免得
-      # checksums.py 又给清单本身生成 .sha256 旁文件。客户端走
-      # releases/latest/download/latest-<platform>.json，不消耗 GitHub API 额度。
-      - name: Write the update manifest (Windows)
-        if: runner.os == 'Windows'
+      # 更新清单：先写每个平台一份（schema 1），再合并成一份覆盖所有平台的
+      # `latest.json`（schema 2）。客户端先读 latest.json，404 时回退到
+      # latest-<platform>.json；走 releases/latest/download，不消耗 GitHub API 额度。
+      - name: Write the update manifests
         working-directory: litearm-studio
         shell: bash
         run: |
-          python packaging/update_manifest.py \
-            --version "$VERSION" \
-            --tag "$VERSION" \
-            --minimum "${LITEARM_STUDIO_MINIMUM_VERSION:-}" \
-            --platform windows-amd64 \
-            --kind exe \
-            --asset "upload/litearm-studio-${VERSION#v}-windows-amd64.exe" \
-            --out upload/latest-windows-amd64.json
-
-      - name: Write the update manifests (Linux)
-        if: runner.os == 'Linux'
-        working-directory: litearm-studio
-        shell: bash
-        run: |
-          python packaging/update_manifest.py \
-            --version "$VERSION" \
-            --tag "$VERSION" \
-            --minimum "${LITEARM_STUDIO_MINIMUM_VERSION:-}" \
-            --platform linux-amd64 \
-            --kind exe \
-            --asset "upload/litearm-studio-${VERSION#v}-linux-amd64" \
-            --out upload/latest-linux-amd64.json
-          python packaging/update_manifest.py \
-            --version "$VERSION" \
-            --tag "$VERSION" \
-            --minimum "${LITEARM_STUDIO_MINIMUM_VERSION:-}" \
-            --platform linux-amd64-deb \
-            --kind deb \
-            --asset "upload/litearm-studio_${VERSION#v}_amd64.deb" \
-            --out upload/latest-linux-amd64-deb.json
+          legacy="$RUNNER_TEMP/legacy-manifests"
+          mkdir -p "$legacy"
+          write_manifest() {
+            python packaging/update_manifest.py \
+              --version "$VERSION" \
+              --tag "$VERSION" \
+              --minimum "${LITEARM_STUDIO_MINIMUM_VERSION:-}" \
+              --platform "$1" \
+              --kind "$2" \
+              --asset "upload/$3" \
+              --out "$legacy/latest-$1.json"
+          }
+          # The platform key carries the architecture: an arm64 client reads the
+          # linux-arm64 entries and never downloads an x86-64 binary.
+          write_manifest windows-amd64 exe "litearm-studio-${VERSION#v}-windows-amd64.exe"
+          write_manifest linux-amd64 exe "litearm-studio-${VERSION#v}-linux-amd64"
+          write_manifest linux-arm64 exe "litearm-studio-${VERSION#v}-linux-arm64"
+          write_manifest linux-amd64-deb deb "litearm-studio_${VERSION#v}_amd64.deb"
+          write_manifest linux-arm64-deb deb "litearm-studio_${VERSION#v}_arm64.deb"
+          python packaging/update_manifest.py --merge "$legacy"/latest-*.json --out upload/latest.json
+          # 过渡期：v0.27–v0.33 已安装的客户端只认按平台的清单，把它们也放进上传
+          # 目录一起发布。旧客户端升级完后删掉下面这一行，签名与上传就只剩
+          # latest.json。
+          cp "$legacy"/latest-*.json upload/
 
       # 清单签名：私钥只在 secret 里，写进 runner 的临时文件后立刻删掉。没有配置
       # secret 时**不**阻断发布，但要留下一条 warning —— 否则"忘记配置"会以
@@ -364,10 +422,11 @@ jobs:
           if [ -n "${LITEARM_STUDIO_UPDATE_PUBKEY:-}" ]; then
             verify_flag=(--verify)
           fi
-          # ⚠ 用构建同一个解释器: Linux 的 cryptography 装在 `.venv-build` 里,
-          #   而 `actions/setup-python` 那个 `python` 里没有它。
-          "$PYTHON" packaging/sign_update_manifest.py \
-            --sign upload/latest-*.json \
+          # nullglob: 过渡期结束后 upload/ 里没有按平台的清单, 通配符不能原样传进去。
+          shopt -s nullglob
+          manifests=(upload/latest.json upload/latest-*.json)
+          python packaging/sign_update_manifest.py \
+            --sign "${manifests[@]}" \
             --key "$key_file" \
             --key-id "$UPDATE_SIGNING_KEY_ID" \
             "${verify_flag[@]}"

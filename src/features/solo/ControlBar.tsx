@@ -1,8 +1,17 @@
-import { Feather, House, Power, RotateCcw, Target, TriangleAlert } from 'lucide-react'
+import { useState } from 'react'
+import { ChevronDown, Feather, House, Power, RotateCcw, Target, TriangleAlert } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
 import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import { Toggle } from '@/components/ui/toggle'
 
 /** 一行六颗等宽大按钮（使能 / 零重力 / 复位 / 清除故障 / 回零点 / 就绪姿态），撑满卡片宽度。
@@ -11,15 +20,18 @@ import { Toggle } from '@/components/ui/toggle'
  *  警告三角／房子），同一个动作用同一个字形。
  *  皮肤全部交给现有 Button / Toggle 变体：扁平纯色、无渐变、无投影，尺寸与排版只在这里加。
  *  ⚠ 宽度是这一行最容易翻车的地方，加了图标之后更紧：中间列最窄只有 23rem（368px），
- *  扣掉卡片内边距后每颗只剩 52px，而「清除故障」这四个汉字在 13px 字号下就要 52px。
- *  所以窄卡片走 3 列两行，够宽（`@[50rem]`）才摊平成一整行。判据挂在**卡片自己的宽度**上
+ *  扣掉卡片内边距与列间距后 3 列每颗只剩约 110px，而「就绪姿态」那颗现在是分段按钮
+ *  （主按钮 + 1.5rem 下拉箭头），英文 "Ready Pose" 加图标和箭头要 ~122px，3 列放不下。
+ *  所以列数分三档：卡片窄于 36rem 走 2 列（每颗约 168px），`@[36rem]` 起 3 列两行，
+ *  `@[52rem]` 起才摊平成一整行 6 列。判据挂在**卡片自己的宽度**上
  *  （容器查询 `@container`，见下面 Card），不是视口断点：中间列宽随左右两列的 clamp 变，
  *  视口宽推不出这一行到底有多少地方。
  *  ⚠ 图标横排是要花宽度的：每颗的内容宽度是「内边距 + 图标 + 间距 + 文字」，六颗里最宽的
  *  那颗说了算。对着构建出的 CSS 在 Chromium 里量（`en` 的 "Zero Gravity" 最宽、`zh` 的是
- *  「清除故障」）：**英文要 48.0rem、中文要 33.1rem** 才放得下六颗。门槛取 50rem 而不是
- *  48rem —— 多出来的 2rem 摊到六颗上只有约 4.6px 余量，正好够字体渲染的抖动（门槛贴着
- *  实测值设，英文那两颗就会顶着边框）。
+ *  「清除故障」）：六颗等宽按钮英文要 48.0rem、中文要 33.1rem；就绪姿态分段按钮再加
+ *  1.5rem 箭头（自定义圆点绝对定位，不占宽度），英文最宽那颗合计需要约 50rem 以上。
+ *  门槛取 52rem，多出来的宽度给字体渲染抖动留余量（门槛贴着实测值设，英文那颗就会顶着
+ *  边框）。自定义圆点必须保持绝对定位 —— 放回行内会把主按钮再撑宽，窄窗里重新溢出。
  *  1440 窗口里这一行只有约 39–40rem（左侧导航先拿走 5rem）⇒ 这个宽度上它折成 3 列两行 ——
  *  这是有意的取舍：宁可多一行，也不让文字顶出按钮边框。1920 窗口（约 53rem）是一行六颗。
  *  改字号、改横排为竖排或改按钮文案之前，先把两种语言都在中间列最窄的窗口下量一遍 ——
@@ -66,6 +78,11 @@ export function ControlBar({
   toggleZeroGravity,
   readyPose,
   motionLocked = false,
+  readyPoseCustom = false,
+  readyPoseStoredCustom = false,
+  readyPoseSaveBlockedReason = null,
+  onSaveReadyPose,
+  onRestoreDefaultReadyPose,
 }: {
   enabled: boolean
   toggleEnable: () => void
@@ -81,9 +98,86 @@ export function ControlBar({
   readyPose: () => void
   /** 示教轨迹回放进行中：锁定零重力、回零点与就绪姿态这些运动入口。 */
   motionLocked?: boolean
+  /** 当前就绪/折叠姿态是否为操作员自定义（否则为出厂默认）。 */
+  readyPoseCustom?: boolean
+  /** 本地是否存着自定义记录（含与当前臂不匹配而被忽略的旧记录，供清除）。 */
+  readyPoseStoredCustom?: boolean
+  /** 「将当前姿态设为就绪/折叠姿态」被禁用的原因；null 表示可保存。 */
+  readyPoseSaveBlockedReason?: 'sim' | 'notConnected' | 'faulted' | 'notEnabled' | 'zeroGravity' | 'moving' | null
+  /** 保存当前实测姿态为就绪/折叠姿态；成功返回 null，被拒返回给操作员看的原因。
+   *  `motionLocked` 为 true（轨迹回放中）时 hook 也必须拒绝保存。 */
+  onSaveReadyPose?: (motionLocked?: boolean) => string | null
+  /** 恢复出厂就绪姿态；成功返回 null，写入失败返回原因。不发送运动指令。 */
+  onRestoreDefaultReadyPose?: () => string | null
 }) {
   const { t } = useTranslation('solo')
   const lockedTitle = t('trajectory.motionLocked')
+  const [readyDialogOpen, setReadyDialogOpen] = useState(false)
+  const [confirmAction, setConfirmAction] = useState<'save' | 'restore' | null>(null)
+  const [saveError, setSaveError] = useState<string | null>(null)
+
+  const closeReadyDialog = () => {
+    setReadyDialogOpen(false)
+    setConfirmAction(null)
+    setSaveError(null)
+  }
+
+  const hasStoredCustom = readyPoseCustom || readyPoseStoredCustom
+  const dialogTitle =
+    confirmAction === 'save'
+      ? hasStoredCustom
+        ? t('controlBar.readyPoseSaveConfirmTitle')
+        : t('controlBar.readyPoseSaveConfirmTitleFirst')
+      : confirmAction === 'restore'
+        ? t('controlBar.readyPoseRestoreConfirmTitle')
+        : t('controlBar.readyPoseDialogTitle')
+  const dialogDescription =
+    confirmAction === 'save'
+      ? hasStoredCustom
+        ? t('controlBar.readyPoseSaveConfirmBody')
+        : t('controlBar.readyPoseSaveConfirmBodyFirst')
+      : confirmAction === 'restore'
+        ? t('controlBar.readyPoseRestoreConfirmBody')
+        : readyPoseCustom
+          ? t('controlBar.readyPoseStateCustom')
+          : readyPoseStoredCustom
+            ? t('controlBar.readyPoseStateStale')
+            : t('controlBar.readyPoseStateDefault')
+
+  const saveBlockedTitle =
+    readyPoseSaveBlockedReason === 'sim'
+      ? t('controlBar.readyPoseSaveDisabledSim')
+      : readyPoseSaveBlockedReason === 'notConnected'
+        ? t('controlBar.readyPoseSaveDisabledNotConnected')
+        : readyPoseSaveBlockedReason === 'faulted'
+          ? t('controlBar.readyPoseSaveDisabledFaulted')
+          : readyPoseSaveBlockedReason === 'notEnabled'
+            ? t('controlBar.readyPoseSaveDisabledNotEnabled')
+            : readyPoseSaveBlockedReason === 'zeroGravity'
+              ? t('controlBar.readyPoseSaveDisabledZeroGravity')
+              : readyPoseSaveBlockedReason === 'moving'
+                ? t('controlBar.readyPoseSaveDisabledMoving')
+                : null
+  const saveDisabled = motionLocked || readyPoseSaveBlockedReason !== null
+  const saveDisabledTitle = motionLocked ? lockedTitle : (saveBlockedTitle ?? undefined)
+
+  const confirmSave = () => {
+    const error = onSaveReadyPose?.(motionLocked) ?? null
+    if (error) {
+      setSaveError(error)
+      return
+    }
+    closeReadyDialog()
+  }
+
+  const confirmRestore = () => {
+    const error = onRestoreDefaultReadyPose?.() ?? null
+    if (error) {
+      setSaveError(error)
+      return
+    }
+    closeReadyDialog()
+  }
 
   return (
     <Card className="@container flex-none flex-col gap-2.5 rounded-[0.875rem] px-[0.8125rem] py-[0.6875rem]">
@@ -92,8 +186,12 @@ export function ControlBar({
           故障恢复的挨着故障恢复的，靠顺序分组，不加分隔线。
           零重力不再和「位置」配对成预览卡片下方的模式页签：它是一颗可以反复开关的按钮，
           再按一下就是退出，页签里的「位置」项因此没有存在的必要。
-          列数只分两档（见 BIG_BUTTON 上的宽度账）：卡片窄时 3 列两行，够宽起 6 列一行。 */}
-      <div data-testid="control-bar-actions" className="grid grid-cols-3 gap-1.5 @[50rem]:grid-cols-6">
+          列数分三档（见 BIG_BUTTON 上的宽度账）：卡片窄时 2 列，`@[36rem]` 起 3 列两行，
+          够宽（`@[52rem]`）起 6 列一行。 */}
+      <div
+        data-testid="control-bar-actions"
+        className="grid grid-cols-2 gap-1.5 @[36rem]:grid-cols-3 @[52rem]:grid-cols-6"
+      >
         <Toggle
           variant="outline"
           pressed={enabled}
@@ -160,18 +258,169 @@ export function ControlBar({
           {t('controlBar.home')}
         </Button>
 
-        <Button
-          type="button"
-          variant="outline"
-          onClick={readyPose}
-          disabled={motionLocked}
-          title={motionLocked ? lockedTitle : t('controlBar.readyPoseTitle')}
-          className={BIG_BUTTON}
-        >
-          <Target className={ICON} />
-          {t('controlBar.readyPose')}
-        </Button>
+        <div className="flex min-w-0">
+          <Button
+            type="button"
+            variant="outline"
+            onClick={readyPose}
+            disabled={motionLocked}
+            title={
+              motionLocked
+                ? lockedTitle
+                : readyPoseCustom
+                  ? t('controlBar.readyPoseTitleCustom')
+                  : t('controlBar.readyPoseTitle')
+            }
+            data-ready-pose={readyPoseCustom ? 'custom' : 'default'}
+            className={cn(BIG_BUTTON, 'relative w-auto! flex-1 rounded-r-none!')}
+          >
+            <Target className={ICON} />
+            {t('controlBar.readyPose')}
+            {readyPoseCustom ? (
+              <span
+                data-testid="ready-pose-custom-indicator"
+                aria-hidden="true"
+                className="absolute top-1 right-1 size-1.5 rounded-full bg-[var(--info)]"
+              />
+            ) : null}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => {
+              setSaveError(null)
+              setConfirmAction(null)
+              setReadyDialogOpen(true)
+            }}
+            title={t('controlBar.readyPoseOptions')}
+            aria-label={t('controlBar.readyPoseOptions')}
+            data-testid="ready-pose-options"
+            className="h-11! w-6! min-w-0 flex-none cursor-pointer rounded-[0.6875rem]! rounded-l-none! border-l-0! px-0! font-semibold!"
+          >
+            <ChevronDown className={ICON} />
+          </Button>
+        </div>
       </div>
+
+      <Dialog
+        open={readyDialogOpen}
+        onOpenChange={(open) => {
+          if (open) {
+            setSaveError(null)
+            setConfirmAction(null)
+            setReadyDialogOpen(true)
+          } else {
+            closeReadyDialog()
+          }
+        }}
+      >
+        <DialogContent data-testid="ready-pose-dialog" className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>{dialogTitle}</DialogTitle>
+            <DialogDescription>{dialogDescription}</DialogDescription>
+          </DialogHeader>
+          {/* 内嵌 WebKitGTK 窗口不显示禁用按钮的原生 title 悬停提示，原因必须可见。 */}
+          {saveDisabled && saveDisabledTitle ? (
+            <p
+              data-testid="ready-pose-blocked-reason"
+              className="rounded-[0.5rem] bg-info-soft px-2.5 py-1.5 text-[0.78125rem] leading-[1.4] text-[var(--info)]"
+            >
+              {saveDisabledTitle}
+            </p>
+          ) : null}
+          {saveError ? (
+            <p
+              role="alert"
+              data-testid="ready-pose-error"
+              className="rounded-[0.5rem] bg-danger-soft px-2.5 py-1.5 text-[0.78125rem] leading-[1.4] text-danger"
+            >
+              {saveError}
+            </p>
+          ) : null}
+          <DialogFooter className="sm:flex-wrap">
+            {confirmAction !== null ? (
+              <>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="ready-pose-confirm-cancel"
+                  onClick={() => {
+                    setSaveError(null)
+                    setConfirmAction(null)
+                  }}
+                >
+                  {t('common:cancel')}
+                </Button>
+                {confirmAction === 'save' ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    data-testid="ready-pose-confirm-save"
+                    disabled={motionLocked}
+                    title={motionLocked ? lockedTitle : undefined}
+                    onClick={confirmSave}
+                  >
+                    {t('controlBar.readyPoseSaveConfirmAction')}
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    size="sm"
+                    data-testid="ready-pose-confirm-restore"
+                    onClick={confirmRestore}
+                  >
+                    {t('controlBar.readyPoseRestoreDefault')}
+                  </Button>
+                )}
+              </>
+            ) : (
+              <>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="ready-pose-close"
+                  onClick={closeReadyDialog}
+                >
+                  {t('common:close')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="ready-pose-restore-default"
+                  disabled={!hasStoredCustom}
+                  title={
+                    hasStoredCustom
+                      ? t('controlBar.readyPoseRestoreDefault')
+                      : t('controlBar.readyPoseRestoreDefaultDisabled')
+                  }
+                  onClick={() => {
+                    setSaveError(null)
+                    setConfirmAction('restore')
+                  }}
+                >
+                  {t('controlBar.readyPoseRestoreDefault')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  data-testid="ready-pose-save-current"
+                  disabled={saveDisabled}
+                  title={saveDisabledTitle}
+                  onClick={() => {
+                    setSaveError(null)
+                    setConfirmAction('save')
+                  }}
+                >
+                  {t('controlBar.readyPoseSaveCurrent')}
+                </Button>
+              </>
+            )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {motionLocked ? (
         <div

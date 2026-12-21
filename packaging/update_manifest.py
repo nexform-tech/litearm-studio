@@ -3,19 +3,26 @@
 Usage (**repository root**, after `packaging/build.py` has produced the artifact):
 
 ```bash
+# Per-platform manifest (schema 1), one file per platform.
 python packaging/update_manifest.py \
     --version v0.27.0 \
     --platform windows-amd64 \
     --kind exe \
     --asset upload/litearm-studio-0.27.0-windows-amd64.exe \
     --out upload/latest-windows-amd64.json
+
+# One manifest for the whole release (schema 2), merged from the per-platform files.
+python packaging/update_manifest.py \
+    --merge upload/latest-*.json \
+    --out upload/latest.json
 ```
 
 The manifest is the only thing the updater reads. It carries the version, the
 asset URL, its SHA-256 and its size; the client downloads the asset and verifies
-both before doing anything with it. One manifest per platform keeps the release
-job simple: each matrix leg writes its own file and `gh release upload` attaches
-it with the rest of the artifacts.
+both before doing anything with it. The release publishes one combined manifest,
+`latest.json`, whose `platforms` map holds one entry per platform. The
+per-platform files stay published during the transition so clients that predate
+the combined manifest keep updating.
 
 The hash is computed from the file that is about to be uploaded, not from a
 build log, so a manifest cannot describe bytes that were never shipped. The
@@ -44,6 +51,10 @@ for _stream in (sys.stdout, sys.stderr):
 
 DEFAULT_REPO = "nexform-tech/litearm-studio"
 DEFAULT_CHANNEL = "stable"
+COMBINED_SCHEMA = 2
+
+#: Fields every per-platform manifest in a merge must agree on: one release, one tag.
+_SHARED_FIELDS = ("schema", "version", "tag", "channel", "notesUrl", "minimumVersion")
 
 _VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
 _PLATFORM_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
@@ -153,18 +164,71 @@ def build_manifest(*, version: str, platform: str, kind: str, asset: pathlib.Pat
     }
 
 
+def build_combined_manifest(docs: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """Merge per-platform (schema 1) manifests into one schema 2 manifest.
+
+    Every platform in a release comes from the same tag, so the shared fields must
+    agree; a mismatch means the files describe different releases.
+    """
+    if not docs:
+        raise SystemExit("[manifest] --merge needs at least one manifest")
+    first = docs[0]
+    if not isinstance(first, dict) or first.get("schema") != 1:
+        raise SystemExit("[manifest] --merge takes schema 1 manifests")
+    for field in _SHARED_FIELDS:
+        if field not in first:
+            raise SystemExit(f"[manifest] merged manifest is missing {field!r}")
+    platforms: Dict[str, Any] = {}
+    for doc in docs:
+        if not isinstance(doc, dict) or doc.get("schema") != 1:
+            raise SystemExit("[manifest] --merge takes schema 1 manifests")
+        for field in _SHARED_FIELDS:
+            if doc.get(field) != first.get(field):
+                raise SystemExit(
+                    f"[manifest] merged manifests disagree on {field!r}: "
+                    f"{doc.get(field)!r} != {first.get(field)!r}")
+        platform = doc.get("platform")
+        if not isinstance(platform, str) or not _PLATFORM_RE.fullmatch(platform):
+            raise SystemExit(f"[manifest] manifest has an invalid platform: {platform!r}")
+        if platform in platforms:
+            raise SystemExit(f"[manifest] platform {platform!r} appears twice")
+        if doc.get("kind") not in _KINDS:
+            raise SystemExit(
+                f"[manifest] manifest for {platform!r} has invalid kind {doc.get('kind')!r}")
+        if not isinstance(doc.get("asset"), dict):
+            raise SystemExit(f"[manifest] manifest for {platform!r} has no asset object")
+        platforms[platform] = {"kind": doc["kind"], "asset": doc["asset"]}
+    return {
+        "schema": COMBINED_SCHEMA,
+        "channel": first["channel"],
+        "version": first["version"],
+        "tag": first["tag"],
+        "notesUrl": first["notesUrl"],
+        "minimumVersion": first["minimumVersion"],
+        "platforms": platforms,
+    }
+
+
+def _write(path: pathlib.Path, document: Dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(document, ensure_ascii=False, indent=2,
+                               sort_keys=True) + "\n", encoding="utf-8")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="packaging/update_manifest.py",
         description="Write the update manifest a released build advertises.")
-    parser.add_argument("--version", required=True,
+    parser.add_argument("--version",
                         help="release version; a leading `v` is stripped")
-    parser.add_argument("--platform", required=True,
+    parser.add_argument("--platform",
                         help="platform key, e.g. windows-amd64 or linux-amd64-deb")
-    parser.add_argument("--kind", required=True, choices=_KINDS,
+    parser.add_argument("--kind", choices=_KINDS,
                         help="install kind the manifest is for")
-    parser.add_argument("--asset", required=True, type=pathlib.Path,
+    parser.add_argument("--asset", type=pathlib.Path,
                         help="artifact to hash and describe")
+    parser.add_argument("--merge", type=pathlib.Path, nargs="+", metavar="MANIFEST",
+                        help="merge schema 1 per-platform manifests into one schema 2 manifest")
     parser.add_argument("--out", required=True, type=pathlib.Path,
                         help="manifest path to write")
     parser.add_argument("--repo", default=DEFAULT_REPO,
@@ -184,6 +248,27 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.merge:
+        for name in ("version", "platform", "kind", "asset"):
+            if getattr(args, name) is not None:
+                raise SystemExit(f"[manifest] --merge cannot be combined with --{name}")
+        docs = []
+        for path in args.merge:
+            try:
+                docs.append(json.loads(path.read_text(encoding="utf-8")))
+            except (OSError, ValueError) as exc:
+                raise SystemExit(f"[manifest] cannot read {path}: {exc}") from exc
+        document = build_combined_manifest(docs)
+        _write(args.out, document)
+        print(f"[manifest] {args.out}: {document['version']} "
+              f"{len(document['platforms'])} platforms")
+        return 0
+    missing = [name for name in ("version", "platform", "kind", "asset")
+               if getattr(args, name) is None]
+    if missing:
+        raise SystemExit(
+            "[manifest] missing required arguments: "
+            + ", ".join(f"--{name}" for name in missing))
     document = build_manifest(
         version=args.version,
         platform=args.platform,
@@ -196,9 +281,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         notes_url=args.notes_url,
         minimum=args.minimum,
     )
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(json.dumps(document, ensure_ascii=False, indent=2,
-                                  sort_keys=True) + "\n", encoding="utf-8")
+    _write(args.out, document)
     print(f"[manifest] {args.out}: {document['version']} "
           f"{document['platform']} {document['asset']['sha256']}")
     return 0

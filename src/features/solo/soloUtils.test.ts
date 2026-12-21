@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import i18n from '@/i18n'
 import {
+  HOME_JOINTS,
   JOINT_JOG_INTERVAL_MS,
   JOINT_JOG_SPEED,
   JOINT_JOG_STEP_PCT,
@@ -8,8 +9,11 @@ import {
   NEXT_SEGMENT_MAX_ROT_RAD,
   NEXT_SEGMENT_MAX_TRANS_M,
   NEXT_SEGMENT_POINTS,
+  READY_POSE_STORAGE_KEY,
+  READY_POSE_STORAGE_VERSION,
   SEED_JOINT_PCT,
   describeArmFault,
+  describeReadyPoseError,
   fitJointPct,
   fitJoints,
   jointRangeLabel,
@@ -17,6 +21,10 @@ import {
   movelUnsettled,
   nextSegmentPoints,
   pctToRadNum,
+  readStoredReadyPose,
+  resolveReadyPose,
+  validateReadyPose,
+  writeStoredReadyPose,
 } from './soloUtils'
 
 // `describeArmFault` 现在收一个查表函数（见 `Translate`），下面强制中文再按中文断言 ——
@@ -194,5 +202,144 @@ describe('describeArmFault with daemon state shapes', () => {
   it('falls back to the per-axis errs and the jointFault bitmap', () => {
     expect(describeArmFault({ errs: [1, 9], fault: [] } as any, t)).toBe('关节 2 驱动欠压')
     expect(describeArmFault({ errs: [], jointFault: 2 } as any, t)).toBe('关节故障位图：0x2')
+  })
+})
+
+describe('ready/folded pose validation and persistence (issue #291)', () => {
+  const custom = [0.1, -0.2, 0.3, -0.4, 0.5, -0.6, 0.7]
+
+  it('accepts a finite pose whose length matches the arm and is inside the soft limits', () => {
+    const result = validateReadyPose(custom, 7)
+    expect(result).toEqual({ ok: true, joints: custom })
+  })
+
+  it('rejects a pose with the wrong joint count', () => {
+    expect(validateReadyPose([0, 0, 0], 7)).toEqual({
+      ok: false, reason: 'count', expected: 7, actual: 3,
+    })
+    expect(validateReadyPose(null, 7)).toEqual({
+      ok: false, reason: 'count', expected: 7, actual: 0,
+    })
+  })
+
+  it('rejects non-finite values and reports the 1-based joint', () => {
+    const bad = [...custom]
+    bad[2] = Number.NaN
+    expect(validateReadyPose(bad, 7)).toEqual({ ok: false, reason: 'nonFinite', joint: 3 })
+    const inf = [...custom]
+    inf[0] = Number.POSITIVE_INFINITY
+    expect(validateReadyPose(inf, 7)).toEqual({ ok: false, reason: 'nonFinite', joint: 1 })
+  })
+
+  it('rejects values outside the soft limits, honouring runtime limits when given', () => {
+    const out = [...HOME_JOINTS]
+    out[3] = 0.5 // J4 upper soft limit is 0.017547 rad
+    const result = validateReadyPose(out, 7)
+    expect(result).toMatchObject({
+      ok: false,
+      reason: 'outOfLimits',
+      joint: 4,
+      min: JOINT_LIMITS[3].min,
+      max: JOINT_LIMITS[3].max,
+    })
+
+    // get_joint_params 读回的限位比内置表更窄时按实测限位判定。
+    const narrow = Array.from({ length: 7 }, () => ({ min: -1, max: 1 }))
+    expect(validateReadyPose(custom, 7, narrow).ok).toBe(true)
+    const overNarrow = [...custom]
+    overNarrow[0] = 1.2
+    expect(validateReadyPose(overNarrow, 7, narrow)).toMatchObject({
+      ok: false, reason: 'outOfLimits', joint: 1, value: 1.2,
+    })
+  })
+
+  it('describes validation failures in the interface language', () => {
+    const count = describeReadyPoseError(t, {
+      ok: false, reason: 'count', expected: 7, actual: 6,
+    })
+    expect(count).toContain('7')
+    expect(count).toContain('6')
+    expect(describeReadyPoseError(t, { ok: false, reason: 'nonFinite', joint: 3 })).toContain('3')
+    const limits = describeReadyPoseError(t, {
+      ok: false, reason: 'outOfLimits', joint: 4, value: 0.5, min: -3.071547, max: 0.017547,
+    })
+    expect(limits).toContain('0.500')
+    expect(limits).toContain('-3.072')
+    expect(limits).toContain('0.018')
+  })
+
+  it('writes and reads a custom pose under the versioned key', () => {
+    const storage = new Map<string, string>()
+    const fake = {
+      getItem: (k: string) => storage.get(k) ?? null,
+      setItem: (k: string, v: string) => { storage.set(k, v) },
+    }
+    expect(writeStoredReadyPose({ custom: true, joints: custom }, fake)).toBe(true)
+    expect(storage.has(READY_POSE_STORAGE_KEY)).toBe(true)
+    expect(JSON.parse(storage.get(READY_POSE_STORAGE_KEY)!)).toEqual({
+      version: READY_POSE_STORAGE_VERSION,
+      custom: true,
+      joints: custom,
+    })
+    expect(readStoredReadyPose(fake)).toEqual({ custom: true, joints: custom })
+  })
+
+  it('falls back to default for missing, corrupt, wrong-version or invalid stored data', () => {
+    const fallback = { custom: false, joints: null }
+    const make = (raw: string | null) => ({
+      getItem: () => raw,
+    })
+    expect(readStoredReadyPose(make(null))).toEqual(fallback)
+    expect(readStoredReadyPose(make('{not json'))).toEqual(fallback)
+    expect(readStoredReadyPose(make(JSON.stringify({ version: 2, custom: true, joints: custom })))).toEqual(fallback)
+    expect(readStoredReadyPose(make(JSON.stringify({ version: 1, custom: true, joints: ['x'] })))).toEqual(fallback)
+    expect(readStoredReadyPose(make(JSON.stringify({ version: 1, custom: true, joints: [] })))).toEqual(fallback)
+    expect(readStoredReadyPose(make(JSON.stringify({ version: 1, custom: false })))).toEqual(fallback)
+    expect(readStoredReadyPose(make(JSON.stringify([1, 2, 3])))).toEqual(fallback)
+  })
+
+  it('returns false from writeStoredReadyPose when storage throws and falls back on read errors', () => {
+    const failingWrite = {
+      getItem: () => null,
+      setItem: () => { throw new Error('QuotaExceededError') },
+    }
+    expect(writeStoredReadyPose({ custom: true, joints: custom }, failingWrite)).toBe(false)
+    expect(readStoredReadyPose({ getItem: () => { throw new Error('denied') } })).toEqual({
+      custom: false,
+      joints: null,
+    })
+  })
+
+  it('survives a localStorage getter that throws', () => {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+    expect(descriptor?.configurable).toBe(true)
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      get() {
+        throw new Error('storage disabled')
+      },
+    })
+    try {
+      expect(readStoredReadyPose()).toEqual({ custom: false, joints: null })
+      expect(writeStoredReadyPose({ custom: true, joints: custom })).toBe(false)
+    } finally {
+      if (descriptor) Object.defineProperty(globalThis, 'localStorage', descriptor)
+    }
+  })
+
+  it('resolves a custom pose for the matching arm and falls back to HOME_JOINTS otherwise', () => {
+    const stored = { custom: true, joints: custom }
+    expect(resolveReadyPose(stored, 7)).toEqual({ joints: custom, custom: true })
+    // 轴数不匹配：回退到按当前轴数裁剪的出厂默认姿态。
+    expect(resolveReadyPose(stored, 1)).toEqual({ joints: [HOME_JOINTS[0]], custom: false })
+    expect(resolveReadyPose(stored, 9)).toEqual({
+      joints: [...HOME_JOINTS, 0, 0], custom: false,
+    })
+    // 存储里的自定义姿态越限时也回退默认。
+    const outOfLimits = { custom: true, joints: [...custom.slice(0, 3), 0.5, ...custom.slice(4)] }
+    expect(resolveReadyPose(outOfLimits, 7)).toEqual({ joints: HOME_JOINTS, custom: false })
+    expect(resolveReadyPose({ custom: false, joints: null }, 7)).toEqual({
+      joints: HOME_JOINTS, custom: false,
+    })
   })
 })

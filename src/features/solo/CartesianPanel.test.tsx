@@ -15,14 +15,25 @@ afterEach(() => {
 
 beforeEach(() => {
   localStorage.clear()
+  toastMocks.warning.mockReset()
+  toastMocks.error.mockReset()
+  toastMocks.success.mockReset()
+  toastMocks.info.mockReset()
   // 默认模拟纯浏览器/dev：没有本地 daemon 接口，走 localStorage 兜底。
   vi.stubGlobal('fetch', undefined)
 })
 
-// 面板本身没有 i18n 之外的依赖；sonner 只是被 transitively 引到，替掉免得真弹窗。
-vi.mock('sonner', () => ({
-  toast: { warning: vi.fn(), error: vi.fn(), success: vi.fn(), info: vi.fn() },
+const toastMocks = vi.hoisted(() => ({
+  warning: vi.fn(),
+  error: vi.fn(),
+  success: vi.fn(),
+  info: vi.fn(),
 }))
+
+// 面板本身没有 i18n 之外的依赖；sonner 只是被 transitively 引到，替掉免得真弹窗。
+vi.mock('sonner', () => ({ toast: toastMocks }))
+
+const NOTICE_ID = 'solo-waypoint-notice'
 
 const frames: SegItem[] = [
   { key: 'base', label: '基坐标系', active: true, onClick: vi.fn() },
@@ -190,8 +201,12 @@ describe('CartesianPanel waypoint list', () => {
 
     fireEvent.click(screen.getByTestId('waypoint-add'))
     await waitFor(() =>
-      expect(screen.getByText(i18n.t('solo:cartesian.waypoints.invalidPose'))).toBeTruthy(),
+      expect(toastMocks.error).toHaveBeenCalledWith(
+        i18n.t('solo:cartesian.waypoints.invalidPose'),
+        { id: NOTICE_ID },
+      ),
     )
+    expect(screen.queryByTestId('waypoint-notice')).toBeNull()
     expect(waypointRows()).toHaveLength(0)
   })
 
@@ -391,6 +406,22 @@ describe('CartesianPanel waypoint execution', () => {
     expect(within(progress).getByText(runningText)).toBeTruthy()
     // No fake per-point index.
     expect(progress.textContent).not.toContain('1/2')
+    // The strip floats over the list body instead of pushing controls down.
+    expect(screen.queryByTestId('waypoint-notice')).toBeNull()
+    expect(progress.className).toContain('absolute')
+    expect(progress.className).toContain('z-10')
+    expect(progress.className).toContain('bg-card')
+    expect(progress.className).toContain('shadow')
+    expect(progress.className).not.toContain('backdrop')
+    expect(progress.parentElement?.className).toContain('relative')
+    expect(screen.getByTestId('waypoint-panel').className).toContain('relative')
+    expect(progress.parentElement?.contains(screen.getByTestId('waypoint-0'))).toBe(true)
+    expect(progress.className).toContain('max-h-')
+    expect(progress.className).toContain('overflow-y-auto')
+    const list = screen.getByTestId('waypoint-0').parentElement
+    expect(list?.className).toContain('overflow-y-auto')
+    expect(list?.className).toContain('pb-24')
+    expect(list?.style.paddingBottom).toBe('6rem')
 
     await act(async () => {
       pending.resolve({ ok: true, settled: true })
@@ -398,32 +429,40 @@ describe('CartesianPanel waypoint execution', () => {
     })
 
     expect(screen.queryByTestId('waypoint-progress')).toBeNull()
-    expect(screen.getByText(i18n.t('solo:cartesian.waypoints.pathDone'))).toBeTruthy()
+    expect(screen.queryByTestId('waypoint-notice')).toBeNull()
+    expect(screen.getByTestId('waypoint-0').parentElement?.className).not.toContain('pb-24')
+    expect(screen.getByTestId('waypoint-0').parentElement?.style.paddingBottom).toBe('')
+    expect(toastMocks.success).toHaveBeenLastCalledWith(
+      i18n.t('solo:cartesian.waypoints.pathDone'),
+      { id: NOTICE_ID },
+    )
   })
 
-  it('warns with notSettled when the path finished without settling', async () => {
+  it('leaves the notSettled warning to the hook without duplicating it', async () => {
     const onMovePath = vi.fn().mockResolvedValue({ ok: true, settled: false })
     await seedWaypoints([poseA], { onMovePath })
 
     fireEvent.click(screen.getByTestId('waypoint-run'))
     await clickAndFlush(screen.getByTestId('waypoint-run-confirm'))
 
-    await waitFor(() =>
-      expect(screen.getByText(i18n.t('solo:cartesian.waypoints.notSettled'))).toBeTruthy(),
-    )
+    expect(onMovePath).toHaveBeenCalledTimes(1)
     expect(screen.queryByTestId('waypoint-progress')).toBeNull()
+    expect(screen.queryByTestId('waypoint-notice')).toBeNull()
+    expect(toastMocks.warning).not.toHaveBeenCalled()
+    expect(toastMocks.error).not.toHaveBeenCalled()
   })
 
-  it('reports pathFailed when the hook returns null', async () => {
+  it('does not duplicate the hook failure notice when onMovePath returns null', async () => {
     const onMovePath = vi.fn().mockResolvedValue(null)
     await seedWaypoints([poseA], { onMovePath })
 
     fireEvent.click(screen.getByTestId('waypoint-run'))
     await clickAndFlush(screen.getByTestId('waypoint-run-confirm'))
 
-    await waitFor(() =>
-      expect(screen.getByText(i18n.t('solo:cartesian.waypoints.pathFailed'))).toBeTruthy(),
-    )
+    expect(onMovePath).toHaveBeenCalledTimes(1)
+    expect(screen.queryByTestId('waypoint-progress')).toBeNull()
+    expect(toastMocks.error).not.toHaveBeenCalled()
+    expect(toastMocks.success).not.toHaveBeenCalled()
   })
 
   it('reports pathFailed when the hook returns ok=false', async () => {
@@ -434,7 +473,10 @@ describe('CartesianPanel waypoint execution', () => {
     await clickAndFlush(screen.getByTestId('waypoint-run-confirm'))
 
     await waitFor(() =>
-      expect(screen.getByText(i18n.t('solo:cartesian.waypoints.pathFailed'))).toBeTruthy(),
+      expect(toastMocks.error).toHaveBeenLastCalledWith(
+        i18n.t('solo:cartesian.waypoints.pathFailed'),
+        { id: NOTICE_ID },
+      ),
     )
   })
 
@@ -446,10 +488,36 @@ describe('CartesianPanel waypoint execution', () => {
     await clickAndFlush(screen.getByTestId('waypoint-run-confirm'))
 
     await waitFor(() =>
-      expect(screen.getByText(i18n.t('solo:cartesian.waypoints.pathFailed'))).toBeTruthy(),
+      expect(toastMocks.error).toHaveBeenLastCalledWith(
+        i18n.t('solo:cartesian.waypoints.pathFailed'),
+        { id: NOTICE_ID },
+      ),
     )
     expect(screen.queryByTestId('waypoint-progress')).toBeNull()
+    expect(screen.queryByTestId('waypoint-notice')).toBeNull()
     expect((screen.getByTestId('waypoint-run') as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('gates a stale confirmation dialog with one warning and does not call the hook', async () => {
+    const onMovePath = vi.fn().mockResolvedValue({ ok: true, settled: true })
+    const utils = await seedWaypoints([poseA], { onMovePath })
+
+    fireEvent.click(screen.getByTestId('waypoint-run'))
+    expect(screen.getByTestId('waypoint-run-dialog')).toBeTruthy()
+
+    // The arm enters zero gravity while the confirmation dialog is open.
+    utils.rerender(panel({ onMovePath, zeroGravity: true }))
+    await clickAndFlush(screen.getByTestId('waypoint-run-confirm'))
+
+    expect(onMovePath).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('waypoint-progress')).toBeNull()
+    expect(screen.queryByTestId('waypoint-notice')).toBeNull()
+    expect(toastMocks.warning).toHaveBeenCalledTimes(1)
+    expect(toastMocks.warning).toHaveBeenLastCalledWith(
+      i18n.t('solo:cartesian.waypoints.needExitZeroGravity'),
+      { id: NOTICE_ID },
+    )
+    expect(toastMocks.error).not.toHaveBeenCalled()
   })
 
   it('locks all editing and motion controls while the path is running', async () => {

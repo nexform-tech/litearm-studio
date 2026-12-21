@@ -26,7 +26,7 @@ P4 中能由代码完成的部分也已实现：**RSA/SHA-256 清单签名**（d
 | 第二次启动只有在版本和会话类型都相同时才复用已有 daemon（`instance.is_same_instance`）。 | 重启必须等旧进程退出；否则新版本会另起一个 daemon，而旧进程继续占着串口。 |
 | 关闭窗口即退出程序。退出会释放串口，不会给机械臂失能，但**总是**会失能夹爪（`server._teardown`）。 | 夹持中重启会掉落物体；运动中重启不安全。 |
 | `activation.py` 目前是唯一出网的模块，它的文档也这样写。 | 更新器会新增第二条出网路径，安全与隐私文档必须同步修改。 |
-| 发布 workflow 在 `ubuntu-22.04` 和 `windows-latest` 上做 matrix 构建，每个 leg 上传自己的产物。 | 每个 leg 可以各自生成并上传按平台的更新清单，不需要共享 job。 |
+| 发布 workflow 在 `ubuntu-22.04`、`ubuntu-22.04-arm` 和 `windows-latest` 上做 matrix 构建。 | 各构建 leg 把产物交给一个 `publish` job，由它一次写出校验和与更新清单。 |
 | Windows 可执行文件没有代码签名；`docs/INSTALL.md` 记录了 SmartScreen 提示。 | 自动更新可能启动一个未签名的可执行文件。代码签名是另一个决策，建议补上。 |
 | 仓库与发布都在 GitHub 上，某些客户网络里可能很慢或不可达。 | 默认清单可以放在 GitHub，但更新器必须支持镜像 base URL。 |
 
@@ -46,14 +46,15 @@ P4 中能由代码完成的部分也已实现：**RSA/SHA-256 清单签名**（d
 
 ## 3. 推荐设计
 
-建议在 daemon 里放一个小的更新器，每次 GitHub 发布附加一份按平台的清单，启动时通过 `releases/latest/download` 路由检查，并按平台使用不同的安装器。
+建议在 daemon 里放一个小的更新器，每次 GitHub 发布附加一份清单，启动时通过 `releases/latest/download` 路由检查，并按平台使用不同的安装器。
 
 ### 3.1 更新流程
 
 ```
 启动
   └─ daemon.updates.Updater（后台线程）
-       ├─ 通过 HTTPS GET {base}latest-<platform>.json，超时 5 秒
+       ├─ 通过 HTTPS GET {base}latest.json，超时 5 秒
+       │    （HTTP 404 时：GET {base}latest-<platform>.json）
        ├─ 校验清单并比较版本
        ├─ 状态保存在内存，通过 /api/update 暴露
        └─ 可选：通过 WebSocket 广播一条更新通知帧
@@ -68,36 +69,52 @@ UI
 
 ### 3.2 发布清单
 
-每个平台生成一份清单，附加到 release：
+每个 release 携带一份覆盖所有平台的清单 `latest.json`：
 
 ```json
 {
-  "schema": 1,
-  "platform": "windows-amd64",
-  "kind": "exe",
+  "schema": 2,
   "channel": "stable",
   "version": "0.27.0",
   "tag": "v0.27.0",
   "notesUrl": "https://github.com/nexform-tech/litearm-studio/releases/tag/v0.27.0",
   "minimumVersion": null,
-  "asset": {
-    "name": "litearm-studio-0.27.0-windows-amd64.exe",
-    "url": "https://github.com/nexform-tech/litearm-studio/releases/download/v0.27.0/litearm-studio-0.27.0-windows-amd64.exe",
-    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-    "size": 21897752
+  "platforms": {
+    "windows-amd64": {
+      "kind": "exe",
+      "asset": {
+        "name": "litearm-studio-0.27.0-windows-amd64.exe",
+        "url": "https://github.com/nexform-tech/litearm-studio/releases/download/v0.27.0/litearm-studio-0.27.0-windows-amd64.exe",
+        "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "size": 21897752
+      }
+    },
+    "linux-amd64-deb": {
+      "kind": "deb",
+      "asset": {
+        "name": "litearm-studio_0.27.0_amd64.deb",
+        "url": "https://github.com/nexform-tech/litearm-studio/releases/download/v0.27.0/litearm-studio_0.27.0_amd64.deb",
+        "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "size": 21897752
+      }
+    }
   }
 }
 ```
 
-文件名按平台固定：
+`platforms` 映射每个平台键一个条目：
 
-| 平台键 | 清单产物 | 使用方 |
-| :--- | :--- | :--- |
-| `windows-amd64` | `latest-windows-amd64.json` | Windows 单文件可执行程序 |
-| `linux-amd64` | `latest-linux-amd64.json` | Linux 便携单文件 |
-| `linux-amd64-deb` | `latest-linux-amd64-deb.json` | 安装到 `/usr/lib/litearm-studio` 的 Debian 包 |
+| 平台键 | 使用方 |
+| :--- | :--- |
+| `windows-amd64` | Windows 单文件可执行程序 |
+| `linux-amd64` | Linux 便携单文件，x86-64 |
+| `linux-amd64-deb` | 安装到 `/usr/lib/litearm-studio` 的 Debian 包，x86-64 |
+| `linux-arm64` | Linux 便携单文件，arm64 |
+| `linux-arm64-deb` | 安装到 `/usr/lib/litearm-studio` 的 Debian 包，arm64 |
 
-客户端从 `sys.platform` 和 `platform.machine()` 推导 `platform`。未知平台，或清单里的 `platform`/`kind` 与当前安装形态不一致时，必须拒绝。
+客户端从 `sys.platform` 和 `platform.machine()` 推导 `platform`。未知平台，或条目的 `kind` 与当前安装形态不一致时，必须拒绝。
+
+**按平台清单与过渡期。** v0.33.x 及更早的 release 只有 schema 1 清单，每个平台一个文件（`latest-<platform>.json`），`platform`、`kind` 和 `asset` 在顶层。客户端先请求 `latest.json`，只在 HTTP 404 时回退到 `latest-<platform>.json`，因此从旧 release 或尚未同步合并清单的镜像更新仍然可用。过渡期内发布 workflow 两种形态都发；旧客户端升级完之后，新 release 不再发按平台的文件。提前停发它们会让只认 schema 1 的旧客户端断更。
 
 **签名密钥。** 已签名清单带一个可选的 `signature` 对象：
 
@@ -123,13 +140,13 @@ python packaging/sign_update_manifest.py \
 
 `minimumVersion` 驱动强制更新策略。它存在且当前版本更低时，daemon 把这次更新标记为 `required`，并以 `UpdateRequiredError` 拒绝升能量/运动命令；`estop`、`disable`、`stop_jog`、只读与固件命令仍然可达。最后一次成功取到的清单会让闸门跨过失败的检查继续生效。闸门的强度取决于清单是否可达：`--no-update-check` 或离线机器在构造上就会关闭它。`minimumVersion` 不能高于清单自身的 `version`：否则装完清单提供的版本仍然低于最低版本，运动被锁死且没有可装的更新。生成器会拒绝这种清单；daemon 也会忽略无法满足的最低版本，而不是据此锁死运动。
 
-清单必须保持向后兼容。发布分支上的清单生成器可能比客户机器上安装的更新器新。保持 `schema: 1`，只增加可选字段；只有在所有受支持的客户端都被强制越过旧 schema 之后，才能删除或重命名必填字段。
+清单必须保持向后兼容。发布分支上的清单生成器可能比客户机器上安装的更新器新。schema 1 继续被接受：只给它增加可选字段；只有在所有受支持的客户端都被强制越过旧 schema 之后，才能删除或重命名必填字段。新的 schema（例如合并清单的 schema 2）是另一份文档；不认识它的客户端在过渡期内拿到的是旧文件。
 
 ### 3.3 daemon 改动
 
 新增 `daemon/src/litearm_studio_daemon/updates.py`。这个模块做四件事：
 
-1. 解析并校验清单。拒绝非 HTTPS URL、格式错误的版本、长度不足或非十六进制的 `sha256`、非正的 `size`、未知的 `schema`，以及平台或 kind 不匹配。
+1. 解析并校验清单。拒绝非 HTTPS URL、格式错误的版本、长度不足或非十六进制的 `sha256`、非正的 `size`、未知的 `schema`、平台或 kind 不匹配，以及合并清单里没有本平台条目的情况。
 2. 维护状态机：
    `disabled | idle | checking | up-to-date | available | downloading | ready | applying | error`。
 3. 带大小上限地下载产物，流式写盘，计算 SHA-256，任何失败都删除临时文件。
@@ -244,38 +261,30 @@ apply 请求到达时 daemon 会再次检查闸门。daemon **先**占住安装�
 
 ### 3.5 发布 workflow 改动
 
-新增 `packaging/update_manifest.py`。它读取产物文件，计算 SHA-256 和大小，写出一份清单。在 `Checksums` 之后、`Attach artifacts` 之前运行，这样清单文件不会被 `packaging/checksums.py` 再算一遍哈希：
+`package` job 在三个 leg 的 matrix 上构建产物，每个 leg 通过 workflow artifact 交给同一个 `publish` job。`publish` job 看得到全部产物，所以只写一次发布元数据：
+
+1. `packaging/checksums.py upload` 写出一份 `SHA256SUMS`，每个产物一行 `<hex>  <文件名>`。安装侧用 `sha256sum -c --ignore-missing SHA256SUMS` 校验。早先的 release 在每个产物旁发一个 `.sha256` 旁文件，是因为 matrix 各 leg 抢写同一个聚合文件；合成一个 `publish` job 之后这个竞态就不存在了。
+2. `packaging/update_manifest.py` 先把每个平台一份 schema 1 清单写进临时目录，再合并成 schema 2 的 `latest.json`：
 
 ```bash
-# 工作目录：仓库根目录，Packaging 和 Checksums 之后。
+# 工作目录：仓库根目录，所有产物已在 upload/。
 python packaging/update_manifest.py \
   --version "$VERSION" \
   --platform windows-amd64 \
   --kind exe \
   --asset "upload/litearm-studio-${VERSION#v}-windows-amd64.exe" \
-  --out upload/latest-windows-amd64.json
+  --out "$legacy/latest-windows-amd64.json"
+
+python packaging/update_manifest.py --merge "$legacy"/latest-*.json \
+  --out upload/latest.json
 ```
 
-Linux leg 写两份：
+3. `packaging/sign_update_manifest.py --sign` 在签名 secret 存在时签 `upload/latest.json`，过渡期内连同复制进 `upload/` 的按平台清单一起签。
+4. `gh release upload "$VERSION" upload/* --clobber` 把产物、`SHA256SUMS` 和清单一起挂到 release。
 
-```bash
-# 工作目录：仓库根目录，Packaging 和 Checksums 之后。
-python packaging/update_manifest.py \
-  --version "$VERSION" \
-  --platform linux-amd64 \
-  --kind exe \
-  --asset "upload/litearm-studio-${VERSION#v}-linux-amd64" \
-  --out upload/latest-linux-amd64.json
+`package` job 里给 `.deb` 用的第二次构建设置 `LITEARM_STUDIO_DISTRIBUTION: deb`。默认值 `portable` 覆盖 Windows 和 Linux 的单文件构建。清单生成器不能在它要哈希的产物存在之前运行；publish job 在所有 leg 完成后才运行它。
 
-python packaging/update_manifest.py \
-  --version "$VERSION" \
-  --platform linux-amd64-deb \
-  --kind deb \
-  --asset "upload/litearm-studio_${VERSION#v}_amd64.deb" \
-  --out upload/latest-linux-amd64-deb.json
-```
-
-`package` job 里给 `.deb` 用的第二次构建设置 `LITEARM_STUDIO_DISTRIBUTION: deb`。默认值 `portable` 覆盖 Windows 和 Linux 的单文件构建。清单生成器不能在它要哈希的产物存在之前运行；当前步骤顺序已经先生成并命名产物。
+旧客户端还在现场期间，publish job 把五份按平台的清单复制进 `upload/`，让它们一起被签名和发布。删掉那一行 `cp` 之后，每个 release 只剩五个产物、`SHA256SUMS` 和 `latest.json`。
 
 ## 4. 安全、隐私与运行安全
 
@@ -307,7 +316,7 @@ python packaging/update_manifest.py \
 
 - **第一个 OTA 版本需要手动安装。** 它之前的任何版本都没有更新器。要规划公告和支持说明。
 - **GitHub 可用性。** 某些客户网络里默认 GitHub 路由可能很慢或被阻断。base URL 覆盖是逃生口；自建清单加国内 CDN 是长期答案。清单可以指向镜像，而清单本身留在厂商域名下。
-- **`releases/latest` 与未完整发布的 release。** `latest` 返回最新 release；如果某个 release 的 package job 失败，可能缺少某个平台的清单。客户端在该平台看到的是“没有更新”，而不是坏掉的更新。自建清单在所有产物上传完成后再更新，可以消除这个窗口。
+- **`releases/latest` 与未完整发布的 release。** `latest` 返回最新 release。release 本身在 package 各 leg 完成之前就建好了；`publish` job 只在三个 leg 全部成功后才挂上产物和清单，所以某个 leg 失败时 release 上没有任何产物，而不是只有部分平台的清单。自建清单在所有产物上传完成后再更新，可以消除剩下的窗口。
 - **Windows SmartScreen 与杀软。** 可执行文件未签名。Python 写下的下载文件可能不带 Mark of the Web，但杀软仍可能隔离它。替换前重新检查文件存在且哈希匹配，并对替换做短时间重试。
 - **PyInstaller 环境继承。** PyInstaller 6.10 及以后会把 spawn 出来的 `sys.executable` 当成 worker，除非设置 `PYINSTALLER_RESET_ENVIRONMENT=1`。没有重置时，新进程可能报 `Failed to load Python DLL`。
 - **单实例重启。** helper 必须等旧进程退出。启动新版本太早时，旧进程还占着串口和 HTTP 端口，新版本会另起一个 daemon。
