@@ -107,8 +107,9 @@ def test_the_publish_job_writes_one_checksum_file_and_one_manifest():
     ):
         assert f'write_manifest {platform} {kind} "{asset}"' in publish, (
             f"publish does not describe the {platform} artifact")
-    assert "--merge upload/latest-*.json --out upload/latest.json" in publish
-    assert "--sign upload/latest.json upload/latest-*.json" in publish
+    assert '--merge "$legacy"/latest-*.json --out upload/latest.json' in publish
+    assert 'manifests=(upload/latest.json upload/latest-*.json)' in publish
+    assert '--sign "${manifests[@]}"' in publish
 
 
 def test_the_release_notes_name_both_architectures():

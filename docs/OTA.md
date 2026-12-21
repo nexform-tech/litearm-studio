@@ -459,8 +459,8 @@ sees every artifact, so it writes the release metadata once:
    `sha256sum -c --ignore-missing SHA256SUMS`. Earlier releases published a
    `.sha256` sidecar next to each artifact because the matrix legs raced to
    overwrite a shared file; one publish job removes the race.
-2. `packaging/update_manifest.py` writes one schema 1 manifest per platform and
-   then merges them into the schema 2 `latest.json`:
+2. `packaging/update_manifest.py` writes one schema 1 manifest per platform into
+   a scratch directory and then merges them into the schema 2 `latest.json`:
 
 ```bash
 # Working directory: repository root, with every artifact in upload/.
@@ -469,14 +469,14 @@ python packaging/update_manifest.py \
   --platform windows-amd64 \
   --kind exe \
   --asset "upload/litearm-studio-${VERSION#v}-windows-amd64.exe" \
-  --out upload/latest-windows-amd64.json
+  --out "$legacy/latest-windows-amd64.json"
 
-python packaging/update_manifest.py --merge upload/latest-*.json \
+python packaging/update_manifest.py --merge "$legacy"/latest-*.json \
   --out upload/latest.json
 ```
 
-3. `packaging/sign_update_manifest.py --sign upload/latest.json upload/latest-*.json`
-   signs every manifest when the signing key secret exists.
+3. `packaging/sign_update_manifest.py --sign` signs `upload/latest.json` and,
+   while the transition lasts, the per-platform manifests copied into `upload/`.
 4. `gh release upload "$VERSION" upload/* --clobber` attaches the artifacts,
    `SHA256SUMS` and the manifests together.
 
@@ -485,9 +485,10 @@ The `package` job's second build, the one used for the `.deb`, sets
 and Linux one-file builds. The manifest generator must not run before the
 artifact it hashes exists; the publish job runs it after all legs finish.
 
-While old clients are still in the field, the publish job keeps the five
-per-platform manifests. Removing those `write_manifest` calls leaves each
-release with five artifacts, `SHA256SUMS` and `latest.json`.
+While old clients are still in the field, the publish job copies the five
+per-platform manifests into `upload/` so they are signed and published.
+Removing that `cp` line leaves each release with five artifacts,
+`SHA256SUMS` and `latest.json`.
 
 ## 4. Security, privacy, and safety
 

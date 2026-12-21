@@ -364,6 +364,8 @@ jobs:
         working-directory: litearm-studio
         shell: bash
         run: |
+          legacy="$RUNNER_TEMP/legacy-manifests"
+          mkdir -p "$legacy"
           write_manifest() {
             python packaging/update_manifest.py \
               --version "$VERSION" \
@@ -372,7 +374,7 @@ jobs:
               --platform "$1" \
               --kind "$2" \
               --asset "upload/$3" \
-              --out "upload/latest-$1.json"
+              --out "$legacy/latest-$1.json"
           }
           # The platform key carries the architecture: an arm64 client reads the
           # linux-arm64 entries and never downloads an x86-64 binary.
@@ -381,7 +383,11 @@ jobs:
           write_manifest linux-arm64 exe "litearm-studio-${VERSION#v}-linux-arm64"
           write_manifest linux-amd64-deb deb "litearm-studio_${VERSION#v}_amd64.deb"
           write_manifest linux-arm64-deb deb "litearm-studio_${VERSION#v}_arm64.deb"
-          python packaging/update_manifest.py --merge upload/latest-*.json --out upload/latest.json
+          python packaging/update_manifest.py --merge "$legacy"/latest-*.json --out upload/latest.json
+          # 过渡期：v0.27–v0.33 已安装的客户端只认按平台的清单，把它们也放进上传
+          # 目录一起发布。旧客户端升级完后删掉下面这一行，签名与上传就只剩
+          # latest.json。
+          cp "$legacy"/latest-*.json upload/
 
       # 清单签名：私钥只在 secret 里，写进 runner 的临时文件后立刻删掉。没有配置
       # secret 时**不**阻断发布，但要留下一条 warning —— 否则"忘记配置"会以
@@ -416,8 +422,11 @@ jobs:
           if [ -n "${LITEARM_STUDIO_UPDATE_PUBKEY:-}" ]; then
             verify_flag=(--verify)
           fi
+          # nullglob: 过渡期结束后 upload/ 里没有按平台的清单, 通配符不能原样传进去。
+          shopt -s nullglob
+          manifests=(upload/latest.json upload/latest-*.json)
           python packaging/sign_update_manifest.py \
-            --sign upload/latest.json upload/latest-*.json \
+            --sign "${manifests[@]}" \
             --key "$key_file" \
             --key-id "$UPDATE_SIGNING_KEY_ID" \
             "${verify_flag[@]}"

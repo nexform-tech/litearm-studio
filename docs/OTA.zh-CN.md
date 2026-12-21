@@ -264,7 +264,7 @@ apply 请求到达时 daemon 会再次检查闸门。daemon **先**占住安装�
 `package` job 在三个 leg 的 matrix 上构建产物，每个 leg 通过 workflow artifact 交给同一个 `publish` job。`publish` job 看得到全部产物，所以只写一次发布元数据：
 
 1. `packaging/checksums.py upload` 写出一份 `SHA256SUMS`，每个产物一行 `<hex>  <文件名>`。安装侧用 `sha256sum -c --ignore-missing SHA256SUMS` 校验。早先的 release 在每个产物旁发一个 `.sha256` 旁文件，是因为 matrix 各 leg 抢写同一个聚合文件；合成一个 `publish` job 之后这个竞态就不存在了。
-2. `packaging/update_manifest.py` 先写每个平台一份 schema 1 清单，再合并成 schema 2 的 `latest.json`：
+2. `packaging/update_manifest.py` 先把每个平台一份 schema 1 清单写进临时目录，再合并成 schema 2 的 `latest.json`：
 
 ```bash
 # 工作目录：仓库根目录，所有产物已在 upload/。
@@ -273,18 +273,18 @@ python packaging/update_manifest.py \
   --platform windows-amd64 \
   --kind exe \
   --asset "upload/litearm-studio-${VERSION#v}-windows-amd64.exe" \
-  --out upload/latest-windows-amd64.json
+  --out "$legacy/latest-windows-amd64.json"
 
-python packaging/update_manifest.py --merge upload/latest-*.json \
+python packaging/update_manifest.py --merge "$legacy"/latest-*.json \
   --out upload/latest.json
 ```
 
-3. `packaging/sign_update_manifest.py --sign upload/latest.json upload/latest-*.json` 在签名 secret 存在时签每一份清单。
+3. `packaging/sign_update_manifest.py --sign` 在签名 secret 存在时签 `upload/latest.json`，过渡期内连同复制进 `upload/` 的按平台清单一起签。
 4. `gh release upload "$VERSION" upload/* --clobber` 把产物、`SHA256SUMS` 和清单一起挂到 release。
 
 `package` job 里给 `.deb` 用的第二次构建设置 `LITEARM_STUDIO_DISTRIBUTION: deb`。默认值 `portable` 覆盖 Windows 和 Linux 的单文件构建。清单生成器不能在它要哈希的产物存在之前运行；publish job 在所有 leg 完成后才运行它。
 
-旧客户端还在现场期间，publish job 继续发五份按平台的清单。删掉那些 `write_manifest` 调用之后，每个 release 只剩五个产物、`SHA256SUMS` 和 `latest.json`。
+旧客户端还在现场期间，publish job 把五份按平台的清单复制进 `upload/`，让它们一起被签名和发布。删掉那一行 `cp` 之后，每个 release 只剩五个产物、`SHA256SUMS` 和 `latest.json`。
 
 ## 4. 安全、隐私与运行安全
 
