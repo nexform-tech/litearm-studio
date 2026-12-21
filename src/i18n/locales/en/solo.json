@@ -97,7 +97,12 @@
     "editorErrorInvalidNumber": "Sample {{index}} joint {{joint}} must be a finite number",
     "editorErrorInvalidVelocity": "Sample {{index}} velocity values must be finite numbers",
     "editorErrorOutOfLimit": "Sample {{index}} joint {{joint}} must be within {{min}} to {{max}} rad",
-    "editorErrorNotFound": "This trajectory no longer exists in the library"
+    "editorErrorNotFound": "This trajectory no longer exists in the library",
+    "editorTableLabel": "Samples of {{name}}",
+    "editorDiscardTitle": "Discard unsaved changes?",
+    "editorDiscardBody": "Your edits to this trajectory will be lost.",
+    "editorKeepEditing": "Keep editing",
+    "editorDiscardConfirm": "Discard changes"
   },
   "simBanner": "Sim Mode · Local preview only: commands are not sent to the arm, and the simulated pose is discarded when you switch back to Real",
   "fault": {

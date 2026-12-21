@@ -8,6 +8,7 @@ import {
   estimatedReplayDurationMs,
   formatDuration,
   formatTimestamp,
+  jointLimitFor,
   loadTrajectories,
   MAX_TRAJECTORIES,
   MAX_TRAJECTORY_SAMPLES,
@@ -346,6 +347,29 @@ describe('trajectory editing helpers', () => {
       min: -3.071547,
       max: 0.017547,
     })
+  })
+
+  it('uses daemon-reported joint limits with per-joint built-in fallback', () => {
+    const custom = [{ min: -0.5, max: 0.5 }]
+    expect(jointLimitFor(0, custom)).toEqual({ min: -0.5, max: 0.5 })
+    expect(jointLimitFor(1, custom)).toEqual({ min: -1.727547, max: 1.727547 })
+    expect(jointLimitFor(0, null)).toEqual({ min: -2.809547, max: 2.809547 })
+    expect(
+      validateTrajectorySamples([sample(0, [0.6, 0]), sample(0.5, [0, 0])], {
+        limits: custom,
+      }),
+    ).toEqual({ code: 'outOfLimit', index: 0, joint: 0, min: -0.5, max: 0.5 })
+    expect(
+      validateTrajectorySamples([sample(0, [0.4, 0]), sample(0.5, [0, 0])], {
+        limits: custom,
+      }),
+    ).toBeNull()
+    // 第 2 轴没有自定义限位时回退到内置 JOINT_LIMITS。
+    expect(
+      validateTrajectorySamples([sample(0, [0, 2]), sample(0.5, [0, 0])], {
+        limits: custom,
+      }),
+    ).toEqual({ code: 'outOfLimit', index: 0, joint: 1, min: -1.727547, max: 1.727547 })
   })
 
   it('parses finite decimal joint inputs and rejects malformed text', () => {

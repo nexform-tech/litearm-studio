@@ -1270,6 +1270,8 @@ export function useSoloState() {
     enterZeroGravity,
 
     joints,
+    /** daemon `get_joint_params` 读回的实际软限位；未连接/读取失败时为 null（面板回退内置表）。 */
+    jointLimits,
     releaseOnly: s.releaseOnly,
     toggleReleaseOnly: () => update({ releaseOnly: !s.releaseOnly }),
     startJointJog,

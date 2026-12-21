@@ -97,7 +97,12 @@
     "editorErrorInvalidNumber": "采样点 {{index}} 的关节 {{joint}} 必须是有限数值",
     "editorErrorInvalidVelocity": "采样点 {{index}} 的速度值必须是有限数值",
     "editorErrorOutOfLimit": "采样点 {{index}} 的关节 {{joint}} 必须在 {{min}} 到 {{max}} rad 之间",
-    "editorErrorNotFound": "轨迹库中已不存在这条轨迹"
+    "editorErrorNotFound": "轨迹库中已不存在这条轨迹",
+    "editorTableLabel": "「{{name}}」的采样点",
+    "editorDiscardTitle": "放弃未保存的修改？",
+    "editorDiscardBody": "你对这条轨迹的修改将丢失。",
+    "editorKeepEditing": "继续编辑",
+    "editorDiscardConfirm": "放弃修改"
   },
   "simBanner": "仿真模式 · 纯前端临时模拟：指令不会下发到真机，切回实机后仿真状态全部丢弃",
   "fault": {

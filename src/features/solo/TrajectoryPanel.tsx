@@ -25,6 +25,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { cn } from '@/lib/utils'
+import type { JointLimits } from './soloUtils'
 import {
   armClient,
   formatArmError,
@@ -52,7 +53,10 @@ import {
   type Trajectory,
   type TrajectorySample,
 } from './trajectory'
-import { TrajectoryEditorDialog } from './TrajectoryEditorDialog'
+import {
+  TrajectoryEditorDialog,
+  type TrajectoryEditorSaveResult,
+} from './TrajectoryEditorDialog'
 
 type NoticeTone = 'warn' | 'danger' | 'ok'
 
@@ -75,6 +79,8 @@ export type TrajectoryPanelProps = {
   /** Controller or drive fault: stops recording/replay and blocks starting them. */
   fault: boolean
   simMode: boolean
+  /** daemon `get_joint_params` 读回的软限位；为空时编辑器/校验回退到内置 `JOINT_LIMITS`。 */
+  jointLimits?: JointLimits[] | null
   /** 录制前若尚未进入零重力，自动进入零重力；成功返回 true，失败/不可用返回 false。 */
   onEnterZeroGravity: () => Promise<boolean>
   /** 回放真正开始/结束时通知父级，用于锁定其它运动入口。 */
@@ -194,6 +200,7 @@ export function TrajectoryPanel({
   connected,
   fault,
   simMode,
+  jointLimits = null,
   onEnterZeroGravity,
   onReplayActiveChange,
 }: TrajectoryPanelProps) {
@@ -575,27 +582,41 @@ export function TrajectoryPanel({
   }
 
   /** 保存编辑后的采样点：保持 id/name/createdAt，走与保存/改名/删除同一套持久化与竞态保护。 */
-  const saveEditedTrajectory = async (samples: TrajectorySample[]): Promise<boolean> => {
+  const saveEditedTrajectory = async (
+    samples: TrajectorySample[],
+  ): Promise<TrajectoryEditorSaveResult> => {
     const target = editTarget
-    if (!target || persistBusyRef.current || replayingRef.current !== null) return false
+    if (!target) return { ok: false, message: t('trajectory.editorErrorNotFound') }
+    if (replayingRef.current !== null) {
+      return { ok: false, message: t('trajectory.editLocked') }
+    }
+    if (persistBusyRef.current) {
+      return { ok: false, message: t('trajectory.saveFailed') }
+    }
     const jointCount = target.samples[0]?.q.length ?? 0
-    if (validateTrajectorySamples(samples, { jointCount })) return false
+    const validation = validateTrajectorySamples(samples, {
+      jointCount,
+      limits: jointLimits ?? undefined,
+    })
+    if (validation) return { ok: false, validation }
     const current = libraryRef.current.find((item) => item.id === target.id)
     if (!current) {
       setEditTarget(null)
       setNotice({ text: t('trajectory.editorErrorNotFound'), tone: 'danger' })
-      return false
+      return { ok: false, message: t('trajectory.editorErrorNotFound') }
     }
     const next = updateTrajectorySamples(libraryRef.current, target.id, samples)
     persistBusyRef.current = true
     try {
       const persisted = await persistTrajectories(next)
-      if (!mountedRef.current) return false
-      if (!persisted) return false
+      if (!mountedRef.current) {
+        return { ok: false, message: t('trajectory.saveFailed') }
+      }
+      if (!persisted) return { ok: false, message: t('trajectory.saveFailed') }
       setLibrary(next)
       setEditTarget(null)
       setNotice({ text: t('trajectory.saved'), tone: 'ok' })
-      return true
+      return { ok: true }
     } finally {
       persistBusyRef.current = false
     }
@@ -1285,6 +1306,7 @@ export function TrajectoryPanel({
         <TrajectoryEditorDialog
           key={editTarget.id}
           trajectory={editTarget}
+          limits={jointLimits}
           locked={replayActive}
           onCancel={closeEditor}
           onSave={saveEditedTrajectory}

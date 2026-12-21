@@ -80,6 +80,7 @@ vi.mock('./trajectory', async (importOriginal) => {
 })
 
 const { TrajectoryPanel } = await import('./TrajectoryPanel')
+const { TrajectoryEditorDialog } = await import('./TrajectoryEditorDialog')
 
 let now = 1_000
 
@@ -1660,7 +1661,7 @@ describe('TrajectoryPanel editor', () => {
     expect(stored[0].samples).toHaveLength(2)
   })
 
-  it('discards edits on cancel', () => {
+  it('discards edits only after confirming on cancel', () => {
     seed([saved])
     renderPanel({ zeroGravity: false })
     fireEvent.click(screen.getByTestId('trajectory-edit-saved'))
@@ -1672,6 +1673,15 @@ describe('TrajectoryPanel editor', () => {
     expect(screen.getByTestId('trajectory-editor-dirty')).toBeTruthy()
 
     fireEvent.click(screen.getByTestId('trajectory-editor-cancel'))
+    expect(screen.getByTestId('trajectory-editor-discard-dialog')).toBeTruthy()
+    expect(screen.getByTestId('trajectory-editor-dialog')).toBeTruthy()
+    // 继续编辑：保留草稿与弹窗。
+    fireEvent.click(screen.getByTestId('trajectory-editor-discard-cancel'))
+    expect(screen.queryByTestId('trajectory-editor-discard-dialog')).toBeNull()
+    expect(screen.getByTestId('trajectory-editor-dirty')).toBeTruthy()
+
+    fireEvent.click(screen.getByTestId('trajectory-editor-cancel'))
+    fireEvent.click(screen.getByTestId('trajectory-editor-discard-confirm'))
     expect(screen.queryByTestId('trajectory-editor-dialog')).toBeNull()
     expect(mocks.saveDaemon).not.toHaveBeenCalled()
     const stored = JSON.parse(
@@ -1682,6 +1692,123 @@ describe('TrajectoryPanel editor', () => {
     fireEvent.click(screen.getByTestId('trajectory-edit-saved'))
     fireEvent.click(screen.getByTestId('trajectory-editor-row-2'))
     expect((screen.getByTestId('trajectory-editor-q-1') as HTMLInputElement).value).toBe('0.1')
+  })
+
+  it('closes directly on cancel when there are no unsaved edits', () => {
+    seed([saved])
+    renderPanel({ zeroGravity: false })
+    fireEvent.click(screen.getByTestId('trajectory-edit-saved'))
+    fireEvent.click(screen.getByTestId('trajectory-editor-cancel'))
+    expect(screen.queryByTestId('trajectory-editor-discard-dialog')).toBeNull()
+    expect(screen.queryByTestId('trajectory-editor-dialog')).toBeNull()
+  })
+
+  it('asks for confirmation before closing via the close button or Escape', () => {
+    seed([saved])
+    renderPanel({ zeroGravity: false })
+    fireEvent.click(screen.getByTestId('trajectory-edit-saved'))
+    fireEvent.click(screen.getByTestId('trajectory-editor-row-2'))
+    // 尚未点「应用修改」的输入也算未保存改动。
+    fireEvent.change(screen.getByTestId('trajectory-editor-q-1'), {
+      target: { value: '0.5' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('common:close') }))
+    expect(screen.getByTestId('trajectory-editor-discard-dialog')).toBeTruthy()
+    expect(screen.getByTestId('trajectory-editor-dialog')).toBeTruthy()
+
+    fireEvent.click(screen.getByTestId('trajectory-editor-discard-cancel'))
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.getByTestId('trajectory-editor-discard-dialog')).toBeTruthy()
+    expect(screen.getByTestId('trajectory-editor-dialog')).toBeTruthy()
+  })
+
+  it('validates edits against daemon-reported joint limits with built-in fallback', () => {
+    seed([saved])
+    renderPanel({ zeroGravity: false, jointLimits: [{ min: -0.5, max: 0.5 }] })
+    fireEvent.click(screen.getByTestId('trajectory-edit-saved'))
+    fireEvent.click(screen.getByTestId('trajectory-editor-row-2'))
+    expect(screen.getByTestId('trajectory-editor-q-1').closest('label')?.title).toBe(
+      '-0.5..0.5 rad',
+    )
+
+    const input = screen.getByTestId('trajectory-editor-q-1') as HTMLInputElement
+    fireEvent.change(input, { target: { value: '0.6' } })
+    fireEvent.click(screen.getByTestId('trajectory-editor-apply'))
+    expect(screen.getByTestId('trajectory-editor-error').textContent).toBe(
+      i18n.t('solo:trajectory.editorErrorOutOfLimit', {
+        index: 2,
+        joint: 1,
+        min: -0.5,
+        max: 0.5,
+      }),
+    )
+    expect(screen.queryByTestId('trajectory-editor-dirty')).toBeNull()
+
+    // 自定义限位内可应用；未提供限位的 J2 回退到内置 JOINT_LIMITS。
+    fireEvent.change(input, { target: { value: '0.2' } })
+    fireEvent.click(screen.getByTestId('trajectory-editor-apply'))
+    expect(screen.queryByTestId('trajectory-editor-error')).toBeNull()
+    expect(screen.getByTestId('trajectory-editor-dirty')).toBeTruthy()
+    fireEvent.change(screen.getByTestId('trajectory-editor-q-2'), {
+      target: { value: '2.9' },
+    })
+    fireEvent.click(screen.getByTestId('trajectory-editor-apply'))
+    expect(screen.getByTestId('trajectory-editor-error').textContent).toBe(
+      i18n.t('solo:trajectory.editorErrorOutOfLimit', {
+        index: 2,
+        joint: 2,
+        min: -1.727547,
+        max: 1.727547,
+      }),
+    )
+  })
+
+  it('selects samples with the keyboard and labels the sample table', () => {
+    seed([saved])
+    renderPanel({ zeroGravity: false })
+    fireEvent.click(screen.getByTestId('trajectory-edit-saved'))
+    const table = screen.getByRole('table', {
+      name: i18n.t('solo:trajectory.editorTableLabel', { name: saved.name }),
+    })
+    for (const header of within(table).getAllByRole('columnheader')) {
+      expect(header.getAttribute('scope')).toBe('col')
+    }
+    const row2 = screen.getByTestId('trajectory-editor-row-2')
+    expect(row2.getAttribute('tabindex')).toBe('0')
+    row2.focus()
+    fireEvent.keyDown(row2, { key: 'Enter' })
+    expect(screen.getByTestId('trajectory-editor-selected').textContent).toContain('2')
+    expect(row2.getAttribute('aria-selected')).toBe('true')
+    const row1 = screen.getByTestId('trajectory-editor-row-1')
+    fireEvent.keyDown(row1, { key: ' ' })
+    expect(screen.getByTestId('trajectory-editor-selected').textContent).toContain('1')
+    expect(row1.getAttribute('aria-selected')).toBe('true')
+  })
+
+  it('shows the specific validation error returned by the save handler', async () => {
+    const onSave = vi.fn().mockResolvedValue({
+      ok: false,
+      validation: { code: 'outOfLimit', index: 0, joint: 0, min: -0.5, max: 0.5 },
+    })
+    render(
+      <TrajectoryEditorDialog
+        trajectory={saved}
+        locked={false}
+        onCancel={vi.fn()}
+        onSave={onSave}
+      />,
+    )
+    await clickAndFlush(screen.getByTestId('trajectory-editor-save'))
+    expect(onSave).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('trajectory-editor-error').textContent).toBe(
+      i18n.t('solo:trajectory.editorErrorOutOfLimit', {
+        index: 1,
+        joint: 1,
+        min: -0.5,
+        max: 0.5,
+      }),
+    )
+    expect(screen.queryByText(i18n.t('solo:trajectory.saveFailed'))).toBeNull()
   })
 
   it('keeps the editor open with saveFailed when persistence fails', async () => {

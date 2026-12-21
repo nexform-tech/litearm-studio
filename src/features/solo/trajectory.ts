@@ -197,8 +197,19 @@ export type TrajectoryValidationError =
 export type ValidateTrajectoryOptions = {
   /** 期望的关节数；不传时取首点 `q` 的长度。 */
   jointCount?: number
-  /** 软限位表；默认 `JOINT_LIMITS`，超出表长的关节按 ±π 兜底（与关节滑条一致）。 */
-  limits?: readonly JointLimits[]
+  /**
+   * daemon `get_joint_params` 读回的软限位表；缺省或某轴缺项时按 `JOINT_LIMITS`
+   * 对应轴兜底，表长之外再按 ±π 兜底（与关节滑条的 `limitsOf` 一致）。
+   */
+  limits?: readonly JointLimits[] | null
+}
+
+/** 取某轴的软限位：优先 daemon 限位，其次内置 `JOINT_LIMITS`，最后 ±π。 */
+export function jointLimitFor(
+  joint: number,
+  limits?: readonly JointLimits[] | null,
+): JointLimits {
+  return limits?.[joint] ?? JOINT_LIMITS[joint] ?? { min: -Math.PI, max: Math.PI }
 }
 
 function cloneSample(s: TrajectorySample): TrajectorySample {
@@ -226,8 +237,8 @@ export function parseJointInput(raw: string): number | null {
  *
  * 不变量：至少 2 点、至多 60000 点；时间有限且非负、严格递增；所有采样点关节数
  * 与 `jointCount` 一致且 `q`/`dq` 等长；数值全部有限；`q` 落在该关节的控制器软
- * 限位（`JOINT_LIMITS`）内。`dq` 是回放时送给 `joint_follow` 的速度前馈，这里只
- * 要求有限，不限制范围。
+ * 限位内（`options.limits`，缺省回退 `JOINT_LIMITS`）。`dq` 是回放时送给
+ * `joint_follow` 的速度前馈，这里只要求有限，不限制范围。
  */
 export function validateTrajectorySamples(
   samples: readonly TrajectorySample[],
@@ -245,7 +256,7 @@ export function validateTrajectorySamples(
   if (!Number.isInteger(expectedJoints) || expectedJoints <= 0) {
     return { code: 'jointCount', index: 0, joints: 1 }
   }
-  const limits = options.limits ?? JOINT_LIMITS
+  const limits = options.limits ?? null
   let prevT: number | null = null
   for (let i = 0; i < samples.length; i++) {
     const sample = samples[i]
@@ -272,7 +283,7 @@ export function validateTrajectorySamples(
       if (!isFiniteNumber(value)) {
         return { code: 'invalidNumber', index: i, joint: j }
       }
-      const limit = limits[j] ?? { min: -Math.PI, max: Math.PI }
+      const limit = jointLimitFor(j, limits)
       if (value < limit.min || value > limit.max) {
         return { code: 'outOfLimit', index: i, joint: j, min: limit.min, max: limit.max }
       }

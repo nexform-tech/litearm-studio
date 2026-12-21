@@ -132,6 +132,7 @@ export function SoloConsole() {
               connected={vm.realConnected}
               fault={vm.fault}
               simMode={simMode}
+              jointLimits={vm.jointLimits}
               onEnterZeroGravity={vm.enterZeroGravity}
               onReplayActiveChange={setReplayActive}
             />

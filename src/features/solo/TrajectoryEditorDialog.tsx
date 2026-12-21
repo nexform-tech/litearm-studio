@@ -13,13 +13,14 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { cn } from '@/lib/utils'
-import { jointRange } from './soloUtils'
+import type { JointLimits } from './soloUtils'
 import {
   cloneTrajectorySamples,
   deleteTrajectorySample,
   editTrajectorySample,
   formatDuration,
   formatTimestamp,
+  jointLimitFor,
   parseJointInput,
   TRAJECTORY_EDITOR_PAGE_SIZE,
   trajectoryDurationMs,
@@ -30,13 +31,20 @@ import {
   type TrajectoryValidationError,
 } from './trajectory'
 
+/** 保存结果：成功，或带回具体失败原因（校验错误/提示文案）由弹窗显示。 */
+export type TrajectoryEditorSaveResult =
+  | { ok: true }
+  | { ok: false; validation?: TrajectoryValidationError; message?: string }
+
 export type TrajectoryEditorDialogProps = {
   trajectory: Trajectory
+  /** daemon `get_joint_params` 读回的软限位；为空时回退内置 `JOINT_LIMITS`。 */
+  limits?: readonly JointLimits[] | null
   /** 回放进行中时锁定编辑操作（打开入口本身也会被禁用，这里再兜底一层）。 */
   locked: boolean
   onCancel: () => void
-  /** 校验通过后由父级持久化；返回 true 表示保存成功（父级会关闭弹窗）。 */
-  onSave: (samples: TrajectorySample[]) => Promise<boolean>
+  /** 校验通过后由父级持久化；成功时父级会关闭弹窗，失败时返回具体原因。 */
+  onSave: (samples: TrajectorySample[]) => Promise<TrajectoryEditorSaveResult>
 }
 
 function describeValidationError(error: TrajectoryValidationError, t: TFunction): string {
@@ -93,6 +101,7 @@ function parseNonNegativeInt(raw: string): number | null {
  */
 export function TrajectoryEditorDialog({
   trajectory,
+  limits = null,
   locked,
   onCancel,
   onSave,
@@ -111,6 +120,7 @@ export function TrajectoryEditorDialog({
   const [trimHead, setTrimHead] = useState('0')
   const [trimTail, setTrimTail] = useState('0')
   const [saving, setSaving] = useState(false)
+  const [confirmDiscard, setConfirmDiscard] = useState(false)
   const aliveRef = useRef(true)
 
   useEffect(() => {
@@ -126,11 +136,25 @@ export function TrajectoryEditorDialog({
   const pageRows = samples.slice(startIndex, startIndex + TRAJECTORY_EDITOR_PAGE_SIZE)
   const selectedSample = selected !== null ? samples[selected] ?? null : null
   const draftError = useMemo(
-    () => validateTrajectorySamples(samples, { jointCount }),
-    [samples, jointCount],
+    () => validateTrajectorySamples(samples, { jointCount, limits }),
+    [samples, jointCount, limits],
   )
   const errorText = error ?? (draftError ? describeValidationError(draftError, t) : null)
   const busy = locked || saving
+  // 已应用到草稿的修改，或输入框里尚未「应用」的改动，关闭前都要确认。
+  const hasPendingJointEdit =
+    selectedSample !== null &&
+    jointDraft.some((value, j) => value !== String(selectedSample.q[j] ?? ''))
+  const hasUnsaved = dirty || hasPendingJointEdit
+
+  const requestClose = () => {
+    if (saving) return
+    if (hasUnsaved) {
+      setConfirmDiscard(true)
+      return
+    }
+    onCancel()
+  }
 
   const selectSample = (index: number) => {
     if (busy || !samples[index]) return
@@ -174,7 +198,7 @@ export function TrajectoryEditorDialog({
         )
         return
       }
-      const limit = jointRange(j)
+      const limit = jointLimitFor(j, limits)
       if (value < limit.min || value > limit.max) {
         setError(
           t('trajectory.editorErrorOutOfLimit', {
@@ -241,19 +265,24 @@ export function TrajectoryEditorDialog({
 
   const handleSave = async () => {
     if (busy) return
-    const validation = validateTrajectorySamples(samples, { jointCount })
+    const validation = validateTrajectorySamples(samples, { jointCount, limits })
     if (validation) {
       setError(describeValidationError(validation, t))
       return
     }
     setSaving(true)
     setError(null)
+    setConfirmDiscard(false)
     try {
-      const ok = await onSave(cloneTrajectorySamples(samples))
+      const result = await onSave(cloneTrajectorySamples(samples))
       if (!aliveRef.current) return
-      if (!ok) {
+      if (!result.ok) {
         setSaving(false)
-        setError(t('trajectory.saveFailed'))
+        setError(
+          result.validation
+            ? describeValidationError(result.validation, t)
+            : result.message ?? t('trajectory.saveFailed'),
+        )
       }
     } catch {
       if (!aliveRef.current) return
@@ -269,7 +298,7 @@ export function TrajectoryEditorDialog({
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open && !saving) onCancel()
+        if (!open) requestClose()
       }}
     >
       <DialogContent
@@ -377,16 +406,19 @@ export function TrajectoryEditorDialog({
         <div className="overflow-x-auto rounded-[0.5625rem] border border-line-soft">
           <table
             data-testid="trajectory-editor-table"
+            aria-label={t('trajectory.editorTableLabel', { name: trajectory.name })}
             className="w-full border-collapse font-mono text-[0.6875rem]"
           >
             <thead>
               <tr className="border-b border-line-soft bg-muted/30 text-left text-muted-foreground">
-                <th className="px-2 py-1 font-medium">#</th>
-                <th className="px-2 py-1 font-medium">
+                <th scope="col" className="px-2 py-1 font-medium">
+                  #
+                </th>
+                <th scope="col" className="px-2 py-1 font-medium">
                   {t('trajectory.editorTimeColumn')}
                 </th>
                 {Array.from({ length: jointCount }, (_, j) => (
-                  <th key={j} className="px-2 py-1 text-right font-medium">
+                  <th key={j} scope="col" className="px-2 py-1 text-right font-medium">
                     J{j + 1}
                   </th>
                 ))}
@@ -400,10 +432,17 @@ export function TrajectoryEditorDialog({
                   <tr
                     key={`${index}-${sample.t}`}
                     data-testid={`trajectory-editor-row-${index + 1}`}
+                    tabIndex={busy ? undefined : 0}
                     aria-selected={isSelected}
                     onClick={() => selectSample(index)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault()
+                        selectSample(index)
+                      }
+                    }}
                     className={cn(
-                      'border-b border-line-soft last:border-b-0',
+                      'border-b border-line-soft last:border-b-0 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary focus-visible:outline-none',
                       busy ? 'cursor-default' : 'cursor-pointer hover:bg-[var(--hover)]',
                       isSelected && 'bg-info-soft',
                     )}
@@ -442,7 +481,7 @@ export function TrajectoryEditorDialog({
             </div>
             <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
               {Array.from({ length: jointCount }, (_, j) => {
-                const limit = jointRange(j)
+                const limit = jointLimitFor(j, limits)
                 return (
                   <label
                     key={j}
@@ -548,13 +587,56 @@ export function TrajectoryEditorDialog({
           </div>
         ) : null}
 
+        {confirmDiscard ? (
+          <div
+            role="alertdialog"
+            aria-labelledby="trajectory-editor-discard-title"
+            aria-describedby="trajectory-editor-discard-body"
+            data-testid="trajectory-editor-discard-dialog"
+            className="flex flex-col gap-2 rounded-[0.5625rem] border border-warn-line bg-warn-soft p-2.5"
+          >
+            <div
+              id="trajectory-editor-discard-title"
+              className="text-[0.75rem] font-medium text-warn"
+            >
+              {t('trajectory.editorDiscardTitle')}
+            </div>
+            <div
+              id="trajectory-editor-discard-body"
+              className="text-[0.6875rem] leading-snug text-warn"
+            >
+              {t('trajectory.editorDiscardBody')}
+            </div>
+            <div className="flex flex-wrap justify-end gap-1.5">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="trajectory-editor-discard-cancel"
+                onClick={() => setConfirmDiscard(false)}
+              >
+                {t('trajectory.editorKeepEditing')}
+              </Button>
+              <Button
+                type="button"
+                variant="destructive"
+                size="sm"
+                data-testid="trajectory-editor-discard-confirm"
+                onClick={onCancel}
+              >
+                {t('trajectory.editorDiscardConfirm')}
+              </Button>
+            </div>
+          </div>
+        ) : null}
+
         <DialogFooter>
           <Button
             type="button"
             variant="outline"
             size="sm"
             data-testid="trajectory-editor-cancel"
-            onClick={onCancel}
+            onClick={requestClose}
             disabled={saving}
           >
             {t('trajectory.cancel')}
