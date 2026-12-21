@@ -741,6 +741,184 @@ def test_superseding_movejs_keep_only_the_latest_queued(
     assert fake_session.motion_in_flight() is False
 
 
+def _movej_j1_targets(transport) -> list[float]:
+    """FakeTransport 里所有 CMD_MOVE_J 帧的 J1 指令 (rad)。"""
+    from litearm import _protocol as P
+
+    return [P.unpack_f32s(payload, 0, 7)[0]
+            for cmd, payload in transport.tx_log if cmd == P.CMD_MOVE_J]
+
+
+def _delayed_close(monkeypatch: pytest.MonkeyPatch):
+    """把 SDK 收尾卡在 Event 上 —— 复现"断开已返回、旧链路还没关"的窗口。"""
+    close_started = threading.Event()
+    allow_close = threading.Event()
+    original = Session._close_arm
+
+    def delayed(arm) -> None:
+        close_started.set()
+        assert allow_close.wait(5.0), "测试没有放行 SDK 收尾"
+        original(arm)
+
+    monkeypatch.setattr(Session, "_close_arm", staticmethod(delayed))
+    return close_started, allow_close
+
+
+def test_disconnect_cancels_a_pending_supersede_movej(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """断开必须取消排队中的接管 movej —— 它不能等 SDK 收尾之后才发出去 (#307)。
+
+    旧链路在 `_executor` 上关, 排队目标却在另一条 `_supersede_executor` 上;
+    没有显式作废, A 一返回它就会把 B 写进尚未关闭的旧链路。
+    """
+    s = Session(fake=True, poll_period=0.02, state_push_interval=0.05)
+    assert s.connect() is True
+    assert _wait(lambda: s.connected)
+    arm = s._arm
+    transport = arm._tr
+    s.execute("enable", {})
+
+    release_a = threading.Event()
+    a_arrived = threading.Event()
+    original_arrive = Arm._arrive
+
+    def gated_arrive(self, target, timeout=None):
+        result = original_arrive(self, target, timeout)
+        if not a_arrived.is_set():
+            a_arrived.set()
+            assert release_a.wait(5.0), "测试没有放行 A"
+        return result
+
+    monkeypatch.setattr(Arm, "_arrive", gated_arrive)
+    close_started, allow_close = _delayed_close(monkeypatch)
+
+    a_error: list[BaseException] = []
+    b_error: list[BaseException] = []
+
+    def run(q: list[float], sink: list[BaseException]) -> None:
+        try:
+            s.execute("movej", {"q": q, "speed": 0.1, "supersede": True})
+        except BaseException as exc:  # noqa: BLE001 - 用例要断言异常类型
+            sink.append(exc)
+
+    qa = [0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    qb = [0.02, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    ta = threading.Thread(target=run, args=(qa, a_error))
+    tb: Optional[threading.Thread] = None
+    try:
+        ta.start()
+        assert a_arrived.wait(5.0), "A 没有跑到到位等待 —— 用例前提不成立"
+        tb = threading.Thread(target=run, args=(qb, b_error))
+        tb.start()
+        assert _wait(lambda: s._supersede_executor.pending, 2.0), \
+            "B 没有排进接管执行器"
+
+        t0 = time.monotonic()
+        assert s.disconnect() is True
+        assert time.monotonic() - t0 < 2.0, "disconnect() 等在了被延迟的 SDK 收尾上"
+        assert close_started.wait(2.0), "SDK 收尾没有排进命令执行器"
+
+        release_a.set()
+        ta.join(5.0)
+        tb.join(5.0)
+        assert not ta.is_alive() and not tb.is_alive()
+    finally:
+        release_a.set()
+        allow_close.set()
+        ta.join(5.0)
+        if tb is not None:
+            tb.join(5.0)
+        s.close()
+
+    assert isinstance(b_error[0], litearm.NotConnectedError), b_error
+    assert not any(p == pytest.approx(0.02) for p in _movej_j1_targets(transport))
+    assert any(p == pytest.approx(0.01) for p in _movej_j1_targets(transport))
+
+
+def test_disconnect_rejects_a_dequeued_supersede_movej(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """已从队列取出、但还没交给 SDK 的旧会话任务, 在断开之后也不许下发 (#307)。
+
+    只清空 pending 槽位不够: worker 可能在断开前一瞬取走 B。派发前对会话代次的
+    检查必须与断开作废同步, 否则取出的旧目标会穿过延迟的 SDK 收尾写进链路。
+    """
+    s = Session(fake=True, poll_period=0.02, state_push_interval=0.05)
+    assert s.connect() is True
+    assert _wait(lambda: s.connected)
+    arm = s._arm
+    transport = arm._tr
+    s.execute("enable", {})
+
+    release_a = threading.Event()
+    a_arrived = threading.Event()
+    b_dequeued = threading.Event()
+    allow_b = threading.Event()
+    original_arrive = Arm._arrive
+    original_run = Session._run_command
+
+    def gated_arrive(self, target, timeout=None):
+        result = original_arrive(self, target, timeout)
+        if not a_arrived.is_set():
+            a_arrived.set()
+            assert release_a.wait(5.0), "测试没有放行 A"
+        return result
+
+    def gated_run(self, arm_arg, m, p, on_event, **kwargs):
+        if m == "movej" and p["q"][0] == pytest.approx(0.02):
+            # B 已经被 worker 从 pending 槽位取出, 但还没进 SDK。
+            b_dequeued.set()
+            assert allow_b.wait(5.0), "测试没有放行 B"
+        return original_run(self, arm_arg, m, p, on_event, **kwargs)
+
+    monkeypatch.setattr(Arm, "_arrive", gated_arrive)
+    monkeypatch.setattr(Session, "_run_command", gated_run)
+    close_started, allow_close = _delayed_close(monkeypatch)
+
+    a_error: list[BaseException] = []
+    b_error: list[BaseException] = []
+
+    def run(q: list[float], sink: list[BaseException]) -> None:
+        try:
+            s.execute("movej", {"q": q, "speed": 0.1, "supersede": True})
+        except BaseException as exc:  # noqa: BLE001 - 用例要断言异常类型
+            sink.append(exc)
+
+    qa = [0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    qb = [0.02, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    ta = threading.Thread(target=run, args=(qa, a_error))
+    tb: Optional[threading.Thread] = None
+    try:
+        ta.start()
+        assert a_arrived.wait(5.0), "A 没有跑到到位等待 —— 用例前提不成立"
+        tb = threading.Thread(target=run, args=(qb, b_error))
+        tb.start()
+        assert _wait(lambda: s._supersede_executor.pending, 2.0), \
+            "B 没有排进接管执行器"
+
+        release_a.set()
+        assert b_dequeued.wait(5.0), "B 没有被取出执行"
+        assert s._supersede_executor.pending is False
+
+        assert s.disconnect() is True
+        assert close_started.wait(2.0), "SDK 收尾没有排进命令执行器"
+        allow_b.set()
+        ta.join(5.0)
+        tb.join(5.0)
+        assert not ta.is_alive() and not tb.is_alive()
+    finally:
+        release_a.set()
+        allow_b.set()
+        allow_close.set()
+        ta.join(5.0)
+        if tb is not None:
+            tb.join(5.0)
+        s.close()
+
+    assert isinstance(b_error[0], litearm.NotConnectedError), b_error
+    assert not any(p == pytest.approx(0.02) for p in _movej_j1_targets(transport))
+    assert any(p == pytest.approx(0.01) for p in _movej_j1_targets(transport))
+
+
 def test_stop_jog_runs_while_a_motion_is_still_in_flight(
         fake_session: Session) -> None:
     """松手停止不许排在续段 `movel` 后面 —— 它必须走自己的接管通道。
