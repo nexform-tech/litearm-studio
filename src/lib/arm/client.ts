@@ -73,8 +73,15 @@ export type RobotState = {
 /** 轨迹回放的一条采样：`t` 为相对录制起点的秒数（首点 0、严格递增），`q`/`dq` 同轴数。 */
 export type TrajectoryReplaySample = { t: number; q: number[]; dq: number[] }
 
-/** 流式回放的三个阶段：接近起点 / 按记录节奏流式送 `joint_follow` / 结束保持。 */
-export type TrajectoryReplayPhase = 'approach' | 'stream' | 'hold'
+/** 挂在回放采样点上的夹爪事件（`sampleIndex` 为 0 基下标）。 */
+export type TrajectoryReplayEvent = {
+  sampleIndex: number
+  action: 'grasp' | 'release'
+  forceN?: number
+}
+
+/** 流式回放的阶段：接近起点 / 流式 `joint_follow` / 夹爪事件 / 结束保持。 */
+export type TrajectoryReplayPhase = 'approach' | 'stream' | 'gripper' | 'hold'
 
 /** `trajectory_progress` 广播帧归一化后的进度（`current` 从 1 开始）。 */
 export type TrajectoryReplayProgress = {
@@ -83,6 +90,11 @@ export type TrajectoryReplayProgress = {
   total: number
   elapsedMs: number
   durationMs: number
+  /** 夹爪事件阶段（`phase === 'gripper'`）才带：事件序号（1 基）、总数与动作。 */
+  eventIndex?: number
+  eventTotal?: number
+  eventAction?: 'grasp' | 'release'
+  eventForceN?: number
 }
 
 /** `trajectory_replay` 命令的终局应答。 */
@@ -256,12 +268,20 @@ export function jointMoveTimeoutMs(
 
 /** 轨迹回放 socket 兜底比 daemon 服务端预算（duration/speed + 60s）再晚 15s。 */
 const TRAJECTORY_REPLAY_TIMEOUT_HEADROOM_MS = 75_000
+/** 单个夹爪事件等待上限（与 daemon `TRAJECTORY_GRIPPER_EVENT_TIMEOUT_S` 对齐）。 */
+export const TRAJECTORY_GRIPPER_EVENT_TIMEOUT_MS = 30_000
+const TRAJECTORY_GRIPPER_EVENT_HEADROOM_MS = 10_000
 
 /**
- * `trajectory_replay` 的 socket 兜底超时（毫秒）：按整条轨迹的记录时长与回放倍率估算。
+ * `trajectory_replay` 的 socket 兜底超时（毫秒）：按整条轨迹的记录时长与回放倍率估算，
+ * 再为每个夹爪事件加上等待预算（daemon 每个事件最多等 30s + 余量）。
  * 空列表或时间戳非法时退回默认值（daemon 会当场拒绝，不需要为一条坏请求等更久）。
  */
-export function trajectoryReplayTimeoutMs(samples: unknown, speed: unknown = 1): number {
+export function trajectoryReplayTimeoutMs(
+  samples: unknown,
+  speed: unknown = 1,
+  events?: unknown,
+): number {
   if (!Array.isArray(samples) || samples.length === 0) return REQUEST_TIMEOUT_MS
   const first = samples[0] as { t?: unknown } | null | undefined
   const last = samples[samples.length - 1] as { t?: unknown } | null | undefined
@@ -273,9 +293,12 @@ export function trajectoryReplayTimeoutMs(samples: unknown, speed: unknown = 1):
   }
   const durationMs = (t1 - t0) * 1000
   if (!Number.isFinite(durationMs) || durationMs <= 0) return REQUEST_TIMEOUT_MS
+  const eventBudget = Array.isArray(events)
+    ? events.length * (TRAJECTORY_GRIPPER_EVENT_TIMEOUT_MS + TRAJECTORY_GRIPPER_EVENT_HEADROOM_MS)
+    : 0
   return Math.max(
     REQUEST_TIMEOUT_MS,
-    Math.round(durationMs / s) + TRAJECTORY_REPLAY_TIMEOUT_HEADROOM_MS,
+    Math.round(durationMs / s) + TRAJECTORY_REPLAY_TIMEOUT_HEADROOM_MS + eventBudget,
   )
 }
 
@@ -283,14 +306,29 @@ export function trajectoryReplayTimeoutMs(samples: unknown, speed: unknown = 1):
 export function normalizeTrajectoryReplayProgress(raw: unknown): TrajectoryReplayProgress {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
   const phase: TrajectoryReplayPhase =
-    r.phase === 'approach' || r.phase === 'stream' || r.phase === 'hold' ? r.phase : 'stream'
-  return {
+    r.phase === 'approach' || r.phase === 'stream' || r.phase === 'gripper' || r.phase === 'hold'
+      ? r.phase
+      : 'stream'
+  const out: TrajectoryReplayProgress = {
     phase,
     current: finiteNum(r.current),
     total: finiteNum(r.total),
     elapsedMs: finiteNum(r.elapsedMs),
     durationMs: finiteNum(r.durationMs),
   }
+  if (typeof r.eventIndex === 'number' && Number.isFinite(r.eventIndex)) {
+    out.eventIndex = r.eventIndex
+  }
+  if (typeof r.eventTotal === 'number' && Number.isFinite(r.eventTotal)) {
+    out.eventTotal = r.eventTotal
+  }
+  if (r.eventAction === 'grasp' || r.eventAction === 'release') {
+    out.eventAction = r.eventAction
+  }
+  if (typeof r.eventForceN === 'number' && Number.isFinite(r.eventForceN)) {
+    out.eventForceN = r.eventForceN
+  }
+  return out
 }
 
 /** 归一化 `trajectory_replay` 的终局应答。 */
@@ -909,10 +947,13 @@ export class ArmClient {
   trajectoryReplay(
     samples: TrajectoryReplaySample[],
     speed = 1,
+    events?: TrajectoryReplayEvent[],
   ): Promise<TrajectoryReplayResult> {
-    const timeoutMs = trajectoryReplayTimeoutMs(samples, speed)
+    const timeoutMs = trajectoryReplayTimeoutMs(samples, speed, events)
+    const params: Record<string, unknown> = { samples, speed }
+    if (Array.isArray(events) && events.length > 0) params.events = events
     return this._guardMotion(async () => {
-      const raw = await this._sendCmd('trajectory_replay', { samples, speed }, timeoutMs)
+      const raw = await this._sendCmd('trajectory_replay', params, timeoutMs)
       return normalizeTrajectoryReplayResult(raw)
     })
   }

@@ -14,6 +14,11 @@ export type DaemonErrorInfo = {
   sampleIndex?: number
   sampleTotal?: number
   elapsedMs?: number
+  /** 夹爪事件失败（stage=`gripper`）时的事件序号（1 基）、总数、动作与目标力。 */
+  eventIndex?: number
+  eventTotal?: number
+  eventAction?: string
+  eventForceN?: number
   causeKind?: string
   causeMsg?: string
   causeCmd?: number

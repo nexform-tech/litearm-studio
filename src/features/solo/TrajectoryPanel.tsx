@@ -11,6 +11,7 @@ import {
   Save,
   Square,
   Trash2,
+  X,
 } from 'lucide-react'
 import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -30,6 +31,7 @@ import {
   type DaemonErrorInfo,
   type TrajectoryReplayProgress,
 } from '@/lib/arm'
+import { useGripperConnection, useGripperState } from '@/lib/arm/useGripper'
 import {
   addTrajectory,
   canAddTrajectory,
@@ -37,6 +39,9 @@ import {
   estimatedReplayDurationMs,
   formatDuration,
   formatTimestamp,
+  GRASP_FORCE_DEFAULT_N,
+  GRASP_FORCE_MAX_N,
+  GRASP_FORCE_MIN_N,
   loadTrajectories,
   loadTrajectoriesFromDaemon,
   newTrajectoryId,
@@ -45,8 +50,11 @@ import {
   REPLAY_SPEED_OPTIONS,
   saveTrajectories,
   saveTrajectoriesToDaemon,
+  sortTrajectoryEvents,
   trajectoryDurationMs,
+  trajectoryEvents,
   type Trajectory,
+  type TrajectoryEvent,
   type TrajectorySample,
 } from './trajectory'
 
@@ -92,6 +100,8 @@ function replayStageLabel(stage: string, t: TFunction): string {
       return t('trajectory.replayStage.approach')
     case 'stream':
       return t('trajectory.replayStage.stream')
+    case 'gripper':
+      return t('trajectory.replayStage.gripper')
     case 'hold':
       return t('trajectory.replayStage.hold')
     case 'precondition':
@@ -101,6 +111,47 @@ function replayStageLabel(stage: string, t: TFunction): string {
     default:
       return stage
   }
+}
+
+function eventActionText(
+  event: Pick<TrajectoryEvent, 'action' | 'forceN'>,
+  t: TFunction,
+  short = false,
+): string {
+  if (event.action === 'grasp') {
+    const force = typeof event.forceN === 'number' && Number.isFinite(event.forceN)
+      ? event.forceN
+      : 0
+    return short
+      ? t('trajectory.eventGraspShort', { force })
+      : t('trajectory.eventGrasp', { force })
+  }
+  return short ? t('trajectory.eventReleaseShort') : t('trajectory.eventRelease')
+}
+
+function eventChipText(event: TrajectoryEvent, t: TFunction): string {
+  return t('trajectory.eventChip', {
+    sample: event.sampleIndex + 1,
+    action: eventActionText(event, t),
+  })
+}
+
+function progressEventText(progress: TrajectoryReplayProgress, t: TFunction): string | null {
+  if (progress.phase !== 'gripper' || progress.eventIndex == null || progress.eventTotal == null) {
+    return null
+  }
+  const action = eventActionText(
+    {
+      action: progress.eventAction === 'grasp' ? 'grasp' : 'release',
+      forceN: progress.eventForceN,
+    },
+    t,
+  )
+  return t('trajectory.replayEventProgress', {
+    index: progress.eventIndex,
+    total: progress.eventTotal,
+    action,
+  })
 }
 
 /** 从错误里提取可读文案：优先把结构化成因交给 `formatArmError` 翻译。 */
@@ -139,11 +190,14 @@ function errorMessage(err: unknown, info: DaemonErrorInfo | null): string {
 function formatReplayFailure(err: unknown, t: TFunction): string {
   const info = extractDaemonInfo(err)
   const message = errorMessage(err, info) || t('common:transport.commandFailed')
+  const hasEvent = info != null && info.eventIndex != null && info.eventTotal != null
   const hasStructured =
     info != null &&
     (info.stage != null ||
       info.sampleIndex != null ||
       info.sampleTotal != null ||
+      info.eventIndex != null ||
+      info.eventTotal != null ||
       info.causeKind != null ||
       info.causeMsg != null ||
       info.causeCmd != null ||
@@ -153,6 +207,41 @@ function formatReplayFailure(err: unknown, t: TFunction): string {
   }
   const stage = info.stage ? replayStageLabel(info.stage, t) : ''
   const hasSample = info.sampleIndex != null && info.sampleTotal != null
+  if (hasEvent) {
+    const action = eventActionText(
+      {
+        action: info.eventAction === 'grasp' ? 'grasp' : 'release',
+        forceN: info.eventForceN,
+      },
+      t,
+      true,
+    )
+    const params = {
+      index: info.eventIndex as number,
+      total: info.eventTotal as number,
+      action,
+      message,
+    }
+    if (stage && hasSample) {
+      return t('trajectory.replayFailedEventDetailed', {
+        ...params,
+        stage,
+        sample: info.sampleIndex,
+        sampleTotal: info.sampleTotal,
+      })
+    }
+    if (hasSample) {
+      return t('trajectory.replayFailedEventAtSample', {
+        ...params,
+        sample: info.sampleIndex,
+        sampleTotal: info.sampleTotal,
+      })
+    }
+    if (stage) {
+      return t('trajectory.replayFailedEventAtStage', { ...params, stage })
+    }
+    return t('trajectory.replayFailedEvent', params)
+  }
   if (stage && hasSample) {
     return t('trajectory.replayFailedDetailed', {
       stage,
@@ -194,14 +283,19 @@ export function TrajectoryPanel({
   onReplayActiveChange,
 }: TrajectoryPanelProps) {
   const { t } = useTranslation('solo')
+  const { available: gripperAvailable, status: gripperStatus } = useGripperConnection()
+  const gripperState = useGripperState()
   const [library, setLibrary] = useState<Trajectory[]>(() => loadTrajectories())
   const [recording, setRecording] = useState(false)
   const [enteringZeroGravity, setEnteringZeroGravity] = useState(false)
   const [sampleCount, setSampleCount] = useState(0)
   const [elapsedMs, setElapsedMs] = useState(0)
+  const [recordingEvents, setRecordingEventsState] = useState<TrajectoryEvent[]>([])
+  const [graspForceN, setGraspForceN] = useState(GRASP_FORCE_DEFAULT_N)
   const [pending, setPending] = useState<{
     samples: TrajectorySample[]
     name: string
+    events: TrajectoryEvent[]
   } | null>(null)
   const [replayingId, setReplayingId] = useState<string | null>(null)
   const [stopping, setStopping] = useState(false)
@@ -215,6 +309,7 @@ export function TrajectoryPanel({
   const [deleteTarget, setDeleteTarget] = useState<Trajectory | null>(null)
 
   const recordingRef = useRef(false)
+  const recordingEventsRef = useRef<TrajectoryEvent[]>([])
   const recordGenerationRef = useRef(0)
   const replayGenerationRef = useRef(0)
   const replayingRef = useRef<string | null>(null)
@@ -241,6 +336,11 @@ export function TrajectoryPanel({
   faultRef.current = fault
   const onReplayActiveChangeRef = useRef(onReplayActiveChange)
   onReplayActiveChangeRef.current = onReplayActiveChange
+
+  const setRecordingEvents = useCallback((next: TrajectoryEvent[]) => {
+    recordingEventsRef.current = next
+    setRecordingEventsState(next)
+  }, [])
 
   const cancelReplay = useCallback((tryStopArm = false) => {
     const wasActive = replayingRef.current !== null
@@ -299,6 +399,7 @@ export function TrajectoryPanel({
     setRecording(false)
     setSampleCount(0)
     setElapsedMs(0)
+    setRecordingEvents([])
     if (!wasRecording) return false
     if (tryStopArm && connectedRef.current && !simModeRef.current) {
       void armClient.trajectoryRecordStop().catch((err) => {
@@ -306,7 +407,7 @@ export function TrajectoryPanel({
       })
     }
     return true
-  }, [])
+  }, [setRecordingEvents])
 
   // 录制进度帧来自 daemon (SDK 100Hz 状态帧); 不在录制中时忽略迟到帧。
   useEffect(() => {
@@ -395,6 +496,7 @@ export function TrajectoryPanel({
     setRecording(true)
     setSampleCount(0)
     setElapsedMs(0)
+    setRecordingEvents([])
     setPending(null)
     replayFailedRef.current = false
     setReplayFailed(false)
@@ -411,20 +513,27 @@ export function TrajectoryPanel({
         if (result.samples.length < 2) {
           setSampleCount(0)
           setElapsedMs(0)
+          setRecordingEvents([])
           setNotice({ text: t('trajectory.tooShort'), tone: 'warn' })
           return
         }
+        const events = sortTrajectoryEvents(
+          recordingEventsRef.current.filter((event) => event.sampleIndex < result.samples.length),
+        )
         setSampleCount(result.samples.length)
         setElapsedMs(result.durationMs)
         setPending({
           samples: result.samples,
           name: t('trajectory.defaultName', { n: libraryRef.current.length + 1 }),
+          events,
         })
+        setRecordingEvents([])
         setNotice(null)
       } catch (err) {
         if (!mountedRef.current || recordGenerationRef.current !== gen) return
         recordingRef.current = false
         setRecording(false)
+        setRecordingEvents([])
         const message =
           errorMessage(err, extractDaemonInfo(err)) || t('common:transport.commandFailed')
         setNotice({ text: message, tone: 'danger' })
@@ -510,11 +619,13 @@ export function TrajectoryPanel({
       return
     }
     const name = pending.name.trim() || t('trajectory.defaultName', { n: library.length + 1 })
+    const events = sortTrajectoryEvents(pending.events)
     const trajectory: Trajectory = {
       id: newTrajectoryId(),
       name,
       samples: pending.samples,
       createdAt: Date.now(),
+      ...(events.length > 0 ? { events } : {}),
     }
     const next = addTrajectory(library, trajectory)
     persistBusyRef.current = true
@@ -626,6 +737,63 @@ export function TrajectoryPanel({
     }
   }
 
+  const gripperConnected = gripperStatus === 'connected'
+  const gripperEnabled = gripperState?.enabled === true
+  const gripperEstopped = gripperState?.state === 'stopped'
+  const gripperFaulted =
+    gripperState?.state === 'fault' ||
+    (typeof gripperState?.errorCode === 'number' &&
+      gripperState.errorCode !== 0 &&
+      gripperState.errorCode !== 1)
+  const gripperGate = gripperState?.gate ?? null
+  const gripperBaseReady =
+    gripperAvailable !== false &&
+    gripperConnected &&
+    gripperEnabled &&
+    !gripperEstopped &&
+    !gripperFaulted
+  const gripperGateAllowsGrasp = gripperGate === 'READY'
+  const gripperGateAllowsOpen = gripperGate === 'READY' || gripperGate === 'TEMPLATE'
+  const gripperOpenReady = gripperBaseReady && gripperGateAllowsOpen
+  const gripperGraspReady = gripperBaseReady && gripperGateAllowsGrasp
+  const gripperEventReason = (() => {
+    if (gripperAvailable === false) return t('trajectory.eventsUnsupported')
+    if (!gripperConnected) return t('trajectory.eventsGripperDisconnected')
+    if (gripperEstopped) return t('trajectory.eventsGripperEstopped')
+    if (gripperFaulted) return t('trajectory.eventsGripperFault')
+    if (!gripperEnabled) return t('trajectory.eventsGripperDisabled')
+    if (!gripperGateAllowsOpen || !gripperGateAllowsGrasp) {
+      return t('trajectory.eventsGripperCalibration')
+    }
+    return ''
+  })()
+  const canMarkGrasp = recording && zeroGravity && gripperGraspReady
+  const canMarkRelease = recording && zeroGravity && gripperOpenReady
+  const gripperUnavailable = gripperAvailable === false
+
+  const markRecordingEvent = (action: 'grasp' | 'release') => {
+    const sampleIndex = Math.max(0, sampleCount - 1)
+    const force = Math.min(
+      GRASP_FORCE_MAX_N,
+      Math.max(GRASP_FORCE_MIN_N, Number.isFinite(graspForceN) ? graspForceN : GRASP_FORCE_DEFAULT_N),
+    )
+    const event: TrajectoryEvent =
+      action === 'grasp'
+        ? { sampleIndex, action, forceN: force }
+        : { sampleIndex, action }
+    setRecordingEvents(sortTrajectoryEvents([...recordingEventsRef.current, event]))
+  }
+
+  const removeRecordingEvent = (index: number) => {
+    setRecordingEvents(recordingEventsRef.current.filter((_, i) => i !== index))
+  }
+
+  const removePendingEvent = (index: number) => {
+    setPending((current) =>
+      current ? { ...current, events: current.events.filter((_, i) => i !== index) } : current,
+    )
+  }
+
   const requestReplay = (trajectory: Trajectory) => {
     if (zeroGravity) {
       setNotice({ text: t('trajectory.needExitZeroGravity'), tone: 'warn' })
@@ -633,6 +801,10 @@ export function TrajectoryPanel({
     }
     if (!enabled || !connected || simMode || fault) {
       setNotice({ text: t('trajectory.needEnabled'), tone: 'warn' })
+      return
+    }
+    if (gripperUnavailable && trajectoryEvents(trajectory).length > 0) {
+      setNotice({ text: t('trajectory.eventsUnsupported'), tone: 'warn' })
       return
     }
     if (recording || replayingRef.current !== null) return
@@ -668,7 +840,11 @@ export function TrajectoryPanel({
     let failed = false
     let interrupted = false
     try {
-      const result = await armClient.trajectoryReplay(trajectory.samples, speed)
+      const result = await armClient.trajectoryReplay(
+        trajectory.samples,
+        speed,
+        trajectory.events,
+      )
       if (replayGenerationRef.current !== gen) return
       interrupted = result.interrupted
     } catch (err) {
@@ -706,6 +882,10 @@ export function TrajectoryPanel({
     }
     if (!enabled || !connected || simMode || fault) {
       setNotice({ text: t('trajectory.needEnabled'), tone: 'warn' })
+      return
+    }
+    if (gripperUnavailable && trajectoryEvents(trajectory).length > 0) {
+      setNotice({ text: t('trajectory.eventsUnsupported'), tone: 'warn' })
       return
     }
     if (recording || replayingRef.current !== null) return
@@ -797,6 +977,110 @@ export function TrajectoryPanel({
         </div>
       </div>
 
+      {recording ? (
+        <div
+          data-testid="trajectory-event-controls"
+          className="flex flex-wrap items-center gap-1.5 rounded-[0.5625rem] border border-line-soft bg-muted/20 px-2.5 py-1.5 text-[0.71875rem]"
+        >
+          <span className="font-medium text-foreground">{t('trajectory.eventsTitle')}</span>
+          <label
+            htmlFor="trajectory-grasp-force"
+            className="text-muted-foreground"
+          >
+            {t('trajectory.graspForce')}
+          </label>
+          <Input
+            id="trajectory-grasp-force"
+            data-testid="trajectory-grasp-force"
+            type="number"
+            min={GRASP_FORCE_MIN_N}
+            max={GRASP_FORCE_MAX_N}
+            step={0.5}
+            value={graspForceN}
+            disabled={!canMarkGrasp}
+            aria-label={t('trajectory.graspForce')}
+            onChange={(e) => {
+              const parsed = Number(e.target.value)
+              if (!Number.isFinite(parsed)) return
+              setGraspForceN(
+                Math.min(GRASP_FORCE_MAX_N, Math.max(GRASP_FORCE_MIN_N, parsed)),
+              )
+            }}
+            className="h-6 w-16 font-mono text-[0.75rem]"
+          />
+          <span className="font-mono text-muted-foreground">N</span>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-testid="trajectory-mark-grasp"
+            onClick={() => markRecordingEvent('grasp')}
+            disabled={!canMarkGrasp}
+            title={
+              !canMarkGrasp
+                ? !zeroGravity
+                  ? t('trajectory.needExitZeroGravity')
+                  : gripperEventReason || t('trajectory.needEnabled')
+                : undefined
+            }
+            className="h-auto cursor-pointer px-2 py-1 text-[0.75rem] disabled:cursor-not-allowed"
+          >
+            {t('trajectory.markGrasp')}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-testid="trajectory-mark-release"
+            onClick={() => markRecordingEvent('release')}
+            disabled={!canMarkRelease}
+            title={
+              !canMarkRelease
+                ? !zeroGravity
+                  ? t('trajectory.needExitZeroGravity')
+                  : gripperEventReason || t('trajectory.needEnabled')
+                : undefined
+            }
+            className="h-auto cursor-pointer px-2 py-1 text-[0.75rem] disabled:cursor-not-allowed"
+          >
+            {t('trajectory.markRelease')}
+          </Button>
+          {!gripperGraspReady || !gripperOpenReady ? (
+            <span
+              data-testid="trajectory-gripper-reason"
+              className="min-w-0 basis-full text-[0.6875rem] leading-snug text-muted-foreground"
+            >
+              {gripperEventReason}
+            </span>
+          ) : null}
+          {recordingEvents.length > 0 ? (
+            <div
+              data-testid="trajectory-recording-events"
+              className="flex min-w-0 basis-full flex-wrap items-center gap-1"
+            >
+              {recordingEvents.map((event, eventIndex) => (
+                <span
+                  key={`${event.sampleIndex}-${event.action}-${eventIndex}`}
+                  data-testid={`trajectory-recording-event-${eventIndex}`}
+                  className="flex items-center gap-1 rounded-full border border-line-soft bg-muted/40 px-1.5 py-0.5 font-mono text-[0.625rem] text-muted-foreground"
+                >
+                  {eventChipText(event, t)}
+                  <button
+                    type="button"
+                    aria-label={t('trajectory.removeEvent')}
+                    data-testid={`trajectory-recording-event-remove-${eventIndex}`}
+                    onClick={() => removeRecordingEvent(eventIndex)}
+                    className="cursor-pointer rounded-full p-0.5 hover:bg-[var(--hover)] hover:text-foreground"
+                  >
+                    <X className="size-2.5" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
       {showProgress && progress ? (
         <div
           data-testid="trajectory-replay-panel"
@@ -835,6 +1119,14 @@ export function TrajectoryPanel({
             >
               {replayStageLabel(progress.phase, t)}
             </span>
+            {progressEventText(progress, t) ? (
+              <span
+                data-testid="trajectory-replay-event"
+                className="rounded-full border border-current/20 px-1.5 py-0.5 text-[0.625rem] opacity-80"
+              >
+                {progressEventText(progress, t)}
+              </span>
+            ) : null}
             {(replayingTrajectory?.name ?? progressName) ? (
               <span className="min-w-0 truncate font-mono text-[0.6875rem] opacity-80">
                 {replayingTrajectory?.name ?? progressName}
@@ -888,40 +1180,70 @@ export function TrajectoryPanel({
       {pending ? (
         <div
           data-testid="trajectory-pending"
-          className="flex flex-wrap items-center gap-2 rounded-[0.5625rem] border border-line-soft bg-muted/20 px-2.5 py-2"
+          className="flex flex-col gap-1.5 rounded-[0.5625rem] border border-line-soft bg-muted/20 px-2.5 py-2"
         >
-          <span className="text-[0.6875rem] text-muted-foreground">
-            {t('trajectory.pending', {
-              points: pending.samples.length,
-              time: formatDuration(trajectoryDurationMs(pending.samples)),
-            })}
-          </span>
-          <Input
-            value={pending.name}
-            data-testid="trajectory-name"
-            aria-label={t('trajectory.name')}
-            onChange={(e) => setPending((p) => (p ? { ...p, name: e.target.value } : p))}
-            className="h-7 min-w-[8rem] flex-1 font-mono text-[0.75rem]"
-          />
-          <Button
-            type="button"
-            size="sm"
-            data-testid="trajectory-save"
-            onClick={savePending}
-            className="h-auto cursor-pointer gap-1 px-2 py-1 text-[0.75rem]"
-          >
-            <Save className="size-3.5" />
-            {t('trajectory.save')}
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            onClick={() => setPending(null)}
-            className="h-auto cursor-pointer px-2 py-1 text-[0.75rem] text-muted-foreground"
-          >
-            {t('trajectory.cancel')}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[0.6875rem] text-muted-foreground">
+              {t('trajectory.pending', {
+                points: pending.samples.length,
+                time: formatDuration(trajectoryDurationMs(pending.samples)),
+              })}
+            </span>
+            <Input
+              value={pending.name}
+              data-testid="trajectory-name"
+              aria-label={t('trajectory.name')}
+              onChange={(e) => setPending((p) => (p ? { ...p, name: e.target.value } : p))}
+              className="h-7 min-w-[8rem] flex-1 font-mono text-[0.75rem]"
+            />
+            <Button
+              type="button"
+              size="sm"
+              data-testid="trajectory-save"
+              onClick={savePending}
+              className="h-auto cursor-pointer gap-1 px-2 py-1 text-[0.75rem]"
+            >
+              <Save className="size-3.5" />
+              {t('trajectory.save')}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => setPending(null)}
+              className="h-auto cursor-pointer px-2 py-1 text-[0.75rem] text-muted-foreground"
+            >
+              {t('trajectory.cancel')}
+            </Button>
+          </div>
+          {pending.events.length > 0 ? (
+            <div
+              data-testid="trajectory-pending-events"
+              className="flex flex-wrap items-center gap-1"
+            >
+              <span className="text-[0.6875rem] text-muted-foreground">
+                {t('trajectory.pendingEvents', { count: pending.events.length })}
+              </span>
+              {pending.events.map((event, eventIndex) => (
+                <span
+                  key={`${event.sampleIndex}-${event.action}-${eventIndex}`}
+                  data-testid={`trajectory-pending-event-${eventIndex}`}
+                  className="flex items-center gap-1 rounded-full border border-line-soft bg-muted/40 px-1.5 py-0.5 font-mono text-[0.625rem] text-muted-foreground"
+                >
+                  {eventChipText(event, t)}
+                  <button
+                    type="button"
+                    aria-label={t('trajectory.removeEvent')}
+                    data-testid={`trajectory-pending-event-remove-${eventIndex}`}
+                    onClick={() => removePendingEvent(eventIndex)}
+                    className="cursor-pointer rounded-full p-0.5 hover:bg-[var(--hover)] hover:text-foreground"
+                  >
+                    <X className="size-2.5" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          ) : null}
         </div>
       ) : null}
 
@@ -957,17 +1279,22 @@ export function TrajectoryPanel({
         <div className="flex min-h-0 flex-1 flex-col divide-y divide-line-soft overflow-y-auto rounded-[0.5625rem] border border-line-soft">
           {library.map((trajectory, index) => {
             const isReplaying = replayingId === trajectory.id
+            const events = trajectoryEvents(trajectory)
+            const needsMissingGripper = gripperUnavailable && events.length > 0
             const replayDisabled =
-              !isReplaying && (zeroGravity || !armReady || recording || replayActive)
+              !isReplaying &&
+              (zeroGravity || !armReady || recording || replayActive || needsMissingGripper)
             const replayTitle = isReplaying
               ? stopping
                 ? t('trajectory.stopping')
                 : t('trajectory.stopReplay')
-              : zeroGravity
-                ? t('trajectory.needExitZeroGravity')
-                : !armReady
-                  ? t('trajectory.needEnabled')
-                  : t('trajectory.replay')
+              : needsMissingGripper
+                ? t('trajectory.eventsNeedGripperTitle')
+                : zeroGravity
+                  ? t('trajectory.needExitZeroGravity')
+                  : !armReady
+                    ? t('trajectory.needEnabled')
+                    : t('trajectory.replay')
             return (
               <div
                 key={trajectory.id}
@@ -996,6 +1323,21 @@ export function TrajectoryPanel({
                       date: formatTimestamp(trajectory.createdAt),
                     })}
                   </div>
+                  {events.length > 0 ? (
+                    <div
+                      data-testid={`trajectory-events-${trajectory.id}`}
+                      className="mt-0.5 flex flex-wrap gap-1"
+                    >
+                      {events.map((event, eventIndex) => (
+                        <span
+                          key={`${event.sampleIndex}-${event.action}-${eventIndex}`}
+                          className="rounded-full border border-line-soft bg-muted/40 px-1.5 py-0.5 font-mono text-[0.6rem] text-muted-foreground"
+                        >
+                          {eventChipText(event, t)}
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
                 </div>
                 <Button
                   type="button"
@@ -1079,6 +1421,36 @@ export function TrajectoryPanel({
                   date: formatTimestamp(replayTarget.createdAt),
                 })}
               </div>
+              {trajectoryEvents(replayTarget).length > 0 ? (
+                <div
+                  data-testid="trajectory-replay-events"
+                  className="mt-1.5 flex flex-col gap-1 border-t border-line-soft pt-1.5"
+                >
+                  <div className="text-[0.6875rem] text-muted-foreground">
+                    {t('trajectory.replayEventsHint', {
+                      count: trajectoryEvents(replayTarget).length,
+                    })}
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {trajectoryEvents(replayTarget).map((event, eventIndex) => (
+                      <span
+                        key={`${event.sampleIndex}-${event.action}-${eventIndex}`}
+                        className="rounded-full border border-line-soft bg-muted/40 px-1.5 py-0.5 font-mono text-[0.6rem] text-muted-foreground"
+                      >
+                        {eventChipText(event, t)}
+                      </span>
+                    ))}
+                  </div>
+                  {gripperUnavailable ? (
+                    <div
+                      data-testid="trajectory-replay-no-gripper"
+                      className="text-[0.6875rem] leading-snug text-danger"
+                    >
+                      {t('trajectory.eventsUnsupported')}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
           ) : null}
           <div className="flex flex-col gap-1.5">
@@ -1135,6 +1507,18 @@ export function TrajectoryPanel({
               size="sm"
               data-testid="trajectory-replay-confirm"
               onClick={confirmReplay}
+              disabled={
+                replayTarget !== null &&
+                gripperUnavailable &&
+                trajectoryEvents(replayTarget).length > 0
+              }
+              title={
+                replayTarget !== null &&
+                gripperUnavailable &&
+                trajectoryEvents(replayTarget).length > 0
+                  ? t('trajectory.eventsNeedGripperTitle')
+                  : undefined
+              }
               className="gap-1.5"
             >
               <Play className="size-3.5" />

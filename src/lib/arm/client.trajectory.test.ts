@@ -46,6 +46,17 @@ describe('trajectoryReplayTimeoutMs', () => {
     expect(trajectoryReplayTimeoutMs(samples(10), -1)).toBe(REQUEST_TIMEOUT_MS)
     expect(trajectoryReplayTimeoutMs(samples(10), Number.NaN)).toBe(REQUEST_TIMEOUT_MS)
   })
+
+  it('adds a per-event wait budget for gripper events', () => {
+    const events = [
+      { sampleIndex: 0, action: 'grasp', forceN: 20 },
+      { sampleIndex: 1, action: 'release' },
+    ]
+    // 10s / 1 + 75s + 2 * (30s + 10s) = 165s
+    expect(trajectoryReplayTimeoutMs(samples(10), 1, events)).toBe(165_000)
+    expect(trajectoryReplayTimeoutMs(samples(10), 1, [])).toBe(85_000)
+    expect(trajectoryReplayTimeoutMs(samples(10), 1, 'nope')).toBe(85_000)
+  })
 })
 
 describe('trajectory progress/result normalizers', () => {
@@ -75,6 +86,44 @@ describe('trajectory progress/result normalizers', () => {
     })
     expect(normalizeTrajectoryReplayProgress({ current: Number.POSITIVE_INFINITY })).toMatchObject({
       current: 0,
+    })
+    expect(
+      normalizeTrajectoryReplayProgress({
+        phase: 'gripper',
+        current: 12,
+        total: 40,
+        elapsedMs: 1_100,
+        durationMs: 4_000,
+        eventIndex: 2,
+        eventTotal: 3,
+        eventAction: 'grasp',
+        eventForceN: 20,
+      }),
+    ).toEqual({
+      phase: 'gripper',
+      current: 12,
+      total: 40,
+      elapsedMs: 1_100,
+      durationMs: 4_000,
+      eventIndex: 2,
+      eventTotal: 3,
+      eventAction: 'grasp',
+      eventForceN: 20,
+    })
+    expect(
+      normalizeTrajectoryReplayProgress({
+        phase: 'gripper',
+        eventAction: 'release',
+        eventForceN: Number.NaN,
+        eventIndex: '2',
+      }),
+    ).toEqual({
+      phase: 'gripper',
+      current: 0,
+      total: 0,
+      elapsedMs: 0,
+      durationMs: 0,
+      eventAction: 'release',
     })
   })
 
@@ -181,6 +230,37 @@ describe('ArmClient trajectory replay commands', () => {
       total: 101,
     })
     expect(client.motionBusy).toBe(false)
+  })
+
+  it('sends gripper events and uses the event-extended timeout', async () => {
+    vi.useFakeTimers()
+    const { client, ws } = connectedClient()
+    const events = [
+      { sampleIndex: 0, action: 'grasp' as const, forceN: 20 },
+      { sampleIndex: 1, action: 'release' as const },
+    ]
+    const inFlight = client.trajectoryReplay(samples(10), 1, events)
+    const frame = ws.lastFrame('cmd')!
+    expect(frame).toMatchObject({
+      m: 'trajectory_replay',
+      p: { samples: samples(10), speed: 1, events },
+    })
+    const outcome = inFlight.then(() => 'ok', (e: unknown) => e)
+    let done = false
+    void outcome.then(() => {
+      done = true
+    })
+    // 10s + 75s + 2 * 40s = 165s.
+    await vi.advanceTimersByTimeAsync(164_999)
+    await Promise.resolve()
+    expect(done).toBe(false)
+    ws.receive({
+      t: 'res',
+      id: frame.id,
+      ok: true,
+      v: { frames: 1, lateTicks: 0, elapsedMs: 1, interrupted: false, total: 2 },
+    })
+    await expect(inFlight).resolves.toMatchObject({ interrupted: false })
   })
 
   it('defaults speed to 1 and surfaces structured TrajectoryReplayError fields', async () => {

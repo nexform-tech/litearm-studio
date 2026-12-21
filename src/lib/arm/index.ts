@@ -14,6 +14,7 @@ export type {
   RobotState,
   TrajectoryRecordProgress,
   TrajectoryRecordResult,
+  TrajectoryReplayEvent,
   TrajectoryReplayPhase,
   TrajectoryReplayProgress,
   TrajectoryReplayResult,

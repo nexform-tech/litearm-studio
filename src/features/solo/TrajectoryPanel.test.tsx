@@ -30,6 +30,22 @@ const mocks = vi.hoisted(() => ({
   enterZeroGravity: vi.fn(),
   loadDaemon: vi.fn(),
   saveDaemon: vi.fn(),
+  gripperAvailable: true as boolean | null,
+  gripperStatus: 'disconnected' as string,
+  gripperState: null as Record<string, unknown> | null,
+}))
+
+vi.mock('@/lib/arm/useGripper', () => ({
+  useGripperConnection: () => ({
+    conn: null,
+    status: mocks.gripperStatus,
+    present: mocks.gripperAvailable !== false,
+    available: mocks.gripperAvailable,
+    busy: { busy: false, what: '' },
+    connect: vi.fn(),
+    disconnect: vi.fn(),
+  }),
+  useGripperState: () => mocks.gripperState,
 }))
 
 vi.mock('@/lib/arm', async () => {
@@ -146,6 +162,25 @@ function startRecordingMock(): Deferred<TrajectoryRecordResult> {
 
 const SAVED_AT = new Date(2026, 4, 6, 7, 8).getTime()
 
+function connectGripper(overrides: Record<string, unknown> = {}) {
+  mocks.gripperAvailable = true
+  mocks.gripperStatus = 'connected'
+  mocks.gripperState = {
+    positionMm: 40,
+    forceN: 0,
+    torqueNm: 0,
+    velocityMmS: 0,
+    enabled: true,
+    state: 'holding',
+    errorCode: 1,
+    temps: { mosTemp: 30, coilTemp: 30 },
+    fresh: true,
+    gate: 'READY',
+    gateReason: '实测标定',
+    ...overrides,
+  }
+}
+
 function makeTrajectory(overrides: Partial<Trajectory> = {}): Trajectory {
   return {
     id: 'saved',
@@ -258,6 +293,9 @@ beforeEach(async () => {
   // 默认模拟纯浏览器/dev：daemon 轨迹接口不可用，维持 localStorage 回退行为。
   mocks.loadDaemon.mockReset().mockResolvedValue(null)
   mocks.saveDaemon.mockReset().mockResolvedValue(false)
+  mocks.gripperAvailable = true
+  mocks.gripperStatus = 'disconnected'
+  mocks.gripperState = null
   now = 1_000
   vi.useFakeTimers()
   vi.setSystemTime(new Date(2026, 4, 6, 9, 0, 0))
@@ -708,6 +746,286 @@ describe('TrajectoryPanel recording', () => {
     expect(mocks.progressListeners).toHaveLength(0)
     expect(vi.getTimerCount()).toBe(0)
     await resolveDeferred(rec, recordResult([sample(0, 0), sample(0.1, 0.1)]))
+  })
+})
+
+describe('TrajectoryPanel gripper events', () => {
+  it('marks grasp/release events with a target force, shows them, and saves them', async () => {
+    connectGripper()
+    renderPanel()
+    const rec = startRecordingMock()
+    fireEvent.click(screen.getByTestId('trajectory-record'))
+    emitRecordProgress(5, 400)
+    fireEvent.change(screen.getByTestId('trajectory-grasp-force'), {
+      target: { value: '15' },
+    })
+    fireEvent.click(screen.getByTestId('trajectory-mark-grasp'))
+    expect(screen.getByTestId('trajectory-recording-event-0').textContent).toContain('夹取 15 N')
+    expect(screen.getByTestId('trajectory-recording-event-0').textContent).toContain('第 5 点')
+
+    emitRecordProgress(9, 800)
+    fireEvent.click(screen.getByTestId('trajectory-mark-release'))
+    expect(screen.getByTestId('trajectory-recording-event-1').textContent).toContain('放开')
+    expect(screen.getByTestId('trajectory-recording-event-1').textContent).toContain('第 9 点')
+
+    fireEvent.click(screen.getByTestId('trajectory-stop'))
+    const samples = Array.from({ length: 10 }, (_, i) => sample(i * 0.1, i * 0.01))
+    await resolveDeferred(rec, recordResult(samples))
+    expect(screen.getByTestId('trajectory-pending-events').textContent).toContain('2')
+    expect(screen.getByTestId('trajectory-pending-event-0').textContent).toContain('夹取 15 N')
+
+    fireEvent.change(screen.getByTestId('trajectory-name'), {
+      target: { value: 'Pick and place' },
+    })
+    await clickAndFlush(screen.getByTestId('trajectory-save'))
+
+    const stored = JSON.parse(
+      localStorage.getItem(TRAJECTORY_STORAGE_KEY) ?? '[]',
+    ) as Trajectory[]
+    expect(stored[0].events).toEqual([
+      { sampleIndex: 4, action: 'grasp', forceN: 15 },
+      { sampleIndex: 8, action: 'release' },
+    ])
+    const id = stored[0].id
+    const rowEvents = screen.getByTestId(`trajectory-events-${id}`)
+    expect(rowEvents.textContent).toContain('夹取 15 N')
+    expect(rowEvents.textContent).toContain('放开')
+  })
+
+  it('removes a marked event before saving and drops events past the sample count', async () => {
+    connectGripper()
+    renderPanel()
+    const rec = startRecordingMock()
+    fireEvent.click(screen.getByTestId('trajectory-record'))
+    emitRecordProgress(2, 100)
+    fireEvent.click(screen.getByTestId('trajectory-mark-release'))
+    fireEvent.click(screen.getByTestId('trajectory-recording-event-remove-0'))
+    expect(screen.queryByTestId('trajectory-recording-event-0')).toBeNull()
+
+    emitRecordProgress(20, 1900)
+    fireEvent.click(screen.getByTestId('trajectory-mark-grasp'))
+    fireEvent.click(screen.getByTestId('trajectory-stop'))
+    await resolveDeferred(rec, recordResult([sample(0), sample(0.1)]))
+    // The event at sample 19 is outside the returned 2-sample take.
+    expect(screen.queryByTestId('trajectory-pending-events')).toBeNull()
+    await clickAndFlush(screen.getByTestId('trajectory-save'))
+    const stored = JSON.parse(
+      localStorage.getItem(TRAJECTORY_STORAGE_KEY) ?? '[]',
+    ) as Trajectory[]
+    expect(stored[0].events).toBeUndefined()
+  })
+
+  it('removes events from a pending take before saving', async () => {
+    connectGripper()
+    renderPanel()
+    const rec = startRecordingMock()
+    fireEvent.click(screen.getByTestId('trajectory-record'))
+    emitRecordProgress(2, 100)
+    fireEvent.click(screen.getByTestId('trajectory-mark-grasp'))
+    fireEvent.click(screen.getByTestId('trajectory-stop'))
+    await resolveDeferred(rec, recordResult([sample(0), sample(0.1)]))
+    expect(screen.getByTestId('trajectory-pending-event-0')).toBeTruthy()
+    fireEvent.click(screen.getByTestId('trajectory-pending-event-remove-0'))
+    expect(screen.queryByTestId('trajectory-pending-events')).toBeNull()
+    await clickAndFlush(screen.getByTestId('trajectory-save'))
+    const stored = JSON.parse(
+      localStorage.getItem(TRAJECTORY_STORAGE_KEY) ?? '[]',
+    ) as Trajectory[]
+    expect(stored[0].events).toBeUndefined()
+  })
+
+  it('disables gripper event controls with a clear reason on a no-gripper host', () => {
+    mocks.gripperAvailable = false
+    mocks.gripperStatus = 'disconnected'
+    mocks.gripperState = null
+    renderPanel()
+    startRecordingMock()
+    fireEvent.click(screen.getByTestId('trajectory-record'))
+
+    expect((screen.getByTestId('trajectory-mark-grasp') as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByTestId('trajectory-mark-release') as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByTestId('trajectory-grasp-force') as HTMLInputElement).disabled).toBe(true)
+    expect(screen.getByTestId('trajectory-gripper-reason').textContent).toBe(
+      i18n.t('solo:trajectory.eventsUnsupported'),
+    )
+  })
+
+  it('explains why gripper events are disabled when disconnected or calibration is template', () => {
+    renderPanel()
+    startRecordingMock()
+    fireEvent.click(screen.getByTestId('trajectory-record'))
+    expect(screen.getByTestId('trajectory-gripper-reason').textContent).toBe(
+      i18n.t('solo:trajectory.eventsGripperDisconnected'),
+    )
+    cleanup()
+
+    connectGripper({ gate: 'TEMPLATE', gateReason: '标称模板' })
+    renderPanel()
+    startRecordingMock()
+    fireEvent.click(screen.getByTestId('trajectory-record'))
+    expect((screen.getByTestId('trajectory-mark-grasp') as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByTestId('trajectory-mark-release') as HTMLButtonElement).disabled).toBe(false)
+    expect(screen.getByTestId('trajectory-gripper-reason').textContent).toBe(
+      i18n.t('solo:trajectory.eventsGripperCalibration'),
+    )
+  })
+
+  it('passes events to trajectoryReplay and shows gripper event progress', async () => {
+    connectGripper()
+    const eventTrajectory = makeTrajectory({
+      id: 'events',
+      name: 'Pick',
+      events: [
+        { sampleIndex: 1, action: 'grasp', forceN: 20 },
+        { sampleIndex: 1, action: 'release' },
+      ],
+    })
+    seed([eventTrajectory])
+    const replay = deferred<TrajectoryReplayResult>()
+    mocks.trajectoryReplay.mockImplementationOnce(() => replay.promise)
+    renderPanel({ zeroGravity: false })
+
+    fireEvent.click(replayButton())
+    const dialog = screen.getByTestId('trajectory-replay-dialog')
+    expect(within(dialog).getByTestId('trajectory-replay-events').textContent).toContain('2')
+    expect(within(dialog).getByTestId('trajectory-replay-events').textContent).toContain('夹取 20 N')
+    await confirmReplay()
+
+    expect(mocks.trajectoryReplay).toHaveBeenCalledTimes(1)
+    expect(mocks.trajectoryReplay.mock.calls[0][2]).toEqual(eventTrajectory.events)
+
+    emitProgress({
+      phase: 'gripper',
+      current: 2,
+      total: 2,
+      elapsedMs: 500,
+      durationMs: 1_000,
+      eventIndex: 1,
+      eventTotal: 2,
+      eventAction: 'grasp',
+      eventForceN: 20,
+    })
+    expect(screen.getByTestId('trajectory-replay-phase').textContent).toBe(
+      i18n.t('solo:trajectory.replayStage.gripper'),
+    )
+    expect(screen.getByTestId('trajectory-replay-event').textContent).toBe(
+      i18n.t('solo:trajectory.replayEventProgress', {
+        index: 1,
+        total: 2,
+        action: i18n.t('solo:trajectory.eventGrasp', { force: 20 }),
+      }),
+    )
+    await resolveDeferred(replay, okResult())
+  })
+
+  it('disables replay of an event trajectory on a host with no gripper while motion-only replay works', async () => {
+    mocks.gripperAvailable = false
+    mocks.gripperStatus = 'disconnected'
+    mocks.gripperState = null
+    const motionOnly = makeTrajectory({ id: 'motion', name: 'Motion only' })
+    const withEvents = makeTrajectory({
+      id: 'events',
+      name: 'Events',
+      events: [{ sampleIndex: 1, action: 'grasp', forceN: 20 }],
+    })
+    seed([motionOnly, withEvents])
+    renderPanel({ zeroGravity: false })
+
+    const eventRow = within(screen.getByTestId('trajectory-row-events'))
+    const eventReplay = eventRow.getByRole('button', {
+      name: i18n.t('solo:trajectory.replay'),
+    }) as HTMLButtonElement
+    expect(eventReplay.disabled).toBe(true)
+    expect(eventReplay.title).toBe(i18n.t('solo:trajectory.eventsNeedGripperTitle'))
+
+    const motionRow = within(screen.getByTestId('trajectory-row-motion'))
+    const motionReplay = motionRow.getByRole('button', {
+      name: i18n.t('solo:trajectory.replay'),
+    }) as HTMLButtonElement
+    expect(motionReplay.disabled).toBe(false)
+    fireEvent.click(motionReplay)
+    await confirmReplay()
+    expect(mocks.trajectoryReplay).toHaveBeenCalledTimes(1)
+    expect(mocks.trajectoryReplay.mock.calls[0][2]).toBeUndefined()
+  })
+
+  it('shows a no-gripper warning and disables confirm in the replay dialog', async () => {
+    connectGripper()
+    const withEvents = makeTrajectory({
+      id: 'events',
+      name: 'Events',
+      events: [{ sampleIndex: 1, action: 'release' }],
+    })
+    seed([withEvents])
+    const { rerender } = renderPanel({ zeroGravity: false })
+    fireEvent.click(replayButton())
+    expect(screen.getByTestId('trajectory-replay-dialog')).toBeTruthy()
+
+    mocks.gripperAvailable = false
+    mocks.gripperStatus = 'disconnected'
+    mocks.gripperState = null
+    rerender(
+      <TrajectoryPanel
+        zeroGravity={false}
+        enabled
+        connected
+        fault={false}
+        simMode={false}
+        onEnterZeroGravity={mocks.enterZeroGravity}
+      />,
+    )
+    expect(screen.getByTestId('trajectory-replay-no-gripper').textContent).toBe(
+      i18n.t('solo:trajectory.eventsUnsupported'),
+    )
+    expect(
+      (screen.getByTestId('trajectory-replay-confirm') as HTMLButtonElement).disabled,
+    ).toBe(true)
+    expect(mocks.trajectoryReplay).not.toHaveBeenCalled()
+  })
+
+  it('formats structured gripper event failures with stage, event index, force and cause', async () => {
+    connectGripper()
+    const withEvents = makeTrajectory({
+      id: 'events',
+      name: 'Events',
+      events: [
+        { sampleIndex: 0, action: 'grasp', forceN: 20 },
+        { sampleIndex: 1, action: 'grasp', forceN: 20 },
+      ],
+    })
+    seed([withEvents])
+    mocks.trajectoryReplay.mockRejectedValueOnce(
+      Object.assign(new Error('gripper failed'), {
+        err: {
+          kind: 'TrajectoryReplayError',
+          msg: '夹爪急停已触发',
+          stage: 'gripper',
+          sampleIndex: 2,
+          sampleTotal: 2,
+          eventIndex: 2,
+          eventTotal: 2,
+          eventAction: 'grasp',
+          eventForceN: 20,
+          causeKind: 'GripperEstoppedError',
+          causeMsg: '夹爪急停已触发',
+        },
+      }),
+    )
+    renderPanel({ zeroGravity: false })
+    fireEvent.click(replayButton())
+    await confirmReplay()
+
+    expect(screen.getByTestId('trajectory-notice').textContent).toBe(
+      i18n.t('solo:trajectory.replayFailedEventDetailed', {
+        stage: i18n.t('solo:trajectory.replayStage.gripper'),
+        index: 2,
+        total: 2,
+        action: i18n.t('solo:trajectory.eventGraspShort', { force: 20 }),
+        sample: 2,
+        sampleTotal: 2,
+        message: i18n.t('common:errors.gripperEstopped'),
+      }),
+    )
   })
 })
 
