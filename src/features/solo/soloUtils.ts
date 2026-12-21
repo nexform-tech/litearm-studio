@@ -8,6 +8,10 @@ export type CartAxis = 'X' | 'Y' | 'Z' | 'RX' | 'RY' | 'RZ'
 export const SOLO_SPEED_STORAGE_KEY = 'litearm.solo.speed'
 export const DEFAULT_SPEED = 50
 
+// 就绪/折叠姿态持久化：版本化键，跨重启保留操作员自定义的姿态（issue #291）。
+export const READY_POSE_STORAGE_KEY = 'litearm.solo.readyPose.v1'
+export const READY_POSE_STORAGE_VERSION = 1
+
 export function readStoredSpeed(): number {
   try {
     const raw = localStorage.getItem(SOLO_SPEED_STORAGE_KEY)
@@ -262,6 +266,133 @@ export function isOutsideJointLimits(q: readonly number[], limits: JointLimits[]
     const lim = limits?.[i] ?? JOINT_LIMITS[i]
     return !!lim && (v < lim.min || v > lim.max)
   })
+}
+
+/** 就绪/折叠姿态的持久化记录。`custom: false` 表示使用出厂默认 {@link HOME_JOINTS}；
+ *  `custom: true` 时 `joints` 是操作员保存的实测关节角（rad）。 */
+export type StoredReadyPose = {
+  custom: boolean
+  joints: number[] | null
+}
+
+/** 解析后的就绪姿态：实际要下发的关节角 + 是否来自自定义。 */
+export type ResolvedReadyPose = {
+  joints: number[]
+  custom: boolean
+}
+
+export type ReadyPoseValidationFailure =
+  | { ok: false; reason: 'count'; expected: number; actual: number }
+  | { ok: false; reason: 'nonFinite'; joint: number }
+  | { ok: false; reason: 'outOfLimits'; joint: number; value: number; min: number; max: number }
+
+export type ReadyPoseValidationResult =
+  | { ok: true; joints: number[] }
+  | ReadyPoseValidationFailure
+
+/** 校验一组候选就绪姿态：轴数匹配、全为有限数、且落在软限位内（issue #291）。
+ *  `limits` 为 daemon `get_joint_params` 读回的实测软限位；缺失时退回内置 {@link JOINT_LIMITS}。
+ *  轴号从 1 开始，与界面上的 J1–J7 一致。 */
+export function validateReadyPose(
+  joints: unknown,
+  jointCount: number,
+  limits?: readonly JointLimits[] | null,
+): ReadyPoseValidationResult {
+  if (!Array.isArray(joints)) {
+    return { ok: false, reason: 'count', expected: jointCount, actual: 0 }
+  }
+  if (joints.length !== jointCount) {
+    return { ok: false, reason: 'count', expected: jointCount, actual: joints.length }
+  }
+  for (let i = 0; i < jointCount; i++) {
+    const value: unknown = joints[i]
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      return { ok: false, reason: 'nonFinite', joint: i + 1 }
+    }
+    const lim = limits?.[i] ?? JOINT_LIMITS[i]
+    if (lim && (value < lim.min || value > lim.max)) {
+      return { ok: false, reason: 'outOfLimits', joint: i + 1, value, min: lim.min, max: lim.max }
+    }
+  }
+  return { ok: true, joints: joints.slice() as number[] }
+}
+
+/** 把校验失败翻成给操作员看的那句话（i18n 查表由调用方传入）。 */
+export function describeReadyPoseError(t: Translate, failure: ReadyPoseValidationFailure): string {
+  switch (failure.reason) {
+    case 'count':
+      return t('solo:controlBar.readyPoseInvalidCount', {
+        expected: failure.expected,
+        actual: failure.actual,
+      })
+    case 'nonFinite':
+      return t('solo:controlBar.readyPoseInvalidNonFinite', { joint: failure.joint })
+    case 'outOfLimits':
+      return t('solo:controlBar.readyPoseInvalidLimits', {
+        joint: failure.joint,
+        value: failure.value.toFixed(3),
+        min: failure.min.toFixed(3),
+        max: failure.max.toFixed(3),
+      })
+  }
+}
+
+/** 读回本地保存的就绪姿态记录。没存过、版本不符、JSON 损坏、字段不合法一律回退默认。 */
+export function readStoredReadyPose(
+  storage: Pick<Storage, 'getItem'> | undefined = globalThis.localStorage,
+): StoredReadyPose {
+  const fallback: StoredReadyPose = { custom: false, joints: null }
+  if (!storage) return fallback
+  try {
+    const raw = storage.getItem(READY_POSE_STORAGE_KEY)
+    if (!raw) return fallback
+    const parsed: unknown = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return fallback
+    const record = parsed as Record<string, unknown>
+    if (record.version !== READY_POSE_STORAGE_VERSION) return fallback
+    if (record.custom === false) return fallback
+    if (record.custom !== true) return fallback
+    if (!Array.isArray(record.joints) || record.joints.length === 0) return fallback
+    const joints: number[] = []
+    for (const value of record.joints) {
+      if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
+      joints.push(value)
+    }
+    return { custom: true, joints }
+  } catch {
+    return fallback
+  }
+}
+
+/** 写入就绪姿态记录（自定义或恢复默认），返回是否成功。不发送任何运动指令。 */
+export function writeStoredReadyPose(
+  pose: StoredReadyPose,
+  storage: Pick<Storage, 'setItem'> | undefined = globalThis.localStorage,
+): boolean {
+  if (!storage) return false
+  try {
+    const record = pose.custom
+      ? { version: READY_POSE_STORAGE_VERSION, custom: true, joints: pose.joints ?? [] }
+      : { version: READY_POSE_STORAGE_VERSION, custom: false }
+    storage.setItem(READY_POSE_STORAGE_KEY, JSON.stringify(record))
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** 按当前臂的轴数与软限位解析出生效的就绪姿态：自定义姿态不合法（轴数变了、越限）时
+ *  回退到按轴数裁剪/补齐的出厂默认 {@link HOME_JOINTS}。 */
+export function resolveReadyPose(
+  stored: StoredReadyPose,
+  jointCount: number,
+  limits?: readonly JointLimits[] | null,
+): ResolvedReadyPose {
+  if (stored.custom && stored.joints) {
+    const checked = validateReadyPose(stored.joints, jointCount, limits)
+    if (checked.ok) return { joints: checked.joints, custom: true }
+  }
+  return { joints: fitJoints(HOME_JOINTS, jointCount), custom: false }
 }
 
 /** 把关节限位归一化成 {min,max}[]；兼容 daemon get_joint_params 的
