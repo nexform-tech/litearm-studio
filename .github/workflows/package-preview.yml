@@ -177,5 +177,5 @@ jobs:
             ls -lh upload
             echo '```'
             echo
-            cat upload/*.sha256
+            cat upload/SHA256SUMS
           } >> "$GITHUB_STEP_SUMMARY"

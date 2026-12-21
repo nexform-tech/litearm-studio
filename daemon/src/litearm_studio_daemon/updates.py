@@ -62,10 +62,14 @@ PRODUCTION_UPDATE_BASE_URL = (
     "https://github.com/nexform-tech/litearm-studio/releases/latest/download/"
 )
 
-#: 清单格式的版本。只增不改: 发布分支上的生成器可能比客户机器上的更新器新,
-#: 旧客户端必须还能读懂新清单。真要破坏兼容性, 先用 `minimumVersion` 把旧客户端
-#: 强制升级过去。
+#: 按平台清单 (schema 1) 的格式版本。只增不改: 发布分支上的生成器可能比客户机器上
+#: 的更新器新, 旧客户端必须还能读懂新清单。真要破坏兼容性, 先用 `minimumVersion` 把
+#: 旧客户端强制升级过去。
 MANIFEST_SCHEMA = 1
+
+#: 合并清单 (`latest.json`, 一份覆盖所有平台) 的格式版本。客户端先读它; 404 时回退
+#: 到按平台的 `latest-<platform>.json` —— 旧 release 只有后者, 过渡期两种都会发。
+COMBINED_MANIFEST_SCHEMA = 2
 
 #: 清单签名格式。约定与清单本身一样: 只增不改。
 SIGNATURE_SCHEMA = 1
@@ -481,8 +485,10 @@ def default_base_url() -> str:
     return _baked_update_base_url() or PRODUCTION_UPDATE_BASE_URL
 
 
-def _manifest_url(base_url: str, platform_key_value: str) -> str:
-    return f"{base_url.rstrip('/')}/latest-{platform_key_value}.json"
+def _manifest_urls(base_url: str, platform_key_value: str) -> Tuple[str, str]:
+    """按尝试顺序返回清单地址: 合并清单 `latest.json`, 再回退到按平台清单。"""
+    base = base_url.rstrip("/")
+    return (f"{base}/latest.json", f"{base}/latest-{platform_key_value}.json")
 
 
 def _manifest_version(value: Any) -> Version:
@@ -505,48 +511,8 @@ def _optional_version(value: Any, field: str) -> Optional[Version]:
         raise UpdateError("bad-manifest", str(exc)) from None
 
 
-def parse_manifest(raw: bytes, *, platform: str, kind: str,
-                   allow_insecure: bool = False,
-                   public_key: Optional[UpdatePublicKey] = None) -> Manifest:
-    """把发布清单的字节解析成 :class:`Manifest`; 任何不合规都抛 :class:`UpdateError`。
-
-    判据全部**显式且严格**: 形状不对就拒绝, 不猜。一份被猜着解析的清单, 最坏的结果
-    是让一台能驱动机械臂的机器去下载另一个程序。
-
-    配置了 `public_key` 时, 签名在**其它字段之前**验证: 一个未签名或被改过的清单,
-    不应该先被拿来比较版本、再在别处出问题。
-    """
-    try:
-        doc = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
-        raise UpdateError("bad-manifest", "清单不是合法的 UTF-8 JSON") from None
-    if not isinstance(doc, dict):
-        raise UpdateError("bad-manifest", "清单的顶层不是 JSON 对象")
-    if public_key is not None:
-        verify_manifest_signature(doc, public_key)
-    if doc.get("schema") != MANIFEST_SCHEMA:
-        raise UpdateError(
-            "bad-manifest",
-            f"清单 schema 为 {doc.get('schema')!r}, 当前更新器只认 {MANIFEST_SCHEMA}")
-    if doc.get("platform") != platform:
-        raise UpdateError(
-            "bad-manifest",
-            f"清单是给平台 {doc.get('platform')!r} 的, 本机是 {platform!r}")
-    if doc.get("kind") != kind:
-        raise UpdateError(
-            "bad-manifest",
-            f"清单的安装形态是 {doc.get('kind')!r}, 本机是 {kind!r}")
-
-    version = _manifest_version(doc.get("version"))
-    minimum = _optional_version(doc.get("minimumVersion"), "minimumVersion")
-
-    notes_url = doc.get("notesUrl")
-    if notes_url is not None:
-        if not isinstance(notes_url, str) or not _valid_url(notes_url,
-                                                            allow_insecure=allow_insecure):
-            raise UpdateError("bad-manifest", "清单的 notesUrl 不是合法的 HTTPS 地址")
-
-    asset = doc.get("asset")
+def _parse_asset(asset: Any, *, allow_insecure: bool) -> Tuple[str, str, str, int]:
+    """校验一个 `asset` 对象; schema 1 与 schema 2 共用。"""
     if not isinstance(asset, dict):
         raise UpdateError("bad-manifest", "清单缺少 asset 对象")
     name = asset.get("name")
@@ -566,6 +532,70 @@ def parse_manifest(raw: bytes, *, platform: str, kind: str,
     size = asset.get("size")
     if isinstance(size, bool) or not isinstance(size, int) or not 0 < size <= MAX_ASSET_BYTES:
         raise UpdateError("bad-manifest", "清单的 asset.size 不是一个合理的字节数")
+    return name, url, sha256.strip().lower(), size
+
+
+def parse_manifest(raw: bytes, *, platform: str, kind: str,
+                   allow_insecure: bool = False,
+                   public_key: Optional[UpdatePublicKey] = None) -> Manifest:
+    """把发布清单的字节解析成 :class:`Manifest`; 任何不合规都抛 :class:`UpdateError`。
+
+    两种清单都认: schema 2 的合并清单 (`latest.json`, 从 `platforms` 里取本平台
+    条目) 与 schema 1 的按平台清单 (`latest-<platform>.json`)。
+
+    判据全部**显式且严格**: 形状不对就拒绝, 不猜。一份被猜着解析的清单, 最坏的结果
+    是让一台能驱动机械臂的机器去下载另一个程序。
+
+    配置了 `public_key` 时, 签名在**其它字段之前**验证: 一个未签名或被改过的清单,
+    不应该先被拿来比较版本、再在别处出问题。
+    """
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise UpdateError("bad-manifest", "清单不是合法的 UTF-8 JSON") from None
+    if not isinstance(doc, dict):
+        raise UpdateError("bad-manifest", "清单的顶层不是 JSON 对象")
+    if public_key is not None:
+        verify_manifest_signature(doc, public_key)
+    schema = doc.get("schema")
+    if schema == COMBINED_MANIFEST_SCHEMA:
+        platforms = doc.get("platforms")
+        if not isinstance(platforms, dict):
+            raise UpdateError("bad-manifest", "清单缺少 platforms 对象")
+        entry = platforms.get(platform)
+        if not isinstance(entry, dict):
+            raise UpdateError("bad-manifest", f"清单里没有平台 {platform!r} 的条目")
+        if entry.get("kind") != kind:
+            raise UpdateError(
+                "bad-manifest",
+                f"清单的安装形态是 {entry.get('kind')!r}, 本机是 {kind!r}")
+        asset = entry.get("asset")
+    elif schema == MANIFEST_SCHEMA:
+        if doc.get("platform") != platform:
+            raise UpdateError(
+                "bad-manifest",
+                f"清单是给平台 {doc.get('platform')!r} 的, 本机是 {platform!r}")
+        if doc.get("kind") != kind:
+            raise UpdateError(
+                "bad-manifest",
+                f"清单的安装形态是 {doc.get('kind')!r}, 本机是 {kind!r}")
+        asset = doc.get("asset")
+    else:
+        raise UpdateError(
+            "bad-manifest",
+            f"清单 schema 为 {schema!r}, 当前更新器只认 "
+            f"{MANIFEST_SCHEMA} / {COMBINED_MANIFEST_SCHEMA}")
+
+    version = _manifest_version(doc.get("version"))
+    minimum = _optional_version(doc.get("minimumVersion"), "minimumVersion")
+
+    notes_url = doc.get("notesUrl")
+    if notes_url is not None:
+        if not isinstance(notes_url, str) or not _valid_url(notes_url,
+                                                            allow_insecure=allow_insecure):
+            raise UpdateError("bad-manifest", "清单的 notesUrl 不是合法的 HTTPS 地址")
+
+    name, url, sha256, size = _parse_asset(asset, allow_insecure=allow_insecure)
 
     tag = doc.get("tag")
     if tag is not None and not isinstance(tag, str):
@@ -584,7 +614,7 @@ def parse_manifest(raw: bytes, *, platform: str, kind: str,
         kind=kind,
         asset_name=name,
         asset_url=url,
-        sha256=sha256.strip().lower(),
+        sha256=sha256,
         size=size,
     )
 
@@ -1662,8 +1692,15 @@ class Updater:
             self._apply_error = None
             self._target_writable = writable
         try:
-            raw = self._fetch(_manifest_url(self._base_url, self.platform or ""),
-                              MANIFEST_TIMEOUT_S)
+            combined_url, legacy_url = _manifest_urls(self._base_url, self.platform or "")
+            try:
+                raw = self._fetch(combined_url, MANIFEST_TIMEOUT_S)
+            except UpdateError as exc:
+                # 旧 release 只有按平台的清单: 合并清单 404 时回退到它。其它错误
+                # (离线、限流、清单损坏) 照常上报, 不能悄悄换一个源。
+                if exc.reason != "no-manifest":
+                    raise
+                raw = self._fetch(legacy_url, MANIFEST_TIMEOUT_S)
             manifest = parse_manifest(raw, platform=self.platform or "", kind=self._kind,
                                       allow_insecure=self._allow_insecure,
                                       public_key=self._public_key)

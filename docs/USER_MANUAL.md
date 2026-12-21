@@ -39,7 +39,7 @@ STM32 firmware ──USB CDC (1d50:606f)──> CAN ──> motors
 
 ### 1.2 Install and run
 
-Download the executable for your platform and verify it against the `.sha256` published next to it:
+Download the executable for your platform and verify it against the `SHA256SUMS` file published with the release:
 
 | Platform | File | How to run |
 | :--- | :--- | :--- |

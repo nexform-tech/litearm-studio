@@ -17,7 +17,10 @@ build cannot load it (see §6). You need no Python, no Node.js and no repository
 | `litearm-studio-<version>-linux-amd64` | other Linux, 64-bit x86 | the program as a plain one-file executable; see § 3 |
 | `litearm-studio-<version>-linux-arm64` | other Linux, 64-bit arm64 | the program as a plain one-file executable; see § 3 |
 | `litearm-studio-<version>-windows-amd64.exe` | 64-bit x86 Windows | the same program with an `.exe` suffix; see § 4 |
-| `<file>.sha256` | — | SHA-256 checksum of the file it is published next to |
+| `SHA256SUMS` | — | SHA-256 checksums of every file in the release |
+
+The release also carries `latest*.json` update manifests for the in-app updater; you do
+not need to download them.
 
 Only x86-64 and arm64 Linux builds are published. Pick the file that matches `uname -m`:
 `x86_64` uses `amd64`, `aarch64` uses `arm64`. Running a file built for the other
@@ -51,10 +54,13 @@ cd ~/Downloads
 version=0.12.0
 base="https://github.com/nexform-tech/litearm-studio/releases/download/v${version}"
 curl -LO "$base/litearm-studio_${version}_amd64.deb"
-curl -LO "$base/litearm-studio_${version}_amd64.deb.sha256"
-sha256sum -c "litearm-studio_${version}_amd64.deb.sha256"
+curl -LO "$base/SHA256SUMS"
+sha256sum -c --ignore-missing SHA256SUMS
 # litearm-studio_0.12.0_amd64.deb: OK
 ```
+
+`SHA256SUMS` lists every file in the release; `--ignore-missing` checks the files you
+downloaded and skips the rest.
 
 On an arm64 machine, use the `_arm64.deb` file: replace `amd64` with `arm64` in the
 commands in § 2.1 and § 2.2. The rest of § 2 is the same.
@@ -137,7 +143,7 @@ cd ~/Applications
 version=0.12.0
 base="https://github.com/nexform-tech/litearm-studio/releases/download/v${version}"
 curl -LO "$base/litearm-studio-${version}-linux-amd64"
-curl -LO "$base/litearm-studio-${version}-linux-amd64.sha256"
+curl -LO "$base/SHA256SUMS"
 ```
 
 On an arm64 machine, use the `-linux-arm64` file: replace `amd64` with `arm64` in the
@@ -147,13 +153,12 @@ commands above and in § 3.2 and § 3.3.
 
 ```bash
 cd ~/Applications
-sha256sum -c litearm-studio-0.12.0-linux-amd64.sha256
+sha256sum -c --ignore-missing SHA256SUMS
 # litearm-studio-0.12.0-linux-amd64: OK
 ```
 
-The `.sha256` file names the executable, so `sha256sum -c` only works while both files
-sit in the same directory. Do not verify a file you moved without moving its checksum
-as well.
+`SHA256SUMS` lists every file in the release, so keep it in the same directory as the
+files you verify. `--ignore-missing` skips the entries for files you did not download.
 
 ### 3.3 Make it executable and run it
 
@@ -209,7 +214,7 @@ reason arrives as a dialog box; the full record is the log file named in
 `cmd` or PowerShell — it attaches to that terminal.
 
 To verify the download, run this in the directory holding the file and compare the
-value with the content of the `.sha256` file:
+value with the line for the file in `SHA256SUMS`:
 
 ```powershell
 certutil -hashfile litearm-studio-0.12.0-windows-amd64.exe SHA256

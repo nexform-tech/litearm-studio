@@ -358,7 +358,7 @@ litearm-studio-daemon --port /dev/ttyACM1 --http-port 9000 --no-open
 
 + 从发布页下载 `litearm-studio-<版本号>-windows-amd64.exe`，双击运行即可，没有安装向导。
 + 程序未做代码签名，首次运行 Windows 会提示"Windows 已保护你的电脑"，选择"更多信息"→"仍要运行"。
-+ 校验下载：`certutil -hashfile litearm-studio-<版本号>-windows-amd64.exe SHA256`，与同目录的 `.sha256` 比对。
++ 校验下载：`certutil -hashfile litearm-studio-<版本号>-windows-amd64.exe SHA256`，与发布页 `SHA256SUMS` 中该文件那一行比对。
 
 #heading(level: 3, numbering: none, outlined: false)[Linux / Ubuntu 系统]
 
@@ -369,16 +369,16 @@ mkdir -p ~/Downloads && cd ~/Downloads
 version=0.12.0
 base="https://github.com/nexform-tech/litearm-studio/releases/download/v${version}"
 curl -LO "$base/litearm-studio_${version}_amd64.deb"
-curl -LO "$base/litearm-studio_${version}_amd64.deb.sha256"
-sha256sum -c "litearm-studio_${version}_amd64.deb.sha256"   # 应输出 OK
+curl -LO "$base/SHA256SUMS"
+sha256sum -c --ignore-missing SHA256SUMS   # 应输出 OK
 sudo apt install "./litearm-studio_${version}_amd64.deb"
 litearm-studio
 
 # 方式二：其他发行版用单文件可执行程序（下载后没有执行权限，需要 glibc 2.35+）
 mkdir -p ~/Applications && cd ~/Applications
 curl -LO "$base/litearm-studio-${version}-linux-amd64"
-curl -LO "$base/litearm-studio-${version}-linux-amd64.sha256"
-sha256sum -c "litearm-studio-${version}-linux-amd64.sha256"
+curl -LO "$base/SHA256SUMS"
+sha256sum -c --ignore-missing SHA256SUMS
 chmod +x "litearm-studio-${version}-linux-amd64"
 ./"litearm-studio-${version}-linux-amd64"
 ```

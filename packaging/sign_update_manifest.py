@@ -19,7 +19,7 @@ python packaging/sign_update_manifest.py \
 
 # Each release, after packaging/update_manifest.py has written the manifests:
 python packaging/sign_update_manifest.py \
-    --sign upload/latest-*.json \
+    --sign upload/latest.json upload/latest-*.json \
     --key update-signing-key.pem --key-id litearm-2026
 ```
 
@@ -247,8 +247,8 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
     if args.sign:
         for path in args.sign:
             signed = sign_manifest_file(path, private_key, args.key_id)
-            print(f"[sign] {path}: {signed['version']} {signed['platform']} "
-                  f"key={args.key_id}")
+            print(f"[sign] {path}: {signed.get('version')} "
+                  f"{signed.get('platform', 'all platforms')} key={args.key_id}")
     if args.verify:
         if not args.sign:
             raise SystemExit("--verify needs --sign")

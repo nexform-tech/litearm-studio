@@ -71,27 +71,44 @@ def test_the_arm64_deb_is_stamped_and_smoke_tested_as_arm64():
         "a hard-coded amd64 artifact name is back in the Linux steps")
 
 
-def test_the_linux_manifests_are_written_for_each_architecture():
-    text = _workflow_text()
+def _job_block(text: str, name: str) -> str:
+    """The body of one job under `jobs:`, from its header to the next job."""
+    match = re.search(
+        rf"^  {re.escape(name)}:\s*$\n(?P<body>.*?)(?=^  [A-Za-z_][A-Za-z0-9_-]*:\s*$|\Z)",
+        text, re.MULTILINE | re.DOTALL)
+    assert match is not None, f"release.yml has no {name} job"
+    return match.group(0)
 
-    for pattern, what in (
-        (r'--platform\s+"?linux-\$\{\{\s*matrix\.arch\s*\}\}"?',
-         "portable manifest platform key"),
-        (r'--platform\s+"?linux-\$\{\{\s*matrix\.arch\s*\}\}-deb"?',
-         "deb manifest platform key"),
-        (r'--asset\s+"?upload/litearm-studio-\$\{VERSION#v\}-'
-         r'\$\{\{\s*matrix\.suffix\s*\}\}"?',
-         "portable asset"),
-        (r'--asset\s+"?upload/litearm-studio_\$\{VERSION#v\}_'
-         r'\$\{\{\s*matrix\.arch\s*\}\}\.deb"?',
-         "deb asset"),
-        (r'--out\s+"?upload/latest-linux-\$\{\{\s*matrix\.arch\s*\}\}\.json"?',
-         "portable manifest output"),
-        (r'--out\s+"?upload/latest-linux-\$\{\{\s*matrix\.arch\s*\}\}-deb\.json"?',
-         "deb manifest output"),
+
+def test_the_package_legs_hand_artifacts_to_one_publish_job():
+    text = _workflow_text()
+    package = _job_block(text, "package")
+    publish = _job_block(text, "publish")
+
+    assert "actions/upload-artifact@v4" in package
+    assert "gh release upload" not in package
+    assert "packaging/checksums.py" not in package
+    assert "packaging/update_manifest.py" not in package
+    assert "actions/download-artifact@v4" in publish
+    assert "gh release upload" in publish
+    assert re.search(r"^[ \t]*needs:\s*\[release,\s*package\]", publish, re.MULTILINE)
+
+
+def test_the_publish_job_writes_one_checksum_file_and_one_manifest():
+    publish = _job_block(_workflow_text(), "publish")
+
+    assert "packaging/checksums.py upload" in publish
+    for platform, kind, asset in (
+        ("windows-amd64", "exe", "litearm-studio-${VERSION#v}-windows-amd64.exe"),
+        ("linux-amd64", "exe", "litearm-studio-${VERSION#v}-linux-amd64"),
+        ("linux-arm64", "exe", "litearm-studio-${VERSION#v}-linux-arm64"),
+        ("linux-amd64-deb", "deb", "litearm-studio_${VERSION#v}_amd64.deb"),
+        ("linux-arm64-deb", "deb", "litearm-studio_${VERSION#v}_arm64.deb"),
     ):
-        assert re.search(pattern, text), (
-            f"release.yml does not wire the {what} to the matrix architecture")
+        assert f'write_manifest {platform} {kind} "{asset}"' in publish, (
+            f"publish does not describe the {platform} artifact")
+    assert "--merge upload/latest-*.json --out upload/latest.json" in publish
+    assert "--sign upload/latest.json upload/latest-*.json" in publish
 
 
 def test_the_release_notes_name_both_architectures():
@@ -110,6 +127,9 @@ def test_the_release_notes_name_both_architectures():
         "litearm-studio-{{version}}-windows-amd64.exe",
     ):
         assert asset in template, f"release notes do not name {asset}"
+    assert "SHA256SUMS" in template, "release notes do not point at SHA256SUMS"
+    assert ".sha256" not in template, (
+        "release notes still mention the removed per-file .sha256 sidecars")
 
 
 # ------------------------------------------------------------- preview package
