@@ -6,7 +6,8 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Progress } from '@/components/ui/progress'
 import { FIRMWARE_PHASE_KEYS, formatFirmwareReason } from '@/lib/arm'
-import { useFirmwareUpgrade } from './useFirmwareUpgrade'
+import { cn } from '@/lib/utils'
+import { useFirmwareUpgrade, type FirmwareEngineStatus } from './useFirmwareUpgrade'
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -42,12 +43,20 @@ function hex(n: number): string {
  * ⚠ 按钮禁用与界面上的原因提示必须来自**同一份列表**（见 `firmwareStartBlockers`），
  *   否则又会出现 issue #301 那种"按钮是灰的、但没人知道为什么"的静默禁用。
  */
-type StartBlocker = 'running' | 'busy' | 'disconnected' | 'engine' | 'noImage' | 'safety'
+type StartBlocker =
+  | 'running'
+  | 'busy'
+  | 'disconnected'
+  | 'engineChecking'
+  | 'engine'
+  | 'noImage'
+  | 'safety'
 
 const START_BLOCKER_KEYS = {
   running: 'settings:firmware.startBlockedRunning',
   busy: 'settings:firmware.startBlockedBusy',
   disconnected: 'settings:firmware.startBlockedDisconnected',
+  engineChecking: 'settings:firmware.startBlockedEngineChecking',
   engine: 'settings:firmware.startBlockedEngine',
   noImage: 'settings:firmware.startBlockedNoImage',
   safety: 'settings:firmware.startBlockedSafety',
@@ -63,7 +72,7 @@ const START_BLOCKER_KEYS = {
 function firmwareStartBlockers(state: {
   connected: boolean
   dfuPresent: boolean
-  engineReady: boolean
+  engineStatus: FirmwareEngineStatus
   hasSummary: boolean
   supported: boolean
   inspecting: boolean
@@ -76,7 +85,10 @@ function firmwareStartBlockers(state: {
   // ⚠ 两个条件**或**在一起：连着应用（常规升级）**或**板子在 bootloader 里（救援）。
   //   后者恰恰没有会话 —— 只按 `connected` 把关就是 issue #152 那个死循环。
   if (!state.connected && !state.dfuPresent) blockers.push('disconnected')
-  if (!state.engineReady) blockers.push('engine')
+  // ⚠ 状态探测在途时不能说"烧录引擎不可用"（issue #313）：那是还没检查完，不是检查
+  //   出问题。仍然挡住开始，但给出中性的"正在检查"原因。
+  if (state.engineStatus === 'checking') blockers.push('engineChecking')
+  else if (state.engineStatus !== 'ready') blockers.push('engine')
   if (!state.hasSummary) blockers.push('noImage')
   if (!state.supported) blockers.push('safety')
   return blockers
@@ -111,7 +123,7 @@ export function FirmwareSection() {
   const blockers = firmwareStartBlockers({
     connected: vm.connected,
     dfuPresent: vm.dfuPresent,
-    engineReady: vm.engineReady,
+    engineStatus: vm.engineStatus,
     hasSummary,
     supported,
     inspecting: vm.inspecting,
@@ -133,6 +145,7 @@ export function FirmwareSection() {
       reasons: blockerSignature.split(','),
       connected: vm.connected,
       dfuPresent: vm.dfuPresent,
+      engineStatus: vm.engineStatus,
       engineReady: vm.engineReady,
       hasSummary,
       supported,
@@ -144,6 +157,7 @@ export function FirmwareSection() {
     blockerSignature,
     vm.connected,
     vm.dfuPresent,
+    vm.engineStatus,
     vm.engineReady,
     hasSummary,
     supported,
@@ -151,6 +165,38 @@ export function FirmwareSection() {
     vm.starting,
     running,
   ])
+
+  // 引擎状态徽标：请求在途时给中性"检查中"，只有拿到结果（或请求确实失败）才显示
+  // 红/绿 —— 否则每次切进页签都会先闪一下"控制器未连接"（issue #313）。
+  // ⚠ 文案说的是**烧录引擎**，不是控制器连接；控制器离线由顶栏与下面的提示单独说明。
+  const engineBadge: {
+    variant: 'success' | 'destructive' | 'outline'
+    label: string
+    muted: boolean
+  } = (() => {
+    if (vm.engineStatus === 'ready') {
+      return { variant: 'success', label: t('common:ready'), muted: false }
+    }
+    if (vm.engineStatus === 'unavailable') {
+      return {
+        variant: 'destructive',
+        label: t('settings:firmware.engineUnavailable'),
+        muted: false,
+      }
+    }
+    if (vm.engineStatus === 'error') {
+      return {
+        variant: 'destructive',
+        label: t('settings:firmware.engineCheckFailed'),
+        muted: false,
+      }
+    }
+    return {
+      variant: 'outline',
+      label: t('settings:firmware.engineChecking'),
+      muted: true,
+    }
+  })()
 
   const phaseLabel = vm.progress
     ? t(`settings:firmware.phase.${FIRMWARE_PHASE_KEYS[vm.progress.phase] ?? 'unknown'}`)
@@ -171,11 +217,14 @@ export function FirmwareSection() {
           </div>
           <Badge
             data-testid="firmware-engine"
-            variant={vm.engineReady ? 'success' : 'destructive'}
-            className="h-auto flex-none gap-1.5 rounded-full px-2.5 py-0.5 text-[0.71875rem] font-semibold"
+            variant={engineBadge.variant}
+            className={cn(
+              'h-auto flex-none gap-1.5 rounded-full px-2.5 py-0.5 text-[0.71875rem] font-semibold',
+              engineBadge.muted && 'text-muted-foreground',
+            )}
           >
             <Cpu className="size-3" />
-            {vm.engineReady ? t('common:ready') : t('common:statusOffline')}
+            {engineBadge.label}
           </Badge>
         </div>
 

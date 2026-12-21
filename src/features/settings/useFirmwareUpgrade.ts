@@ -22,6 +22,14 @@ import {
 const DFU_RECHECK_MS = 10_000
 
 /**
+ * 烧录引擎状态探测的结果。
+ *
+ * ⚠ `checking` 与 `error` 必须分开：`engine === null` 同时表示"还没问完"和"问失败了"，
+ *   直接按 `!engineReady` 渲染会在打开页签的瞬间闪一下"不可用"（issue #313）。
+ */
+export type FirmwareEngineStatus = 'checking' | 'ready' | 'unavailable' | 'error'
+
+/**
  * 固件升级的界面状态机。
  *
  * 与激活（`useActivation`）最大的不同：**升级的结果不来自命令应答**。`firmware_upgrade`
@@ -58,6 +66,11 @@ export function useFirmwareUpgrade() {
   const [job, setJob] = useState<string | null>(null)
   const [engine, setEngine] = useState<{ ready: boolean; label: string } | null>(null)
   /**
+   * 引擎状态：初次挂载时是 `checking`，只有 `firmwareStatus()` 回来之后才会变成
+   * `ready` / `unavailable` / `error`。切页签会重挂载，因此每次进入都从 `checking` 开始。
+   */
+  const [engineStatus, setEngineStatus] = useState<FirmwareEngineStatus>('checking')
+  /**
    * 有没有一块板子停在 ROM bootloader 里。
    *
    * ⚠ 它决定两件事：提示语该说"没插线"还是"板子在 bootloader 里"，以及**没有会话也
@@ -76,11 +89,26 @@ export function useFirmwareUpgrade() {
   // 重复上传（一次几 MB 的 base64 不便宜）。
   const lastFile = useRef<File | null>(null)
 
+  /**
+   * 引擎探测的代号：新的探测开始或组件卸载时递增，旧应答据此丢弃。
+   *
+   * ⚠ 否则并发的两次刷新里，先发的失败可能晚到并覆盖后发的成功；卸载后的应答也不该
+   *   再写状态。
+   */
+  const engineRequest = useRef(0)
+
+  useEffect(() => () => {
+    engineRequest.current += 1
+  }, [])
+
   /** 引擎可不可用 —— **开跑之前**就要知道。跳进 bootloader 才发现没引擎最难收场。 */
   const refreshEngine = useCallback(async () => {
+    const req = ++engineRequest.current
     try {
       const st = await armClient.firmwareStatus()
+      if (engineRequest.current !== req) return
       setEngine({ ready: st.engineReady, label: st.engine })
+      setEngineStatus(st.engineReady ? 'ready' : 'unavailable')
       setDfuPresent(st.dfuPresent === true)
       setDfuLocation(st.dfuLocation ?? '')
       // ⚠ **只**恢复"还在跑"的那一次。已经结束的 job 一律不恢复 —— 上一次升级的结果
@@ -98,8 +126,10 @@ export function useFirmwareUpgrade() {
         setResult(null)
       }
     } catch (err) {
+      if (engineRequest.current !== req) return
       // 守护进程没起来时不弹错：这一段是"顺手问一下"，不是用户动作。
       setEngine(null)
+      setEngineStatus('error')
       void err
     }
   }, [])
@@ -238,6 +268,7 @@ export function useFirmwareUpgrade() {
     port: conn?.port ?? '',
     armEnabled: armState?.enabled ?? null,
     engine,
+    engineStatus,
     engineReady: engine?.ready ?? false,
     dfuPresent,
     dfuLocation,

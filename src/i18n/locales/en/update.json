@@ -44,6 +44,7 @@
   "disabledVersion": "This build's version cannot be compared with a release.",
   "checkFailed": "Check failed",
   "downloadFailed": "Download failed",
+  "readingStatus": "Reading update status…",
   "unavailable": "The local daemon is not reachable, so the update state cannot be read.",
   "lastChecked": "Last checked",
   "never": "Never",
