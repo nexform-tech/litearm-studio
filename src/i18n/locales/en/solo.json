@@ -219,7 +219,9 @@
     "dotOk": "Normal",
     "dotMoving": "Moving",
     "dotFault": "Fault",
-    "dotOff": "Not enabled"
+    "dotOff": "Not enabled",
+    "jogCap": "Jog cap {{pct}}%",
+    "jogCapTitle": "Hold-to-jog is capped at {{pct}}% of rated joint speed; the actual jog speed is the lower of the speed slider and this cap"
   },
   "preview": {
     "title": "3D Live Preview",

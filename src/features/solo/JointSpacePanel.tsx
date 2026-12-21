@@ -6,7 +6,7 @@ import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Slider } from '@/components/ui/slider'
 import { HoldStepper } from '@/components/HoldStepper'
-import { JOINT_JOG_INTERVAL_MS } from './soloUtils'
+import { JOINT_JOG_INTERVAL_MS, JOINT_JOG_SPEED } from './soloUtils'
 
 /** 按住超过这个时间才从“1% 单击”切到连续，避免正常单击误触发。 */
 const HOLD_DELAY_MS = 300
@@ -94,6 +94,13 @@ export function JointSpacePanel({
             <SlidersHorizontal className="size-4 text-primary" />
             {t('jointSpace.title')}
           </div>
+          <span
+            data-testid="joint-jog-cap"
+            title={t('jointSpace.jogCapTitle', { pct: Math.round(JOINT_JOG_SPEED * 100) })}
+            className="rounded-full border border-line-soft bg-muted px-1.5 py-0.5 font-mono text-[0.6875rem] text-muted-foreground"
+          >
+            {t('jointSpace.jogCap', { pct: Math.round(JOINT_JOG_SPEED * 100) })}
+          </span>
           {motionLocked ? (
             <span
               data-testid="joint-motion-locked"

@@ -198,7 +198,7 @@ The first row of the control bar holds six buttons ordered by kind: the two stat
 ### 3.5 Joint Motion Control
 
 - Joint / Cartesian mode switch: the top of the jog area switches the control set; the bottom of the control area follows the mode — Joint mode shows Taught trajectories and Cartesian mode shows the multi-point waypoint list, each filling the remaining height;
-- Joint direction buttons: each J1–J7 row has its own `−` / `+` pair, 14 buttons total. A click steps that joint by 1%; press and hold to move continuously, and release to stop. The hold speed is the lower of the global slider and 10% of rated speed, so even a 100% slider cannot exceed 10%. In staging mode (Send on Release unchecked), holding only adjusts the staged target quickly; nothing moves until Send;
+- Joint direction buttons: each J1–J7 row has its own `−` / `+` pair, 14 buttons total. A click steps that joint by 1%; press and hold to move continuously, and release to stop. The hold speed is the lower of the global slider and 10% of rated speed, so even a 100% slider cannot exceed 10%; the active cap is shown next to the Joint Motion title. In staging mode (Send on Release unchecked), holding only adjusts the staged target quickly; nothing moves until Send;
 - J1–J7 Independent Sliders: Mapped to the joint limits. While a move is in flight the slider shows the **commanded target** (percentage and radians), while the Status card keeps showing the **measured** joint angle; once the move lands the slider follows the measurement again;
 - Send on Release:
   - Checked (default): Command is issued immediately when releasing the slider; the "Send" button in the panel header is greyed out but stays in place;

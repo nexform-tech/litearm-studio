@@ -64,6 +64,14 @@ describe('JointSpacePanel axis range', () => {
     expect(screen.getAllByRole('slider')).toHaveLength(7)
     expect(screen.queryByText('J1–J7')).toBeNull()
   })
+
+  it('shows the active jog speed cap in the header', () => {
+    renderPanel(7)
+
+    expect(screen.getByTestId('joint-jog-cap').textContent).toBe(
+      i18n.t('solo:jointSpace.jogCap', { pct: 10 }),
+    )
+  })
 })
 
 describe('JointSpacePanel inline direction buttons', () => {
