@@ -232,6 +232,8 @@ export function useSoloState() {
   const jointJogTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   /** 在途的 enterZeroGravity 请求；并发调用复用同一个 promise，避免重复发 zero_g_start。 */
   const zeroGEnterInFlightRef = useRef<Promise<boolean> | null>(null)
+  /** 在途的 exitZeroGravity 请求；并发调用复用同一个 promise，避免重复发 zero_g_stop。 */
+  const zeroGExitInFlightRef = useRef<Promise<boolean> | null>(null)
   const displayPct = useMemo(
     () => (pendingJoints ? fitJointPct(pendingJoints.pct, jointCount) : jointPct),
     [pendingJoints, jointCount, jointPct],
@@ -868,6 +870,24 @@ export function useSoloState() {
     return tracked
   }
 
+  /**
+   * 退出零重力并等待完成（轨迹回放前调用）。幂等：已经在位置模式（广播、本地模式或
+   * 在途意图）时立即返回 true；仿真或未连接时不发硬件命令并返回 false。失败时清掉
+   * 乐观意图、恢复原模式并经 `reportError` 弹出错误提示，返回 false。
+   */
+  const exitZeroGravity = (): Promise<boolean> => {
+    if (!s.real || !connected) return Promise.resolve(false)
+    if (realMode === '位置') return Promise.resolve(true)
+    if (zeroGExitInFlightRef.current) return zeroGExitInFlightRef.current
+    const pending = applyZeroGravityMode('位置')
+    let tracked: Promise<boolean>
+    tracked = pending.finally(() => {
+      if (zeroGExitInFlightRef.current === tracked) zeroGExitInFlightRef.current = null
+    })
+    zeroGExitInFlightRef.current = tracked
+    return tracked
+  }
+
   // 仿真模式始终展示虚拟姿态；实机模式已连接时展示同步的实际关节角。
   // 实机未连接（或还没收到状态帧）时没有位姿可显示：`jointPct` 里是滑条的上一次
   // 目标值，不是测量值。保留关节与笛卡尔两列的布局，用横杠占位 —— 既不让操作员
@@ -1268,6 +1288,7 @@ export function useSoloState() {
     zeroGravity: realMode === '零重力',
     toggleZeroGravity,
     enterZeroGravity,
+    exitZeroGravity,
 
     joints,
     /** daemon `get_joint_params` 读回的实际软限位；未连接/读取失败时为 null（面板回退内置表）。 */

@@ -13,6 +13,7 @@ const soloState = vi.hoisted(() => ({
   speed: 50,
   setSpeed: vi.fn(),
   enterZeroGravity: vi.fn().mockResolvedValue(true),
+  exitZeroGravity: vi.fn().mockResolvedValue(true),
   saveReadyPose: vi.fn(() => null),
   restoreDefaultReadyPose: vi.fn(),
   jointLimits: null as Array<{ min: number; max: number }> | null,
@@ -24,6 +25,7 @@ const motionProps = vi.hoisted(() => ({
 const trajectoryProps = vi.hoisted(() => ({
   onReplayActiveChange: null as ((active: boolean) => void) | null,
   onEnterZeroGravity: null as (() => Promise<boolean>) | null,
+  onExitZeroGravity: null as (() => Promise<boolean>) | null,
   jointLimits: null as Array<{ min: number; max: number }> | null,
 }))
 const metricsProps = vi.hoisted(() => ({
@@ -49,6 +51,7 @@ vi.mock('./useSoloState', () => ({
       realConnected: true,
       jointLimits: soloState.jointLimits,
       enterZeroGravity: soloState.enterZeroGravity,
+      exitZeroGravity: soloState.exitZeroGravity,
       readyPoseCustom: true,
       readyPoseStoredCustom: true,
       readyPoseSaveBlockedReason: null,
@@ -99,10 +102,12 @@ vi.mock('./TrajectoryPanel', () => ({
   TrajectoryPanel: (props: {
     onReplayActiveChange?: (active: boolean) => void
     onEnterZeroGravity?: () => Promise<boolean>
+    onExitZeroGravity?: () => Promise<boolean>
     jointLimits?: Array<{ min: number; max: number }> | null
   }) => {
     trajectoryProps.onReplayActiveChange = props.onReplayActiveChange ?? null
     trajectoryProps.onEnterZeroGravity = props.onEnterZeroGravity ?? null
+    trajectoryProps.onExitZeroGravity = props.onExitZeroGravity ?? null
     trajectoryProps.jointLimits = props.jointLimits ?? null
     useEffect(() => {
       trajectoryMounts.mounts += 1
@@ -133,6 +138,7 @@ beforeEach(() => {
   soloState.speed = 50
   soloState.setSpeed.mockClear()
   soloState.enterZeroGravity.mockClear()
+  soloState.exitZeroGravity.mockClear()
   soloState.saveReadyPose.mockClear()
   soloState.restoreDefaultReadyPose.mockClear()
   soloState.jointLimits = null
@@ -226,13 +232,15 @@ describe('SoloConsole metrics visibility persistence', () => {
   })
 })
 
-// 示教轨迹录制前需要自动进入零重力，SoloConsole 把 hook 的 enterZeroGravity 透传给面板。
-describe('SoloConsole trajectory recording props', () => {
-  it('passes the enterZeroGravity callback to the trajectory panel', async () => {
+// 示教轨迹录制前需要自动进入零重力，回放前需要退出零重力，SoloConsole 把 hook 的两个回调透传给面板。
+describe('SoloConsole trajectory zero-gravity transitions', () => {
+  it('passes the enterZeroGravity and exitZeroGravity callbacks to the trajectory panel', async () => {
     await i18n.changeLanguage('zh')
     trajectoryProps.onEnterZeroGravity = null
+    trajectoryProps.onExitZeroGravity = null
     render(<SoloConsole />)
     expect(trajectoryProps.onEnterZeroGravity).toBe(soloState.enterZeroGravity)
+    expect(trajectoryProps.onExitZeroGravity).toBe(soloState.exitZeroGravity)
   })
 
   it('passes daemon-reported joint limits to the trajectory panel', async () => {
@@ -279,6 +287,25 @@ describe('SoloConsole replay motion lock', () => {
     expect(unlockedControlBar?.motionLocked).toBe(false)
     expect(unlockedJointSpace?.motionLocked).toBe(false)
     expect(unlockedCartesian?.motionLocked).toBe(false)
+  })
+
+  it('releases motion locks when an exit-before-replay transition aborts', async () => {
+    await i18n.changeLanguage('zh')
+    render(<SoloConsole />)
+
+    act(() => {
+      trajectoryProps.onReplayActiveChange?.(true)
+    })
+    expect((motionProps.controlBar as Record<string, unknown> | null)?.motionLocked).toBe(true)
+    expect((motionProps.jointSpace as Record<string, unknown> | null)?.motionLocked).toBe(true)
+    expect((cartesianProps.latest as Record<string, unknown> | null)?.motionLocked).toBe(true)
+
+    act(() => {
+      trajectoryProps.onReplayActiveChange?.(false)
+    })
+    expect((motionProps.controlBar as Record<string, unknown> | null)?.motionLocked).toBe(false)
+    expect((motionProps.jointSpace as Record<string, unknown> | null)?.motionLocked).toBe(false)
+    expect((cartesianProps.latest as Record<string, unknown> | null)?.motionLocked).toBe(false)
   })
 })
 

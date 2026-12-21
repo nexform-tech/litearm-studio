@@ -134,6 +134,7 @@ export function SoloConsole() {
               simMode={simMode}
               jointLimits={vm.jointLimits}
               onEnterZeroGravity={vm.enterZeroGravity}
+              onExitZeroGravity={vm.exitZeroGravity}
               onReplayActiveChange={setReplayActive}
             />
           </div>
