@@ -77,6 +77,11 @@ export function SoloConsole() {
           toggleZeroGravity={vm.toggleZeroGravity}
           readyPose={vm.homeJoints}
           motionLocked={replayActive}
+          readyPoseCustom={vm.readyPoseCustom}
+          readyPoseStoredCustom={vm.readyPoseStoredCustom}
+          readyPoseSaveBlockedReason={vm.readyPoseSaveBlockedReason}
+          onSaveReadyPose={vm.saveReadyPose}
+          onRestoreDefaultReadyPose={vm.restoreDefaultReadyPose}
         />
 
         {simMode ? <SimModeBanner /> : null}
