@@ -7,7 +7,6 @@ import { Input } from '@/components/ui/input'
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -117,6 +116,7 @@ export function TrajectoryEditorDialog({
   const [dirty, setDirty] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [jumpDraft, setJumpDraft] = useState('')
+  const [pageDraft, setPageDraft] = useState('')
   const [trimHead, setTrimHead] = useState('0')
   const [trimTail, setTrimTail] = useState('0')
   const [saving, setSaving] = useState(false)
@@ -166,6 +166,19 @@ export function TrajectoryEditorDialog({
   const goToPage = (nextPage: number) => {
     if (busy) return
     setPage(Math.max(0, Math.min(pageCount - 1, nextPage)))
+  }
+
+  const jumpToPage = () => {
+    if (busy) return
+    const raw = pageDraft.trim()
+    const number = /^\d+$/.test(raw) ? Number(raw) : NaN
+    if (!Number.isSafeInteger(number) || number < 1 || number > pageCount) {
+      setError(t('trajectory.editorPageJumpInvalid', { pages: pageCount }))
+      return
+    }
+    setPage(number - 1)
+    setError(null)
+    setPageDraft('')
   }
 
   const jumpToSample = () => {
@@ -303,13 +316,11 @@ export function TrajectoryEditorDialog({
     >
       <DialogContent
         data-testid="trajectory-editor-dialog"
+        aria-describedby={undefined}
         className="max-h-[90vh] overflow-y-auto sm:max-w-3xl"
       >
         <DialogHeader>
           <DialogTitle>{t('trajectory.editTitle')}</DialogTitle>
-          <DialogDescription>
-            {t('trajectory.editDescription', { name: trajectory.name })}
-          </DialogDescription>
         </DialogHeader>
 
         <div
@@ -355,6 +366,8 @@ export function TrajectoryEditorDialog({
               from: rangeFrom,
               to: rangeTo,
               total: samples.length,
+              page: currentPage + 1,
+              pages: pageCount,
             })}
           </span>
           <Button
@@ -370,7 +383,43 @@ export function TrajectoryEditorDialog({
           >
             <ChevronRight className="size-3.5" />
           </Button>
-          <div className="ml-auto flex items-center gap-1">
+          <div className="ml-auto flex flex-wrap items-center gap-x-3 gap-y-1">
+          <div className="flex items-center gap-1">
+            <label
+              htmlFor="trajectory-editor-page-input"
+              className="text-[0.6875rem] text-muted-foreground"
+            >
+              {t('trajectory.editorPageJumpLabel')}
+            </label>
+            <Input
+              id="trajectory-editor-page-input"
+              data-testid="trajectory-editor-page-jump"
+              value={pageDraft}
+              inputMode="numeric"
+              disabled={busy}
+              aria-label={t('trajectory.editorPageJumpLabel')}
+              onChange={(e) => setPageDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') jumpToPage()
+              }}
+              className="h-7 w-12 font-mono text-[0.75rem]"
+            />
+            <span className="font-mono text-[0.6875rem] text-muted-foreground">
+              / {pageCount}
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="trajectory-editor-page-jump-go"
+              onClick={jumpToPage}
+              disabled={busy}
+              className="h-7 cursor-pointer px-2 text-[0.75rem] disabled:cursor-not-allowed"
+            >
+              {t('trajectory.editorJumpGo')}
+            </Button>
+          </div>
+          <div className="flex items-center gap-1">
             <label
               htmlFor="trajectory-editor-jump-input"
               className="text-[0.6875rem] text-muted-foreground"
@@ -400,6 +449,7 @@ export function TrajectoryEditorDialog({
             >
               {t('trajectory.editorJumpGo')}
             </Button>
+          </div>
           </div>
         </div>
 
