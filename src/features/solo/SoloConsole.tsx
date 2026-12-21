@@ -128,6 +128,7 @@ export function SoloConsole() {
               fault={vm.fault}
               simMode={simMode}
               onEnterZeroGravity={vm.enterZeroGravity}
+              onExitZeroGravity={vm.exitZeroGravity}
               onReplayActiveChange={setReplayActive}
             />
           </div>

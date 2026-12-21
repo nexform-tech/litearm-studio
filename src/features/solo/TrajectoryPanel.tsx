@@ -64,7 +64,7 @@ const NOTICE_CLASS: Record<NoticeTone, string> = {
 }
 
 export type TrajectoryPanelProps = {
-  /** 零重力拖动示教当前是否激活（回放需先退出、退出零重力时丢弃录制）。 */
+  /** 零重力拖动示教当前是否激活（回放前会引导退出零重力、退出零重力时丢弃录制）。 */
   zeroGravity: boolean
   enabled: boolean
   connected: boolean
@@ -73,7 +73,9 @@ export type TrajectoryPanelProps = {
   simMode: boolean
   /** 录制前若尚未进入零重力，自动进入零重力；成功返回 true，失败/不可用返回 false。 */
   onEnterZeroGravity: () => Promise<boolean>
-  /** 回放真正开始/结束时通知父级，用于锁定其它运动入口。 */
+  /** 回放前若处于零重力，先退出零重力（回放必须在位置控制下运行）；成功返回 true，失败/不可用返回 false。 */
+  onExitZeroGravity: () => Promise<boolean>
+  /** 回放（含回放前退出零重力的过渡）开始/结束时通知父级，用于锁定其它运动入口。 */
   onReplayActiveChange?: (active: boolean) => void
 }
 
@@ -180,6 +182,10 @@ function formatReplayFailure(err: unknown, t: TFunction): string {
  * trajectories, and stream them back through the daemon's `trajectory_replay` command
  * (100 Hz `joint_follow`).
  *
+ * 录制与回放对零重力的要求相反：录制会自动进入零重力拖动示教，回放必须在位置控制下
+ * 运行（零重力保活期间 daemon 会拒绝回放）。因此回放不再在零重力下变成死按钮，而是
+ * 在确认弹窗里说明原因，并提供「退出零重力并回放」的一步式过渡。
+ *
  * 回放不再逐点等待 `movej` 到位：整条带时间戳的采样一次交给 daemon，进度走
  * `trajectory_progress` 广播帧；停止走独立的 `trajectory_stop` 命令，确认前界面保持
  * 「停止中…」，失败时保留最后进度并把失败点/成因显示出来。
@@ -191,12 +197,14 @@ export function TrajectoryPanel({
   fault,
   simMode,
   onEnterZeroGravity,
+  onExitZeroGravity,
   onReplayActiveChange,
 }: TrajectoryPanelProps) {
   const { t } = useTranslation('solo')
   const [library, setLibrary] = useState<Trajectory[]>(() => loadTrajectories())
   const [recording, setRecording] = useState(false)
   const [enteringZeroGravity, setEnteringZeroGravity] = useState(false)
+  const [exitingZeroGravity, setExitingZeroGravity] = useState(false)
   const [sampleCount, setSampleCount] = useState(0)
   const [elapsedMs, setElapsedMs] = useState(0)
   const [pending, setPending] = useState<{
@@ -223,6 +231,8 @@ export function TrajectoryPanel({
   const mountedRef = useRef(true)
   const enteringZeroGravityRef = useRef(false)
   const enterZeroGravityGenRef = useRef(0)
+  const exitingZeroGravityRef = useRef(false)
+  const exitZeroGravityGenRef = useRef(0)
   /** 本地轨迹库的修改代数：迟到的 daemon 首次读取不得覆盖之后发生的保存/改名/删除。 */
   const libraryVersionRef = useRef(0)
   /** 保存/改名/删除的持久化在途标志，防止连点重复提交。 */
@@ -291,6 +301,15 @@ export function TrajectoryPanel({
     setEnteringZeroGravity(false)
   }, [])
 
+  // 作废在途的「退出零重力后再回放」：卸载 / 故障 / 断线 / 失能时调用，迟到的结果不再回放。
+  const cancelExitingZeroGravity = useCallback(() => {
+    if (!exitingZeroGravityRef.current) return
+    exitingZeroGravityRef.current = false
+    exitZeroGravityGenRef.current += 1
+    setExitingZeroGravity(false)
+    onReplayActiveChangeRef.current?.(false)
+  }, [])
+
   // 丢弃本轮录制: 作废在途 `trajectory_record` 应答并 best-effort 通知 daemon 收尾。
   const cancelRecording = useCallback((tryStopArm = true) => {
     const wasRecording = recordingRef.current
@@ -329,27 +348,51 @@ export function TrajectoryPanel({
     }
   }, [zeroGravity, cancelReplay, cancelRecording, t])
 
-  // A fault interrupts both recording and replay, and says so explicitly.
+  // A fault interrupts recording, replay, and a pending replay transition, and says so explicitly.
   useEffect(() => {
     if (!fault) return
     const wasReplaying = replayingRef.current !== null
+    const wasExiting = exitingZeroGravityRef.current
     if (enteringZeroGravityRef.current) cancelEnteringZeroGravity()
+    if (wasExiting) cancelExitingZeroGravity()
     const wasRecording = cancelRecording(true)
     if (wasReplaying) cancelReplay(true)
     if (wasRecording || wasReplaying) {
       setNotice({ text: t('trajectory.faultStopped'), tone: 'danger' })
+    } else if (wasExiting) {
+      setNotice({ text: t('trajectory.exitZeroGravityFailed'), tone: 'danger' })
     }
-  }, [fault, cancelEnteringZeroGravity, cancelReplay, cancelRecording, t])
+  }, [
+    fault,
+    cancelEnteringZeroGravity,
+    cancelExitingZeroGravity,
+    cancelReplay,
+    cancelRecording,
+    t,
+  ])
 
-  // Losing the arm or enabling state must stop both recording and replay.
+  // Losing the arm or enabling state must stop recording, replay, and a pending replay transition.
   useEffect(() => {
     if (enabled && connected && !simMode) return
+    const wasExiting = exitingZeroGravityRef.current
     if (enteringZeroGravityRef.current) cancelEnteringZeroGravity()
+    if (wasExiting) cancelExitingZeroGravity()
     if (replayingRef.current !== null) cancelReplay(true)
     if (cancelRecording(true)) {
       setNotice({ text: t('trajectory.recordingAborted'), tone: 'warn' })
+    } else if (wasExiting) {
+      setNotice({ text: t('trajectory.exitZeroGravityFailed'), tone: 'danger' })
     }
-  }, [enabled, connected, simMode, cancelEnteringZeroGravity, cancelReplay, cancelRecording, t])
+  }, [
+    enabled,
+    connected,
+    simMode,
+    cancelEnteringZeroGravity,
+    cancelExitingZeroGravity,
+    cancelReplay,
+    cancelRecording,
+    t,
+  ])
 
   // 进度帧：只在当前这一轮回放进行中更新；提前结束/自动取消后的迟到帧直接忽略。
   useEffect(() => {
@@ -374,6 +417,8 @@ export function TrajectoryPanel({
       recordingRef.current = false
       enteringZeroGravityRef.current = false
       enterZeroGravityGenRef.current += 1
+      exitingZeroGravityRef.current = false
+      exitZeroGravityGenRef.current += 1
       if (wasReplaying && connectedRef.current && !simModeRef.current) {
         void armClient.trajectoryStop().catch((err) => {
           console.warn('trajectory replay stop failed', err)
@@ -388,7 +433,7 @@ export function TrajectoryPanel({
   }, [])
 
   const beginRecording = () => {
-    if (replayingRef.current !== null) return
+    if (replayingRef.current !== null || exitingZeroGravityRef.current) return
     const gen = recordGenerationRef.current + 1
     recordGenerationRef.current = gen
     recordingRef.current = true
@@ -440,7 +485,8 @@ export function TrajectoryPanel({
     if (
       replayingRef.current !== null ||
       recordingRef.current ||
-      enteringZeroGravityRef.current
+      enteringZeroGravityRef.current ||
+      exitingZeroGravityRef.current
     )
       return
     if (!zeroGravity) {
@@ -534,7 +580,7 @@ export function TrajectoryPanel({
   }
 
   const openRename = (trajectory: Trajectory) => {
-    if (replayingRef.current !== null) return
+    if (replayingRef.current !== null || exitingZeroGravityRef.current) return
     setRenameTarget({ id: trajectory.id, draft: trajectory.name })
   }
 
@@ -561,7 +607,7 @@ export function TrajectoryPanel({
   }
 
   const openDelete = (trajectory: Trajectory) => {
-    if (replayingRef.current !== null) return
+    if (replayingRef.current !== null || exitingZeroGravityRef.current) return
     setDeleteTarget(trajectory)
   }
 
@@ -627,15 +673,11 @@ export function TrajectoryPanel({
   }
 
   const requestReplay = (trajectory: Trajectory) => {
-    if (zeroGravity) {
-      setNotice({ text: t('trajectory.needExitZeroGravity'), tone: 'warn' })
-      return
-    }
     if (!enabled || !connected || simMode || fault) {
       setNotice({ text: t('trajectory.needEnabled'), tone: 'warn' })
       return
     }
-    if (recording || replayingRef.current !== null) return
+    if (recording || replayingRef.current !== null || exitingZeroGravityRef.current) return
     if (trajectory.samples.length < 2) return
     cancelEnteringZeroGravity()
     setReplaySpeed(DEFAULT_REPLAY_SPEED)
@@ -696,25 +738,67 @@ export function TrajectoryPanel({
     }
   }
 
+  /**
+   * 回放前的引导过渡：先退出零重力，成功后再启动回放。确认弹窗在调用前已关闭，
+   * 因此退出与回放期间急停始终可达；退出失败、故障、失能、断线或卸载都会中止回放。
+   */
+  const beginReplayExit = async (trajectory: Trajectory, speed: number) => {
+    const gen = exitZeroGravityGenRef.current + 1
+    exitZeroGravityGenRef.current = gen
+    exitingZeroGravityRef.current = true
+    setExitingZeroGravity(true)
+    setNotice({ text: t('trajectory.exitingZeroGravity'), tone: 'warn' })
+    // 锁定其它运动入口（含零重力开关），避免退出途中被切回零重力或插入别的运动。
+    onReplayActiveChangeRef.current?.(true)
+    let ok = false
+    try {
+      ok = await onExitZeroGravity()
+    } catch {
+      ok = false
+    }
+    if (!mountedRef.current || exitZeroGravityGenRef.current !== gen) return
+    exitingZeroGravityRef.current = false
+    setExitingZeroGravity(false)
+    if (!ok) {
+      onReplayActiveChangeRef.current?.(false)
+      setNotice({ text: t('trajectory.exitZeroGravityFailed'), tone: 'danger' })
+      return
+    }
+    if (
+      !enabledRef.current ||
+      !connectedRef.current ||
+      simModeRef.current ||
+      faultRef.current ||
+      recordingRef.current ||
+      replayingRef.current !== null
+    ) {
+      onReplayActiveChangeRef.current?.(false)
+      return
+    }
+    void startReplay(trajectory, speed)
+  }
+
   const confirmReplay = () => {
     const trajectory = replayTarget
     setReplayTarget(null)
     if (!trajectory) return
-    if (zeroGravity) {
-      setNotice({ text: t('trajectory.needExitZeroGravity'), tone: 'warn' })
-      return
-    }
     if (!enabled || !connected || simMode || fault) {
       setNotice({ text: t('trajectory.needEnabled'), tone: 'warn' })
       return
     }
-    if (recording || replayingRef.current !== null) return
+    if (recording || replayingRef.current !== null || exitingZeroGravityRef.current) return
+    if (zeroGravity) {
+      // 弹窗已先关闭，退出零重力与回放期间急停按钮始终可达。
+      void beginReplayExit(trajectory, replaySpeed)
+      return
+    }
     void startReplay(trajectory, replaySpeed)
   }
 
   const replayingTrajectory =
     replayingId !== null ? library.find((item) => item.id === replayingId) ?? null : null
   const replayActive = replayingId !== null
+  const replayFlowBusy = replayActive || exitingZeroGravity
   const armReady = enabled && connected && !simMode && !fault
   const showProgress = progress !== null && (replayingId !== null || replayFailed)
   const dialogRecordedMs = replayTarget ? trajectoryDurationMs(replayTarget) : 0
@@ -771,16 +855,18 @@ export function TrajectoryPanel({
               size="sm"
               data-testid="trajectory-record"
               onClick={() => void startRecording()}
-              disabled={!armReady || replayActive || enteringZeroGravity}
+              disabled={!armReady || replayFlowBusy || enteringZeroGravity}
               aria-busy={enteringZeroGravity ? true : undefined}
               title={
                 enteringZeroGravity
                   ? t('trajectory.enteringZeroGravity')
-                  : replayActive
-                    ? t('trajectory.motionLocked')
-                    : !armReady
-                      ? t('trajectory.needEnabled')
-                      : undefined
+                  : exitingZeroGravity
+                    ? t('trajectory.exitingZeroGravity')
+                    : replayActive
+                      ? t('trajectory.motionLocked')
+                      : !armReady
+                        ? t('trajectory.needEnabled')
+                        : undefined
               }
               className="h-auto cursor-pointer gap-1 px-2 py-1 text-[0.75rem] disabled:cursor-not-allowed"
             >
@@ -958,16 +1044,20 @@ export function TrajectoryPanel({
           {library.map((trajectory, index) => {
             const isReplaying = replayingId === trajectory.id
             const replayDisabled =
-              !isReplaying && (zeroGravity || !armReady || recording || replayActive)
+              !isReplaying && (!armReady || recording || replayFlowBusy)
             const replayTitle = isReplaying
               ? stopping
                 ? t('trajectory.stopping')
                 : t('trajectory.stopReplay')
-              : zeroGravity
-                ? t('trajectory.needExitZeroGravity')
+              : exitingZeroGravity
+                ? t('trajectory.exitingZeroGravity')
                 : !armReady
                   ? t('trajectory.needEnabled')
-                  : t('trajectory.replay')
+                  : recording || replayActive
+                    ? t('trajectory.motionLocked')
+                    : zeroGravity
+                      ? t('trajectory.replayWillExitZeroGravity')
+                      : t('trajectory.replay')
             return (
               <div
                 key={trajectory.id}
@@ -1033,7 +1123,7 @@ export function TrajectoryPanel({
                   aria-label={t('trajectory.rename')}
                   title={t('trajectory.rename')}
                   onClick={() => openRename(trajectory)}
-                  disabled={replayActive}
+                  disabled={replayFlowBusy}
                   className="cursor-pointer border border-transparent text-muted-foreground hover:border-line-soft hover:bg-[var(--hover)] hover:text-foreground disabled:cursor-not-allowed"
                 >
                   <Pencil className="size-3.5" />
@@ -1045,7 +1135,7 @@ export function TrajectoryPanel({
                   aria-label={t('trajectory.delete')}
                   title={t('trajectory.delete')}
                   onClick={() => openDelete(trajectory)}
-                  disabled={replayActive}
+                  disabled={replayFlowBusy}
                   className="cursor-pointer border border-transparent text-muted-foreground hover:border-line-soft hover:bg-[var(--hover)] hover:text-danger disabled:cursor-not-allowed"
                 >
                   <Trash2 className="size-3.5" />
@@ -1067,6 +1157,17 @@ export function TrajectoryPanel({
             <DialogTitle>{t('trajectory.replayConfirmTitle')}</DialogTitle>
             <DialogDescription>{t('trajectory.replayConfirmBody')}</DialogDescription>
           </DialogHeader>
+          {zeroGravity ? (
+            <div
+              data-testid="trajectory-replay-zero-gravity-hint"
+              className="flex items-start gap-1.5 rounded-[0.5625rem] border border-warn-line bg-warn-soft px-2.5 py-2 text-[0.71875rem] leading-snug text-warn"
+            >
+              <AlertTriangle className="mt-px size-3.5 flex-none" />
+              <span className="min-w-0 flex-1">
+                {t('trajectory.replayExitZeroGravityHint')}
+              </span>
+            </div>
+          ) : null}
           {replayTarget ? (
             <div className="rounded-[0.5625rem] border border-line-soft bg-muted/20 px-2.5 py-2">
               <div className="truncate text-[0.8125rem] font-semibold text-ink-strong">
@@ -1138,7 +1239,9 @@ export function TrajectoryPanel({
               className="gap-1.5"
             >
               <Play className="size-3.5" />
-              {t('trajectory.replayConfirmAction')}
+              {zeroGravity
+                ? t('trajectory.exitZeroGravityAndReplay')
+                : t('trajectory.replayConfirmAction')}
             </Button>
           </DialogFooter>
         </DialogContent>

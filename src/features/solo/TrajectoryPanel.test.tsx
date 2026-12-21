@@ -28,6 +28,7 @@ const mocks = vi.hoisted(() => ({
   trajectoryRecord: vi.fn(),
   trajectoryRecordStop: vi.fn(),
   enterZeroGravity: vi.fn(),
+  exitZeroGravity: vi.fn(),
   loadDaemon: vi.fn(),
   saveDaemon: vi.fn(),
 }))
@@ -107,6 +108,7 @@ function renderPanel(overrides: Partial<Parameters<typeof TrajectoryPanel>[0]> =
       fault={false}
       simMode={false}
       onEnterZeroGravity={mocks.enterZeroGravity}
+      onExitZeroGravity={mocks.exitZeroGravity}
       {...overrides}
     />,
   )
@@ -255,6 +257,7 @@ beforeEach(async () => {
   mocks.trajectoryRecord.mockReset()
   mocks.trajectoryRecordStop.mockReset().mockResolvedValue({ stopped: true })
   mocks.enterZeroGravity.mockReset().mockResolvedValue(true)
+  mocks.exitZeroGravity.mockReset().mockResolvedValue(true)
   // 默认模拟纯浏览器/dev：daemon 轨迹接口不可用，维持 localStorage 回退行为。
   mocks.loadDaemon.mockReset().mockResolvedValue(null)
   mocks.saveDaemon.mockReset().mockResolvedValue(false)
@@ -291,6 +294,7 @@ describe('TrajectoryPanel recording', () => {
         fault={false}
         simMode={false}
         onEnterZeroGravity={mocks.enterZeroGravity}
+        onExitZeroGravity={mocks.exitZeroGravity}
       />,
     )
     expect(
@@ -304,6 +308,7 @@ describe('TrajectoryPanel recording', () => {
         fault={false}
         simMode
         onEnterZeroGravity={mocks.enterZeroGravity}
+        onExitZeroGravity={mocks.exitZeroGravity}
       />,
     )
     expect(
@@ -422,6 +427,7 @@ describe('TrajectoryPanel recording', () => {
         fault
         simMode={false}
         onEnterZeroGravity={mocks.enterZeroGravity}
+        onExitZeroGravity={mocks.exitZeroGravity}
       />,
     )
     const btn = screen.getByTestId('trajectory-record') as HTMLButtonElement
@@ -448,6 +454,7 @@ describe('TrajectoryPanel recording', () => {
         fault={false}
         simMode={false}
         onEnterZeroGravity={mocks.enterZeroGravity}
+        onExitZeroGravity={mocks.exitZeroGravity}
       />,
     )
     await resolveDeferred(enter, true)
@@ -569,6 +576,7 @@ describe('TrajectoryPanel recording', () => {
         fault={false}
         simMode={false}
         onEnterZeroGravity={mocks.enterZeroGravity}
+        onExitZeroGravity={mocks.exitZeroGravity}
       />,
     )
 
@@ -594,6 +602,7 @@ describe('TrajectoryPanel recording', () => {
         fault
         simMode={false}
         onEnterZeroGravity={mocks.enterZeroGravity}
+        onExitZeroGravity={mocks.exitZeroGravity}
       />,
     )
 
@@ -616,6 +625,7 @@ describe('TrajectoryPanel recording', () => {
         fault={false}
         simMode={false}
         onEnterZeroGravity={mocks.enterZeroGravity}
+        onExitZeroGravity={mocks.exitZeroGravity}
       />,
     )
     expect(mocks.trajectoryRecordStop).toHaveBeenCalledTimes(1)
@@ -636,6 +646,7 @@ describe('TrajectoryPanel recording', () => {
         fault={false}
         simMode={false}
         onEnterZeroGravity={mocks.enterZeroGravity}
+        onExitZeroGravity={mocks.exitZeroGravity}
       />,
     )
     expect(mocks.trajectoryRecordStop).not.toHaveBeenCalled()
@@ -712,12 +723,205 @@ describe('TrajectoryPanel recording', () => {
 })
 
 describe('TrajectoryPanel replay', () => {
-  it('disables replay in zero gravity with an exit hint', () => {
+  it('keeps replay clickable in zero gravity and explains the exit transition in the dialog', () => {
     seed([saved])
-    renderPanel()
+    renderPanel({ zeroGravity: true })
     const btn = replayButton()
-    expect(btn.disabled).toBe(true)
-    expect(btn.title).toBe(i18n.t('solo:trajectory.needExitZeroGravity'))
+    expect(btn.disabled).toBe(false)
+    expect(btn.title).toBe(i18n.t('solo:trajectory.replayWillExitZeroGravity'))
+
+    fireEvent.click(btn)
+    const dialog = screen.getByTestId('trajectory-replay-dialog')
+    expect(
+      within(dialog).getByTestId('trajectory-replay-zero-gravity-hint').textContent,
+    ).toBe(i18n.t('solo:trajectory.replayExitZeroGravityHint'))
+    expect(screen.getByTestId('trajectory-replay-confirm').textContent).toContain(
+      i18n.t('solo:trajectory.exitZeroGravityAndReplay'),
+    )
+  })
+
+  it('shows the normal replay action without the zero-gravity hint in position mode', () => {
+    seed([saved])
+    renderPanel({ zeroGravity: false })
+    const btn = replayButton()
+    expect(btn.title).toBe(i18n.t('solo:trajectory.replay'))
+    fireEvent.click(btn)
+    expect(screen.queryByTestId('trajectory-replay-zero-gravity-hint')).toBeNull()
+    expect(screen.getByTestId('trajectory-replay-confirm').textContent).toContain(
+      i18n.t('solo:trajectory.replayConfirmAction'),
+    )
+  })
+
+  it('exits zero gravity first, then starts replay with the selected speed', async () => {
+    seed([saved])
+    const exit = deferred<boolean>()
+    const replay = deferred<TrajectoryReplayResult>()
+    mocks.exitZeroGravity.mockImplementationOnce(() => exit.promise)
+    mocks.trajectoryReplay.mockImplementationOnce(() => replay.promise)
+    const active = vi.fn()
+    renderPanel({ zeroGravity: true, onReplayActiveChange: active })
+
+    fireEvent.click(replayButton())
+    fireEvent.click(screen.getByTestId('trajectory-replay-speed-0.5'))
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('trajectory-replay-confirm'))
+    })
+
+    expect(screen.queryByTestId('trajectory-replay-dialog')).toBeNull()
+    expect(mocks.exitZeroGravity).toHaveBeenCalledTimes(1)
+    expect(mocks.trajectoryReplay).not.toHaveBeenCalled()
+    expect(active).toHaveBeenLastCalledWith(true)
+    expect(screen.getByTestId('trajectory-notice').textContent).toBe(
+      i18n.t('solo:trajectory.exitingZeroGravity'),
+    )
+    expect((screen.getByTestId('trajectory-record') as HTMLButtonElement).disabled).toBe(true)
+    expect(replayButton().disabled).toBe(true)
+    expect(replayButton().title).toBe(i18n.t('solo:trajectory.exitingZeroGravity'))
+
+    await resolveDeferred(exit, true)
+    expect(mocks.trajectoryReplay).toHaveBeenCalledTimes(1)
+    expect(mocks.trajectoryReplay.mock.calls[0][1]).toBe(0.5)
+    expect(screen.getByTestId('trajectory-progress')).toBeTruthy()
+    expect(active).toHaveBeenLastCalledWith(true)
+
+    await resolveDeferred(replay, okResult())
+    expect(active).toHaveBeenLastCalledWith(false)
+  })
+
+  it('does not start replay when leaving zero gravity returns false', async () => {
+    seed([saved])
+    mocks.exitZeroGravity.mockResolvedValueOnce(false)
+    const active = vi.fn()
+    renderPanel({ zeroGravity: true, onReplayActiveChange: active })
+
+    fireEvent.click(replayButton())
+    await confirmReplay()
+
+    expect(mocks.exitZeroGravity).toHaveBeenCalledTimes(1)
+    expect(mocks.trajectoryReplay).not.toHaveBeenCalled()
+    expect(screen.getByTestId('trajectory-notice').textContent).toBe(
+      i18n.t('solo:trajectory.exitZeroGravityFailed'),
+    )
+    expect(active).toHaveBeenLastCalledWith(false)
+    expect(replayButton().disabled).toBe(false)
+    expect((screen.getByTestId('trajectory-record') as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('does not start replay when leaving zero gravity rejects', async () => {
+    seed([saved])
+    mocks.exitZeroGravity.mockRejectedValueOnce(new Error('zero-g stop refused'))
+    renderPanel({ zeroGravity: true })
+
+    fireEvent.click(replayButton())
+    await confirmReplay()
+
+    expect(mocks.trajectoryReplay).not.toHaveBeenCalled()
+    expect(screen.getByTestId('trajectory-notice').textContent).toBe(
+      i18n.t('solo:trajectory.exitZeroGravityFailed'),
+    )
+  })
+
+  it('aborts a pending exit-and-replay when a fault appears', async () => {
+    seed([saved])
+    const exit = deferred<boolean>()
+    mocks.exitZeroGravity.mockImplementationOnce(() => exit.promise)
+    const active = vi.fn()
+    const { rerender } = renderPanel({ zeroGravity: true, onReplayActiveChange: active })
+
+    fireEvent.click(replayButton())
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('trajectory-replay-confirm'))
+    })
+    rerender(
+      <TrajectoryPanel
+        zeroGravity={false}
+        enabled
+        connected
+        fault
+        simMode={false}
+        onEnterZeroGravity={mocks.enterZeroGravity}
+        onExitZeroGravity={mocks.exitZeroGravity}
+        onReplayActiveChange={active}
+      />,
+    )
+    expect(screen.getByTestId('trajectory-notice').textContent).toBe(
+      i18n.t('solo:trajectory.exitZeroGravityFailed'),
+    )
+    await resolveDeferred(exit, true)
+    expect(mocks.trajectoryReplay).not.toHaveBeenCalled()
+    expect(active).toHaveBeenLastCalledWith(false)
+  })
+
+  it('aborts a pending exit-and-replay when the arm is disabled or disconnected', async () => {
+    seed([saved])
+    const exit = deferred<boolean>()
+    mocks.exitZeroGravity.mockImplementationOnce(() => exit.promise)
+    const { rerender } = renderPanel({ zeroGravity: true })
+
+    fireEvent.click(replayButton())
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('trajectory-replay-confirm'))
+    })
+    rerender(
+      <TrajectoryPanel
+        zeroGravity={false}
+        enabled={false}
+        connected
+        fault={false}
+        simMode={false}
+        onEnterZeroGravity={mocks.enterZeroGravity}
+        onExitZeroGravity={mocks.exitZeroGravity}
+      />,
+    )
+    expect(screen.getByTestId('trajectory-notice').textContent).toBe(
+      i18n.t('solo:trajectory.exitZeroGravityFailed'),
+    )
+    await resolveDeferred(exit, true)
+    expect(mocks.trajectoryReplay).not.toHaveBeenCalled()
+
+    cleanup()
+    mocks.listeners = []
+    mocks.progressListeners = []
+    mocks.recordProgressListeners = []
+    seed([saved])
+    const exit2 = deferred<boolean>()
+    mocks.exitZeroGravity.mockImplementationOnce(() => exit2.promise)
+    const second = renderPanel({ zeroGravity: true })
+    fireEvent.click(replayButton())
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('trajectory-replay-confirm'))
+    })
+    second.rerender(
+      <TrajectoryPanel
+        zeroGravity={false}
+        enabled
+        connected={false}
+        fault={false}
+        simMode={false}
+        onEnterZeroGravity={mocks.enterZeroGravity}
+        onExitZeroGravity={mocks.exitZeroGravity}
+      />,
+    )
+    expect(screen.getByTestId('trajectory-notice').textContent).toBe(
+      i18n.t('solo:trajectory.exitZeroGravityFailed'),
+    )
+    await resolveDeferred(exit2, true)
+    expect(mocks.trajectoryReplay).not.toHaveBeenCalled()
+  })
+
+  it('does not start replay when unmounted while leaving zero gravity', async () => {
+    seed([saved])
+    const exit = deferred<boolean>()
+    mocks.exitZeroGravity.mockImplementationOnce(() => exit.promise)
+    const { unmount } = renderPanel({ zeroGravity: true })
+
+    fireEvent.click(replayButton())
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('trajectory-replay-confirm'))
+    })
+    unmount()
+    await resolveDeferred(exit, true)
+    expect(mocks.trajectoryReplay).not.toHaveBeenCalled()
   })
 
   it('does not replay when the arm is not enabled', () => {
@@ -738,6 +942,7 @@ describe('TrajectoryPanel replay', () => {
         fault={false}
         simMode
         onEnterZeroGravity={mocks.enterZeroGravity}
+        onExitZeroGravity={mocks.exitZeroGravity}
       />,
     )
     expect(replayButton().disabled).toBe(true)
@@ -749,6 +954,7 @@ describe('TrajectoryPanel replay', () => {
         fault
         simMode={false}
         onEnterZeroGravity={mocks.enterZeroGravity}
+        onExitZeroGravity={mocks.exitZeroGravity}
       />,
     )
     expect(replayButton().disabled).toBe(true)
@@ -760,6 +966,7 @@ describe('TrajectoryPanel replay', () => {
         fault={false}
         simMode={false}
         onEnterZeroGravity={mocks.enterZeroGravity}
+        onExitZeroGravity={mocks.exitZeroGravity}
       />,
     )
     expect(replayButton().disabled).toBe(false)
@@ -1124,6 +1331,7 @@ describe('TrajectoryPanel replay', () => {
         simMode={false}
         onReplayActiveChange={active}
         onEnterZeroGravity={mocks.enterZeroGravity}
+        onExitZeroGravity={mocks.exitZeroGravity}
       />,
     )
 
@@ -1151,13 +1359,14 @@ describe('TrajectoryPanel replay', () => {
         fault={false}
         simMode={false}
         onEnterZeroGravity={mocks.enterZeroGravity}
+        onExitZeroGravity={mocks.exitZeroGravity}
       />,
     )
 
     expect(mocks.trajectoryStop).toHaveBeenCalledTimes(1)
     expect(screen.queryByTestId('trajectory-replay-panel')).toBeNull()
-    expect(replayButton().disabled).toBe(true)
-    expect(replayButton().title).toBe(i18n.t('solo:trajectory.needExitZeroGravity'))
+    expect(replayButton().disabled).toBe(false)
+    expect(replayButton().title).toBe(i18n.t('solo:trajectory.replayWillExitZeroGravity'))
     await resolveDeferred(replay, okResult({ interrupted: true }))
     expect(screen.queryByText(i18n.t('solo:trajectory.stopped'))).toBeNull()
   })
@@ -1178,6 +1387,7 @@ describe('TrajectoryPanel replay', () => {
         fault={false}
         simMode={false}
         onEnterZeroGravity={mocks.enterZeroGravity}
+        onExitZeroGravity={mocks.exitZeroGravity}
       />,
     )
     expect(mocks.trajectoryStop).toHaveBeenCalledTimes(1)
@@ -1203,6 +1413,7 @@ describe('TrajectoryPanel replay', () => {
         fault={false}
         simMode={false}
         onEnterZeroGravity={mocks.enterZeroGravity}
+        onExitZeroGravity={mocks.exitZeroGravity}
       />,
     )
     expect(mocks.trajectoryStop).not.toHaveBeenCalled()
@@ -1227,6 +1438,7 @@ describe('TrajectoryPanel replay', () => {
         fault={false}
         simMode
         onEnterZeroGravity={mocks.enterZeroGravity}
+        onExitZeroGravity={mocks.exitZeroGravity}
       />,
     )
     expect(mocks.trajectoryStop).not.toHaveBeenCalled()

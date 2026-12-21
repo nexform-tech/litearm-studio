@@ -13,6 +13,7 @@ const soloState = vi.hoisted(() => ({
   speed: 50,
   setSpeed: vi.fn(),
   enterZeroGravity: vi.fn().mockResolvedValue(true),
+  exitZeroGravity: vi.fn().mockResolvedValue(true),
 }))
 const motionProps = vi.hoisted(() => ({
   controlBar: null as Record<string, unknown> | null,
@@ -21,6 +22,7 @@ const motionProps = vi.hoisted(() => ({
 const trajectoryProps = vi.hoisted(() => ({
   onReplayActiveChange: null as ((active: boolean) => void) | null,
   onEnterZeroGravity: null as (() => Promise<boolean>) | null,
+  onExitZeroGravity: null as (() => Promise<boolean>) | null,
 }))
 const metricsProps = vi.hoisted(() => ({
   latest: null as Record<string, unknown> | null,
@@ -44,6 +46,7 @@ vi.mock('./useSoloState', () => ({
       fault: false,
       realConnected: true,
       enterZeroGravity: soloState.enterZeroGravity,
+      exitZeroGravity: soloState.exitZeroGravity,
     }
   },
 }))
@@ -89,9 +92,11 @@ vi.mock('./TrajectoryPanel', () => ({
   TrajectoryPanel: (props: {
     onReplayActiveChange?: (active: boolean) => void
     onEnterZeroGravity?: () => Promise<boolean>
+    onExitZeroGravity?: () => Promise<boolean>
   }) => {
     trajectoryProps.onReplayActiveChange = props.onReplayActiveChange ?? null
     trajectoryProps.onEnterZeroGravity = props.onEnterZeroGravity ?? null
+    trajectoryProps.onExitZeroGravity = props.onExitZeroGravity ?? null
     useEffect(() => {
       trajectoryMounts.mounts += 1
       return () => {
@@ -121,6 +126,7 @@ beforeEach(() => {
   soloState.speed = 50
   soloState.setSpeed.mockClear()
   soloState.enterZeroGravity.mockClear()
+  soloState.exitZeroGravity.mockClear()
   metricsProps.latest = null
   window.localStorage.clear()
 })
@@ -195,13 +201,15 @@ describe('SoloConsole metrics visibility persistence', () => {
   })
 })
 
-// 示教轨迹录制前需要自动进入零重力，SoloConsole 把 hook 的 enterZeroGravity 透传给面板。
-describe('SoloConsole trajectory recording props', () => {
-  it('passes the enterZeroGravity callback to the trajectory panel', async () => {
+// 示教轨迹录制前需要自动进入零重力，回放前需要退出零重力，SoloConsole 把 hook 的两个回调透传给面板。
+describe('SoloConsole trajectory zero-gravity transitions', () => {
+  it('passes the enterZeroGravity and exitZeroGravity callbacks to the trajectory panel', async () => {
     await i18n.changeLanguage('zh')
     trajectoryProps.onEnterZeroGravity = null
+    trajectoryProps.onExitZeroGravity = null
     render(<SoloConsole />)
     expect(trajectoryProps.onEnterZeroGravity).toBe(soloState.enterZeroGravity)
+    expect(trajectoryProps.onExitZeroGravity).toBe(soloState.exitZeroGravity)
   })
 })
 
