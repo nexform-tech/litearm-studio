@@ -9,7 +9,8 @@
 #     scripts/build-deb.sh --no-ui               # reuse the existing dist/ build
 #     scripts/build-deb.sh --rebuild-image       # after editing packaging/deb.Dockerfile
 #
-# Output: packaging/dist/litearm-studio_<version>_amd64.deb
+# Output: packaging/dist/litearm-studio_<version>_<arch>.deb
+#         (arch is the build machine's: amd64 on x86-64, arm64 on arm64)
 #
 # ⚠ Why a container instead of the host toolchain: see packaging/deb.Dockerfile. Short
 # version — the frozen runtime links against the build machine's glibc, so a package built
@@ -95,6 +96,7 @@ docker run --rm \
     -v "$ROOT/packaging/deb_build.sh":/deb_build.sh:ro \
     -v "$ROOT/packaging/dist":/out \
     -e "VERSION=$VERSION" \
+    -e "ARCH=${ARCH:-}" \
     -e "SOURCE_DATE_EPOCH=$epoch" \
     -e "LITEARM_ACTIVATION_URL=${LITEARM_ACTIVATION_URL:-}" \
     -e "LITEARM_STUDIO_UPDATE_BASE_URL=${LITEARM_STUDIO_UPDATE_BASE_URL:-}" \

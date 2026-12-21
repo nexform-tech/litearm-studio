@@ -363,6 +363,7 @@ litearm-studio-daemon --port /dev/ttyACM1 --http-port 9000 --no-open
 #heading(level: 3, numbering: none, outlined: false)[Linux / Ubuntu 系统]
 
 ```bash
+# arm64 设备（如 Jetson Orin）把文件名里的 amd64 换成 arm64 即可
 # 方式一：Ubuntu / Debian 安装包（推荐；需要 Ubuntu 22.04+ / Debian 12+）
 mkdir -p ~/Downloads && cd ~/Downloads
 version=0.12.0

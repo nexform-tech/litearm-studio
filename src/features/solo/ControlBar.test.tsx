@@ -29,6 +29,11 @@ function renderBar(overrides: Partial<Parameters<typeof ControlBar>[0]> = {}) {
   return { props, ...render(<ControlBar {...props} />) }
 }
 
+function openReadyOptions() {
+  fireEvent.click(screen.getByTestId('ready-pose-options'))
+  return screen.getByTestId('ready-pose-dialog')
+}
+
 describe('ControlBar action row', () => {
   it('carries the six actions in operator order: switches, then fault recovery, then commands', () => {
     renderBar()
@@ -39,7 +44,8 @@ describe('ControlBar action row', () => {
     // （复位 / 清除故障），后两颗是运动指令（回零点 / 就绪姿态）。这一行必须是平铺的
     // 六颗，中间不夹分隔线之类的元素 —— 分隔线会把每颗按钮挤得更窄，而这一行在窄窗里
     // 已经要折成两行才盛得下（见 ControlBar 里 BIG_BUTTON 的宽度账）。
-    expect(within(row).getAllByRole('button').map((b) => b.textContent)).toEqual([
+    const buttons = within(row).getAllByRole('button')
+    expect(buttons.filter((b) => b.textContent).map((b) => b.textContent)).toEqual([
       i18n.t('solo:controlBar.enable'),
       i18n.t('solo:modes.drag'),
       i18n.t('solo:controlBar.reset'),
@@ -47,6 +53,8 @@ describe('ControlBar action row', () => {
       i18n.t('solo:controlBar.home'),
       i18n.t('solo:controlBar.readyPose'),
     ])
+    // 就绪姿态仍是同一格里的那一颗主按钮，旁边多一颗箭头打开就绪/折叠姿态选项。
+    expect(within(row).getByTestId('ready-pose-options')).toBeTruthy()
     expect(row.children).toHaveLength(6)
   })
 
@@ -134,5 +142,195 @@ describe('ControlBar action row', () => {
     expect(enable.disabled).toBe(false)
     expect(reset.disabled).toBe(false)
     expect(clearFault.disabled).toBe(false)
+  })
+})
+
+describe('ControlBar ready/folded pose customization', () => {
+  it('marks a custom ready pose with an indicator and tooltip, and leaves the default unmarked', () => {
+    const { rerender, props } = renderBar()
+    const ready = () => screen.getByRole('button', { name: i18n.t('solo:controlBar.readyPose') })
+    expect(screen.queryByTestId('ready-pose-custom-indicator')).toBeNull()
+    expect(ready().getAttribute('data-ready-pose')).toBe('default')
+    expect(ready().getAttribute('title')).toBe(i18n.t('solo:controlBar.readyPoseTitle'))
+
+    rerender(<ControlBar {...props} readyPoseCustom />)
+    expect(screen.getByTestId('ready-pose-custom-indicator')).toBeTruthy()
+    expect(ready().getAttribute('data-ready-pose')).toBe('custom')
+    expect(ready().getAttribute('title')).toBe(i18n.t('solo:controlBar.readyPoseTitleCustom'))
+  })
+
+  it('confirms before overwriting the ready pose and calls the save handler', () => {
+    const onSaveReadyPose = vi.fn(() => null)
+    renderBar({ readyPoseCustom: true, onSaveReadyPose })
+
+    const dialog = openReadyOptions()
+    expect(dialog.textContent).toContain(i18n.t('solo:controlBar.readyPoseStateCustom'))
+
+    fireEvent.click(screen.getByTestId('ready-pose-save-current'))
+    // 覆盖前先确认：此时还没有调用保存。
+    expect(onSaveReadyPose).not.toHaveBeenCalled()
+    expect(screen.getByTestId('ready-pose-dialog').textContent).toContain(
+      i18n.t('solo:controlBar.readyPoseSaveConfirmTitle'),
+    )
+
+    fireEvent.click(screen.getByTestId('ready-pose-confirm-save'))
+    expect(onSaveReadyPose).toHaveBeenCalledTimes(1)
+    expect(onSaveReadyPose).toHaveBeenCalledWith(false)
+    expect(screen.queryByTestId('ready-pose-dialog')).toBeNull()
+  })
+
+  it('asks to save (not overwrite) on the first save and disables confirm during replay', () => {
+    const onSaveReadyPose = vi.fn(() => null)
+    const { rerender, props } = renderBar({ onSaveReadyPose })
+
+    openReadyOptions()
+    expect(screen.getByTestId('ready-pose-dialog').textContent).toContain(
+      i18n.t('solo:controlBar.readyPoseStateDefault'),
+    )
+    fireEvent.click(screen.getByTestId('ready-pose-save-current'))
+    const dialog = screen.getByTestId('ready-pose-dialog')
+    expect(dialog.textContent).toContain(i18n.t('solo:controlBar.readyPoseSaveConfirmTitleFirst'))
+    expect(dialog.textContent).not.toContain(i18n.t('solo:controlBar.readyPoseSaveConfirmTitle'))
+
+    // 确认框打开期间回放开始：确认键必须禁用，点击也不能调用保存。
+    rerender(<ControlBar {...props} motionLocked onSaveReadyPose={onSaveReadyPose} />)
+    const confirm = screen.getByTestId('ready-pose-confirm-save') as HTMLButtonElement
+    expect(confirm.disabled).toBe(true)
+    expect(confirm.title).toBe(i18n.t('solo:trajectory.motionLocked'))
+    fireEvent.click(confirm)
+    expect(onSaveReadyPose).not.toHaveBeenCalled()
+  })
+
+  it('cancelling the confirmation leaves the pose unchanged', () => {
+    const onSaveReadyPose = vi.fn(() => null)
+    renderBar({ onSaveReadyPose })
+
+    openReadyOptions()
+    fireEvent.click(screen.getByTestId('ready-pose-save-current'))
+    fireEvent.click(screen.getByTestId('ready-pose-confirm-cancel'))
+
+    expect(onSaveReadyPose).not.toHaveBeenCalled()
+    // 回到选项页，而不是直接关掉对话框。
+    expect(screen.getByTestId('ready-pose-save-current')).toBeTruthy()
+  })
+
+  it('shows a validation error from the save handler and keeps the dialog open', () => {
+    const message = i18n.t('solo:controlBar.readyPoseInvalidLimits', {
+      joint: 4, value: '1.000', min: '-3.072', max: '0.018',
+    })
+    const onSaveReadyPose = vi.fn(() => message)
+    renderBar({ onSaveReadyPose })
+
+    openReadyOptions()
+    fireEvent.click(screen.getByTestId('ready-pose-save-current'))
+    fireEvent.click(screen.getByTestId('ready-pose-confirm-save'))
+
+    expect(screen.getByTestId('ready-pose-error').textContent).toBe(message)
+    expect(screen.getByTestId('ready-pose-dialog')).toBeTruthy()
+  })
+
+  it('confirms restoring the default and allows clearing a stale custom pose', () => {
+    const onRestoreDefaultReadyPose = vi.fn(() => null)
+    const { rerender, props } = renderBar({ onRestoreDefaultReadyPose })
+
+    openReadyOptions()
+    expect((screen.getByTestId('ready-pose-restore-default') as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(screen.getByTestId('ready-pose-close'))
+
+    // 自定义姿态生效时可恢复，且必须先确认。
+    rerender(
+      <ControlBar
+        {...props}
+        readyPoseCustom
+        readyPoseStoredCustom
+        onRestoreDefaultReadyPose={onRestoreDefaultReadyPose}
+      />,
+    )
+    openReadyOptions()
+    const restore = screen.getByTestId('ready-pose-restore-default') as HTMLButtonElement
+    expect(restore.disabled).toBe(false)
+    fireEvent.click(restore)
+    expect(onRestoreDefaultReadyPose).not.toHaveBeenCalled()
+    expect(screen.getByTestId('ready-pose-dialog').textContent).toContain(
+      i18n.t('solo:controlBar.readyPoseRestoreConfirmTitle'),
+    )
+    fireEvent.click(screen.getByTestId('ready-pose-confirm-restore'))
+    expect(onRestoreDefaultReadyPose).toHaveBeenCalledTimes(1)
+    expect(screen.queryByTestId('ready-pose-dialog')).toBeNull()
+
+    // 存储里留着与当前臂不匹配的过期自定义记录：生效的是默认姿态，但仍可清除它。
+    rerender(
+      <ControlBar
+        {...props}
+        readyPoseCustom={false}
+        readyPoseStoredCustom
+        onRestoreDefaultReadyPose={onRestoreDefaultReadyPose}
+      />,
+    )
+    openReadyOptions()
+    expect(screen.getByTestId('ready-pose-dialog').textContent).toContain(
+      i18n.t('solo:controlBar.readyPoseStateStale'),
+    )
+    expect((screen.getByTestId('ready-pose-restore-default') as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('shows a restore failure from the handler and keeps the dialog open', () => {
+    const message = i18n.t('solo:controlBar.readyPoseRestoreFailed')
+    const onRestoreDefaultReadyPose = vi.fn(() => message)
+    renderBar({
+      readyPoseCustom: true,
+      readyPoseStoredCustom: true,
+      onRestoreDefaultReadyPose,
+    })
+
+    openReadyOptions()
+    fireEvent.click(screen.getByTestId('ready-pose-restore-default'))
+    fireEvent.click(screen.getByTestId('ready-pose-confirm-restore'))
+
+    expect(screen.getByTestId('ready-pose-error').textContent).toBe(message)
+    expect(screen.getByTestId('ready-pose-dialog')).toBeTruthy()
+  })
+
+  it('disables saving while not enabled, moving, faulted, disconnected, in zero gravity, sim or replay', () => {
+    const cases: Array<[Parameters<typeof ControlBar>[0]['readyPoseSaveBlockedReason'], string]> = [
+      ['notEnabled', i18n.t('solo:controlBar.readyPoseSaveDisabledNotEnabled')],
+      ['zeroGravity', i18n.t('solo:controlBar.readyPoseSaveDisabledZeroGravity')],
+      ['moving', i18n.t('solo:controlBar.readyPoseSaveDisabledMoving')],
+      ['faulted', i18n.t('solo:controlBar.readyPoseSaveDisabledFaulted')],
+      ['notConnected', i18n.t('solo:controlBar.readyPoseSaveDisabledNotConnected')],
+      ['sim', i18n.t('solo:controlBar.readyPoseSaveDisabledSim')],
+    ]
+    for (const [reason, title] of cases) {
+      renderBar({ readyPoseSaveBlockedReason: reason })
+      openReadyOptions()
+      const save = screen.getByTestId('ready-pose-save-current') as HTMLButtonElement
+      expect(save.disabled).toBe(true)
+      expect(save.title).toBe(title)
+      // 内嵌 WebKitGTK 不显示原生 title 悬停提示：原因必须同时以可见文字显示。
+      expect(screen.getByTestId('ready-pose-blocked-reason').textContent).toBe(title)
+      cleanup()
+    }
+
+    renderBar({ motionLocked: true })
+    openReadyOptions()
+    const lockedSave = screen.getByTestId('ready-pose-save-current') as HTMLButtonElement
+    expect(lockedSave.disabled).toBe(true)
+    expect(lockedSave.title).toBe(i18n.t('solo:trajectory.motionLocked'))
+    expect(screen.getByTestId('ready-pose-blocked-reason').textContent).toBe(
+      i18n.t('solo:trajectory.motionLocked'),
+    )
+  })
+
+  it('localizes the ready pose options in English', async () => {
+    await i18n.changeLanguage('en')
+    renderBar({ readyPoseCustom: true })
+    expect(screen.getByTestId('ready-pose-options').getAttribute('aria-label')).toBe('Ready pose options')
+    openReadyOptions()
+    expect(screen.getByTestId('ready-pose-dialog').textContent).toContain('Current pose: Custom')
+    expect(screen.getByTestId('ready-pose-save-current').textContent).toBe(
+      'Set current pose as ready/folded pose',
+    )
+    expect(screen.getByTestId('ready-pose-restore-default').textContent).toBe('Restore default')
+    await i18n.changeLanguage('zh')
   })
 })

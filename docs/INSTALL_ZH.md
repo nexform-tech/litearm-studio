@@ -2,18 +2,22 @@
 
 # 安装 LiteArm Studio
 
-每个版本都为两个平台发布同一个程序。程序自带 Python 运行时、机械臂 SDK、USB DFU 烧录引擎和网页界面。Linux 版还自带夹爪 SDK；Windows 版无法加载它（见 § 6）。无需安装 Python、Node.js，也无需下载源码仓库。
+每个版本都为 Linux（x86-64 与 arm64）和 Windows（x86-64）发布同一个程序。程序自带 Python 运行时、机械臂 SDK、USB DFU 烧录引擎和网页界面。Linux 版还自带夹爪 SDK；Windows 版无法加载它（见 § 6）。无需安装 Python、Node.js，也无需下载源码仓库。
 
 ## 1. 发布文件说明
 
 | 文件 | 平台 | 说明 |
 | :--- | :--- | :--- |
-| `litearm-studio-<版本号>_amd64.deb` | Ubuntu 22.04+、Debian 12+ | 安装包，见 § 2 |
+| `litearm-studio-<版本号>_amd64.deb` | Ubuntu 22.04+、Debian 12+，x86-64 | 安装包，见 § 2 |
+| `litearm-studio-<版本号>_arm64.deb` | Ubuntu 22.04+、Debian 12+，arm64 | 安装包，见 § 2 |
 | `litearm-studio-<版本号>-linux-amd64` | 其他 64 位 x86 Linux | 单文件可执行程序，见 § 3 |
+| `litearm-studio-<版本号>-linux-arm64` | 其他 64 位 arm64 Linux | 单文件可执行程序，见 § 3 |
 | `litearm-studio-<版本号>-windows-amd64.exe` | 64 位 x86 Windows | 同一程序的 `.exe` 版本，见 § 4 |
 | `<文件名>.sha256` | — | 同目录文件的 SHA-256 校验值 |
 
-只发布以上架构。arm64 设备无法运行这些文件，请从源码构建。
+只发布 x86-64 与 arm64 两种架构。按 `uname -m` 的输出选文件：`x86_64` 用 `amd64`，`aarch64` 用 `arm64`。运行另一种架构的文件会报 `Exec format error`。
+
+arm64 版与 x86-64 版的最低系统要求相同：Ubuntu 22.04+ / Debian 12+（glibc 2.35）。Jetson Orin 请使用 JetPack 6（Ubuntu 22.04）或更新版本；Ubuntu 20.04（JetPack 5）版本过低。
 
 **Ubuntu 和 Debian 请安装 `.deb`。** 只有它能完成单文件版做不到的三件事：自动设置执行权限、授予机械臂串口访问权限、在应用列表中添加入口。
 
@@ -38,6 +42,8 @@ curl -LO "$base/litearm-studio_${version}_amd64.deb.sha256"
 sha256sum -c "litearm-studio_${version}_amd64.deb.sha256"
 # litearm-studio_0.12.0_amd64.deb: OK
 ```
+
+arm64 机器请使用 `_arm64.deb`：把 § 2.1 与 § 2.2 命令中的 `amd64` 换成 `arm64`。§ 2 其余步骤相同。
 
 ### 2.2 安装
 
@@ -99,6 +105,8 @@ base="https://github.com/nexform-tech/litearm-studio/releases/download/v${versio
 curl -LO "$base/litearm-studio-${version}-linux-amd64"
 curl -LO "$base/litearm-studio-${version}-linux-amd64.sha256"
 ```
+
+arm64 机器请使用 `-linux-arm64` 文件：把上面以及 § 3.2、§ 3.3 命令中的 `amd64` 换成 `arm64`。
 
 ### 3.2 校验
 
@@ -232,7 +240,7 @@ rm -rf ~/.config/litearm-studio
 | 现象 | 原因与处理 |
 | :--- | :--- |
 | `bash: ./litearm-studio-0.12.0-linux-amd64: Permission denied` | 单文件版没有执行权限。执行 `chmod +x`（见 § 3.3），或改装 `.deb` |
-| `cannot execute binary file: Exec format error` | 文件只支持 x86-64，或下载被代理截断。重新下载并校验 |
+| `cannot execute binary file: Exec format error` | 文件是为另一种 CPU 架构构建的（`amd64` 与 `arm64`），或下载被代理截断。请下载与 `uname -m` 匹配的文件并校验 |
 | `version 'GLIBC_2.35' not found` | 系统低于 Ubuntu 22.04 / Debian 12，请从源码构建 |
 | `apt install` 报 `libc6 (>= 2.35)` 无法满足 | 原因同上，由 apt 在安装前报出，请从源码构建 |
 | 程序启动后立即退出，提示解压失败 | `$TMPDIR`（通常是 `/tmp`）以 `noexec` 挂载。先创建 `~/tmp`，再执行 `TMPDIR=~/tmp litearm-studio` |

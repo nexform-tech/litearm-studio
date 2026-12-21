@@ -356,6 +356,22 @@ def test_platform_keys_cover_the_three_release_shapes(monkeypatch):
     assert updates.platform_key("portable") is None
 
 
+def test_platform_keys_include_the_arm64_linux_release_shapes(monkeypatch):
+    """arm64 Linux builds publish their own manifests: `linux-arm64` and `-deb`.
+
+    The updater derives the key from `platform.machine()`, which reports
+    `aarch64` on a Jetson Orin. Without the mapping it would request
+    `latest-linux-aarch64.json` (404) or be mistaken for amd64 and download an
+    x86-64 binary.
+    """
+    monkeypatch.setattr(updates.platform_module, "machine", lambda: "aarch64")
+    monkeypatch.setattr(updates.sys, "platform", "linux")
+
+    assert updates.architecture() == "arm64"
+    assert updates.platform_key("portable") == "linux-arm64"
+    assert updates.platform_key("deb") == "linux-arm64-deb"
+
+
 def test_build_updater_explains_each_disabled_reason(monkeypatch):
     monkeypatch.setattr(updates.sys, "frozen", False, raising=False)
     assert updates.build_updater(version="0.26.1", base_url="", disabled=False).state()["reason"] == "no-base-url"

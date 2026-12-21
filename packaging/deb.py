@@ -5,7 +5,7 @@ executable — see `bundled_daemon()` for which of its two shapes this expects):
 
 ```bash
 python packaging/deb.py
-# artifact: packaging/dist/litearm-studio_<version>_amd64.deb
+# artifact: packaging/dist/litearm-studio_<version>_<arch>.deb
 ```
 
 Why this exists. The bare executable runs, but it leaves every part of "install" to the
@@ -34,6 +34,7 @@ import hashlib
 import io
 import math
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -581,6 +582,35 @@ def resolve_version() -> str:
     return described
 
 
+#: `platform.machine()` spellings that differ from Debian's architecture name.
+_DEBIAN_ARCH = {
+    "x86_64": "amd64",
+    "aarch64": "arm64",
+}
+
+
+def host_arch() -> str:
+    """The Debian architecture of the build machine (`amd64`, `arm64`, ...).
+
+    `dpkg --print-architecture` is authoritative on the Debian/Ubuntu systems that
+    can run this script at all (`main()` already requires `dpkg-deb`); the mapping
+    from `platform.machine()` is the fallback for callers without dpkg. The release
+    workflow passes `--arch` explicitly so the architecture never depends on which
+    runner happened to execute the step.
+    """
+    try:
+        result = subprocess.run(
+            ["dpkg", "--print-architecture"],
+            capture_output=True, text=True, check=False,
+        )
+    except OSError:
+        result = None
+    if result is not None and result.returncode == 0 and result.stdout.strip():
+        return result.stdout.strip()
+    machine = platform.machine().strip().lower()
+    return _DEBIAN_ARCH.get(machine, machine)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="packaging/deb.py",
@@ -591,8 +621,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", default=None, metavar="VERSION",
                         help="version to package; a leading `v` is stripped "
                              "(default: LITEARM_STUDIO_VERSION, else git describe)")
-    parser.add_argument("--arch", default="amd64", metavar="ARCH",
-                        help="Debian architecture name (default: amd64)")
+    parser.add_argument("--arch", default=None, metavar="ARCH",
+                        help="Debian architecture name (default: the build "
+                             "machine's architecture, from dpkg)")
     parser.add_argument("--outdir", default=str(OUT_DIST), metavar="DIR",
                         help=f"where to write the .deb (default: {OUT_DIST})")
     parser.add_argument("--work", default=str(WORK), metavar="DIR",
@@ -624,12 +655,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     window_backend = args.window_backend or window_backend_from_env()
 
     version = deb_version(args.version or resolve_version())
+    arch = args.arch or host_arch()
+    if not arch or not all(("a" <= c <= "z") or c.isdigit() or c == "-" for c in arch):
+        raise SystemExit(f"[deb] invalid Debian architecture name: {arch!r}")
     out_dir = Path(args.outdir)
     out_dir.mkdir(parents=True, exist_ok=True)
     root, installed_kb = stage(Path(args.work) / "root", binary, version=version,
-                               arch=args.arch, window_backend=window_backend)
+                               arch=arch, window_backend=window_backend)
 
-    target = out_dir / f"{PACKAGE}_{version}_{args.arch}.deb"
+    target = out_dir / f"{PACKAGE}_{version}_{arch}.deb"
     print(f"[deb] staged {root} (Installed-Size {installed_kb} KiB)")
     print(f"[deb] window backend = {window_backend} "
           f"(Depends: {', '.join(depends_for(window_backend))})")

@@ -120,8 +120,10 @@ The file names are fixed per platform:
 | Platform key | Manifest asset | Used by |
 | :--- | :--- | :--- |
 | `windows-amd64` | `latest-windows-amd64.json` | Windows one-file executable |
-| `linux-amd64` | `latest-linux-amd64.json` | Linux portable one-file executable |
-| `linux-amd64-deb` | `latest-linux-amd64-deb.json` | Debian package installed under `/usr/lib/litearm-studio` |
+| `linux-amd64` | `latest-linux-amd64.json` | Linux portable one-file executable, x86-64 |
+| `linux-amd64-deb` | `latest-linux-amd64-deb.json` | Debian package installed under `/usr/lib/litearm-studio`, x86-64 |
+| `linux-arm64` | `latest-linux-arm64.json` | Linux portable one-file executable, arm64 |
+| `linux-arm64-deb` | `latest-linux-arm64-deb.json` | Debian package installed under `/usr/lib/litearm-studio`, arm64 |
 
 The client derives `platform` from `sys.platform` and `platform.machine()`. It
 must reject an unknown platform and a manifest whose `platform` or `kind` does
@@ -436,7 +438,8 @@ python packaging/update_manifest.py \
   --out upload/latest-windows-amd64.json
 ```
 
-The Linux leg writes two manifests:
+Each Linux architecture leg writes two manifests; the arm64 leg is identical with `arm64` in
+place of `amd64` (and `latest-linux-arm64.json` / `latest-linux-arm64-deb.json` as outputs):
 
 ```bash
 # Working directory: repository root, after Packaging and Checksums.
