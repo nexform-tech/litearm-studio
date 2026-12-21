@@ -39,7 +39,6 @@ import {
   formatTimestamp,
   loadTrajectories,
   loadTrajectoriesFromDaemon,
-  MAX_TRAJECTORY_SAMPLES,
   newTrajectoryId,
   removeTrajectory,
   renameTrajectory,
@@ -76,23 +75,6 @@ export type TrajectoryPanelProps = {
   onEnterZeroGravity: () => Promise<boolean>
   /** 回放真正开始/结束时通知父级，用于锁定其它运动入口。 */
   onReplayActiveChange?: (active: boolean) => void
-}
-
-/** 录制一帧：`q` 必须是有效关节角；`dq` 缺失/长度不符/含非有限值时按 0 补齐。 */
-function normalizeRecordedFrame(
-  q: unknown,
-  dq: unknown,
-): { q: number[]; dq: number[] } | null {
-  if (!Array.isArray(q) || q.length === 0) return null
-  if (!q.every((v) => typeof v === 'number' && Number.isFinite(v))) return null
-  const angles = q as number[]
-  const velocities =
-    Array.isArray(dq) &&
-    dq.length === angles.length &&
-    dq.every((v) => typeof v === 'number' && Number.isFinite(v))
-      ? (dq as number[])
-      : angles.map(() => 0)
-  return { q: [...angles], dq: [...velocities] }
 }
 
 /** 从 `CommandError` / daemon 结构化错误里取出 `DaemonErrorInfo`。 */
@@ -232,10 +214,8 @@ export function TrajectoryPanel({
   const [renameTarget, setRenameTarget] = useState<{ id: string; draft: string } | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<Trajectory | null>(null)
 
-  const samplesRef = useRef<TrajectorySample[]>([])
-  const startedAtRef = useRef(0)
-  const lastSampleTRef = useRef<number | null>(null)
   const recordingRef = useRef(false)
+  const recordGenerationRef = useRef(0)
   const replayGenerationRef = useRef(0)
   const replayingRef = useRef<string | null>(null)
   const stoppingRef = useRef(false)
@@ -247,6 +227,8 @@ export function TrajectoryPanel({
   const libraryVersionRef = useRef(0)
   /** 保存/改名/删除的持久化在途标志，防止连点重复提交。 */
   const persistBusyRef = useRef(false)
+  const libraryRef = useRef(library)
+  libraryRef.current = library
 
   // Latest props for async paths and unmount cleanup.
   const connectedRef = useRef(connected)
@@ -309,25 +291,29 @@ export function TrajectoryPanel({
     setEnteringZeroGravity(false)
   }, [])
 
-  // 每个状态帧都采：记录实际经过时间（秒）、关节角与角速度；不再按 20Hz/点数抽稀。
-  // 订阅挂在面板生命周期上，不录制时什么都不做。
+  // 丢弃本轮录制: 作废在途 `trajectory_record` 应答并 best-effort 通知 daemon 收尾。
+  const cancelRecording = useCallback((tryStopArm = true) => {
+    const wasRecording = recordingRef.current
+    recordGenerationRef.current += 1
+    recordingRef.current = false
+    setRecording(false)
+    setSampleCount(0)
+    setElapsedMs(0)
+    if (!wasRecording) return false
+    if (tryStopArm && connectedRef.current && !simModeRef.current) {
+      void armClient.trajectoryRecordStop().catch((err) => {
+        console.warn('trajectory record stop failed', err)
+      })
+    }
+    return true
+  }, [])
+
+  // 录制进度帧来自 daemon (SDK 100Hz 状态帧); 不在录制中时忽略迟到帧。
   useEffect(() => {
-    return armClient.subscribeStateFast(() => {
+    return armClient.onTrajectoryRecordProgress((p) => {
       if (!recordingRef.current) return
-      if (samplesRef.current.length >= MAX_TRAJECTORY_SAMPLES) return
-      const state = armClient.state
-      const frame = normalizeRecordedFrame(state?.q, state?.dq)
-      if (!frame) return
-      const isFirst = samplesRef.current.length === 0
-      const tSample = isFirst ? 0 : (performance.now() - startedAtRef.current) / 1000
-      if (!Number.isFinite(tSample)) return
-      if (!isFirst) {
-        const lastT = lastSampleTRef.current
-        if (lastT !== null && tSample <= lastT + 1e-4) return
-      }
-      lastSampleTRef.current = tSample
-      samplesRef.current.push({ t: tSample, q: frame.q, dq: frame.dq })
-      setSampleCount(samplesRef.current.length)
+      setSampleCount(p.count)
+      setElapsedMs(p.elapsedMs)
     })
   }, [])
 
@@ -338,48 +324,32 @@ export function TrajectoryPanel({
       if (replayingRef.current !== null) cancelReplay(true)
       return
     }
-    if (!recordingRef.current) return
-    recordingRef.current = false
-    setRecording(false)
-    samplesRef.current = []
-    lastSampleTRef.current = null
-    setSampleCount(0)
-    setNotice({ text: t('trajectory.dragEnded'), tone: 'warn' })
-  }, [zeroGravity, cancelReplay, t])
+    if (cancelRecording(true)) {
+      setNotice({ text: t('trajectory.dragEnded'), tone: 'warn' })
+    }
+  }, [zeroGravity, cancelReplay, cancelRecording, t])
 
   // A fault interrupts both recording and replay, and says so explicitly.
   useEffect(() => {
     if (!fault) return
-    const wasRecording = recordingRef.current
     const wasReplaying = replayingRef.current !== null
     if (enteringZeroGravityRef.current) cancelEnteringZeroGravity()
-    if (wasRecording) {
-      recordingRef.current = false
-      setRecording(false)
-      samplesRef.current = []
-      lastSampleTRef.current = null
-      setSampleCount(0)
-    }
+    const wasRecording = cancelRecording(true)
     if (wasReplaying) cancelReplay(true)
     if (wasRecording || wasReplaying) {
       setNotice({ text: t('trajectory.faultStopped'), tone: 'danger' })
     }
-  }, [fault, cancelEnteringZeroGravity, cancelReplay, t])
+  }, [fault, cancelEnteringZeroGravity, cancelReplay, cancelRecording, t])
 
   // Losing the arm or enabling state must stop both recording and replay.
   useEffect(() => {
     if (enabled && connected && !simMode) return
     if (enteringZeroGravityRef.current) cancelEnteringZeroGravity()
     if (replayingRef.current !== null) cancelReplay(true)
-    if (recordingRef.current) {
-      recordingRef.current = false
-      setRecording(false)
-      samplesRef.current = []
-      lastSampleTRef.current = null
-      setSampleCount(0)
+    if (cancelRecording(true)) {
       setNotice({ text: t('trajectory.recordingAborted'), tone: 'warn' })
     }
-  }, [enabled, connected, simMode, cancelEnteringZeroGravity, cancelReplay, t])
+  }, [enabled, connected, simMode, cancelEnteringZeroGravity, cancelReplay, cancelRecording, t])
 
   // 进度帧：只在当前这一轮回放进行中更新；提前结束/自动取消后的迟到帧直接忽略。
   useEffect(() => {
@@ -389,16 +359,18 @@ export function TrajectoryPanel({
     })
   }, [])
 
-  // Unmounting cancels everything; an in-flight replay is stopped on the arm too.
+  // Unmounting cancels everything; in-flight replay/recording are stopped on the arm too.
   // 卸载时不能 setState，只做引用收尾和 best-effort 停止命令。
   useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
       const wasReplaying = replayingRef.current !== null
+      const wasRecording = recordingRef.current
       replayGenerationRef.current += 1
       replayingRef.current = null
       stoppingRef.current = false
+      recordGenerationRef.current += 1
       recordingRef.current = false
       enteringZeroGravityRef.current = false
       enterZeroGravityGenRef.current += 1
@@ -407,22 +379,18 @@ export function TrajectoryPanel({
           console.warn('trajectory replay stop failed', err)
         })
       }
+      if (wasRecording && connectedRef.current && !simModeRef.current) {
+        void armClient.trajectoryRecordStop().catch((err) => {
+          console.warn('trajectory record stop failed', err)
+        })
+      }
     }
   }, [])
 
-  useEffect(() => {
-    if (!recording) return
-    const id = setInterval(() => {
-      setElapsedMs(performance.now() - startedAtRef.current)
-    }, 200)
-    return () => clearInterval(id)
-  }, [recording])
-
   const beginRecording = () => {
     if (replayingRef.current !== null) return
-    samplesRef.current = []
-    lastSampleTRef.current = null
-    startedAtRef.current = performance.now()
+    const gen = recordGenerationRef.current + 1
+    recordGenerationRef.current = gen
     recordingRef.current = true
     setRecording(true)
     setSampleCount(0)
@@ -433,6 +401,35 @@ export function TrajectoryPanel({
     setProgress(null)
     setProgressName(null)
     setNotice(null)
+    // daemon 侧录制: 100Hz SDK 状态帧 + SDK 帧时间戳, 阻塞到停止后返回全部采样。
+    void (async () => {
+      try {
+        const result = await armClient.trajectoryRecord()
+        if (!mountedRef.current || recordGenerationRef.current !== gen) return
+        recordingRef.current = false
+        setRecording(false)
+        if (result.samples.length < 2) {
+          setSampleCount(0)
+          setElapsedMs(0)
+          setNotice({ text: t('trajectory.tooShort'), tone: 'warn' })
+          return
+        }
+        setSampleCount(result.samples.length)
+        setElapsedMs(result.durationMs)
+        setPending({
+          samples: result.samples,
+          name: t('trajectory.defaultName', { n: libraryRef.current.length + 1 }),
+        })
+        setNotice(null)
+      } catch (err) {
+        if (!mountedRef.current || recordGenerationRef.current !== gen) return
+        recordingRef.current = false
+        setRecording(false)
+        const message =
+          errorMessage(err, extractDaemonInfo(err)) || t('common:transport.commandFailed')
+        setNotice({ text: message, tone: 'danger' })
+      }
+    })()
   }
 
   const startRecording = async () => {
@@ -481,18 +478,18 @@ export function TrajectoryPanel({
 
   const stopRecording = () => {
     if (!recordingRef.current) return
+    const gen = recordGenerationRef.current
     recordingRef.current = false
     setRecording(false)
-    const samples = samplesRef.current
-    if (samples.length < 2) {
-      setNotice({ text: t('trajectory.tooShort'), tone: 'warn' })
-      return
-    }
-    setPending({
-      samples: samples.map((s) => ({ t: s.t, q: [...s.q], dq: [...s.dq] })),
-      name: t('trajectory.defaultName', { n: library.length + 1 }),
+    void armClient.trajectoryRecordStop().catch((err) => {
+      if (!mountedRef.current || recordGenerationRef.current !== gen) return
+      // 停止失败: daemon 侧录制可能仍在进行, 恢复界面状态并提示。
+      recordingRef.current = true
+      setRecording(true)
+      const message =
+        errorMessage(err, extractDaemonInfo(err)) || t('common:transport.commandFailed')
+      setNotice({ text: message, tone: 'danger' })
     })
-    setNotice(null)
   }
 
   /** 先写本地 daemon（成功后再 best-effort 缓存 localStorage），失败则回退 localStorage。 */

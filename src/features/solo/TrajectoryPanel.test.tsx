@@ -8,7 +8,12 @@ import {
   type Trajectory,
   type TrajectorySample,
 } from './trajectory'
-import type { TrajectoryReplayProgress, TrajectoryReplayResult } from '@/lib/arm'
+import type {
+  TrajectoryRecordProgress,
+  TrajectoryRecordResult,
+  TrajectoryReplayProgress,
+  TrajectoryReplayResult,
+} from '@/lib/arm'
 
 const mocks = vi.hoisted(() => ({
   state: { q: [0, 0, 0, 0, 0, 0, 0], dq: [0, 0, 0, 0, 0, 0, 0] } as {
@@ -17,8 +22,11 @@ const mocks = vi.hoisted(() => ({
   },
   listeners: [] as Array<() => void>,
   progressListeners: [] as Array<(p: TrajectoryReplayProgress) => void>,
+  recordProgressListeners: [] as Array<(p: TrajectoryRecordProgress) => void>,
   trajectoryReplay: vi.fn(),
   trajectoryStop: vi.fn(),
+  trajectoryRecord: vi.fn(),
+  trajectoryRecordStop: vi.fn(),
   enterZeroGravity: vi.fn(),
   loadDaemon: vi.fn(),
   saveDaemon: vi.fn(),
@@ -45,8 +53,17 @@ vi.mock('@/lib/arm', async () => {
           if (i >= 0) mocks.progressListeners.splice(i, 1)
         }
       },
+      onTrajectoryRecordProgress: (cb: (p: TrajectoryRecordProgress) => void) => {
+        mocks.recordProgressListeners.push(cb)
+        return () => {
+          const i = mocks.recordProgressListeners.indexOf(cb)
+          if (i >= 0) mocks.recordProgressListeners.splice(i, 1)
+        }
+      },
       trajectoryReplay: mocks.trajectoryReplay,
       trajectoryStop: mocks.trajectoryStop,
+      trajectoryRecord: mocks.trajectoryRecord,
+      trajectoryRecordStop: mocks.trajectoryRecordStop,
     },
     formatArmError,
   }
@@ -108,11 +125,23 @@ function sample(
   }
 }
 
-function emitState(q: number[], dq?: number[] | null) {
-  mocks.state = dq === undefined ? { q } : { q, dq: dq ?? undefined }
+function emitRecordProgress(count: number, elapsedMs: number) {
   act(() => {
-    for (const cb of [...mocks.listeners]) cb()
+    for (const cb of [...mocks.recordProgressListeners]) cb({ count, elapsedMs })
   })
+}
+
+const recordResult = (samples: TrajectorySample[]): TrajectoryRecordResult => ({
+  samples,
+  count: samples.length,
+  durationMs: samples.length > 1 ? (samples[samples.length - 1].t - samples[0].t) * 1000 : 0,
+})
+
+/** Arm `trajectoryRecord` with a controllable pending promise (resolves on stop). */
+function startRecordingMock(): Deferred<TrajectoryRecordResult> {
+  const rec = deferred<TrajectoryRecordResult>()
+  mocks.trajectoryRecord.mockImplementationOnce(() => rec.promise)
+  return rec
 }
 
 const SAVED_AT = new Date(2026, 4, 6, 7, 8).getTime()
@@ -134,11 +163,17 @@ function seed(trajectories: Trajectory[]) {
 }
 
 async function recordAndSave(name: string) {
+  const rec = startRecordingMock()
   fireEvent.click(screen.getByTestId('trajectory-record'))
-  emitState([0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0])
-  now += 100
-  emitState([0.1, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0])
+  emitRecordProgress(2, 100)
   fireEvent.click(screen.getByTestId('trajectory-stop'))
+  await resolveDeferred(
+    rec,
+    recordResult([
+      { t: 0, q: [0, 0, 0, 0, 0, 0, 0], dq: [0, 0, 0, 0, 0, 0, 0] },
+      { t: 0.1, q: [0.1, 0, 0, 0, 0, 0, 0], dq: [0, 0, 0, 0, 0, 0, 0] },
+    ]),
+  )
   fireEvent.change(screen.getByTestId('trajectory-name'), {
     target: { value: name },
   })
@@ -214,8 +249,11 @@ beforeEach(async () => {
   mocks.state = { q: [0, 0, 0, 0, 0, 0, 0], dq: [0, 0, 0, 0, 0, 0, 0] }
   mocks.listeners = []
   mocks.progressListeners = []
+  mocks.recordProgressListeners = []
   mocks.trajectoryReplay.mockReset().mockResolvedValue(okResult())
   mocks.trajectoryStop.mockReset().mockResolvedValue({ stopped: true })
+  mocks.trajectoryRecord.mockReset()
+  mocks.trajectoryRecordStop.mockReset().mockResolvedValue({ stopped: true })
   mocks.enterZeroGravity.mockReset().mockResolvedValue(true)
   // 默认模拟纯浏览器/dev：daemon 轨迹接口不可用，维持 localStorage 回退行为。
   mocks.loadDaemon.mockReset().mockResolvedValue(null)
@@ -275,20 +313,24 @@ describe('TrajectoryPanel recording', () => {
 
   it('starts recording immediately without entering zero gravity when already active', () => {
     renderPanel({ zeroGravity: true })
+    startRecordingMock()
     fireEvent.click(screen.getByTestId('trajectory-record'))
     expect(mocks.enterZeroGravity).not.toHaveBeenCalled()
+    expect(mocks.trajectoryRecord).toHaveBeenCalledTimes(1)
     expect(screen.getByTestId('trajectory-stop')).toBeTruthy()
   })
 
   it('enters zero gravity before recording when needed, showing a busy state while pending', async () => {
     const enter = deferred<boolean>()
     mocks.enterZeroGravity.mockImplementationOnce(() => enter.promise)
+    const rec = startRecordingMock()
     renderPanel({ zeroGravity: false })
 
     await act(async () => {
       fireEvent.click(screen.getByTestId('trajectory-record'))
     })
     expect(mocks.enterZeroGravity).toHaveBeenCalledTimes(1)
+    expect(mocks.trajectoryRecord).not.toHaveBeenCalled()
     const pending = screen.getByTestId('trajectory-record') as HTMLButtonElement
     expect(pending.disabled).toBe(true)
     expect(pending.getAttribute('aria-busy')).toBe('true')
@@ -302,14 +344,20 @@ describe('TrajectoryPanel recording', () => {
     expect(mocks.enterZeroGravity).toHaveBeenCalledTimes(1)
 
     await resolveDeferred(enter, true)
+    expect(mocks.trajectoryRecord).toHaveBeenCalledTimes(1)
     expect(screen.getByTestId('trajectory-stop')).toBeTruthy()
     expect(screen.getByTestId('trajectory-recording-indicator')).toBeTruthy()
 
-    now += 500
-    emitState([0.1, 0, 0, 0, 0, 0, 0], [0.01, 0, 0, 0, 0, 0, 0])
-    now += 500
-    emitState([0.2, 0, 0, 0, 0, 0, 0], [0.02, 0, 0, 0, 0, 0, 0])
+    emitRecordProgress(2, 1000)
     fireEvent.click(screen.getByTestId('trajectory-stop'))
+    expect(mocks.trajectoryRecordStop).toHaveBeenCalledTimes(1)
+    await resolveDeferred(
+      rec,
+      recordResult([
+        { t: 0, q: [0, 0, 0, 0, 0, 0, 0], dq: [0, 0, 0, 0, 0, 0, 0] },
+        { t: 1, q: [0.2, 0, 0, 0, 0, 0, 0], dq: [0.02, 0, 0, 0, 0, 0, 0] },
+      ]),
+    )
     await clickAndFlush(screen.getByTestId('trajectory-save'))
     const stored = JSON.parse(
       localStorage.getItem(TRAJECTORY_STORAGE_KEY) ?? '[]',
@@ -324,6 +372,7 @@ describe('TrajectoryPanel recording', () => {
     await clickAndFlush(screen.getByTestId('trajectory-record'))
 
     expect(mocks.enterZeroGravity).toHaveBeenCalledTimes(1)
+    expect(mocks.trajectoryRecord).not.toHaveBeenCalled()
     expect(screen.getByTestId('trajectory-notice').textContent).toBe(
       i18n.t('solo:trajectory.enterZeroGravityFailed'),
     )
@@ -338,6 +387,7 @@ describe('TrajectoryPanel recording', () => {
     renderPanel({ zeroGravity: false })
     await clickAndFlush(screen.getByTestId('trajectory-record'))
 
+    expect(mocks.trajectoryRecord).not.toHaveBeenCalled()
     expect(screen.getByTestId('trajectory-notice').textContent).toBe(
       i18n.t('solo:trajectory.enterZeroGravityFailed'),
     )
@@ -353,6 +403,7 @@ describe('TrajectoryPanel recording', () => {
     })
     unmount()
     await resolveDeferred(enter, true)
+    expect(mocks.trajectoryRecord).not.toHaveBeenCalled()
     expect(vi.getTimerCount()).toBe(0)
   })
 
@@ -377,6 +428,7 @@ describe('TrajectoryPanel recording', () => {
     expect(btn.disabled).toBe(true)
     expect(btn.textContent).not.toContain(i18n.t('solo:trajectory.enteringZeroGravity'))
     await resolveDeferred(enter, true)
+    expect(mocks.trajectoryRecord).not.toHaveBeenCalled()
     expect(screen.queryByTestId('trajectory-stop')).toBeNull()
     expect(screen.queryByTestId('trajectory-recording-indicator')).toBeNull()
   })
@@ -399,6 +451,7 @@ describe('TrajectoryPanel recording', () => {
       />,
     )
     await resolveDeferred(enter, true)
+    expect(mocks.trajectoryRecord).not.toHaveBeenCalled()
     expect(screen.queryByTestId('trajectory-stop')).toBeNull()
     expect(screen.queryByTestId('trajectory-recording-indicator')).toBeNull()
   })
@@ -421,6 +474,7 @@ describe('TrajectoryPanel recording', () => {
 
     // 迟到的进入成功不应开始录制，也不应打断正在进行的回放。
     await resolveDeferred(enter, true)
+    expect(mocks.trajectoryRecord).not.toHaveBeenCalled()
     expect(screen.queryByTestId('trajectory-stop')).toBeNull()
     expect(screen.queryByTestId('trajectory-recording-indicator')).toBeNull()
     expect(screen.getByTestId('trajectory-progress')).toBeTruthy()
@@ -436,24 +490,25 @@ describe('TrajectoryPanel recording', () => {
 
   it('records real timestamps and velocities, then saves all samples without reduction', async () => {
     renderPanel()
+    const rec = startRecordingMock()
     fireEvent.click(screen.getByTestId('trajectory-record'))
     expect(screen.getByTestId('trajectory-stop')).toBeTruthy()
     expect(screen.getByTestId('trajectory-recording-indicator')).toBeTruthy()
 
-    // 第一帧强制 t=0。
-    emitState([0.1, 0, 0, 0, 0, 0, 0], [0.01, 0.02, 0, 0, 0, 0, 0.07])
-    now += 500
-    emitState([0.2, 0, 0, 0, 0, 0, 0], [0.03, 0, 0, 0, 0, 0, 0])
-    // 时间戳没有推进：严格递增判据会跳过这一帧。
-    emitState([9, 0, 0, 0, 0, 0, 0], [0.5, 0, 0, 0, 0, 0, 0])
-    now += 500
-    // 缺失 dq：按 q 长度补零。
-    emitState([0.3, 0, 0, 0, 0, 0, 0], undefined)
-
+    emitRecordProgress(1, 0)
+    emitRecordProgress(2, 500)
+    emitRecordProgress(3, 1000)
     expect(screen.getByTestId('trajectory-recording-indicator').textContent).toContain('3')
-    // 停止前又等了 5 秒：待保存时长仍按采样时间戳（1s）算，不把墙钟时间算进去。
-    now += 5_000
     fireEvent.click(screen.getByTestId('trajectory-stop'))
+    expect(mocks.trajectoryRecordStop).toHaveBeenCalledTimes(1)
+    await resolveDeferred(
+      rec,
+      recordResult([
+        { t: 0, q: [0.1, 0, 0, 0, 0, 0, 0], dq: [0.01, 0.02, 0, 0, 0, 0, 0.07] },
+        { t: 0.5, q: [0.2, 0, 0, 0, 0, 0, 0], dq: [0.03, 0, 0, 0, 0, 0, 0] },
+        { t: 1, q: [0.3, 0, 0, 0, 0, 0, 0], dq: [0, 0, 0, 0, 0, 0, 0] },
+      ]),
+    )
 
     expect(screen.getByTestId('trajectory-name')).toBeTruthy()
     expect(screen.getByTestId('trajectory-pending').textContent).toContain('3 个采样')
@@ -477,45 +532,34 @@ describe('TrajectoryPanel recording', () => {
     ])
   })
 
-  it('fills mismatched or non-finite dq with zeros and ignores invalid q frames', async () => {
+  it('discards a take with fewer than 2 samples returned by the daemon', async () => {
     renderPanel()
+    const rec = startRecordingMock()
     fireEvent.click(screen.getByTestId('trajectory-record'))
-    // q 含非有限数：整帧跳过。
-    emitState([Number.NaN, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0])
-    now += 100
-    // dq 长度不符：补零。
-    emitState([0.1, 0, 0, 0, 0, 0, 0], [0.1, 0.2])
-    now += 100
-    // dq 含非有限数：补零。
-    emitState([0.2, 0, 0, 0, 0, 0, 0], [Number.POSITIVE_INFINITY, 0, 0, 0, 0, 0, 0])
+    emitRecordProgress(1, 0)
     fireEvent.click(screen.getByTestId('trajectory-stop'))
-    await clickAndFlush(screen.getByTestId('trajectory-save'))
-
-    const stored = JSON.parse(
-      localStorage.getItem(TRAJECTORY_STORAGE_KEY) ?? '[]',
-    ) as Trajectory[]
-    expect(stored[0].samples).toEqual([
-      { t: 0, q: [0.1, 0, 0, 0, 0, 0, 0], dq: [0, 0, 0, 0, 0, 0, 0] },
-      // 时间戳按相对录制起点计算：首帧被跳过时，第二帧仍是首点 t=0，第三帧为 0.2s。
-      { t: 0.2, q: [0.2, 0, 0, 0, 0, 0, 0], dq: [0, 0, 0, 0, 0, 0, 0] },
-    ])
-  })
-
-  it('discards a take with fewer than 2 samples', () => {
-    renderPanel()
-    fireEvent.click(screen.getByTestId('trajectory-record'))
-    emitState([0.1, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0])
-    fireEvent.click(screen.getByTestId('trajectory-stop'))
+    await resolveDeferred(rec, recordResult([sample(0, 0)]))
 
     expect(screen.getByText(i18n.t('solo:trajectory.tooShort'))).toBeTruthy()
     expect(screen.queryByTestId('trajectory-pending')).toBeNull()
   })
 
-  it('discards a recording when zero gravity ends', () => {
+  it('shows the daemon error and leaves recording when trajectoryRecord rejects', async () => {
+    renderPanel()
+    const rec = deferred<TrajectoryRecordResult>()
+    mocks.trajectoryRecord.mockImplementationOnce(() => rec.promise)
+    fireEvent.click(screen.getByTestId('trajectory-record'))
+    await rejectDeferred(rec, { kind: 'TrajectoryRecordError', msg: '机械臂未使能，无法录制轨迹' })
+
+    expect(screen.queryByTestId('trajectory-stop')).toBeNull()
+    expect(screen.getByTestId('trajectory-notice').textContent).toContain('机械臂未使能')
+  })
+
+  it('discards a recording when zero gravity ends and stops the daemon', async () => {
+    const rec = startRecordingMock()
     const { rerender } = renderPanel()
     fireEvent.click(screen.getByTestId('trajectory-record'))
-    now += 60
-    emitState([0.1, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0])
+    emitRecordProgress(1, 0)
 
     rerender(
       <TrajectoryPanel
@@ -528,15 +572,19 @@ describe('TrajectoryPanel recording', () => {
       />,
     )
 
+    expect(mocks.trajectoryRecordStop).toHaveBeenCalledTimes(1)
     expect(screen.queryByTestId('trajectory-stop')).toBeNull()
     expect(screen.getByText(i18n.t('solo:trajectory.dragEnded'))).toBeTruthy()
+    // 迟到的录制结果不应进入待保存状态。
+    await resolveDeferred(rec, recordResult([sample(0, 0), sample(0.1, 0.1)]))
+    expect(screen.queryByTestId('trajectory-pending')).toBeNull()
   })
 
-  it('discards a recording and shows a notice when a fault appears', () => {
+  it('discards a recording and shows a notice when a fault appears', async () => {
+    const rec = startRecordingMock()
     const { rerender } = renderPanel()
     fireEvent.click(screen.getByTestId('trajectory-record'))
-    now += 60
-    emitState([0.1, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0])
+    emitRecordProgress(1, 0)
 
     rerender(
       <TrajectoryPanel
@@ -549,11 +597,53 @@ describe('TrajectoryPanel recording', () => {
       />,
     )
 
+    expect(mocks.trajectoryRecordStop).toHaveBeenCalledTimes(1)
     expect(screen.queryByTestId('trajectory-stop')).toBeNull()
     expect(screen.getByText(i18n.t('solo:trajectory.faultStopped'))).toBeTruthy()
+    await resolveDeferred(rec, recordResult([sample(0, 0), sample(0.1, 0.1)]))
+    expect(screen.queryByTestId('trajectory-pending')).toBeNull()
   })
 
-  it('refuses to save at 10 entries and keeps the pending take', () => {
+  it('aborts recording and stops the daemon when the arm is disabled', async () => {
+    const rec = startRecordingMock()
+    const { rerender } = renderPanel()
+    fireEvent.click(screen.getByTestId('trajectory-record'))
+    rerender(
+      <TrajectoryPanel
+        zeroGravity
+        enabled={false}
+        connected
+        fault={false}
+        simMode={false}
+        onEnterZeroGravity={mocks.enterZeroGravity}
+      />,
+    )
+    expect(mocks.trajectoryRecordStop).toHaveBeenCalledTimes(1)
+    expect(screen.getByText(i18n.t('solo:trajectory.recordingAborted'))).toBeTruthy()
+    await resolveDeferred(rec, recordResult([sample(0, 0), sample(0.1, 0.1)]))
+    expect(screen.queryByTestId('trajectory-pending')).toBeNull()
+  })
+
+  it('does not send a stop command when the arm already disconnected', async () => {
+    const rec = startRecordingMock()
+    const { rerender } = renderPanel()
+    fireEvent.click(screen.getByTestId('trajectory-record'))
+    rerender(
+      <TrajectoryPanel
+        zeroGravity
+        enabled
+        connected={false}
+        fault={false}
+        simMode={false}
+        onEnterZeroGravity={mocks.enterZeroGravity}
+      />,
+    )
+    expect(mocks.trajectoryRecordStop).not.toHaveBeenCalled()
+    expect(screen.getByText(i18n.t('solo:trajectory.recordingAborted'))).toBeTruthy()
+    await resolveDeferred(rec, recordResult([sample(0, 0), sample(0.1, 0.1)]))
+  })
+
+  it('refuses to save at 10 entries and keeps the pending take', async () => {
     const full = Array.from({ length: 10 }, (_, i) =>
       makeTrajectory({ id: `t${i}`, name: `Path ${i}` }),
     )
@@ -561,11 +651,11 @@ describe('TrajectoryPanel recording', () => {
     renderPanel()
     expect(screen.getByTestId('trajectory-count').textContent).toContain('10/10')
 
+    const rec = startRecordingMock()
     fireEvent.click(screen.getByTestId('trajectory-record'))
-    emitState([0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0])
-    now += 60
-    emitState([0.1, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0])
+    emitRecordProgress(2, 60)
     fireEvent.click(screen.getByTestId('trajectory-stop'))
+    await resolveDeferred(rec, recordResult([sample(0, 0), sample(0.06, 0.1)]))
     fireEvent.change(screen.getByTestId('trajectory-name'), {
       target: { value: 'Overflow' },
     })
@@ -582,11 +672,11 @@ describe('TrajectoryPanel recording', () => {
 
   it('shows saveFailed and keeps the pending take when both daemon and storage fail', async () => {
     renderPanel()
+    const rec = startRecordingMock()
     fireEvent.click(screen.getByTestId('trajectory-record'))
-    emitState([0, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0])
-    now += 60
-    emitState([0.1, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0])
+    emitRecordProgress(2, 60)
     fireEvent.click(screen.getByTestId('trajectory-stop'))
+    await resolveDeferred(rec, recordResult([sample(0, 0), sample(0.06, 0.1)]))
     fireEvent.change(screen.getByTestId('trajectory-name'), {
       target: { value: 'Doomed' },
     })
@@ -606,15 +696,18 @@ describe('TrajectoryPanel recording', () => {
     expect(localStorage.getItem(TRAJECTORY_STORAGE_KEY)).toBeNull()
   })
 
-  it('stops recording on unmount and releases its timers', () => {
+  it('stops recording on unmount and releases its listeners', async () => {
+    const rec = startRecordingMock()
     const { unmount } = renderPanel()
     fireEvent.click(screen.getByTestId('trajectory-record'))
-    expect(mocks.listeners.length).toBeGreaterThan(0)
+    expect(mocks.recordProgressListeners.length).toBeGreaterThan(0)
     expect(mocks.progressListeners.length).toBeGreaterThan(0)
     unmount()
-    expect(mocks.listeners).toHaveLength(0)
+    expect(mocks.trajectoryRecordStop).toHaveBeenCalledTimes(1)
+    expect(mocks.recordProgressListeners).toHaveLength(0)
     expect(mocks.progressListeners).toHaveLength(0)
     expect(vi.getTimerCount()).toBe(0)
+    await resolveDeferred(rec, recordResult([sample(0, 0), sample(0.1, 0.1)]))
   })
 })
 

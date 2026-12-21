@@ -194,19 +194,19 @@ def test_interpolation_is_linear_and_clamps_at_ends() -> None:
         {"t": 1.0, "q": [2.0, 3.0], "dq": [4.0, 5.0]},
         {"t": 3.0, "q": [6.0, 7.0], "dq": [8.0, 9.0]},
     ]})
-    q, dq = tr.interpolate(plan.times, plan.samples, -1.0)
-    assert q == [0.0, 1.0] and dq == [0.0, -1.0]
-    q, dq = tr.interpolate(plan.times, plan.samples, 0.5)
-    assert q == pytest.approx([1.0, 2.0])
-    assert dq == pytest.approx([2.0, 2.0])
-    q, dq = tr.interpolate(plan.times, plan.samples, 1.0)
-    assert q == pytest.approx([2.0, 3.0])
-    assert dq == pytest.approx([4.0, 5.0])
-    q, dq = tr.interpolate(plan.times, plan.samples, 2.0)
-    assert q == pytest.approx([4.0, 5.0])
-    assert dq == pytest.approx([6.0, 7.0])
-    q, dq = tr.interpolate(plan.times, plan.samples, 4.0)
-    assert q == [6.0, 7.0] and dq == [8.0, 9.0]
+    s = plan.trajectory.sample_at(-1.0)
+    assert list(s.q) == [0.0, 1.0] and list(s.dq) == [0.0, -1.0]
+    s = plan.trajectory.sample_at(0.5)
+    assert s.q == pytest.approx([1.0, 2.0])
+    assert s.dq == pytest.approx([2.0, 2.0])
+    s = plan.trajectory.sample_at(1.0)
+    assert s.q == pytest.approx([2.0, 3.0])
+    assert s.dq == pytest.approx([4.0, 5.0])
+    s = plan.trajectory.sample_at(2.0)
+    assert s.q == pytest.approx([4.0, 5.0])
+    assert s.dq == pytest.approx([6.0, 7.0])
+    s = plan.trajectory.sample_at(4.0)
+    assert list(s.q) == [6.0, 7.0] and list(s.dq) == [8.0, 9.0]
 
 
 def test_sample_index_and_tick_count() -> None:
@@ -380,19 +380,28 @@ def test_approach_without_state_uses_conservative_budget() -> None:
 
 
 def test_approach_timeout_rejected_when_state_disabled_or_faulted() -> None:
-    for kwargs in ({"enabled": False}, {"faulted": True}):
-        arm = FakeArm(n=2)
-        state = SimpleNamespace(q=[0.0, 0.0], fault_detail="", **kwargs)
+    # 未使能: 接近超时后不能容忍残差, 仍归到 approach 阶段。
+    arm = FakeArm(n=2)
+    state = SimpleNamespace(q=[0.0, 0.0], fault_detail="",
+                            enabled=False, faulted=False)
 
-        def sync(_arm, q, speed):
-            raise litearm.MotionTimeoutError("未到位")
+    def sync(_arm, q, speed):
+        raise litearm.MotionTimeoutError("未到位")
 
-        arm.sync_hook = sync
-        with pytest.raises(TrajectoryReplayError) as exc:
-            _stream(arm, _plan(_samples_basic(2)),
-                    get_state=lambda: state)
-        assert exc.value.stage == "approach"
-        assert arm.hold_calls == []
+    arm.sync_hook = sync
+    with pytest.raises(TrajectoryReplayError) as exc:
+        _stream(arm, _plan(_samples_basic(2)), get_state=lambda: state)
+    assert exc.value.stage == "approach"
+    assert arm.hold_calls == []
+
+    # 故障态由工具在开始前拒绝 (precondition), 同样不发任何运动。
+    arm2 = FakeArm(n=2)
+    faulted = SimpleNamespace(q=[0.0, 0.0], fault_detail="FAULT",
+                              enabled=True, faulted=True)
+    with pytest.raises(TrajectoryReplayError) as exc2:
+        _stream(arm2, _plan(_samples_basic(2)), get_state=lambda: faulted)
+    assert exc2.value.stage == "precondition"
+    assert arm2.sync_calls == [] and arm2.hold_calls == []
 
 
 def test_approach_transport_error_propagates_and_other_errors_wrap() -> None:

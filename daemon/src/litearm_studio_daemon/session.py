@@ -52,8 +52,9 @@ from . import trajectory_replay
 from .errors import (NOT_CONNECTED_DFU_PRESENT, NOT_CONNECTED_NO_SESSION,
                      FirmwareUpgradeError, MotionBusyError,
                      NotConnectedCommandError, PortChangeWhileConnectedError,
-                     TrajectoryReplayError, UpdateInProgressError,
-                     UpgradeBusyError, UnknownCommandError)
+                     TrajectoryRecordError, TrajectoryReplayError,
+                     UpdateInProgressError, UpgradeBusyError,
+                     UnknownCommandError)
 from .trajectory_replay import (TRAJECTORY_APPROACH_SPEED,
                                 TRAJECTORY_APPROACH_TOLERANCE_RAD,
                                 TRAJECTORY_HOLD_SPEED,
@@ -321,10 +322,11 @@ def is_gripper_command(method: str) -> bool:
 #: ⚠ 它必须**不排在**在途运动后面, 所以走自己的执行器; 也**不能**与急停抢
 #: `_safety_executor` —— 操作员松手后立刻按 STOP 时, 急停仍要最先可达。
 #:
-#: `trajectory_stop` 同理: 回放阻塞在 `_executor` 上时, 停止请求必须立刻执行
-#: (置取消事件并等回放收尾), 不能排在那条回放后面。它**不碰 SDK**, 所以放在这条
-#: 通道上不会与在途运动抢串口。
-TAKEOVER_COMMANDS = frozenset({"stop_jog", "trajectory_stop"})
+#: `trajectory_stop` / `trajectory_record_stop` 同理: 回放/录制阻塞在各自的
+#: 执行器上时, 停止请求必须立刻执行 (置取消事件并等收尾), 不能排在后面。它们
+#: **不碰 SDK**, 所以放在这条通道上不会与在途运动抢串口。
+TAKEOVER_COMMANDS = frozenset({"stop_jog", "trajectory_stop",
+                               "trajectory_record_stop"})
 
 #: 降能量方向的安全命令 —— 不仅豁免运动互斥, 还**不排在**普通命令的执行器后面。
 #:
@@ -395,6 +397,9 @@ COMMANDS: Dict[str, str] = {
     "trajectory_replay": "回放示教轨迹: 100Hz joint_follow 流式跟踪 "
                          "(samples 为 [{t, q, dq}], speed 0.1..2.0)",
     "trajectory_stop": "停止轨迹回放: 置取消并等待回放收尾 (不碰 SDK)",
+    "trajectory_record": "录制示教轨迹: 零重力下以 100Hz 采样 SDK 关节状态帧, "
+                         "停止后返回 {samples: [{t, q, dq}], count, durationMs}",
+    "trajectory_record_stop": "停止轨迹录制: 置取消并等待录制收尾 (不碰 SDK)",
     "stop_jog": "受控停止点动: movej 到最近一帧状态的关节角 (作废在途笛卡尔规划)",
     "set_speed": "全局调速 0-100 (arm.set_speed)",
     "get_tcp": "当前末端位姿 (arm.get_tcp)",
@@ -667,6 +672,22 @@ class _ActiveReplay:
         self.elapsed_ms = 0
 
 
+class _ActiveRecord:
+    """一次在途 `trajectory_record` 的控制块。
+
+    `cancel` 由 `trajectory_record_stop` / `zero_g_stop` / 失能 / 断开 / 收尾置位;
+    `done` 在录制收尾的 `finally` 里置位。进度字段由 `Session._lock` 保护。
+    """
+
+    __slots__ = ("cancel", "done", "sample_count", "elapsed_ms")
+
+    def __init__(self) -> None:
+        self.cancel = threading.Event()
+        self.done = threading.Event()
+        self.sample_count = 0
+        self.elapsed_ms = 0
+
+
 class Session:
     """单臂会话 —— 线程安全 (状态用一把 `RLock` 圈住)。"""
 
@@ -750,10 +771,15 @@ class Session:
         self._motion_count = 0
         #: 在途的轨迹回放控制块 (见 `trajectory_replay` / `trajectory_stop`)。
         self._active_replay: Optional[_ActiveReplay] = None
+        #: 在途的轨迹录制控制块 (见 `trajectory_record` / `trajectory_record_stop`)。
+        self._active_record: Optional[_ActiveRecord] = None
         #: 回放时钟/sleep 注入点 (单测用; `None` = 真实 `time.monotonic`/`time.sleep`)。
         self._trajectory_clock: Optional[Callable[[], float]] = None
         self._trajectory_sleep: Optional[Callable[[float], None]] = None
-        #: `trajectory_stop` 等回放结束的上限覆盖 (单测用; `None` = 常量 15s)。
+        #: 录制时钟/sleep 注入点 (单测用; `None` = 真实时钟)。
+        self._record_clock: Optional[Callable[[], float]] = None
+        self._record_sleep: Optional[Callable[[float], None]] = None
+        #: `trajectory_stop` 等回放/录制结束的上限覆盖 (单测用; `None` = 常量 15s)。
         self._trajectory_stop_wait_s: Optional[float] = None
         #: 接管 `movej` 的单调序号 —— 在准入锁内分配, 传给 `_LatestWinsExecutor`
         #: 决定新旧, 不依赖锁外 `submit()` 的到达顺序 (PR #283 review); 也用来
@@ -850,6 +876,10 @@ class Session:
         #: 之间仍串行, 但它**不排队等运动**: 这是「永远可达」的实现点。
         self._safety_executor = ThreadPoolExecutor(max_workers=1,
                                                    thread_name_prefix="litearm-safety")
+        #: 轨迹录制专用单线程 —— 录制是长阻塞命令, 不能占住 `_executor`
+        #: (否则 `zero_g_stop` / 失能等普通命令会排在它后面)。
+        self._record_executor = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="litearm-record")
         self._stop = threading.Event()
         self._poll_thread: Optional[threading.Thread] = None
         #: 状态轮询线程**自己的**停止信号 —— 与 `_stop` (整个会话收尾) 分开。
@@ -1333,9 +1363,11 @@ class Session:
             # 先作废在途握手/自愈: 否则 `_open`/`_recover_link` 会在本方法返回**之后**
             # 把它连上, 用户按了断开却看到 connected (上一版的真 bug, 由 `test_...` 钉住)。
             self._connect_gen += 1
-            # 在途回放必须尽快收手: 否则断开/关窗会排在几分钟的流式回放后面。
+            # 在途回放/录制必须尽快收手: 否则断开/关窗会排在几分钟的流式回放后面。
             if self._active_replay is not None:
                 self._active_replay.cancel.set()
+            if self._active_record is not None:
+                self._active_record.cancel.set()
             if self._arm is None:
                 was_busy = self._status == "connecting" or self._recovering
                 self._status = "disconnected"
@@ -1499,6 +1531,10 @@ class Session:
             self._state_stamp = 0.0
             self._last_emit_key = None
             self._zero_g_since = None
+            if self._active_replay is not None:
+                self._active_replay.cancel.set()
+            if self._active_record is not None:
+                self._active_record.cancel.set()
             self._clear_motion_unknown_locked()
             # ⚠ 死链路与「会话里没有 arm」**同一个临界区**发布: 一旦 `_arm` 变成 None,
             #    `connect()` 就可能进来 dial; 若这时 `_retired_arm` 还没登记上, 那次
@@ -1646,9 +1682,11 @@ class Session:
         # 作废在途握手: 收尾时建起来的 arm 没人会关, 会一直占着串口。
         with self._lock:
             self._connect_gen += 1
-            # 收尾不能被一条几分钟的流式回放拖住: 通知它立刻收尾。
+            # 收尾不能被一条几分钟的流式回放/录制拖住: 通知它立刻收尾。
             if self._active_replay is not None:
                 self._active_replay.cancel.set()
+            if self._active_record is not None:
+                self._active_record.cancel.set()
         self._stop_polling()
         # 先等在途命令收尾, 免得关链路时还有命令在写。只读通道也一起等:
         # 一条在途的 `get_tcp` 同样会在链路关上之后报 NotConnected, 但它手里的
@@ -1657,6 +1695,7 @@ class Session:
         self._read_executor.shutdown(wait=True)
         self._takeover_executor.shutdown(wait=True)
         self._supersede_executor.shutdown(wait=True)
+        self._record_executor.shutdown(wait=True)
         arm = self._take_arm()
         if arm is not None:
             self._close_arm(arm)
@@ -1933,6 +1972,8 @@ class Session:
         supersede_seq: Optional[int] = None
         #: 本条 `trajectory_replay` 的控制块 (准入时登记, finally 里清掉并置 done)。
         replay_control: Optional[_ActiveReplay] = None
+        #: 本条 `trajectory_record` 的控制块 (同上)。
+        record_control: Optional[_ActiveRecord] = None
         with self._lock:
             if m not in COMMANDS:
                 raise UnknownCommandError(m, sorted(COMMANDS))
@@ -1953,10 +1994,21 @@ class Session:
             # ⚠ 回放在途时, 别的运动命令**一律**拒绝 —— 包括带 `supersede` 的
             #   `movej`/`movej_sync` (正常互斥判定会把 supersede 放过去) 与
             #   `stop_jog` (它会直接发 movej 抢走 joint_follow 的伺服环)。
-            #   停止回放只能走 `trajectory_stop`。
+            #   停止回放只能走 `trajectory_stop`; 录制也不能在回放期间开始。
             if self._active_replay is not None and (
-                    m in MOTION_COMMANDS or m == "stop_jog"):
+                    m in MOTION_COMMANDS or m in ("stop_jog", "trajectory_record")):
                 raise MotionBusyError(m)
+            # 录制作业独占: 录制期间拒绝其它运动/点动/回放与第二条录制;
+            # 运动在途或已有录制时也不能开始新的录制。停止只能走
+            # `trajectory_record_stop` (或退出零重力)。
+            if self._active_record is not None and (
+                    m in MOTION_COMMANDS or m in ("stop_jog", "trajectory_record")):
+                raise MotionBusyError(m)
+            if m == "trajectory_record":
+                if self._motion_in_flight_locked() or self._active_replay is not None:
+                    raise MotionBusyError(m)
+                record_control = _ActiveRecord()
+                self._active_record = record_control
             if m in MOTION_COMMANDS and self._motion_in_flight_locked() and not supersede:
                 raise MotionBusyError(m)
             if m in MOTION_COMMANDS:
@@ -2010,6 +2062,10 @@ class Session:
                 executor = self._supersede_executor
             elif m in TAKEOVER_COMMANDS:
                 executor = self._takeover_executor
+            elif m == "trajectory_record":
+                # 录制是长阻塞命令: 不能占住 `_executor`, 否则 `zero_g_stop`
+                # 等普通命令要等录制结束才能执行。
+                executor = self._record_executor
             elif m in READ_COMMANDS:
                 executor = self._read_executor
             else:
@@ -2069,6 +2125,11 @@ class Session:
                             self._clear_motion_unknown_locked()
                 if replay_done is not None:
                     replay_done.done.set()
+            if m == "trajectory_record" and record_control is not None:
+                with self._lock:
+                    if self._active_record is record_control:
+                        self._active_record = None
+                record_control.done.set()
 
     def _note_command(self, m: str, params: dict, value: Any,
                       exc: Optional[BaseException], *, duration_ms: float,
@@ -2217,6 +2278,77 @@ class Session:
             stage="stop", sample_index=last_index,
             sample_total=last_total, elapsed_ms=last_elapsed)
 
+    def _cancel_active_record(self) -> None:
+        """通知在途录制收尾 (不阻塞)。"""
+        with self._lock:
+            record = self._active_record
+        if record is not None:
+            record.cancel.set()
+
+    def _run_trajectory_record(self, arm: Arm, p: dict,
+                               on_event: Optional[Callable[[dict], None]]) -> dict:
+        """`trajectory_record`: 前置条件 → daemon 侧 100Hz 采样 (工具 `record`)。"""
+        with self._lock:
+            record = self._active_record
+            state = self._state
+            zero_g = self._zero_g_active_locked()
+        if state is not None:
+            if isinstance(state, dict):
+                enabled_val = state.get("enabled")
+                faulted = bool(state.get("faulted", False))
+            else:
+                enabled_val = getattr(state, "enabled", None)
+                faulted = bool(getattr(state, "faulted", False))
+            if enabled_val is not None and not bool(enabled_val):
+                raise TrajectoryRecordError("机械臂未使能，无法录制轨迹")
+            if faulted:
+                raise TrajectoryRecordError("机械臂处于故障状态，无法录制轨迹")
+        if not zero_g:
+            raise TrajectoryRecordError("请先进入零重力拖动示教，再录制轨迹")
+
+        stop_event = record.cancel if record is not None else threading.Event()
+
+        def on_progress(frame: dict) -> None:
+            if record is not None:
+                with self._lock:
+                    if self._active_record is record:
+                        count = frame.get("count")
+                        if isinstance(count, int) and not isinstance(count, bool):
+                            record.sample_count = int(count)
+                        elapsed = frame.get("elapsedMs")
+                        if isinstance(elapsed, int) and not isinstance(elapsed, bool):
+                            record.elapsed_ms = int(elapsed)
+            self._broadcast(frame)
+
+        return trajectory_replay.record_trajectory(
+            arm,
+            stop_event=stop_event,
+            on_progress=on_progress,
+            max_samples=trajectory_replay.TRAJECTORY_MAX_SAMPLES,
+            clock=self._record_clock,
+            sleep=self._record_sleep,
+        )
+
+    def _stop_trajectory_record(self) -> dict:
+        """`trajectory_record_stop`: 置取消并等录制收尾 (不碰 SDK, 走接管通道)。"""
+        with self._lock:
+            record = self._active_record
+            count = int(record.sample_count) if record is not None else 0
+            elapsed = int(record.elapsed_ms) if record is not None else 0
+        if record is None:
+            return {"stopped": False}
+        record.cancel.set()
+        wait_s = self._replay_stop_wait_s()
+        if record.done.wait(wait_s) or record.done.is_set():
+            return {"stopped": True}
+        with self._lock:
+            if self._active_record is record:
+                count = int(record.sample_count)
+                elapsed = int(record.elapsed_ms)
+        raise TrajectoryRecordError(
+            f"停止轨迹录制超时 ({wait_s:g}s 内录制未结束, 已录 {count} 点 @ "
+            f"{elapsed}ms) —— 录制可能仍在运行, 请使用急停或失能")
+
     def _run_command(self, arm: Arm, m: str, p: dict,
                      on_event: Optional[Callable[[dict], None]]) -> Any:
         """在命令执行器线程上跑一条 SDK 调用 (串行域内)。"""
@@ -2231,13 +2363,19 @@ class Session:
             if m == "trajectory_stop":
                 # 不碰 SDK: 只置取消事件并等回放线程收尾。
                 return self._stop_trajectory()
+            if m == "trajectory_record":
+                return self._run_trajectory_record(arm, p, on_event)
+            if m == "trajectory_record_stop":
+                return self._stop_trajectory_record()
             if m == "enable":
                 arm.enable()
                 return None
             if m == "disable":
+                self._cancel_active_record()
                 arm.disable()
                 return None
             if m == "estop":
+                self._cancel_active_record()
                 arm.emergency_stop()
                 return None
             if m == "clear_faults":
@@ -2341,6 +2479,8 @@ class Session:
                 self._note_zero_g(True, on_event)
                 return None
             if m == "zero_g_stop":
+                # 退出零重力即结束本轮录制: 先通知录制线程收尾, 再退出拖动。
+                self._cancel_active_record()
                 arm.zero_g_stop()
                 self._note_zero_g(False, on_event)
                 return None

@@ -20,9 +20,10 @@ LITEARM_STUDIO_BUNDLE_MODE=onedir python packaging/build.py
   而不是 manifest 里的 `0.0.0+semantic-release` 占位符。
 * **把界面打进包**：`dist/` 以 `--add-data` 放到 `_MEIPASS/dist`，
   `server.resolve_ui_dir()` 认识这个冻结路径（免手工 `--ui-dir`）。
-* **把 SDK 打进包**：两个 SDK 都不在 PyPI 上，来源**只有一个** —— 本仓的 git
+* **把 SDK 打进包**：SDK 与轨迹工具库都不在 PyPI 上，来源**只有一个** —— 本仓的 git
   submodule（`sdk/`，tag 即版本），开发 venv / CI / `.deb` 容器 / Windows 构建都
-  从它装（`make sdk`）。`litearm` 连同 `pyserial` 一起内嵌。
+  从它装（`make sdk`）。`litearm` 连同 `pyserial` 一起内嵌，`litearm_tool_trajectory`
+  是 daemon 的示教轨迹引擎。
 * **夹爪 SDK 按平台收**：`litegrip` 需要 `fcntl` / `PF_CAN`，Windows 上装了也
   import 不了 —— 那里的构建**不收它**，产物里夹爪是缺席的（D10）。Linux 上缺它
   则**直接判失败**：一个"忘了装 SDK"的 Linux 产物会静默地没有夹爪，而那是发布物
@@ -261,6 +262,24 @@ def arm_build_args() -> list[str]:
     # 若 Studio 以后要用 `arm.kinematics` / `CollisionModel`，改回 `--collect-all`
     # 并确认 litearm 的 assets 一并进入产物。
     return ["--collect-submodules", "litearm", "--collect-all", "serial"]
+
+
+def trajectory_tool_build_args() -> list[str]:
+    """轨迹工具库 (`litearm_tool_trajectory`) 的 PyInstaller 参数。
+
+    它是 daemon 的示教轨迹引擎（录制/回放/模型），随本仓 submodule
+    (`sdk/litearm-tool-trajectory`) 安装, 同样不在 PyPI 上。缺了要判失败:
+    PyInstaller 会把解析不到的 import 当 WARNING 放行, 产物一连到轨迹面板就
+    报 ModuleNotFoundError。
+    """
+    if not sdk_available("litearm_tool_trajectory"):
+        raise SystemExit(
+            "找不到轨迹工具库 `litearm_tool_trajectory` —— 发布出来的产物无法"
+            "录制/回放示教轨迹。它随本仓的 submodule 一起来"
+            "（`sdk/litearm-tool-trajectory`）：\n"
+            "    make sdk        # 或 git submodule update --init --recursive")
+    print("[package] 收集轨迹工具库 litearm_tool_trajectory")
+    return ["--collect-submodules", "litearm_tool_trajectory"]
 
 
 def gripper_build_args() -> list[str]:
@@ -794,6 +813,7 @@ def main() -> int:
             "--collect-data", "litearm_studio_daemon",
             # SDK 不在 PyPI 上, 连数据文件一起收进来（缺了判失败, 见 arm_build_args）
             *arm_build_args(),
+            *trajectory_tool_build_args(),
             *gripper_build_args(),
             *dfu_build_args(),
             *window_build_args(),

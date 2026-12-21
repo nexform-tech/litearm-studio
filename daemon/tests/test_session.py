@@ -1250,10 +1250,12 @@ def test_stop_jog_defaults_to_a_calm_speed(fake_session: Session) -> None:
     assert seen["speed"] == 0.5
 
 
-def test_takeover_commands_set_is_exactly_stop_jog_and_trajectory_stop() -> None:
-    """哨兵: 接管通道只收 `stop_jog` 与 `trajectory_stop`, 不许把普通运动塞进来。"""
-    assert TAKEOVER_COMMANDS == frozenset({"stop_jog", "trajectory_stop"})
+def test_takeover_commands_set_is_exactly_stop_jog_and_trajectory_stops() -> None:
+    """哨兵: 接管通道只收点动停止与回放/录制停止, 不许把普通运动塞进来。"""
+    assert TAKEOVER_COMMANDS == frozenset(
+        {"stop_jog", "trajectory_stop", "trajectory_record_stop"})
     assert "trajectory_stop" not in MOTION_COMMANDS
+    assert "trajectory_record_stop" not in MOTION_COMMANDS
 
 
 def test_read_commands_set_is_exactly_get_tcp() -> None:

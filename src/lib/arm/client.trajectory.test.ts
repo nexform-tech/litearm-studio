@@ -2,8 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FakeWebSocket } from '@/test/fakeWebSocket'
 import { REQUEST_TIMEOUT_MS } from './socket'
 import {
+  normalizeTrajectoryRecordProgress,
+  normalizeTrajectoryRecordResult,
   normalizeTrajectoryReplayProgress,
   normalizeTrajectoryReplayResult,
+  TRAJECTORY_RECORD_TIMEOUT_MS,
   trajectoryReplayTimeoutMs,
   type TrajectoryReplaySample,
 } from './client'
@@ -73,6 +76,41 @@ describe('trajectory progress/result normalizers', () => {
     expect(normalizeTrajectoryReplayProgress({ current: Number.POSITIVE_INFINITY })).toMatchObject({
       current: 0,
     })
+  })
+
+  it('normalizes record progress and results defensively', () => {
+    expect(normalizeTrajectoryRecordProgress({ count: 12, elapsedMs: 340 })).toEqual({
+      count: 12,
+      elapsedMs: 340,
+    })
+    expect(normalizeTrajectoryRecordProgress({ count: '12', elapsedMs: Infinity })).toEqual({
+      count: 0,
+      elapsedMs: 0,
+    })
+    expect(normalizeTrajectoryRecordProgress(null)).toEqual({ count: 0, elapsedMs: 0 })
+
+    const good = samples(1)
+    expect(normalizeTrajectoryRecordResult({ samples: good, durationMs: 1000 })).toEqual({
+      samples: good,
+      count: 2,
+      durationMs: 1000,
+    })
+    expect(
+      normalizeTrajectoryRecordResult({
+        samples: [
+          good[0],
+          { t: Number.NaN, q: [0], dq: [0] },
+          { t: 1, q: [0, 1], dq: [0] },
+          { t: 2, q: [0], dq: [0] },
+          null,
+        ],
+      }),
+    ).toEqual({
+      samples: [good[0], { t: 2, q: [0], dq: [0] }],
+      count: 2,
+      durationMs: 0,
+    })
+    expect(normalizeTrajectoryRecordResult(null)).toEqual({ samples: [], count: 0, durationMs: 0 })
   })
 
   it('normalizes replay results defensively', () => {
@@ -238,6 +276,65 @@ describe('ArmClient trajectory replay commands', () => {
     const frame2 = ws.lastFrame('cmd')!
     ws.receive({ t: 'res', id: frame2.id, ok: true, v: null })
     await expect(stop2).resolves.toEqual({ stopped: false })
+  })
+
+  it('records through the daemon without the motion mutex and stops via takeover', async () => {
+    const { client, ws } = connectedClient()
+    const recording = client.trajectoryRecord()
+    const recordFrame = ws.lastFrame('cmd')!
+    expect(recordFrame).toMatchObject({ m: 'trajectory_record', p: {} })
+    // 录制不占运动互斥位 (零重力下由 daemon 侧独占准入)。
+    expect(client.motionBusy).toBe(false)
+
+    const stop = client.trajectoryRecordStop()
+    const stopFrame = ws.lastFrame('cmd')!
+    expect(stopFrame).toMatchObject({ m: 'trajectory_record_stop', p: {} })
+    expect(stopFrame.id).not.toBe(recordFrame.id)
+    ws.receive({ t: 'res', id: stopFrame.id, ok: true, v: { stopped: true } })
+    await expect(stop).resolves.toEqual({ stopped: true })
+
+    const good = samples(1)
+    ws.receive({
+      t: 'res',
+      id: recordFrame.id,
+      ok: true,
+      v: { samples: good, count: 2, durationMs: 1000 },
+    })
+    await expect(recording).resolves.toEqual({ samples: good, count: 2, durationMs: 1000 })
+  })
+
+  it('uses the fixed 660s timeout for trajectory_record', async () => {
+    vi.useFakeTimers()
+    const { client } = connectedClient()
+    const recording = client.trajectoryRecord()
+    const outcome = recording.then(() => 'ok', (e: unknown) => e)
+    let done = false
+    void outcome.then(() => {
+      done = true
+    })
+
+    await vi.advanceTimersByTimeAsync(TRAJECTORY_RECORD_TIMEOUT_MS - 1)
+    await Promise.resolve()
+    expect(done).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(1)
+    const err = await outcome
+    expect(err).toBeInstanceOf(Error)
+  })
+
+  it('broadcasts normalized trajectory_record_progress frames to subscribers', () => {
+    const { client, ws } = connectedClient()
+    const seen: unknown[] = []
+    const off = client.onTrajectoryRecordProgress((p) => seen.push(p))
+
+    ws.receive({ t: 'trajectory_record_progress', count: 5, elapsedMs: 40 })
+    expect(seen).toEqual([{ count: 5, elapsedMs: 40 }])
+    ws.receive({ t: 'trajectory_record_progress', count: 'x' })
+    expect(seen[1]).toEqual({ count: 0, elapsedMs: 0 })
+
+    off()
+    ws.receive({ t: 'trajectory_record_progress', count: 9, elapsedMs: 80 })
+    expect(seen).toHaveLength(2)
   })
 
   it('broadcasts normalized trajectory_progress frames to subscribers', () => {
