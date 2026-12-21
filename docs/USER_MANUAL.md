@@ -158,7 +158,7 @@ Shows one real-time waveform at a time; you pick which metric it plots:
 
 ![Telemetry Curve](images/en/06_solo_telemetry.png)
 
-- Placement: the panel sits under "Current Pose" in the left column at a fixed height (about 10rem, scaling with the window's font size), enough for one readable chart;
+- Placement: the panel sits under "Current Pose" in the left column at a fixed height (about 10rem, scaling with the window's font size), enough for one readable chart. The `Hide joint metrics / Show joint metrics` control at the right end of the title row collapses it to the title row, and the choice is remembered across reloads;
 - Metric Tabs: Switch between Temperature (°C), Velocity (rad/s), and Torque (Nm). The panel draws only the selected metric; the tabs are how you look at the others, instead of squeezing three charts together. The three tabs share the title row with the title and "Pause/Resume".
 - Remembered Choice: The selected metric is restored the next time you open the control page; temperature is the default.
 - Channel Filters: The joint list has its own row under the title row, one checkbox per joint. Tick a box to plot that joint, clear it to hide the curve; the checkbox accent matches the curve colour. "Select All" closes the row on the right.
@@ -181,8 +181,8 @@ The first row of the control bar holds six buttons ordered by kind: the two stat
 - Zero Gravity: Press once to enter zero gravity (the button turns blue), press again to leave it and return to position mode. Support the arm before entering; on exit it re-locks the current pose at high stiffness;
 - Reset: Resets the controller (firmware `0x14 reset`) — clears latched faults and re-anchors the trajectory reference to the current measured pose. It is not a full reboot, and it does not also send Clear Fault;
 - Clear Fault: Clears the latched fault bits in each drive's RAM (firmware `0x13 clear_faults`: overcurrent, overtemperature, overvoltage, undervoltage). It does not write flash. Press it first once the obstruction or overheating is resolved and the drives have cooled;
-- Go Home: Smoothly moves all axes to the upright zero point (all joints at 0 rad), typically used for initial calibration or recovery;
-- Ready Pose: Smoothly moves all axes to the default operating configuration, serving as an ideal baseline for operations;
+- Go Home: Moves all axes to the upright zero point (all joints at 0 rad) together, at a fixed low synchronized speed. Typically used for initial calibration or recovery. If the current pose is outside the soft limits, it falls back to the firmware's low-speed home (not synchronized) and explains why on screen;
+- Ready Pose: Moves all axes to the default operating configuration together (synchronized), serving as an ideal baseline for operations;
 - STOP (Emergency Stop): Immediately aborts all ongoing motions and locks the arm in place. In case of personnel danger or equipment collision, cut main power immediately.
 
 **Do not** use Reset or Clear Fault as a stop button: the firmware counts both `0x13` and `0x14` as commands that discard the in-flight Cartesian plan (`cart_invalidate_before_motion()`), so pressing either silently drops the linear move that is currently running. Use STOP to stop; the two fault commands only exist to clear a latched alarm after its cause is gone.
@@ -191,21 +191,22 @@ The first row of the control bar holds six buttons ordered by kind: the two stat
 
 - Position Mode: Standard closed-loop servo control mode, high-stiffness position hold, precisely executing joint micro-stepping or Cartesian trajectory commands. This is the mode whenever zero gravity is off;
 - Zero Gravity Mode: Enables dynamic gravity compensation and zero-force teaching algorithms; motors cancel arm gravity in real time, allowing smooth manual lead-through by hand. The control bar's Zero Gravity button toggles it, and the badge at the bottom-left of the 3D preview shows the active mode (for example "Zero Gravity · Real");
-- Speed: Its own row; the `−` / `+` stepper at the right end of the slider nudges it by 1%. Range 1%–100%; it sets the speed factor of each motion command. It is a **per-motion** multiplier, not the global governor. The line below converts the current factor into concrete joint speeds (rated J1–J4 180°/s and J5–J7 225°/s), and the °/s field writes the percentage back against the J1–J4 rating. TCP speed depends on the pose, so the UI does not show a fixed mm/s value. Go Home follows the firmware's own low-speed profile and ignores it.
+- Speed: On its own card to the right of the Joint / Cartesian mode switch card; the `−` / `+` stepper at the right end of the slider nudges it by 1% per click; press and hold to adjust continuously. Range 1%–100%; it sets the speed factor of each motion command. It is a **per-motion** multiplier, not the global governor. The line below converts the current factor into concrete joint speeds (rated J1–J4 180°/s and J5–J7 225°/s), and the °/s field writes the percentage back against the J1–J4 rating. TCP speed depends on the pose, so the UI does not show a fixed mm/s value. Go Home uses a fixed low synchronized profile and ignores it.
 
 ---
 
-### 3.5 Joint Space Control
+### 3.5 Joint Motion Control
 
+- Joint / Cartesian mode switch: the top of the jog area switches the control set; the bottom of the control area follows the mode — Joint mode shows Taught trajectories and Cartesian mode shows the multi-point waypoint list, each filling the remaining height;
+- Joint direction buttons: each J1–J7 row has its own `−` / `+` pair, 14 buttons total. A click steps that joint by 1%; press and hold to move continuously, and release to stop. The hold speed is the lower of the global slider and 10% of rated speed, so even a 100% slider cannot exceed 10%; the active cap is shown next to the Joint Motion title. In staging mode (Send on Release unchecked), holding only adjusts the staged target quickly; nothing moves until Send;
 - J1–J7 Independent Sliders: Mapped to the joint limits. While a move is in flight the slider shows the **commanded target** (percentage and radians), while the Status card keeps showing the **measured** joint angle; once the move lands the slider follows the measurement again;
-- Nudge Buttons: Single-step micro adjustments (`◀` / `▶`) per joint;
 - Send on Release:
   - Checked (default): Command is issued immediately when releasing the slider; the "Send" button in the panel header is greyed out but stays in place;
   - Unchecked: Staging mode; adjust multiple sliders and click "Send" to execute a coordinated multi-joint motion.
 
 ---
 
-### 3.6 End-effector Trim (Cartesian Space)
+### 3.6 Cartesian Motion (Cartesian Space)
 
 Supports spatial pose adjustments referenced to the end-effector tool:
 
@@ -217,8 +218,8 @@ Supports spatial pose adjustments referenced to the end-effector tool:
   - Base: Grounded to the robot mounting base;
   - Tool: Dynamic reference aligned with tool TCP orientation;
 - Translation Pad (a cross): the top pair is `Z+ / Z−` (up/down), the vertical axis is `X+ / X−` (forward/back) and the horizontal axis is `Y+ / Y−` (left/right). Long-press for continuous linear moves; stop on release. Step size 1 / 5 / 10 / 25 / 50 mm, chosen on the title row;
-- Rotation Pad (the same cross): the top pair is `RZ+ / RZ−`, the vertical axis is `RY− / RY+` and the horizontal axis is `RX+ / RX−`. Long-press to rotate around the TCP; stop on release. Step size 1 / 5 / 10 / 15 / 30°;
-- Two cards side by side: the end-effector trim card on the left holds the jog pads and the linear-motion card on the right holds the absolute pose inputs, with no sub-mode tabs to switch between;
+- Rotation Pad (the same cross): the top pair is `RZ+ / RZ−`, the vertical axis is `RY− / RY+` and the horizontal axis is `RX+ / RX−`. Long-press to rotate around the TCP; stop on release. Step size 0.2 / 1 / 5 / 10 / 15 / 30°;
+- Two cards side by side: the Cartesian Motion card on the left holds the jog pads and the linear-motion card on the right holds the absolute pose inputs, with no sub-mode tabs to switch between;
 - Reference frame: `Base Frame / Tool Frame` lives on the title row and already says which frame is in use, so the separate origin badge is gone.
 
 #### Linear Motion to a Target Pose
@@ -229,6 +230,14 @@ Supports spatial pose adjustments referenced to the end-effector tool:
 - Sync Current: Populate inputs with live TCP pose for precision fine-tuning;
 - Execute: the end effector travels the **straight line** from its start to the target (firmware `0x3A`, a Cartesian straight move) and the orientation is interpolated along the shortest arc; the start is the live measured TCP, not the values in the fields;
 - ⚠ The firmware accepting the command does not mean the arm stopped on the target: a later motion can supersede the trajectory, so read the live TCP in the Status card for the real landing point.
+
+#### Multi-point waypoints
+
+- Preconditions: the arm must be connected, enabled, not in zero gravity and free of faults, and the firmware must support Cartesian planning. Otherwise Record current, Replace selected and Run waypoints are disabled, and their tooltip explains why;
+- Record current: append the live TCP pose to the waypoint list at the bottom of the Cartesian control area. Up to 32 points; at the limit the button is disabled and says so;
+- List: shows the index and pose; hover a row for the full 4-decimal pose. Click a row to load it into the target fields (rounded to 4 decimals), then use Replace selected to edit it; `↑` / `↓` reorder and the trash-can delete button removes the row after confirmation;
+- Run waypoints: opens a confirmation dialog showing the point count, the global speed (up to 100%) and a warning that the arm first moves to waypoint #1. On confirm the firmware executes `move_path` through the list in order. It is a single blocking command with no per-point feedback, so the panel shows an indeterminate progress bar while running. When it returns, the panel reports completion, a warning if the arm did not confirm settling at the last waypoint, or failure; the STOP button stops the path. Editing and other motion controls are locked while the path is running;
+- Clear: asks for confirmation, then removes every waypoint. The waypoint list is persisted by the local daemon in `waypoints.json` under its config directory, independent of the webview port/origin; browser local storage is a fallback/cache, and existing local waypoints are migrated on first load. Waypoints survive a refresh, restart or port change, and switching between Joint and Cartesian mode.
 
 ---
 
@@ -245,6 +254,18 @@ The LiteGrip two-finger parallel gripper shares the arm's CAN bus and fills the 
 - Stop / Release Stop / Clear Fault: stop immediately, release a latched stop, and clear a drive fault;
 - Gripper parameters (collapsed by default): **target force** (0–40 N) and **move speed** (5–150 mm/s);
 - Calibration: the panel names the calibration in effect — a measured file, or a nominal template — and warns when the numbers are the program's own bundled default. With the nominal template it refuses millimetre targets until you run the zero calibration.
+
+### 3.8 Taught trajectories
+
+The **Taught trajectories** card at the bottom of the control area, below the joint card (shown in Joint mode; Cartesian mode shows the waypoint list in the same slot), records a zero-gravity drag as a replayable joint trajectory. Each row shows its sequence number, name, sample count, recorded duration and creation date.
+
+- Start recording: support the arm, then click **Start recording** once the arm is ready. If the arm is not in zero gravity yet, it enters zero-gravity mode automatically first (the button shows **Entering zero gravity…**) and recording starts once that succeeds; if entering fails, recording does not start and a notice is shown. The daemon records the SDK's 100 Hz state frames with their frame timestamps, joint angles (`q`) and joint velocities (`dq`); the header shows a live recording indicator with the sample count and elapsed time;
+- Stop recording: click **Stop recording**. A take with fewer than 2 samples is discarded; every other sample is kept as recorded — no reduction to a fixed point count and no resampling of the timing;
+- Name and save: enter a name and click **Save**. The library holds up to 10 trajectories and is persisted by the local daemon in `trajectories.json` under its config directory, independent of the webview port/origin; browser local storage is kept as a fallback/cache, and existing local-storage libraries are migrated on first load. When it is full, saving is refused with a notice and the take stays pending until you delete one;
+- Replay: leave zero gravity first, then click the play button on a trajectory row. The confirmation dialog shows the sample count, recorded duration and date, and lets you choose a replay speed multiplier (0.25×, 0.5×, 0.75× or 1×, default 1×) with the estimated replay time. Playback can only be slowed down, never sped up: faster playback deforms the trajectory because the firmware joint-follow speed table cannot track the accelerated reference. Replay follows the recorded timestamps at the chosen multiplier and streams joint-follow commands (no per-point blocking move or arrival gate); the global speed slider does not cap it. A progress bar tracks the current sample, elapsed and recorded time. Click the stop button on the row to cancel — it shows **Stopping…** until the controller confirms the stop. STOP, disable, a fault, entering zero gravity, or a lost connection also stops it;
+- Failures and locking: a replay failure keeps the last progress visible and reports the failure stage, sample index/total and error message; while a replay is active, other motion controls (home, ready pose, zero gravity, joint jog, Cartesian jog/movel and waypoint run) are locked;
+- Rename / delete: the pencil opens a rename dialog; the trash button asks for confirmation before deleting;
+- ⚠ Clicking **Start recording** enters zero gravity automatically when needed; leaving zero gravity discards the current take. Confirm the path is clear and keep STOP reachable before replaying.
 
 ## 4. Logs
 

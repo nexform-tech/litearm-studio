@@ -10,6 +10,10 @@ import {
   ARM_OPERATIONAL_STATES,
   FIRST_SEGMENT_POINTS,
   HOME_JOINTS,
+  HOME_SYNC_SPEED,
+  JOINT_JOG_INTERVAL_MS,
+  JOINT_JOG_SPEED,
+  JOINT_JOG_STEP_PCT,
   JOINT_LIMITS,
   MODE_INTENT_TIMEOUT_MS,
   ROT_STEPS,
@@ -21,6 +25,7 @@ import {
   describeArmFault,
   fitJointPct,
   fitJoints,
+  isOutsideJointLimits,
   jointTargetFrom,
   movelUnsettled,
   nextSegmentPoints,
@@ -168,6 +173,10 @@ export function useSoloState() {
   //: 作废代号。reset/disable 之后旧命令可能还挂在链路上，新的目标不能等它 ——
   //: 清目标时把泵的代数推进一格，旧泵收尾时看到代数变了就不再碰状态。
   const jointQueueEpoch = useRef(0)
+  /** 关节长按点动的重复定时器；同一时刻只允许一个方向在跑。 */
+  const jointJogTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  /** 在途的 enterZeroGravity 请求；并发调用复用同一个 promise，避免重复发 zero_g_start。 */
+  const zeroGEnterInFlightRef = useRef<Promise<boolean> | null>(null)
   const displayPct = useMemo(
     () => (pendingJoints ? fitJointPct(pendingJoints.pct, jointCount) : jointPct),
     [pendingJoints, jointCount, jointPct],
@@ -637,6 +646,79 @@ export function useSoloState() {
     }
   }, [realEnabled, realJointFault, pendingJoints, clearJointTarget])
 
+  /** 停止关节长按点动。重复定时器只存在于一次按住期间，松开/失能/卸载都要清掉。 */
+  const stopJointJog = useCallback(() => {
+    if (jointJogTimerRef.current !== null) {
+      clearInterval(jointJogTimerRef.current)
+      jointJogTimerRef.current = null
+    }
+  }, [])
+
+  /**
+   * 关节长按点动：按住期间按固定节拍把同一关节的目标推进 0.3%，每条 movej 都带
+   * `supersede` 接管上一条。速度取全局滑条与 10% 的较小值，所以无论滑条拉多高，
+   * 点动都不会超过额定速度的 10%。
+   *
+   * 仿真模式只推进前端虚拟姿态，不下发任何指令。
+   */
+  const startJointJog = useCallback((key: number, sign: 1 | -1) => {
+    stopJointJog()
+
+    if (!s.real) {
+      let current = [...jointPct]
+      const tick = () => {
+        const next = current.map((v, i) =>
+          i === key ? Math.min(100, Math.max(0, v + sign * JOINT_JOG_STEP_PCT)) : v,
+        )
+        if (next[key] === current[key]) {
+          stopJointJog()
+          return
+        }
+        current = next
+        setS((p) => ({ ...p, jointPct: next }))
+      }
+      tick()
+      jointJogTimerRef.current = setInterval(tick, JOINT_JOG_INTERVAL_MS)
+      return
+    }
+
+    if (!connected) {
+      toast.warning(t('common:errors.notConnected'), { id: 'solo-not-connected' })
+      return
+    }
+    if (!enableOn) {
+      toast.warning(t('common:errors.notEnabled'), { id: 'solo-not-enabled' })
+      return
+    }
+
+    let current = [...displayPct]
+    const speed = Math.min(JOINT_JOG_SPEED, s.speed / 100)
+    const tick = () => {
+      const next = current.map((v, i) =>
+        i === key ? Math.min(100, Math.max(0, v + sign * JOINT_JOG_STEP_PCT)) : v,
+      )
+      if (next[key] === current[key]) {
+        stopJointJog()
+        return
+      }
+      current = next
+      dispatchJointTarget(
+        next,
+        () => armClient.movej(next.map((v, i) => toRad(v, i)), speed, { supersede: true }),
+        'solo:ops.jointJog',
+        { n: key + 1 },
+      )
+    }
+    tick()
+    jointJogTimerRef.current = setInterval(tick, JOINT_JOG_INTERVAL_MS)
+  }, [s.real, s.speed, connected, enableOn, displayPct, jointPct, dispatchJointTarget, t, toRad, stopJointJog])
+
+  // 失能/断线/故障时不许继续按住；组件卸载也要清掉定时器。
+  useEffect(() => {
+    if (!enableOn) stopJointJog()
+  }, [enableOn, stopJointJog])
+  useEffect(() => () => stopJointJog(), [stopJointJog])
+
   // 实机模式以广播的真实状态为准（zero_gravity ⇔ 零重力），避免 UI 与实际不符；
   // 切换指令在途时先按意图显示（modeIntent），仿真/未连接时退回本地选择。
   const realMode: ArmMode = s.modeIntent ?? broadcastMode ?? s.mode
@@ -673,23 +755,55 @@ export function useSoloState() {
   // 零重力是一颗可反复开关的按钮：按一下进入（固件 zero_g_start），再按一下退出
   // （zero_g_stop，固件没有 hold 指令）。目标模式由**当前显示的模式**取反，
   // 而不是由点击那一刻写死的目标决定 —— 否则连点两下会发出两条同样的命令。
-  const toggleZeroGravity = () => {
-    const target: ArmMode = realMode === '零重力' ? '位置' : '零重力'
+  //
+  // `applyZeroGravityMode` 是开关按钮与录制自动进入共用的实现：先乐观显示目标模式
+  // （modeIntent），失败时清掉意图、恢复原模式，并经 `reportError` 报出真实错误。
+  const applyZeroGravityMode = (target: ArmMode): Promise<boolean> => {
+    const previousMode = realMode
     if (!connected || !s.real) {
       update({ mode: target, modeIntent: null })
-      return
+      return Promise.resolve(true)
     }
     update({ mode: target, modeIntent: target })
     const action = target === '零重力' ? armClient.zeroGStart() : armClient.zeroGStop()
-    action
-      .then(() => setLastError(null))
-      .catch((err) => {
+    return action.then(
+      () => {
+        setLastError(null)
+        return true
+      },
+      (err) => {
         reportError(
           target === '零重力' ? 'solo:ops.enterZeroGravity' : 'solo:ops.exitZeroGravity',
           err,
         )
-        setS((p) => ({ ...p, modeIntent: null }))
-      })
+        setS((p) => ({ ...p, mode: previousMode, modeIntent: null }))
+        return false
+      },
+    )
+  }
+
+  const toggleZeroGravity = () => {
+    const target: ArmMode = realMode === '零重力' ? '位置' : '零重力'
+    void applyZeroGravityMode(target)
+  }
+
+  /**
+   * 进入零重力并等待完成（轨迹录制前调用）。幂等：已经在零重力（广播、本地模式或
+   * 在途意图）时立即返回 true；仿真或未连接时不发硬件命令并返回 false。失败时清掉
+   * 乐观意图、恢复原模式并经 `reportError` 弹出错误提示，返回 false。
+   */
+  const enterZeroGravity = (): Promise<boolean> => {
+    if (s.real && !connected) return Promise.resolve(false)
+    if (realMode === '零重力') return Promise.resolve(true)
+    if (!s.real) return Promise.resolve(false)
+    if (zeroGEnterInFlightRef.current) return zeroGEnterInFlightRef.current
+    const pending = applyZeroGravityMode('零重力')
+    let tracked: Promise<boolean>
+    tracked = pending.finally(() => {
+      if (zeroGEnterInFlightRef.current === tracked) zeroGEnterInFlightRef.current = null
+    })
+    zeroGEnterInFlightRef.current = tracked
+    return tracked
   }
 
   // 仿真模式始终展示虚拟姿态；实机模式已连接时展示同步的实际关节角。
@@ -940,7 +1054,7 @@ export function useSoloState() {
       // 回零/就绪姿态顺手写它会让之后的滑条被一个看不见的上限夹住（issue #236）。
       dispatchJointTarget(
         target.map((rad, i) => toPct(rad, i)),
-        () => armClient.movej(target, s.speed / 100, { supersede: true }),
+        () => armClient.movejSync(target, s.speed / 100, { supersede: true }),
         'solo:controlBar.readyPose',
       )
     },
@@ -950,18 +1064,18 @@ export function useSoloState() {
         toast.warning(t('common:errors.notEnabled'), { id: 'solo-not-enabled' })
         return
       }
-      // 直立零位 Zero [0, 0, 0, 0, 0, 0, 0]（固件低速度回零）
+      // 直立零位 Zero [0, 0, 0, 0, 0, 0, 0]。用同步 PTP 保证全关节同一拍到达；
+      // 速度写死 10%，不跟全局滑条走（回零是低速安全动作，issue #236 的调速器另算）。
       const target = fitJoints(ZERO_JOINTS, jointCount)
-      // 回零走固件自己的低速曲线；同样**不**写全局调速器（issue #236）。
-      // `home` 没有 supersede，运动在途时会被客户端/daemon 拒绝。此时不能先把
-      // 滑条目标清掉：那会把操作员刚拖的目标从界面上抹掉，而手臂还在往那走。
+      // 回零**不带** supersede：运动在途时必须被拒。此时不能先把滑条目标清掉 ——
+      // 那会把操作员刚拖的目标从界面上抹掉，而手臂还在往那走。
       if (pendingJoints || motionBusy) {
         const seqAtCall = jointDispatchSeq.current
         armClient
-          .home()
+          .movejSync(target, HOME_SYNC_SPEED)
           .then(() => {
             setLastError(null)
-            // 界面以为还在途，但这条 `home` 恰好被接受了：臂已经回零，
+            // 界面以为还在途，但这条 `movej_sync` 恰好被接受了：臂已经回零，
             // 排队中的滑条目标和在途目标都已失效，不能等它们回来再覆盖回零。
             // 被拒（绝大多数情况）时上面那个目标保留不动。
             // 但若 home 在途期间操作员又拖了滑条（supersede movej 可绕过运动
@@ -972,9 +1086,22 @@ export function useSoloState() {
           .catch((err) => reportError('solo:controlBar.home', err))
         return
       }
+      // `movej_sync` 从越软限/贴端姿态起步时可能被固件拒；`home` 明确允许这种起点。
+      // 先判实测角，越限就退回固件的低速回零（非同步），并在界面上说明原因 ——
+      // 不能让操作员在“异常越界脱困”这条路上只看到一条拒绝。
+      const measured = armState?.q?.slice(0, jointCount) ?? []
+      if (measured.length > 0 && isOutsideJointLimits(measured, jointLimits)) {
+        toast.info(t('solo:controlBar.homeOutOfLimits'), { id: 'solo-home-out-of-limits' })
+        dispatchJointTarget(
+          target.map((rad, i) => toPct(rad, i)),
+          () => armClient.home(),
+          'solo:controlBar.home',
+        )
+        return
+      }
       dispatchJointTarget(
         target.map((rad, i) => toPct(rad, i)),
-        () => armClient.home(),
+        () => armClient.movejSync(target, HOME_SYNC_SPEED),
         'solo:controlBar.home',
       )
     },
@@ -983,10 +1110,13 @@ export function useSoloState() {
     /** 零重力开关是否处于激活：实机跟随广播，指令在途时先跟随意图。 */
     zeroGravity: realMode === '零重力',
     toggleZeroGravity,
+    enterZeroGravity,
 
     joints,
     releaseOnly: s.releaseOnly,
     toggleReleaseOnly: () => update({ releaseOnly: !s.releaseOnly }),
+    startJointJog,
+    stopJointJog,
     radOfPct: (pct: number, i: number) => toRad(pct, i).toFixed(3),
     dispatchJoint: (key: number, pct: number) => {
       const clamped = Math.min(100, Math.max(0, pct))
@@ -1037,15 +1167,76 @@ export function useSoloState() {
     movelTarget: async (targetPos: [number, number, number], targetRpy: [number, number, number]) => {
       // 笛卡尔不可用 / 零重力 / 故障 / 未使能都在这里给出明确提示，不静默也不让固件刷报错。
       if (!ensureCartesianMotionAllowed()) return
+      const target = [...targetPos, ...targetRpy]
+      if (target.length !== 6 || target.some((v) => typeof v !== 'number' || !Number.isFinite(v))) {
+        toast.warning(t('solo:cartesian.waypoints.invalidPose'), { id: 'solo-movel-invalid-pose' })
+        return
+      }
       try {
-        await armClient.movel([...targetPos, ...targetRpy] as Pose6, s.speed / 100)
+        await armClient.movel(target as Pose6, s.speed / 100)
         setLastError(null)
       } catch (err) {
         reportError('solo:ops.cartesianMovel', err)
       }
     },
+    movePath: async (poses: Pose6[]): Promise<{ ok: boolean; settled: boolean } | null> => {
+      if (!ensureRealConnected()) return null
+      if (cartHintKey) {
+        toast.warning(t(cartHintKey), { id: 'solo-cart-unsupported' })
+        return null
+      }
+      if (!enableOn) {
+        toast.warning(t('common:errors.notEnabled'), { id: 'solo-not-enabled' })
+        return null
+      }
+      // 零重力模式下固件的笛卡尔门禁会拒绝整条路径；先说清下一步（先退出零重力）。
+      if (realMode === '零重力') {
+        toast.warning(t('solo:cartesian.waypoints.needExitZeroGravity'), { id: 'solo-path-zero-g' })
+        return null
+      }
+      if (poses.length === 0) {
+        toast.warning(t('solo:cartesian.waypoints.emptyWarning'), { id: 'solo-path-empty' })
+        return null
+      }
+      if (poses.length > 32) {
+        toast.warning(t('solo:cartesian.waypoints.limitWarning'), { id: 'solo-path-limit' })
+        return null
+      }
+      const validPoses = poses.every(
+        (pose) =>
+          Array.isArray(pose) &&
+          pose.length === 6 &&
+          pose.every((v) => typeof v === 'number' && Number.isFinite(v)),
+      )
+      if (!validPoses) {
+        toast.warning(t('solo:cartesian.waypoints.invalidPose'), { id: 'solo-path-invalid-pose' })
+        return null
+      }
+      try {
+        const plan = await armClient.movePath(poses, s.speed / 100)
+        const unsettled =
+          plan != null &&
+          typeof plan === 'object' &&
+          (plan as { settled?: unknown }).settled === false
+        if (unsettled) {
+          const msg = t('solo:cartesian.waypoints.notSettled')
+          toast.warning(msg, { id: 'solo-path-not-settled' })
+          setLastError({ opKey: 'solo:ops.cartesianPath', msg })
+          return { ok: true, settled: false }
+        }
+        setLastError(null)
+        return { ok: true, settled: true }
+      } catch (err) {
+        reportError('solo:ops.cartesianPath', err)
+        return null
+      }
+    },
     syncCurrentTcpPose: async () => {
       if (!ensureRealConnected()) return null
+      if (cartHintKey) {
+        toast.warning(t(cartHintKey), { id: 'solo-cart-unsupported' })
+        return null
+      }
       try {
         const pose = await armClient.getTcpPose()
         // daemon 在读不到时会回 `null`（短帧）—— 那不是 (0,0,0)，按失败处理。

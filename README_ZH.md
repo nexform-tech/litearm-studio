@@ -65,11 +65,12 @@ litearm-python  ──USB CDC (1d50:606f)──>  STM32  ──CAN──>  电�
   `.cache/description/`，再派生出约 6 MiB 的减面预览写入 `public/description/`，
   之后两者都复用。钉版本的方式与离线办法见
   [机器人模型](#机器人模型)。
-- **两个 SDK**（`litearm-python`、`litegrip-python`）——**不在 PyPI 上**：它们以 git
-  submodule 的形式随本仓（`sdk/`）发布，版本由 tag 钉住。`make sdk` 一次取回并安装，
-  不需要手工 clone。
+- **SDK 与轨迹工具库**（`litearm-python`、`litegrip-python`、`litearm-tool-trajectory`）
+  ——**不在 PyPI 上**：它们以 git submodule 的形式随本仓（`sdk/`）发布，版本由 tag 钉住。
+  `make sdk` 一次取回并安装，不需要手工 clone。`litearm-tool-trajectory` 是守护进程的
+  示教轨迹引擎（录制、回放与轨迹模型）。
 
-- **`litegrip`（LiteGrip 夹爪 SDK）—— 仅 Linux**，就是上面那两个 submodule 里的
+- **`litegrip`（LiteGrip 夹爪 SDK）—— 仅 Linux**，就是上面那些 submodule 里的
   `sdk/litegrip-python`，所以 `make sdk` 一次装完就够了 —— 装的正是钉住的那个版本
   （`git submodule status` 打印它），也是守护进程与设置页对着写的那一版。运行本身不强制
   要它：Linux 上没装，守护进程照常启动，只是不提供夹爪。但**测试要** —— 不装它，文末
@@ -103,7 +104,7 @@ litearm-studio-daemon --fake       # 离线：用 SDK 的假传输跑完整会�
 启动后会打印实际监听的地址（默认 `http://127.0.0.1:8765/`，被占用会自动换端口）并打开窗口。
 
 升级 SDK：切到 `sdk/<repo>` 里新版本的 tag，然后提交更新后的 submodule 指针即可 ——
-`.gitmodules` 加这个指针是两个版本号唯一的落点，开发、CI、`.deb`、Windows 四条构建路径
+`.gitmodules` 加这个指针是这些版本号唯一的落点，开发、CI、`.deb`、Windows 四条构建路径
 都跟着它走。（机器人模型是另一个外部输入，钉法**不是** submodule，见下。）
 
 ### 机器人模型

@@ -1,12 +1,14 @@
 """`errors` 的异常 → 线上错误对象转换。"""
 from __future__ import annotations
 
+import litearm
 from litearm.errors import CommandRejectedError, TransportError
 
 from litearm_studio_daemon.errors import (
     DaemonError,
     MotionBusyError,
     NotConnectedCommandError,
+    TrajectoryReplayError,
     UnknownCommandError,
     error_to_dict,
 )
@@ -69,3 +71,50 @@ def test_unknown_command_error_lists_the_whitelist() -> None:
 
 def test_motion_busy_error_says_it_does_not_queue() -> None:
     assert "不排队" in str(MotionBusyError("movej"))
+
+
+def test_trajectory_replay_error_serializes_progress_and_cause() -> None:
+    cause = CommandRejectedError("固件拒绝", cmd=0x08, code=0x03)
+    exc = TrajectoryReplayError(
+        "回放失败", stage="stream", sample_index=4, sample_total=10,
+        elapsed_ms=123, cause=cause)
+    out = error_to_dict(exc, method="trajectory_replay")
+    assert out == {
+        "kind": "TrajectoryReplayError",
+        "msg": "回放失败",
+        "method": "trajectory_replay",
+        "stage": "stream",
+        "sampleIndex": 4,
+        "sampleTotal": 10,
+        "elapsedMs": 123,
+        "causeKind": "CommandRejectedError",
+        "causeMsg": str(cause),
+        "causeCmd": 0x08,
+        "causeCode": 0x03,
+    }
+
+
+def test_trajectory_replay_error_cause_without_cmd_and_bool_metadata() -> None:
+    class WeirdCause(Exception):
+        cmd = True
+        code = False
+
+    exc = TrajectoryReplayError(
+        "停止超时", stage="stop", sample_index=2, sample_total=5,
+        elapsed_ms=0, cause=WeirdCause("x"))
+    out = error_to_dict(exc)
+    assert out["kind"] == "TrajectoryReplayError"
+    assert out["stage"] == "stop"
+    assert out["sampleIndex"] == 2
+    assert out["sampleTotal"] == 5
+    assert out["elapsedMs"] == 0
+    assert out["causeKind"] == "WeirdCause"
+    assert out["causeMsg"] == "x"
+    assert "causeCmd" not in out and "causeCode" not in out
+
+    plain = TrajectoryReplayError("无原因", stage="precondition")
+    out2 = error_to_dict(plain)
+    assert "causeKind" not in out2 and "causeMsg" not in out2
+    assert out2["stage"] == "precondition"
+    assert isinstance(plain, DaemonError)
+    assert not isinstance(plain, litearm.LiteArmError)

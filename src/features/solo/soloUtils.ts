@@ -24,6 +24,16 @@ export function readStoredSpeed(): number {
 export const HOME_JOINTS = [0, 0.5, 0, -1, 0, 0.6, 0]
 export const ZERO_JOINTS = [0, 0, 0, 0, 0, 0, 0]
 
+/**
+ * 同步回零的轨迹倍率。10% 倍率下最慢轴（固件 `speed_limit` 1.75 rad/s）只有约
+ * 0.175 rad/s；J4 从下限 -3.07 rad 到 0 的 3.07 rad 行程约 17.5 s，已经超过
+ * SDK `movej_sync` 默认的 15 s `move_timeout`。daemon 会按最大行程与固件
+ * `speed_limit` 为 `movej`/`movej_sync` 计算并临时抬高等待预算（见
+ * `session.joint_move_timeout_s`），所以这里不必为了凑 15 s 而调高倍率。
+ * 不要直接沿用固件 `home` 的 0.10 rad/s —— 那是固定速度，和倍率不是一回事。
+ */
+export const HOME_SYNC_SPEED = 0.1
+
 /** 关节滑条的初始百分比（按轴取用，臂比它短时取前 n 个）。 */
 export const SEED_JOINT_PCT = [50, 42, 55, 83, 48, 61, 49]
 
@@ -84,7 +94,21 @@ export function jointRangeLabel(count: number): string {
 }
 
 export const TRANS_STEPS = ['1 mm', '5 mm', '10 mm', '25 mm', '50 mm']
-export const ROT_STEPS = ['1 °', '5 °', '10 °', '15 °', '30 °']
+export const ROT_STEPS = ['0.2 °', '1 °', '5 °', '10 °', '15 °', '30 °']
+
+/** 关节长按点动的轨迹倍率上限：无论全局滑条多高，点动都不超过额定速度的 10%。 */
+export const JOINT_JOG_SPEED = 0.1
+/**
+ * 长按点动的重复周期与每拍步进（百分比量程）。0.3% × 8.3 Hz ≈ 2.5%/s。
+ *
+ * 步进必须低于固件在点动倍率下的跟得上速度：点动倍率封顶 10%，Litearm1.12.3 的
+ * `speed_limit` 1.75 rad/s 的 10% 只有 0.175 rad/s。按约 5.62 rad 量程的关节
+ * （J3/J4）换算，0.5%/120 ms ≈ 4.17%/s ≈ 0.234 rad/s 已经超过它，长按期间目标
+ * 越跑越前，松手后手臂还要追约 2 s（PR #292 实机观察）。0.3%/120 ms ≈ 2.5%/s
+ * ≈ 0.1405 rad/s，低于 0.175 rad/s 并留有余量（1.14.x 固件的 speed_limit 更高）。
+ */
+export const JOINT_JOG_INTERVAL_MS = 120
+export const JOINT_JOG_STEP_PCT = 0.3
 
 // 笛卡尔点动路点数：首段单步为 1 个 step（单击精确单步），续段长按为连续点动。
 export const FIRST_SEGMENT_POINTS = 1
@@ -230,6 +254,15 @@ export const JOINT_LIMITS: JointLimits[] = [
   { min: -1.553547, max: 1.553547 },
   { min: -1.553547, max: 1.553547 },
 ]
+
+/** 当前实测关节角是否越出软限位。用于回零：`movej_sync` 可能不接受越限起点，
+ *  此时必须退回固件 `home`（它明确允许从越软限/贴端发起）。 */
+export function isOutsideJointLimits(q: readonly number[], limits: JointLimits[] | null): boolean {
+  return q.some((v, i) => {
+    const lim = limits?.[i] ?? JOINT_LIMITS[i]
+    return !!lim && (v < lim.min || v > lim.max)
+  })
+}
 
 /** 把关节限位归一化成 {min,max}[]；兼容 daemon get_joint_params 的
  *  `[{q_min,q_max}, …]`、旧形状的 `{min,max}` / `[min,max]`，以及 `{limits:[…]}` 包装。 */

@@ -1,5 +1,5 @@
 import type { CommandError } from './socket'
-import { DaemonSocket } from './socket'
+import { DaemonSocket, REQUEST_TIMEOUT_MS } from './socket'
 import { formatArmError } from './errors'
 import i18n from '@/i18n'
 import {
@@ -68,6 +68,43 @@ export type RobotState = {
   faultDetail: string
   seq: number
   state: string
+}
+
+/** 轨迹回放的一条采样：`t` 为相对录制起点的秒数（首点 0、严格递增），`q`/`dq` 同轴数。 */
+export type TrajectoryReplaySample = { t: number; q: number[]; dq: number[] }
+
+/** 流式回放的三个阶段：接近起点 / 按记录节奏流式送 `joint_follow` / 结束保持。 */
+export type TrajectoryReplayPhase = 'approach' | 'stream' | 'hold'
+
+/** `trajectory_progress` 广播帧归一化后的进度（`current` 从 1 开始）。 */
+export type TrajectoryReplayProgress = {
+  phase: TrajectoryReplayPhase
+  current: number
+  total: number
+  elapsedMs: number
+  durationMs: number
+}
+
+/** `trajectory_replay` 命令的终局应答。 */
+export type TrajectoryReplayResult = {
+  frames: number
+  lateTicks: number
+  elapsedMs: number
+  interrupted: boolean
+  total: number
+}
+
+/** `trajectory_record_progress` 广播帧归一化后的录制进度。 */
+export type TrajectoryRecordProgress = {
+  count: number
+  elapsedMs: number
+}
+
+/** `trajectory_record` 命令的终局应答：停止后返回本轮全部采样。 */
+export type TrajectoryRecordResult = {
+  samples: TrajectoryReplaySample[]
+  count: number
+  durationMs: number
 }
 
 /** SDK 原生 6 元组 `[x, y, z, rx, ry, rz]`（计划 3.4）。 */
@@ -179,6 +216,137 @@ export type JointParams = {
 
 type Listener = () => void
 
+/** 固件关节速度上限的最小值（1.12.3：J1/J2/J5–J7=2.0，J3/J4=1.75 rad/s）。 */
+const JOINT_SPEED_LIMIT_RAD_S = 1.75
+const JOINT_MOVE_TIMEOUT_MARGIN_MS = 5_000
+/** daemon 给传输层的余量（与 server 的 `COMMAND_TIMEOUT_HEADROOM_S` 对齐）。 */
+const COMMAND_TIMEOUT_HEADROOM_MS = 15_000
+/** 客户端 socket 兜底再比 daemon 的应答晚 15s（与默认 60s → 75s 同口径）。 */
+const REQUEST_TIMEOUT_HEADROOM_MS = 15_000
+
+/**
+ * `movej`/`movej_sync` 的请求兜底超时（毫秒）：按最大关节行程与倍率估算，与
+ * daemon 的 `joint_move_timeout_s` 同口径。低于默认值时仍用 `REQUEST_TIMEOUT_MS`。
+ */
+export function jointMoveTimeoutMs(
+  q: unknown,
+  currentQ: unknown,
+  speed: unknown,
+): number {
+  if (!Array.isArray(q) || q.length === 0) return REQUEST_TIMEOUT_MS
+  const target = q.map(Number)
+  if (target.some((v) => !Number.isFinite(v))) return REQUEST_TIMEOUT_MS
+  const v = speed == null ? 1 : Number(speed)
+  if (!Number.isFinite(v) || v <= 0) return REQUEST_TIMEOUT_MS
+  const current =
+    Array.isArray(currentQ) && currentQ.length === target.length
+      ? currentQ.map(Number)
+      : null
+  const travel =
+    current && current.every((x) => Number.isFinite(x))
+      ? Math.max(...target.map((t, i) => Math.abs(t - current[i])))
+      : Math.max(...target.map((t) => Math.abs(t))) + Math.PI
+  const needed =
+    (travel / (v * JOINT_SPEED_LIMIT_RAD_S)) * 1000 +
+    JOINT_MOVE_TIMEOUT_MARGIN_MS +
+    COMMAND_TIMEOUT_HEADROOM_MS +
+    REQUEST_TIMEOUT_HEADROOM_MS
+  return Math.max(REQUEST_TIMEOUT_MS, Math.ceil(needed))
+}
+
+/** 轨迹回放 socket 兜底比 daemon 服务端预算（duration/speed + 60s）再晚 15s。 */
+const TRAJECTORY_REPLAY_TIMEOUT_HEADROOM_MS = 75_000
+
+/**
+ * `trajectory_replay` 的 socket 兜底超时（毫秒）：按整条轨迹的记录时长与回放倍率估算。
+ * 空列表或时间戳非法时退回默认值（daemon 会当场拒绝，不需要为一条坏请求等更久）。
+ */
+export function trajectoryReplayTimeoutMs(samples: unknown, speed: unknown = 1): number {
+  if (!Array.isArray(samples) || samples.length === 0) return REQUEST_TIMEOUT_MS
+  const first = samples[0] as { t?: unknown } | null | undefined
+  const last = samples[samples.length - 1] as { t?: unknown } | null | undefined
+  const t0 = typeof first?.t === 'number' ? first.t : Number.NaN
+  const t1 = typeof last?.t === 'number' ? last.t : Number.NaN
+  const s = speed == null ? 1 : Number(speed)
+  if (!Number.isFinite(t0) || !Number.isFinite(t1) || !Number.isFinite(s) || s <= 0) {
+    return REQUEST_TIMEOUT_MS
+  }
+  const durationMs = (t1 - t0) * 1000
+  if (!Number.isFinite(durationMs) || durationMs <= 0) return REQUEST_TIMEOUT_MS
+  return Math.max(
+    REQUEST_TIMEOUT_MS,
+    Math.round(durationMs / s) + TRAJECTORY_REPLAY_TIMEOUT_HEADROOM_MS,
+  )
+}
+
+/** 归一化 `trajectory_progress` 帧；认不出的相位退成 `stream`，字段全部防守式取数。 */
+export function normalizeTrajectoryReplayProgress(raw: unknown): TrajectoryReplayProgress {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  const phase: TrajectoryReplayPhase =
+    r.phase === 'approach' || r.phase === 'stream' || r.phase === 'hold' ? r.phase : 'stream'
+  return {
+    phase,
+    current: finiteNum(r.current),
+    total: finiteNum(r.total),
+    elapsedMs: finiteNum(r.elapsedMs),
+    durationMs: finiteNum(r.durationMs),
+  }
+}
+
+/** 归一化 `trajectory_replay` 的终局应答。 */
+export function normalizeTrajectoryReplayResult(raw: unknown): TrajectoryReplayResult {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  return {
+    frames: finiteNum(r.frames),
+    lateTicks: finiteNum(r.lateTicks),
+    elapsedMs: finiteNum(r.elapsedMs),
+    interrupted: r.interrupted === true,
+    total: finiteNum(r.total),
+  }
+}
+
+/** 归一化 `trajectory_record_progress` 帧。 */
+export function normalizeTrajectoryRecordProgress(raw: unknown): TrajectoryRecordProgress {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  return {
+    count: finiteNum(r.count),
+    elapsedMs: finiteNum(r.elapsedMs),
+  }
+}
+
+/** 归一化 `trajectory_record` 的终局应答；非法采样点被丢弃。 */
+export function normalizeTrajectoryRecordResult(raw: unknown): TrajectoryRecordResult {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  const samples: TrajectoryReplaySample[] = []
+  if (Array.isArray(r.samples)) {
+    for (const item of r.samples) {
+      if (!item || typeof item !== 'object') continue
+      const s = item as Record<string, unknown>
+      if (typeof s.t !== 'number' || !Number.isFinite(s.t)) continue
+      if (!Array.isArray(s.q) || !Array.isArray(s.dq)) continue
+      if (s.q.length === 0 || s.q.length !== s.dq.length) continue
+      if (!s.q.every((v) => typeof v === 'number' && Number.isFinite(v))) continue
+      if (!s.dq.every((v) => typeof v === 'number' && Number.isFinite(v))) continue
+      samples.push({
+        t: s.t,
+        q: [...(s.q as number[])],
+        dq: [...(s.dq as number[])],
+      })
+    }
+  }
+  return {
+    samples,
+    count: samples.length,
+    durationMs: finiteNum(r.durationMs),
+  }
+}
+
+/**
+ * `trajectory_record` 的 socket 兜底超时（毫秒）：daemon 侧上限 60000 点 @100Hz =
+ * 600s，加 60s 余量（与 server 的 `TRAJECTORY_RECORD_TIMEOUT_S` 对齐）。
+ */
+export const TRAJECTORY_RECORD_TIMEOUT_MS = 660_000
+
 function arraysEqual(a: number[] | undefined, b: number[] | undefined) {
   if (a === b) return true
   if (!a || !b || a.length !== b.length) return false
@@ -188,6 +356,10 @@ function arraysEqual(a: number[] | undefined, b: number[] | undefined) {
 
 function num(v: unknown): number {
   return typeof v === 'number' && !Number.isNaN(v) ? v : 0
+}
+
+function finiteNum(v: unknown): number {
+  return typeof v === 'number' && Number.isFinite(v) ? v : 0
 }
 
 function numArray(v: unknown): number[] {
@@ -209,14 +381,18 @@ export class MotionSupersededError extends Error {
 }
 
 export function isMotionSuperseded(err: unknown): boolean {
-  if (!!err && typeof err === 'object' && (err as { superseded?: unknown }).superseded === true) {
-    return true
-  }
+  if (!err || typeof err !== 'object') return false
+  const e = err as { superseded?: unknown; kind?: unknown; err?: unknown }
+  if (e.superseded === true) return true
+  if (e.kind === 'MotionSupersededError') return true
   // daemon 的接管队列用 `MotionSupersededError` 结算**被替换的排队命令** ——
-  // 它同样不是操作员要看的失败。这里认 `err.kind` 而不是本地序号：多客户端
-  // 或"最新那条恰好被替换"时，序号可能还是当前这条（issue #281）。
-  return !!err && typeof err === 'object' &&
-    (err as CommandError).err?.kind === 'MotionSupersededError'
+  // 它同样不是操作员要看的失败 (issue #281)。嵌套的 `err.kind` 是 WS 错误
+  // 信封的形状；`e.kind` 是笛卡尔/直接错误对象的形状。
+  return (
+    !!e.err &&
+    typeof e.err === 'object' &&
+    (e.err as { kind?: unknown }).kind === 'MotionSupersededError'
+  )
 }
 
 /**
@@ -359,6 +535,11 @@ export class ArmClient {
   // 一组订阅者，帧到了就通知。
   private firmwareProgressListeners = new Set<(p: FirmwareProgress) => void>()
   private firmwareResultListeners = new Set<(r: FirmwareResult) => void>()
+  // 轨迹回放的逐样本进度同样走广播帧：长 RPC 期间 daemon 按 100Hz 流式回放，进度帧
+  // 与 `trajectory_replay` 的终局应答分开到达。
+  private trajectoryProgressListeners = new Set<(p: TrajectoryReplayProgress) => void>()
+  // 轨迹录制进度同样走广播帧 (`trajectory_record_progress`)。
+  private trajectoryRecordProgressListeners = new Set<(p: TrajectoryRecordProgress) => void>()
 
   /** `hello` 帧只来一条，存下来供激活时填写诊断信息（见 `versions`）。 */
   private _hello: HelloInfo | null = null
@@ -410,6 +591,14 @@ export class ArmClient {
     this.socket.onFrame('firmware_result', (msg) => {
       const r = normalizeFirmwareResult(msg)
       for (const l of [...this.firmwareResultListeners]) l(r)
+    })
+    this.socket.onFrame('trajectory_progress', (msg) => {
+      const p = normalizeTrajectoryReplayProgress(msg)
+      for (const l of [...this.trajectoryProgressListeners]) l(p)
+    })
+    this.socket.onFrame('trajectory_record_progress', (msg) => {
+      const p = normalizeTrajectoryRecordProgress(msg)
+      for (const l of [...this.trajectoryRecordProgressListeners]) l(p)
     })
     this.socket.onLifecycle((s) => {
       if (s === 'connecting' || s === 'reconnecting' || s === 'error' || s === 'disconnected') {
@@ -655,8 +844,33 @@ export class ArmClient {
    */
   movej(q: number[], speed?: number, opts?: { supersede?: boolean }): Promise<unknown> {
     const params = speed == null ? { q } : { q, speed }
+    const timeoutMs = jointMoveTimeoutMs(q, this._state?.q, speed ?? 1)
     return this._guardMotion(
-      () => this._sendCmd('movej', opts?.supersede ? { ...params, supersede: true } : params),
+      () => this._sendCmd(
+        'movej',
+        opts?.supersede ? { ...params, supersede: true } : params,
+        timeoutMs,
+      ),
+      opts?.supersede === true,
+    )
+  }
+
+  /**
+   * 同步关节运动：所有关节由同一条路径标量驱动，同一拍到达。
+   *
+   * 与 {@link movej} 的区别只在轨迹形状：`movej` 每轴一条独立 S 曲线，先到先停；
+   * `movej_sync` 用最慢轴定速，保证全关节同时到位。回零点与就绪姿态需要这个保证。
+   * 默认仍受运动互斥；`supersede: true` 与 `movej` 一样走接管通道。
+   */
+  movejSync(q: number[], speed?: number, opts?: { supersede?: boolean }): Promise<unknown> {
+    const params = speed == null ? { q } : { q, speed }
+    const timeoutMs = jointMoveTimeoutMs(q, this._state?.q, speed ?? 1)
+    return this._guardMotion(
+      () => this._sendCmd(
+        'movej_sync',
+        opts?.supersede ? { ...params, supersede: true } : params,
+        timeoutMs,
+      ),
       opts?.supersede === true,
     )
   }
@@ -669,6 +883,12 @@ export class ArmClient {
     )
   }
 
+  /** 笛卡尔多路点运动：1..32 个 6 元组位姿，由固件依次规划。 */
+  movePath(poses: Pose6[], speed?: number): Promise<unknown> {
+    const params = speed == null ? { poses } : { poses, speed }
+    return this._guardMotion(() => this._sendCmd('move_path', params))
+  }
+
   /**
    * 受控停止点动：让 daemon 发一条 `movej` 到最近一帧状态的关节角。
    *
@@ -679,6 +899,70 @@ export class ArmClient {
    */
   stopJog(speed?: number): Promise<unknown> {
     return this._sendCmd('stop_jog', speed == null ? {} : { speed })
+  }
+
+  /**
+   * 流式轨迹回放：把整条带时间戳/速度的采样一次交给 daemon，由 daemon 按记录节奏插值
+   * 并以 `joint_follow` 100Hz 下发（固件算重力/限位前馈）。长 RPC，socket 兜底超时按
+   * 回放时长/倍率计算；`_guardMotion` 让普通运动在本地就看到互斥。
+   */
+  trajectoryReplay(
+    samples: TrajectoryReplaySample[],
+    speed = 1,
+  ): Promise<TrajectoryReplayResult> {
+    const timeoutMs = trajectoryReplayTimeoutMs(samples, speed)
+    return this._guardMotion(async () => {
+      const raw = await this._sendCmd('trajectory_replay', { samples, speed }, timeoutMs)
+      return normalizeTrajectoryReplayResult(raw)
+    })
+  }
+
+  /**
+   * 停止流式回放。与 {@link stopJog} 同理**不走 `_guardMotion`**：调用时回放 RPC 正在途，
+   * `_motionPending` 本来就是 true，走守卫只会在本地被拒、机械臂继续走完整条轨迹。
+   * daemon 收到后停流并等待保持指令确认（最长 15s），socket 兜底 30s。
+   */
+  async trajectoryStop(): Promise<{ stopped: boolean }> {
+    const raw = await this._sendCmd('trajectory_stop', {}, 30_000)
+    const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+    return { stopped: r.stopped === true }
+  }
+
+  /** 订阅轨迹回放进度帧。返回退订函数。 */
+  onTrajectoryProgress(cb: (p: TrajectoryReplayProgress) => void): () => void {
+    this.trajectoryProgressListeners.add(cb)
+    return () => {
+      this.trajectoryProgressListeners.delete(cb)
+    }
+  }
+
+  /**
+   * 录制示教轨迹：daemon 在零重力下按 100Hz 采样 SDK 状态帧，阻塞到
+   * {@link trajectoryRecordStop}（或 60000 点上限）后返回本轮全部采样。
+   * 不走 `_guardMotion`：daemon 侧独占准入，零重力下本地 `_motionPending`
+   * 也不该拦住录制。
+   */
+  async trajectoryRecord(): Promise<TrajectoryRecordResult> {
+    const raw = await this._sendCmd('trajectory_record', {}, TRAJECTORY_RECORD_TIMEOUT_MS)
+    return normalizeTrajectoryRecordResult(raw)
+  }
+
+  /**
+   * 停止轨迹录制。与 {@link trajectoryStop} 同理**不走 `_guardMotion`**：
+   * 调用时录制 RPC 正在途，走守卫只会在本地被拒。
+   */
+  async trajectoryRecordStop(): Promise<{ stopped: boolean }> {
+    const raw = await this._sendCmd('trajectory_record_stop', {}, 30_000)
+    const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+    return { stopped: r.stopped === true }
+  }
+
+  /** 订阅轨迹录制进度帧。返回退订函数。 */
+  onTrajectoryRecordProgress(cb: (p: TrajectoryRecordProgress) => void): () => void {
+    this.trajectoryRecordProgressListeners.add(cb)
+    return () => {
+      this.trajectoryRecordProgressListeners.delete(cb)
+    }
   }
 
   async setSpeed(percent: number): Promise<unknown> {
@@ -957,8 +1241,9 @@ export class ArmClient {
     }
   }
 
-  private _sendCmd(m: string, p?: Record<string, unknown>): Promise<unknown> {
-    return this.socket.sendCmd(m, p)
+  private _sendCmd(m: string, p?: Record<string, unknown>,
+                   timeoutMs?: number): Promise<unknown> {
+    return this.socket.sendCmd(m, p, timeoutMs)
   }
 
   private _clearState() {

@@ -34,12 +34,13 @@ litearm-python ──USB CDC (1d50:606f)──> STM32 ──CAN──> 电机
   的原始模型，再减面成预览后放进 `dist/`；原始模型与预览都不入本仓，首次构建需要网络。
   守护进程只负责把 `dist/` 整个托管出去，模型的部分它不参与 ——
   取回、钉版本与减面见[主 README 的「机器人模型」一节](../README.md#the-robot-model)。
-- **两个 SDK 都不在 PyPI 上**（`litearm` / `litegrip`），它们以 git submodule 的形式
-  随本仓（`sdk/`，版本由 tag 钉住），在仓库根目录一条命令取回并安装：
+- **SDK 与轨迹工具库都不在 PyPI 上**（`litearm` / `litegrip` / `litearm_tool_trajectory`），
+  它们以 git submodule 的形式随本仓（`sdk/`，版本由 tag 钉住），在仓库根目录一条命令
+  取回并安装：
 
 ```bash
 make sdk                          # = git submodule update --init --recursive
-                                  #   + pip install ./sdk/litearm-python ./sdk/litegrip-python
+                                  #   + pip install ./sdk/litearm-python ./sdk/litegrip-python ./sdk/litearm-tool-trajectory
 pip install -e "daemon[test]"
 ```
 
@@ -512,7 +513,7 @@ SHA-256、校验尺寸与哈希，然后按安装形态走两条路径:
 `packaging/sign_update_manifest.py` 完成；私钥只在发布 secret 里。
 
 **强制更新。** 清单的 `minimumVersion` 高于当前版本时，`required` 为真；daemon 拒绝
-`enable`/`home`/`movej`/`movel`/`reset`/`zero_g_start` 与夹爪运动命令，返回
+`enable`/`home`/`movej`/`movej_sync`/`movel`/`move_path`/`reset`/`zero_g_start` 与夹爪运动命令，返回
 `UpdateRequiredError`。急停、失能、只读与固件命令不受影响。`minimumVersion` 不能高于
 清单自身的 `version`：否则装完仍然低于最低版本，运动会被永久锁死。生成器会拒绝这种
 清单；daemon 也会忽略无法满足的最低版本。

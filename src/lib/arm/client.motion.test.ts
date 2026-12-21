@@ -56,7 +56,7 @@ class FakeWebSocket {
   }
 }
 
-const { ArmClient, isMotionSuperseded } = await import('./client')
+const { ArmClient, isMotionSuperseded, jointMoveTimeoutMs } = await import('./client')
 
 /** 建一个已通过 WS 握手、daemon 报 connected 的客户端。 */
 function connectedClient() {
@@ -108,6 +108,49 @@ describe('ArmClient motion mutex and notify throttle', () => {
     expect(nextFrame).toMatchObject({ m: 'movej', p: { q: [0.2] } })
     ws.receive({ t: 'res', id: nextFrame.id, ok: true, v: null })
     await next
+    expect(client.motionBusy).toBe(false)
+  })
+
+  it('sends movej_sync and releases the mutex on its reply', async () => {
+    const { client, ws } = connectedClient()
+    const inFlight = client.movejSync([0.1, 0, 0, 0, 0, 0, 0], 0.1)
+    expect(client.motionBusy).toBe(true)
+
+    const frame = ws.lastFrame('cmd')!
+    expect(frame).toMatchObject({
+      m: 'movej_sync',
+      p: { q: [0.1, 0, 0, 0, 0, 0, 0], speed: 0.1 },
+    })
+    ws.receive({ t: 'res', id: frame.id, ok: true, v: null })
+    await inFlight
+    expect(client.motionBusy).toBe(false)
+  })
+
+  it('lets a superseding movej_sync carry the takeover flag', async () => {
+    const { client, ws } = connectedClient()
+    const inFlight = client.movejSync([0.2], 0.4, { supersede: true })
+    const frame = ws.lastFrame('cmd')!
+    expect(frame).toMatchObject({
+      m: 'movej_sync',
+      p: { q: [0.2], speed: 0.4, supersede: true },
+    })
+    ws.receive({ t: 'res', id: frame.id, ok: true, v: null })
+    await inFlight
+  })
+
+  it('sends move_path with the pose list and releases the mutex on its reply', async () => {
+    const { client, ws } = connectedClient()
+    const poses = [
+      [0.3, 0, 0.4, 3.1416, 0, 0],
+      [0.31, 0, 0.4, 3.1416, 0, 0],
+    ] as [number, number, number, number, number, number][]
+    const inFlight = client.movePath(poses, 0.3)
+    expect(client.motionBusy).toBe(true)
+
+    const frame = ws.lastFrame('cmd')!
+    expect(frame).toMatchObject({ m: 'move_path', p: { poses, speed: 0.3 } })
+    ws.receive({ t: 'res', id: frame.id, ok: true, v: null })
+    await inFlight
     expect(client.motionBusy).toBe(false)
   })
 
@@ -241,6 +284,36 @@ describe('ArmClient motion mutex and notify throttle', () => {
     const err = await move.then(() => null, (e) => e)
     expect(isMotionSuperseded(err)).toBe(true)
     expect(client.motionBusy).toBe(false)
+  })
+
+  it('extends the request timeout for slow long joint moves', () => {
+    // 小行程 / 高速保留默认兜底。
+    expect(jointMoveTimeoutMs([0.1, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0], 0.5)).toBe(75_000)
+    // 1% 倍率走 3 rad：3 / (0.01 × 1.75) ≈ 171s，加上余量后必须远超 75s。
+    const slow = jointMoveTimeoutMs([-3, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0], 0.01)
+    expect(slow).toBeGreaterThan(171_000)
+    // 缺当前关节角时按保守行程估算，不低于默认值。
+    expect(jointMoveTimeoutMs([-3, 0, 0, 0, 0, 0, 0], null, 0.01)).toBeGreaterThan(75_000)
+  })
+
+  it('recognizes a daemon MotionSupersededError as superseded, not a failure', async () => {
+    const { client, ws } = connectedClient()
+    const inFlight = client.movePath([[0.3, 0, 0.4, 0, 0, 0]], 0.3)
+    const frame = ws.lastFrame('cmd')!
+    ws.receive({
+      t: 'res', id: frame.id, ok: false,
+      err: { kind: 'MotionSupersededError', msg: '这条笛卡尔请求被固件的另一条请求取代' },
+    })
+    const err = await inFlight.then(() => null, (e) => e)
+    expect(isMotionSuperseded(err)).toBe(true)
+    expect(client.motionBusy).toBe(false)
+
+    // 客户端标记与 daemon 错误对象两种形状都要认；别的错误不能误判。
+    expect(isMotionSuperseded({ superseded: true })).toBe(true)
+    expect(isMotionSuperseded({ kind: 'MotionSupersededError' })).toBe(true)
+    expect(isMotionSuperseded({ err: { kind: 'MotionSupersededError' } })).toBe(true)
+    expect(isMotionSuperseded({ err: { kind: 'MotionBusyError' } })).toBe(false)
+    expect(isMotionSuperseded(null)).toBe(false)
   })
 
   it('walks the reconnect backoff up to the 30s clamp', async () => {

@@ -1,21 +1,12 @@
-import { useState } from 'react'
 import { Feather, House, Power, RotateCcw, Target, TriangleAlert } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
 import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
 import { Toggle } from '@/components/ui/toggle'
-import { Slider } from '@/components/ui/slider'
 
-/** 表格 R-MP-02 的额定关节速度；J1–J4 与 J5–J7 分两档。 */
-const RATED_J1_J4_DEG_S = 180
-const RATED_J5_J7_DEG_S = 225
-
-const formatDeg = (v: number) => (Number.isInteger(v) ? String(v) : v.toFixed(1))
-
-/** 一行六颗等宽大按钮（使能 / 零重力 / 复位 / 清除故障 / 回零点 / 就绪姿态），撑满卡片宽度
- *  —— 就是速度滑条上方那一行。顺序按操作性质分组：两颗开关在前、两颗故障恢复居中、
+/** 一行六颗等宽大按钮（使能 / 零重力 / 复位 / 清除故障 / 回零点 / 就绪姿态），撑满卡片宽度。
+ *  顺序按操作性质分组：两颗开关在前、两颗故障恢复居中、
  *  两颗运动指令在后，不加分隔线。图标取自夹爪面板已经用熟的那一套（电源／羽毛／回转／
  *  警告三角／房子），同一个动作用同一个字形。
  *  皮肤全部交给现有 Button / Toggle 变体：扁平纯色、无渐变、无投影，尺寸与排版只在这里加。
@@ -67,8 +58,6 @@ const ZERO_G_BUTTON = cn(
 export function ControlBar({
   enabled,
   toggleEnable,
-  speed,
-  setSpeed,
   faultReason,
   reset,
   clearFault,
@@ -76,11 +65,10 @@ export function ControlBar({
   zeroGravity,
   toggleZeroGravity,
   readyPose,
+  motionLocked = false,
 }: {
   enabled: boolean
   toggleEnable: () => void
-  speed: number
-  setSpeed: (v: number) => void
   faultReason: string | null
   /** 复位控制器（`reset`）：清锁存故障并把轨迹参考重新锚定到当前位姿。 */
   reset: () => void
@@ -91,32 +79,11 @@ export function ControlBar({
   zeroGravity: boolean
   toggleZeroGravity: () => void
   readyPose: () => void
+  /** 示教轨迹回放进行中：锁定零重力、回零点与就绪姿态这些运动入口。 */
+  motionLocked?: boolean
 }) {
   const { t } = useTranslation('solo')
-
-  // 速度滑条只接受 (0,1]：0% 会被服务端拒绝，所以步进器把下限钳在 1。
-  const nudge = (delta: number) => setSpeed(Math.min(100, Math.max(1, speed + delta)))
-
-  // 百分比是单条运动的倍率；这里把它换算成 J1–J4 / J5–J7 的额定角速度。
-  // 输入框以 J1–J4 的 180°/s 为基准（最保守的一档），失焦/回车才提交，避免输入
-  // “180” 的过程中每敲一个数字就下发一次速度。
-  const j14 = (speed / 100) * RATED_J1_J4_DEG_S
-  const j57 = (speed / 100) * RATED_J5_J7_DEG_S
-  const [degDraft, setDegDraft] = useState<string | null>(null)
-  const shownDeg = degDraft ?? formatDeg(j14)
-
-  const commitDeg = () => {
-    if (degDraft == null) return
-    const draft = degDraft.trim()
-    setDegDraft(null)
-    // 空串/纯空白视为取消，恢复当前速度的换算值；`Number('') === 0` 会把
-    // 清空输入框后失焦误当成输入 0，把速度钳到 1%（PR #279 review）。
-    if (draft === '') return
-    const raw = Number(draft)
-    if (!Number.isFinite(raw)) return
-    const pct = Math.min(100, Math.max(1, Math.round((raw / RATED_J1_J4_DEG_S) * 100)))
-    setSpeed(pct)
-  }
+  const lockedTitle = t('trajectory.motionLocked')
 
   return (
     <Card className="@container flex-none flex-col gap-2.5 rounded-[0.875rem] px-[0.8125rem] py-[0.6875rem]">
@@ -142,7 +109,14 @@ export function ControlBar({
           variant="outline"
           pressed={zeroGravity}
           onPressedChange={toggleZeroGravity}
-          title={zeroGravity ? t('controlBar.zeroGravityOnTitle') : t('controlBar.zeroGravityOffTitle')}
+          disabled={motionLocked}
+          title={
+            motionLocked
+              ? lockedTitle
+              : zeroGravity
+                ? t('controlBar.zeroGravityOnTitle')
+                : t('controlBar.zeroGravityOffTitle')
+          }
           className={ZERO_G_BUTTON}
         >
           <Feather className={ICON} />
@@ -178,7 +152,8 @@ export function ControlBar({
           type="button"
           variant="outline"
           onClick={zeroJoints}
-          title={t('controlBar.homeTitle')}
+          disabled={motionLocked}
+          title={motionLocked ? lockedTitle : t('controlBar.homeTitle')}
           className={BIG_BUTTON}
         >
           <House className={ICON} />
@@ -189,7 +164,8 @@ export function ControlBar({
           type="button"
           variant="outline"
           onClick={readyPose}
-          title={t('controlBar.readyPoseTitle')}
+          disabled={motionLocked}
+          title={motionLocked ? lockedTitle : t('controlBar.readyPoseTitle')}
           className={BIG_BUTTON}
         >
           <Target className={ICON} />
@@ -197,75 +173,14 @@ export function ControlBar({
         </Button>
       </div>
 
-      {/* 第二行：速度值独占一行，滑条 + 步进器 */}
-      <div className="flex items-center gap-[0.5625rem]">
-        <div className="text-[0.84375rem] font-semibold text-ink-strong" title={t('controlBar.speedHint')}>
-          {t('controlBar.speed')}
-        </div>
-        <Slider
-          value={[speed]}
-          min={1}
-          max={100}
-          onValueChange={([v]) => setSpeed(v)}
-          className="min-w-0 flex-1"
-        />
-        <div className="flex flex-none items-center overflow-hidden rounded-[0.5625rem] border border-line-strong">
-          <button
-            type="button"
-            aria-label={t('controlBar.speedDown')}
-            title={t('controlBar.speedDown')}
-            onClick={() => nudge(-1)}
-            className="h-8 w-8 cursor-pointer text-[1rem] leading-none text-muted-foreground transition-colors hover:bg-[var(--hover)] hover:text-foreground"
-          >
-            −
-          </button>
-          <div className="w-[3.25rem] text-center font-mono text-[0.875rem] font-bold text-foreground">
-            {speed}%
-          </div>
-          <button
-            type="button"
-            aria-label={t('controlBar.speedUp')}
-            title={t('controlBar.speedUp')}
-            onClick={() => nudge(1)}
-            className="h-8 w-8 cursor-pointer text-[1rem] leading-none text-muted-foreground transition-colors hover:bg-[var(--hover)] hover:text-foreground"
-          >
-            +
-          </button>
-        </div>
-      </div>
-
-      {/* 第二行：把倍率换算成具体角速度，并允许按 J1–J4 的 °/s 反填。 */}
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <span
-          className="text-[0.6875rem] leading-tight text-muted-foreground"
-          title={t('controlBar.speedHint')}
+      {motionLocked ? (
+        <div
+          data-testid="control-bar-motion-locked"
+          className="flex items-start gap-1.5 rounded-[0.5rem] bg-info-soft px-2.5 py-1.5 text-[0.75rem] leading-[1.4] text-[var(--info)]"
         >
-          {t('controlBar.speedRated', { j14: formatDeg(j14), j57: formatDeg(j57) })}
-        </span>
-        <div className="ml-auto flex flex-none items-center gap-1">
-          <Input
-            type="number"
-            inputMode="decimal"
-            min={1.8}
-            max={180}
-            step={1.8}
-            value={shownDeg}
-            aria-label={t('controlBar.speedUnit')}
-            title={t('controlBar.speedUnitTitle')}
-            onChange={(e) => setDegDraft(e.target.value)}
-            onBlur={commitDeg}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.currentTarget.blur()
-              } else if (e.key === 'Escape') {
-                setDegDraft(null)
-              }
-            }}
-            className="h-7 w-[4.5rem] font-mono text-[0.75rem]"
-          />
-          <span className="text-[0.6875rem] text-muted-foreground">°/s</span>
+          <span>{lockedTitle}</span>
         </div>
-      </div>
+      ) : null}
 
       {faultReason ? (
         <div className="flex items-start gap-1.5 rounded-[0.5rem] bg-danger-soft px-2.5 py-1.5 text-[0.78125rem] leading-[1.4] text-danger">
