@@ -35,6 +35,11 @@ const mocks = vi.hoisted(() => ({
   gripperAvailable: true as boolean | null,
   gripperStatus: 'disconnected' as string,
   gripperState: null as Record<string, unknown> | null,
+  setZeroGravity: vi.fn(),
+}))
+
+vi.mock('@/lib/arm/gripperClient', () => ({
+  gripperClient: { setZeroGravity: mocks.setZeroGravity },
 }))
 
 vi.mock('@/lib/arm/useGripper', () => ({
@@ -312,6 +317,7 @@ beforeEach(async () => {
   mocks.gripperAvailable = true
   mocks.gripperStatus = 'disconnected'
   mocks.gripperState = null
+  mocks.setZeroGravity.mockReset().mockResolvedValue({ ok: true })
   toastMocks.success.mockReset()
   toastMocks.warning.mockReset()
   toastMocks.error.mockReset()
@@ -3087,6 +3093,99 @@ describe('TrajectoryPanel daemon library sync', () => {
         message: 'hold failed',
       }),
       { id: NOTICE_ID },
+    )
+  })
+})
+
+describe('TrajectoryPanel gripper zero gravity during recording', () => {
+  const panel = (overrides: Partial<Parameters<typeof TrajectoryPanel>[0]> = {}) => (
+    <TrajectoryPanel
+      zeroGravity
+      enabled
+      connected
+      fault={false}
+      simMode={false}
+      onEnterZeroGravity={mocks.enterZeroGravity}
+      onExitZeroGravity={mocks.exitZeroGravity}
+      {...overrides}
+    />
+  )
+
+  it('switches the gripper to zero gravity when recording starts and restores holding on stop', async () => {
+    connectGripper()
+    const { rerender } = renderPanel()
+    const rec = startRecordingMock()
+    fireEvent.click(screen.getByTestId('trajectory-record'))
+    expect(mocks.setZeroGravity).toHaveBeenCalledWith(true)
+    expect(screen.queryByTestId('trajectory-gripper-zero-gravity')).toBeNull()
+
+    // The gripper state frame arrives showing zero gravity.
+    connectGripper({ state: 'released' })
+    rerender(panel())
+    expect(screen.getByTestId('trajectory-gripper-zero-gravity')).toBeTruthy()
+
+    fireEvent.click(screen.getByTestId('trajectory-stop'))
+    await resolveDeferred(rec, recordResult([sample(0), sample(0.1)]))
+    await flush()
+    expect(mocks.setZeroGravity).toHaveBeenLastCalledWith(false)
+  })
+
+  it('does not switch a grasping gripper and says why', () => {
+    connectGripper({ state: 'grasping' })
+    renderPanel()
+    startRecordingMock()
+    fireEvent.click(screen.getByTestId('trajectory-record'))
+    expect(mocks.setZeroGravity).not.toHaveBeenCalled()
+    expect(screen.getByTestId('trajectory-gripper-not-zero-gravity')).toBeTruthy()
+  })
+
+  it('restores gripper holding before replaying a trajectory with events', async () => {
+    connectGripper({ state: 'released' })
+    seed([
+      makeTrajectory({
+        id: 'events',
+        events: [{ sampleIndex: 1, action: 'grasp', forceN: 20 }],
+      }),
+    ])
+    renderPanel({ zeroGravity: false })
+    startReplayOnRow('events')
+    await confirmReplay()
+    expect(mocks.setZeroGravity).toHaveBeenCalledWith(false)
+    expect(mocks.trajectoryReplay).toHaveBeenCalledTimes(1)
+  })
+
+  it('asks before discarding an unsaved pending take and keeps it on cancel', async () => {
+    renderPanel()
+    const rec = startRecordingMock()
+    fireEvent.click(screen.getByTestId('trajectory-record'))
+    emitRecordProgress(2, 100)
+    fireEvent.click(screen.getByTestId('trajectory-stop'))
+    await resolveDeferred(rec, recordResult([sample(0), sample(0.1)]))
+    expect(screen.getByTestId('trajectory-pending')).toBeTruthy()
+
+    fireEvent.click(screen.getByTestId('trajectory-record'))
+    expect(screen.getByTestId('trajectory-discard-pending-dialog')).toBeTruthy()
+    expect(mocks.trajectoryRecord).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByTestId('trajectory-discard-pending-cancel'))
+    expect(screen.queryByTestId('trajectory-discard-pending-dialog')).toBeNull()
+    expect(screen.getByTestId('trajectory-pending')).toBeTruthy()
+
+    const second = startRecordingMock()
+    fireEvent.click(screen.getByTestId('trajectory-record'))
+    fireEvent.click(screen.getByTestId('trajectory-discard-pending-confirm'))
+    expect(mocks.trajectoryRecord).toHaveBeenCalledTimes(2)
+    expect(screen.queryByTestId('trajectory-pending')).toBeNull()
+    fireEvent.click(screen.getByTestId('trajectory-stop'))
+    await resolveDeferred(second, recordResult([sample(0), sample(0.1)]))
+  })
+
+  it('shows the recording guidance and the pre-record gripper reason', () => {
+    renderPanel()
+    expect(screen.getByTestId('trajectory-events-guidance').textContent).toBe(
+      i18n.t('solo:trajectory.eventsGuidance'),
+    )
+    expect(screen.getByTestId('trajectory-precheck-reason').textContent).toBe(
+      i18n.t('solo:trajectory.eventsGripperDisconnected'),
     )
   })
 })

@@ -4,6 +4,7 @@ import type { TFunction } from 'i18next'
 import { toast } from 'sonner'
 import {
   AlertTriangle,
+  Feather,
   ListVideo,
   Pencil,
   Play,
@@ -34,6 +35,7 @@ import {
   type TrajectoryReplayProgress,
 } from '@/lib/arm'
 import { useGripperConnection, useGripperState } from '@/lib/arm/useGripper'
+import { gripperClient } from '@/lib/arm/gripperClient'
 import {
   addTrajectory,
   canAddTrajectory,
@@ -315,6 +317,7 @@ export function TrajectoryPanel({
   const [sampleCount, setSampleCount] = useState(0)
   const [elapsedMs, setElapsedMs] = useState(0)
   const [recordingEvents, setRecordingEventsState] = useState<TrajectoryEvent[]>([])
+  const [discardPendingOpen, setDiscardPendingOpen] = useState(false)
   const [graspForceText, setGraspForceText] = useState(String(GRASP_FORCE_DEFAULT_N))
   const [pending, setPending] = useState<{
     samples: TrajectorySample[]
@@ -344,6 +347,14 @@ export function TrajectoryPanel({
   const replayFailedRef = useRef(false)
   const mountedRef = useRef(true)
   const replayStripRef = useRef<HTMLDivElement | null>(null)
+  const gripperAvailableRef = useRef(gripperAvailable)
+  gripperAvailableRef.current = gripperAvailable
+  const gripperStatusRef = useRef(gripperStatus)
+  gripperStatusRef.current = gripperStatus
+  const gripperStateRef = useRef(gripperState)
+  gripperStateRef.current = gripperState
+  /** 录制联动发出的 `set_zero_gravity(true)` 是否还未被观测到/收回（避免停录瞬时的状态帧竞态）。 */
+  const gripperZeroGRequestedRef = useRef(false)
   const enteringZeroGravityRef = useRef(false)
   const enterZeroGravityGenRef = useRef(0)
   const exitingZeroGravityRef = useRef(false)
@@ -373,6 +384,66 @@ export function TrajectoryPanel({
     recordingEventsRef.current = next
     setRecordingEventsState(next)
   }, [])
+
+  /** 夹爪是否连着、使能、无急停/故障（可以接收零重力开关）。 */
+  const gripperCanMove = useCallback(() => {
+    const state = gripperStateRef.current
+    if (gripperAvailableRef.current === false) return false
+    if (gripperStatusRef.current !== 'connected') return false
+    if (!state || state.enabled !== true) return false
+    if (state.state === 'stopped' || state.state === 'fault') return false
+    return state.errorCode === 0 || state.errorCode === 1
+  }, [])
+
+  /** 录制开始时联动夹爪零重力（可反驱）；正在夹持/运动时不切，避免掉件或打断动作。 */
+  const switchGripperToZeroGravity = useCallback(() => {
+    if (!gripperCanMove()) return
+    const state = gripperStateRef.current?.state
+    if (state === 'released') return
+    if (state !== 'holding' && state !== 'ready') return
+    gripperZeroGRequestedRef.current = true
+    void gripperClient.setZeroGravity(true).catch(() => {
+      gripperZeroGRequestedRef.current = false
+      if (mountedRef.current) {
+        notifyTrajectory('warn', t('trajectory.gripperZeroGravityFailed'))
+      }
+    })
+  }, [gripperCanMove, t])
+
+  /** 若夹爪处于（或即将进入）零重力，恢复到持位；失败返回 false。 */
+  const exitGripperZeroGravity = useCallback((): Promise<boolean> => {
+    if (!gripperCanMove()) {
+      gripperZeroGRequestedRef.current = false
+      return Promise.resolve(true)
+    }
+    const state = gripperStateRef.current?.state
+    const shouldExit =
+      state === 'released' ||
+      (gripperZeroGRequestedRef.current && (state === 'holding' || state === 'ready'))
+    if (!shouldExit) {
+      if (state !== 'holding' && state !== 'ready' && state !== 'released') {
+        gripperZeroGRequestedRef.current = false
+      }
+      return Promise.resolve(true)
+    }
+    gripperZeroGRequestedRef.current = false
+    return gripperClient.setZeroGravity(false).then(
+      () => true,
+      () => false,
+    )
+  }, [gripperCanMove])
+
+  /** 停录/中止时 best-effort 恢复夹爪持位，失败时按需提示。 */
+  const restoreGripperHolding = useCallback(
+    (failureMessage?: string) => {
+      void exitGripperZeroGravity().then((ok) => {
+        if (!ok && mountedRef.current && failureMessage) {
+          notifyTrajectory('warn', failureMessage)
+        }
+      })
+    },
+    [exitGripperZeroGravity],
+  )
 
   const cancelReplay = useCallback((tryStopArm = false) => {
     const wasActive = replayingRef.current !== null
@@ -445,13 +516,14 @@ export function TrajectoryPanel({
     setSampleCount(0)
     setElapsedMs(0)
     setRecordingEvents([])
+    void exitGripperZeroGravity()
     if (tryStopArm && connectedRef.current && !simModeRef.current) {
       void armClient.trajectoryRecordStop().catch((err) => {
         console.warn('trajectory record stop failed', err)
       })
     }
     return true
-  }, [setRecordingEvents])
+  }, [setRecordingEvents, exitGripperZeroGravity])
 
   // 录制进度帧来自 daemon (SDK 100Hz 状态帧); 不在录制中时忽略迟到帧。
   useEffect(() => {
@@ -555,8 +627,9 @@ export function TrajectoryPanel({
           console.warn('trajectory record stop failed', err)
         })
       }
+      if (wasRecording) void exitGripperZeroGravity()
     }
-  }, [])
+  }, [exitGripperZeroGravity])
 
   const beginRecording = () => {
     if (replayingRef.current !== null || exitingZeroGravityRef.current) return
@@ -654,7 +727,29 @@ export function TrajectoryPanel({
         return
       }
     }
+    switchGripperToZeroGravity()
     beginRecording()
+  }
+
+  /** 点「录制」：若有未保存的待保存轨迹，先确认再丢弃，避免静默清掉已标记事件。 */
+  const requestStartRecording = () => {
+    if (
+      replayingRef.current !== null ||
+      recordingRef.current ||
+      enteringZeroGravityRef.current ||
+      exitingZeroGravityRef.current
+    )
+      return
+    if (pending) {
+      setDiscardPendingOpen(true)
+      return
+    }
+    void startRecording()
+  }
+
+  const confirmDiscardPendingAndRecord = () => {
+    setDiscardPendingOpen(false)
+    void startRecording()
   }
 
   const stopRecording = () => {
@@ -676,6 +771,7 @@ export function TrajectoryPanel({
         return
       }
       if (!mountedRef.current || recordGenerationRef.current !== gen) return
+      restoreGripperHolding(t('trajectory.gripperHoldingRestoreFailed'))
       // 停止确认后自动退出零重力（错误由 hook 的 exitZeroGravity 统一提示）。
       if (
         zeroGravityRef.current &&
@@ -895,6 +991,9 @@ export function TrajectoryPanel({
   const gripperGateAllowsOpen = gripperGate === 'READY' || gripperGate === 'TEMPLATE'
   const gripperOpenReady = gripperBaseReady && gripperGateAllowsOpen
   const gripperGraspReady = gripperBaseReady && gripperGateAllowsGrasp
+  const gripperReleased = gripperState?.state === 'released'
+  const gripperBusyOrGrasping =
+    gripperState?.state === 'grasping' || gripperState?.state === 'moving'
   const gripperEventReason = (() => {
     if (gripperAvailable === false) return t('trajectory.eventsUnsupported')
     if (!gripperConnected) return t('trajectory.eventsGripperDisconnected')
@@ -977,6 +1076,20 @@ export function TrajectoryPanel({
     replayFailedRef.current = false
     setReplayFailed(false)
     setReplayFailure(null)
+    if (
+      trajectoryEvents(trajectory).length > 0 &&
+      (gripperStateRef.current?.state === 'released' || gripperZeroGRequestedRef.current)
+    ) {
+      const restored = await exitGripperZeroGravity()
+      if (replayGenerationRef.current !== gen) return
+      if (!restored) {
+        replayingRef.current = null
+        setReplayingId(null)
+        onReplayActiveChangeRef.current?.(false)
+        notifyTrajectory('danger', t('trajectory.gripperRestoreBeforeReplayFailed'))
+        return
+      }
+    }
     setProgressName(trajectory.name)
 
     const durationMs = trajectoryDurationMs(trajectory)
@@ -1192,7 +1305,7 @@ export function TrajectoryPanel({
               type="button"
               size="sm"
               data-testid="trajectory-record"
-              onClick={() => void startRecording()}
+              onClick={requestStartRecording}
               disabled={!armReady || replayFlowBusy || enteringZeroGravity}
               aria-busy={enteringZeroGravity ? true : undefined}
               title={
@@ -1220,6 +1333,30 @@ export function TrajectoryPanel({
           )}
         </div>
       </div>
+
+      <div
+        data-testid="trajectory-events-guidance"
+        className="rounded-[0.5625rem] border border-line-soft bg-muted/20 px-2.5 py-1.5 text-[0.71875rem] leading-snug text-muted-foreground"
+      >
+        {t('trajectory.eventsGuidance')}
+      </div>
+
+      {!recording && armReady && gripperReasonText ? (
+        <div
+          data-testid="trajectory-gripper-precheck"
+          className="flex items-start gap-1.5 rounded-[0.5625rem] border border-warn-line bg-warn-soft px-2.5 py-1.5 text-[0.71875rem] leading-snug text-warn"
+        >
+          <AlertTriangle className="mt-px size-3.5 flex-none" />
+          <span className="min-w-0 flex-1">
+            <span data-testid="trajectory-precheck-reason">{gripperReasonText}</span>
+            {gripperEventReason ? (
+              <span className="mt-0.5 block opacity-90">
+                {t('trajectory.eventsPrereqHint')}
+              </span>
+            ) : null}
+          </span>
+        </div>
+      ) : null}
 
       {recording ? (
         <div
@@ -1286,13 +1423,37 @@ export function TrajectoryPanel({
           >
             {t('trajectory.markRelease')}
           </Button>
-          {!gripperGraspReady || !gripperOpenReady || !graspForceValid ? (
-            <span
-              data-testid="trajectory-gripper-reason"
-              className="min-w-0 basis-full text-[0.6875rem] leading-snug text-muted-foreground"
+          {gripperReleased ? (
+            <div
+              data-testid="trajectory-gripper-zero-gravity"
+              className="flex min-w-0 basis-full items-start gap-1.5 rounded-[0.5rem] border border-primary/30 bg-primary/10 px-2 py-1.5 text-[0.71875rem] leading-snug text-primary"
             >
-              {gripperReasonText}
-            </span>
+              <Feather className="mt-px size-3.5 flex-none" />
+              <span className="min-w-0 flex-1">
+                {t('trajectory.eventsGripperZeroGravityActive')}
+              </span>
+            </div>
+          ) : gripperBaseReady && gripperBusyOrGrasping ? (
+            <div
+              data-testid="trajectory-gripper-not-zero-gravity"
+              className="flex min-w-0 basis-full items-start gap-1.5 rounded-[0.5rem] border border-warn-line bg-warn-soft px-2 py-1.5 text-[0.71875rem] leading-snug text-warn"
+            >
+              <AlertTriangle className="mt-px size-3.5 flex-none" />
+              <span className="min-w-0 flex-1">
+                {t('trajectory.eventsGripperNotZeroGravity')}
+              </span>
+            </div>
+          ) : null}
+          {!gripperGraspReady || !gripperOpenReady || !graspForceValid ? (
+            <div className="flex min-w-0 basis-full items-start gap-1.5 rounded-[0.5rem] border border-warn-line bg-warn-soft px-2 py-1.5 text-[0.71875rem] leading-snug text-warn">
+              <AlertTriangle className="mt-px size-3.5 flex-none" />
+              <span
+                data-testid="trajectory-gripper-reason"
+                className="min-w-0 flex-1"
+              >
+                {gripperReasonText}
+              </span>
+            </div>
           ) : null}
           {recordingEvents.length > 0 ? (
             <div
@@ -1825,6 +1986,45 @@ export function TrajectoryPanel({
               {zeroGravity
                 ? t('trajectory.exitZeroGravityAndReplay')
                 : t('trajectory.replayConfirmAction')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={discardPendingOpen && pending !== null}
+        onOpenChange={(open) => {
+          if (!open) setDiscardPendingOpen(false)
+        }}
+      >
+        <DialogContent data-testid="trajectory-discard-pending-dialog">
+          <DialogHeader>
+            <DialogTitle>{t('trajectory.pendingDiscardTitle')}</DialogTitle>
+            <DialogDescription>
+              {t('trajectory.pendingDiscardBody', {
+                points: pending?.samples.length ?? 0,
+                events: pending?.events.length ?? 0,
+              })}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="trajectory-discard-pending-cancel"
+              onClick={() => setDiscardPendingOpen(false)}
+            >
+              {t('trajectory.cancel')}
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              data-testid="trajectory-discard-pending-confirm"
+              onClick={confirmDiscardPendingAndRecord}
+            >
+              {t('trajectory.pendingDiscardConfirm')}
             </Button>
           </DialogFooter>
         </DialogContent>
