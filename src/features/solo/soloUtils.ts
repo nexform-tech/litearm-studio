@@ -337,14 +337,17 @@ export function describeReadyPoseError(t: Translate, failure: ReadyPoseValidatio
   }
 }
 
-/** 读回本地保存的就绪姿态记录。没存过、版本不符、JSON 损坏、字段不合法一律回退默认。 */
+/** 读回本地保存的就绪姿态记录。没存过、版本不符、JSON 损坏、字段不合法一律回退默认。
+ *  ⚠ 默认参数不能写成 `= globalThis.localStorage`：某些隐私模式下连读这个属性都会抛，
+ *  求值发生在函数体之外，try/catch 接不住，渲染会直接崩。属性访问放在 try 里面。 */
 export function readStoredReadyPose(
-  storage: Pick<Storage, 'getItem'> | undefined = globalThis.localStorage,
+  storage?: Pick<Storage, 'getItem'>,
 ): StoredReadyPose {
   const fallback: StoredReadyPose = { custom: false, joints: null }
-  if (!storage) return fallback
   try {
-    const raw = storage.getItem(READY_POSE_STORAGE_KEY)
+    const store = storage ?? globalThis.localStorage
+    if (!store) return fallback
+    const raw = store.getItem(READY_POSE_STORAGE_KEY)
     if (!raw) return fallback
     const parsed: unknown = JSON.parse(raw)
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return fallback
@@ -364,17 +367,19 @@ export function readStoredReadyPose(
   }
 }
 
-/** 写入就绪姿态记录（自定义或恢复默认），返回是否成功。不发送任何运动指令。 */
+/** 写入就绪姿态记录（自定义或恢复默认），返回是否成功。不发送任何运动指令。
+ *  同 {@link readStoredReadyPose}：`localStorage` 属性访问必须在 try 内。 */
 export function writeStoredReadyPose(
   pose: StoredReadyPose,
-  storage: Pick<Storage, 'setItem'> | undefined = globalThis.localStorage,
+  storage?: Pick<Storage, 'setItem'>,
 ): boolean {
-  if (!storage) return false
   try {
+    const store = storage ?? globalThis.localStorage
+    if (!store) return false
     const record = pose.custom
       ? { version: READY_POSE_STORAGE_VERSION, custom: true, joints: pose.joints ?? [] }
       : { version: READY_POSE_STORAGE_VERSION, custom: false }
-    storage.setItem(READY_POSE_STORAGE_KEY, JSON.stringify(record))
+    store.setItem(READY_POSE_STORAGE_KEY, JSON.stringify(record))
     return true
   } catch {
     return false

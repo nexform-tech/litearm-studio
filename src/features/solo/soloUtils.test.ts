@@ -298,6 +298,35 @@ describe('ready/folded pose validation and persistence (issue #291)', () => {
     expect(readStoredReadyPose(make(JSON.stringify([1, 2, 3])))).toEqual(fallback)
   })
 
+  it('returns false from writeStoredReadyPose when storage throws and falls back on read errors', () => {
+    const failingWrite = {
+      getItem: () => null,
+      setItem: () => { throw new Error('QuotaExceededError') },
+    }
+    expect(writeStoredReadyPose({ custom: true, joints: custom }, failingWrite)).toBe(false)
+    expect(readStoredReadyPose({ getItem: () => { throw new Error('denied') } })).toEqual({
+      custom: false,
+      joints: null,
+    })
+  })
+
+  it('survives a localStorage getter that throws', () => {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+    expect(descriptor?.configurable).toBe(true)
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      get() {
+        throw new Error('storage disabled')
+      },
+    })
+    try {
+      expect(readStoredReadyPose()).toEqual({ custom: false, joints: null })
+      expect(writeStoredReadyPose({ custom: true, joints: custom })).toBe(false)
+    } finally {
+      if (descriptor) Object.defineProperty(globalThis, 'localStorage', descriptor)
+    }
+  })
+
   it('resolves a custom pose for the matching arm and falls back to HOME_JOINTS otherwise', () => {
     const stored = { custom: true, joints: custom }
     expect(resolveReadyPose(stored, 7)).toEqual({ joints: custom, custom: true })

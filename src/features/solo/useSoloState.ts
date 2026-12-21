@@ -984,10 +984,14 @@ export function useSoloState() {
             : null
 
   /** 把当前实测关节角保存为就绪/折叠姿态（仅写本地存储，不发任何运动指令）。
-   *  成功返回 null；被拒时返回给操作员看的原因（同时弹 warning）。 */
-  const saveReadyPose = (): string | null => {
+   *  成功返回 null；被拒时返回给操作员看的原因（同时弹 warning）。
+   *  `motionLocked` 由调用方传入（示教轨迹回放进行中）：确认框打开期间若回放开始，
+   *  hook 自己也要拦住保存，不能只靠按钮置灰。 */
+  const saveReadyPose = (motionLocked = false): string | null => {
     let message: string | null = null
-    if (readyPoseSaveBlockedReason) {
+    if (motionLocked) {
+      message = t('solo:trajectory.motionLocked')
+    } else if (readyPoseSaveBlockedReason) {
       switch (readyPoseSaveBlockedReason) {
         case 'sim':
           message = t('solo:controlBar.readyPoseSaveDisabledSim')
@@ -1010,15 +1014,19 @@ export function useSoloState() {
       if (!Array.isArray(measured) || measured.length === 0) {
         message = t('solo:controlBar.readyPoseNoPose')
       } else {
-        const checked = validateReadyPose(measured.slice(0, jointCount), jointCount, jointLimits)
+        // 校验完整实测数组：不能先 slice(0, jointCount) 把多出来的轴悄悄截掉。
+        const checked = validateReadyPose(measured, jointCount, jointLimits)
         if (!checked.ok) {
           message = describeReadyPoseError(t, checked)
         } else {
           const next: StoredReadyPose = { custom: true, joints: checked.joints }
-          writeStoredReadyPose(next)
-          setStoredReadyPose(next)
-          toast.success(t('solo:controlBar.readyPoseSaved'), { id: 'solo-ready-pose-saved' })
-          return null
+          if (!writeStoredReadyPose(next)) {
+            message = t('solo:controlBar.readyPoseStorageFailed')
+          } else {
+            setStoredReadyPose(next)
+            toast.success(t('solo:controlBar.readyPoseSaved'), { id: 'solo-ready-pose-saved' })
+            return null
+          }
         }
       }
     }
@@ -1026,12 +1034,18 @@ export function useSoloState() {
     return message
   }
 
-  /** 恢复出厂就绪姿态（HOME_JOINTS）；只改本地存储，不发送运动指令。 */
-  const restoreDefaultReadyPose = () => {
+  /** 恢复出厂就绪姿态（HOME_JOINTS）；只改本地存储，不发送运动指令。
+   *  成功返回 null；本地存储写入失败时返回原因（同时弹 warning），不改内存状态。 */
+  const restoreDefaultReadyPose = (): string | null => {
     const next: StoredReadyPose = { custom: false, joints: null }
-    writeStoredReadyPose(next)
+    if (!writeStoredReadyPose(next)) {
+      const message = t('solo:controlBar.readyPoseRestoreFailed')
+      toast.warning(message, { id: 'solo-ready-pose-restore-failed' })
+      return message
+    }
     setStoredReadyPose(next)
     toast.success(t('solo:controlBar.readyPoseRestored'), { id: 'solo-ready-pose-restored' })
+    return null
   }
 
   return {
@@ -1129,6 +1143,8 @@ export function useSoloState() {
     },
     /** 当前就绪/折叠姿态是否为操作员自定义（否则为出厂默认）。 */
     readyPoseCustom: readyPose.custom,
+    /** 本地是否存着一条自定义记录（即使它与当前臂的轴数/限位不匹配而被忽略）。 */
+    readyPoseStoredCustom: storedReadyPose.custom,
     /** 「保存当前姿态」被禁用的原因；null 表示可以保存。 */
     readyPoseSaveBlockedReason,
     saveReadyPose,

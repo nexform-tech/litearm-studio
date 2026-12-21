@@ -172,11 +172,14 @@ describe('useSoloState custom ready/folded pose', () => {
     mocks.movejSync.mockClear()
     mocks.home.mockClear()
 
+    let restored: string | null = 'unset'
     act(() => {
-      result.current.restoreDefaultReadyPose()
+      restored = result.current.restoreDefaultReadyPose()
     })
 
+    expect(restored).toBeNull()
     expect(result.current.readyPoseCustom).toBe(false)
+    expect(result.current.readyPoseStoredCustom).toBe(false)
     expect(storedRecord()).toEqual({ version: 1, custom: false })
     expect(mocks.movej).not.toHaveBeenCalled()
     expect(mocks.movejSync).not.toHaveBeenCalled()
@@ -190,21 +193,117 @@ describe('useSoloState custom ready/folded pose', () => {
     expect(mocks.movejSync.mock.calls[0][0]).toEqual(HOME_JOINTS)
   })
 
-  it('rejects a pose with the wrong joint count', async () => {
-    // 广播只回了 6 个角度，而 conn 报的是 7 轴。
-    mocks.armState = armWith(CUSTOM.slice(0, 6))
+  it('persists restoring the default across a remount', async () => {
+    mocks.armState = armWith(CUSTOM)
+    const first = await renderSolo()
+    act(() => {
+      first.result.current.saveReadyPose()
+    })
+    expect(first.result.current.readyPoseCustom).toBe(true)
+    act(() => {
+      first.result.current.restoreDefaultReadyPose()
+    })
+    first.unmount()
+
+    mocks.armState = armWith(Array.from({ length: 7 }, () => 0))
+    mocks.movejSync.mockClear()
+    const second = await renderSolo()
+    expect(second.result.current.readyPoseCustom).toBe(false)
+    expect(second.result.current.readyPoseStoredCustom).toBe(false)
+
+    await act(async () => {
+      second.result.current.homeJoints()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(mocks.movejSync.mock.calls[0][0]).toEqual(HOME_JOINTS)
+  })
+
+  it('reports a storage write failure instead of claiming the pose was saved', async () => {
+    mocks.armState = armWith(CUSTOM)
     const { result } = await renderSolo()
+    const original = Storage.prototype.setItem
+    const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string,
+    ) {
+      if (key === READY_POSE_STORAGE_KEY) throw new Error('QuotaExceededError')
+      original.call(this, key, value)
+    })
 
     let outcome: string | null = null
     act(() => {
       outcome = result.current.saveReadyPose()
     })
+    expect(outcome).toBe(i18n.t('solo:controlBar.readyPoseStorageFailed'))
+    expect(result.current.readyPoseCustom).toBe(false)
+    expect(mocks.toastWarning).toHaveBeenCalled()
+    expect(mocks.toastSuccess).not.toHaveBeenCalled()
+    spy.mockRestore()
 
-    expect(outcome).toContain('7')
-    expect(outcome).toContain('6')
+    // 先正常保存一条自定义姿态，再让恢复默认时的写入失败：不能丢掉自定义状态。
+    act(() => {
+      result.current.saveReadyPose()
+    })
+    expect(result.current.readyPoseCustom).toBe(true)
+    const restoreSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
+      this: Storage,
+      key: string,
+      value: string,
+    ) {
+      if (key === READY_POSE_STORAGE_KEY) throw new Error('QuotaExceededError')
+      original.call(this, key, value)
+    })
+    let restored: string | null = null
+    act(() => {
+      restored = result.current.restoreDefaultReadyPose()
+    })
+    expect(restored).toBe(i18n.t('solo:controlBar.readyPoseRestoreFailed'))
+    expect(result.current.readyPoseCustom).toBe(true)
+    expect(storedRecord()).toEqual({ version: 1, custom: true, joints: CUSTOM })
+    restoreSpy.mockRestore()
+  })
+
+  it('rejects saving while a trajectory replay is active even if the caller forgets to disable it', async () => {
+    mocks.armState = armWith(CUSTOM)
+    const { result } = await renderSolo()
+
+    let outcome: string | null = null
+    act(() => {
+      outcome = result.current.saveReadyPose(true)
+    })
+    expect(outcome).toBe(i18n.t('solo:trajectory.motionLocked'))
     expect(result.current.readyPoseCustom).toBe(false)
     expect(storedRecord()).toBeNull()
     expect(mocks.toastWarning).toHaveBeenCalled()
+  })
+
+  it('rejects a pose with the wrong joint count, including a longer measured array', async () => {
+    // 广播只回了 6 个角度，而 conn 报的是 7 轴。
+    mocks.armState = armWith(CUSTOM.slice(0, 6))
+    const first = await renderSolo()
+    let outcome: string | null = null
+    act(() => {
+      outcome = first.result.current.saveReadyPose()
+    })
+    expect(outcome).toContain('7')
+    expect(outcome).toContain('6')
+    expect(first.result.current.readyPoseCustom).toBe(false)
+    expect(storedRecord()).toBeNull()
+    expect(mocks.toastWarning).toHaveBeenCalled()
+    first.unmount()
+
+    // 实测数组比当前轴数多：不能悄悄截掉多余轴再接受。
+    mocks.armState = armWith([...CUSTOM, 0.1])
+    const second = await renderSolo()
+    act(() => {
+      outcome = second.result.current.saveReadyPose()
+    })
+    expect(outcome).toContain('7')
+    expect(outcome).toContain('8')
+    expect(second.result.current.readyPoseCustom).toBe(false)
+    expect(storedRecord()).toBeNull()
   })
 
   it('rejects non-finite and out-of-soft-limit poses', async () => {
@@ -319,24 +418,40 @@ describe('useSoloState custom ready/folded pose', () => {
     const { result } = await renderSolo()
 
     expect(result.current.readyPoseCustom).toBe(false)
+    // 存储里仍有自定义记录：界面可据此提供「恢复默认」来清掉这条过期记录。
+    expect(result.current.readyPoseStoredCustom).toBe(true)
     await act(async () => {
       result.current.homeJoints()
       await Promise.resolve()
       await Promise.resolve()
     })
     expect(mocks.movejSync.mock.calls[0][0]).toEqual([HOME_JOINTS[0]])
+
+    act(() => {
+      expect(result.current.restoreDefaultReadyPose()).toBeNull()
+    })
+    expect(result.current.readyPoseStoredCustom).toBe(false)
+    expect(storedRecord()).toEqual({ version: 1, custom: false })
   })
 
-  it('localizes the save rejection in English', async () => {
+  it('localizes the save rejection and blocked-state messages in English', async () => {
     await i18n.changeLanguage('en')
     mocks.armState = armWith(CUSTOM.slice(0, 6))
-    const { result } = await renderSolo()
-
+    const first = await renderSolo()
     let outcome: string | null = null
     act(() => {
-      outcome = result.current.saveReadyPose()
+      outcome = first.result.current.saveReadyPose()
     })
     expect(outcome).toContain('Cannot save the ready/folded pose')
     expect(outcome).toContain('7')
+    first.unmount()
+
+    mocks.armState = armWith(CUSTOM, { state: 'moving' })
+    const second = await renderSolo()
+    act(() => {
+      outcome = second.result.current.saveReadyPose()
+    })
+    expect(outcome).toBe(i18n.t('solo:controlBar.readyPoseSaveDisabledMoving'))
+    expect(outcome).toBe('Wait until the arm stops moving')
   })
 })
