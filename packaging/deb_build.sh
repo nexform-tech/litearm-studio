@@ -43,13 +43,13 @@ cd "$WORK"
 
 # 两个 SDK 是本仓的 git submodule, 源码随上面那次复制一起进来 —— 既不需要宿主上另有
 # 一份 checkout, 也不需要额外挂载, 装的就是这次提交钉住的那个 tag。
-for sdk in litearm-python litegrip-python; do
+for sdk in litearm-python litegrip-python litearm-tool-trajectory; do
     if [ ! -d "sdk/$sdk" ]; then
         echo "[deb] sdk/$sdk 不存在 —— 先在仓库根目录跑 'make sdk'（或 git submodule update --init）" >&2
         exit 2
     fi
 done
-"$PY" -m pip install -q ./sdk/litearm-python ./sdk/litegrip-python
+"$PY" -m pip install -q ./sdk/litearm-python ./sdk/litegrip-python ./sdk/litearm-tool-trajectory
 
 # ⚠ **必须把守护进程本身也装上**, 与发布任务同一条命令 (release.yml 的 package job)。
 #   不是"顺手装个包": 生成出来的 spec 里那句 `collect_data_files('litearm_studio_daemon')`

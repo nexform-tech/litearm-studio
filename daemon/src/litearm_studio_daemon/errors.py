@@ -108,6 +108,10 @@ class TrajectoryReplayError(DaemonError):
         self.cause = cause
 
 
+class TrajectoryRecordError(DaemonError):
+    """示教轨迹录制失败 (`kind` = `TrajectoryRecordError`)。"""
+
+
 class UnknownCommandError(DaemonError):
     """`m` 不在命令白名单里 (`kind` = `UnknownCommandError`)。"""
 

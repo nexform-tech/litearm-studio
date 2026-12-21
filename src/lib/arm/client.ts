@@ -94,6 +94,19 @@ export type TrajectoryReplayResult = {
   total: number
 }
 
+/** `trajectory_record_progress` 广播帧归一化后的录制进度。 */
+export type TrajectoryRecordProgress = {
+  count: number
+  elapsedMs: number
+}
+
+/** `trajectory_record` 命令的终局应答：停止后返回本轮全部采样。 */
+export type TrajectoryRecordResult = {
+  samples: TrajectoryReplaySample[]
+  count: number
+  durationMs: number
+}
+
 /** SDK 原生 6 元组 `[x, y, z, rx, ry, rz]`（计划 3.4）。 */
 export type Pose6 = [number, number, number, number, number, number]
 
@@ -292,6 +305,48 @@ export function normalizeTrajectoryReplayResult(raw: unknown): TrajectoryReplayR
   }
 }
 
+/** 归一化 `trajectory_record_progress` 帧。 */
+export function normalizeTrajectoryRecordProgress(raw: unknown): TrajectoryRecordProgress {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  return {
+    count: finiteNum(r.count),
+    elapsedMs: finiteNum(r.elapsedMs),
+  }
+}
+
+/** 归一化 `trajectory_record` 的终局应答；非法采样点被丢弃。 */
+export function normalizeTrajectoryRecordResult(raw: unknown): TrajectoryRecordResult {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  const samples: TrajectoryReplaySample[] = []
+  if (Array.isArray(r.samples)) {
+    for (const item of r.samples) {
+      if (!item || typeof item !== 'object') continue
+      const s = item as Record<string, unknown>
+      if (typeof s.t !== 'number' || !Number.isFinite(s.t)) continue
+      if (!Array.isArray(s.q) || !Array.isArray(s.dq)) continue
+      if (s.q.length === 0 || s.q.length !== s.dq.length) continue
+      if (!s.q.every((v) => typeof v === 'number' && Number.isFinite(v))) continue
+      if (!s.dq.every((v) => typeof v === 'number' && Number.isFinite(v))) continue
+      samples.push({
+        t: s.t,
+        q: [...(s.q as number[])],
+        dq: [...(s.dq as number[])],
+      })
+    }
+  }
+  return {
+    samples,
+    count: samples.length,
+    durationMs: finiteNum(r.durationMs),
+  }
+}
+
+/**
+ * `trajectory_record` 的 socket 兜底超时（毫秒）：daemon 侧上限 60000 点 @100Hz =
+ * 600s，加 60s 余量（与 server 的 `TRAJECTORY_RECORD_TIMEOUT_S` 对齐）。
+ */
+export const TRAJECTORY_RECORD_TIMEOUT_MS = 660_000
+
 function arraysEqual(a: number[] | undefined, b: number[] | undefined) {
   if (a === b) return true
   if (!a || !b || a.length !== b.length) return false
@@ -483,6 +538,8 @@ export class ArmClient {
   // 轨迹回放的逐样本进度同样走广播帧：长 RPC 期间 daemon 按 100Hz 流式回放，进度帧
   // 与 `trajectory_replay` 的终局应答分开到达。
   private trajectoryProgressListeners = new Set<(p: TrajectoryReplayProgress) => void>()
+  // 轨迹录制进度同样走广播帧 (`trajectory_record_progress`)。
+  private trajectoryRecordProgressListeners = new Set<(p: TrajectoryRecordProgress) => void>()
 
   /** `hello` 帧只来一条，存下来供激活时填写诊断信息（见 `versions`）。 */
   private _hello: HelloInfo | null = null
@@ -538,6 +595,10 @@ export class ArmClient {
     this.socket.onFrame('trajectory_progress', (msg) => {
       const p = normalizeTrajectoryReplayProgress(msg)
       for (const l of [...this.trajectoryProgressListeners]) l(p)
+    })
+    this.socket.onFrame('trajectory_record_progress', (msg) => {
+      const p = normalizeTrajectoryRecordProgress(msg)
+      for (const l of [...this.trajectoryRecordProgressListeners]) l(p)
     })
     this.socket.onLifecycle((s) => {
       if (s === 'connecting' || s === 'reconnecting' || s === 'error' || s === 'disconnected') {
@@ -872,6 +933,35 @@ export class ArmClient {
     this.trajectoryProgressListeners.add(cb)
     return () => {
       this.trajectoryProgressListeners.delete(cb)
+    }
+  }
+
+  /**
+   * 录制示教轨迹：daemon 在零重力下按 100Hz 采样 SDK 状态帧，阻塞到
+   * {@link trajectoryRecordStop}（或 60000 点上限）后返回本轮全部采样。
+   * 不走 `_guardMotion`：daemon 侧独占准入，零重力下本地 `_motionPending`
+   * 也不该拦住录制。
+   */
+  async trajectoryRecord(): Promise<TrajectoryRecordResult> {
+    const raw = await this._sendCmd('trajectory_record', {}, TRAJECTORY_RECORD_TIMEOUT_MS)
+    return normalizeTrajectoryRecordResult(raw)
+  }
+
+  /**
+   * 停止轨迹录制。与 {@link trajectoryStop} 同理**不走 `_guardMotion`**：
+   * 调用时录制 RPC 正在途，走守卫只会在本地被拒。
+   */
+  async trajectoryRecordStop(): Promise<{ stopped: boolean }> {
+    const raw = await this._sendCmd('trajectory_record_stop', {}, 30_000)
+    const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+    return { stopped: r.stopped === true }
+  }
+
+  /** 订阅轨迹录制进度帧。返回退订函数。 */
+  onTrajectoryRecordProgress(cb: (p: TrajectoryRecordProgress) => void): () => void {
+    this.trajectoryRecordProgressListeners.add(cb)
+    return () => {
+      this.trajectoryRecordProgressListeners.delete(cb)
     }
   }
 

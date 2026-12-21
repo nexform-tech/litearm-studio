@@ -74,11 +74,13 @@ Trajectory teaching/playback, dexterous-hand panels and per-joint impedance or h
   `.cache/description/` and derive the ~6 MiB decimated preview that ships under
   `public/description/` before they run, then reuse both. See
   [The robot model](#the-robot-model) for the pinning and the offline options.
-- **The two SDKs** (`litearm-python`, `litegrip-python`) — not on PyPI: they ship as git
-  submodules under `sdk/`, pinned by tag. `make sdk` fetches and installs them; there is
-  nothing to clone by hand.
+- **The SDKs and trajectory tool** (`litearm-python`, `litegrip-python`,
+  `litearm-tool-trajectory`) — not on PyPI: they ship as git submodules under `sdk/`,
+  pinned by tag. `make sdk` fetches and installs them; there is nothing to clone by hand.
+  `litearm-tool-trajectory` is the daemon's taught-trajectory engine (recording, playback
+  and the trajectory model).
 
-- **`litegrip` (the LiteGrip gripper SDK) — Linux only**, is the other one of those two
+- **`litegrip` (the LiteGrip gripper SDK) — Linux only**, is one of those submodules
   submodules (`sdk/litegrip-python`), so `make sdk` above is the whole installation — including
   the pinned revision (`git submodule status` prints it), which is the one the daemon and the
   settings page were written against. Running does not strictly require it: on Linux the daemon
@@ -112,7 +114,7 @@ Add `--fake-unactivated` to walk the whole unlicensed path: the signup form, the
 consent document, and the `ERR{0x10,0x08}` refusal when you press Enable.
 
 To move to a newer SDK: check the tag out inside `sdk/<repo>` and commit the updated
-submodule pointer. `.gitmodules` plus that pointer is the only place the two versions live,
+submodule pointer. `.gitmodules` plus that pointer is the only place the pinned versions live,
 and every build path — dev, CI, `.deb`, Windows — follows it. (The robot model is the other
 external input, and it is **not** pinned that way — see below.)
 

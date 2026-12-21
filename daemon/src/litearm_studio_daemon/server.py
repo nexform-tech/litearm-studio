@@ -50,7 +50,8 @@ from .errors import UpdateInProgressError, UpdateRequiredError, error_to_dict
 from .statemap import jsonable
 from .session import (ENERGY_DOWN_COMMANDS, READ_COMMANDS, TAKEOVER_COMMANDS,
                       Session, is_gripper_command, joint_move_timeout_s)
-from .trajectory_replay import TRAJECTORY_TIMEOUT_HEADROOM_S
+from .trajectory_replay import (TRAJECTORY_RECORD_TIMEOUT_S,
+                                TRAJECTORY_TIMEOUT_HEADROOM_S)
 
 log = logging.getLogger("litearm_studio_daemon.server")
 
@@ -90,10 +91,14 @@ def command_timeout_s(method: str, params: Optional[dict] = None,
       `joint_move_timeout_s` 同口径，再留出传输余量；
     * `trajectory_replay` 按记录时长 / 回放倍率加 60s 余量估算（100Hz 流式回放
       可能长达数分钟）；
+    * `trajectory_record` 是阻塞到操作员停止的长命令（最多 60000 点 @100Hz），
+      用固定 660s 上限；
     * 其余命令套 `COMMAND_TIMEOUT_S` 兜底。
     """
     if method == "move_path":
         return MOVE_PATH_COMMAND_TIMEOUT_S
+    if method == "trajectory_record":
+        return TRAJECTORY_RECORD_TIMEOUT_S
     if method in ("movej", "movej_sync") and isinstance(params, dict):
         q = params.get("q")
         if isinstance(q, (list, tuple)) and q:

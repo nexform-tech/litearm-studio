@@ -12,6 +12,8 @@ export type {
   MovelResult,
   Pose6,
   RobotState,
+  TrajectoryRecordProgress,
+  TrajectoryRecordResult,
   TrajectoryReplayPhase,
   TrajectoryReplayProgress,
   TrajectoryReplayResult,
