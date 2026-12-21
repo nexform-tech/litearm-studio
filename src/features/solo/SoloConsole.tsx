@@ -1,5 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { readStoredMetricsVisible, storeMetricsVisible } from '@/lib/arm/metricsVisibility'
 import { useSoloState } from './useSoloState'
 import { PreviewPanel } from './PreviewPanel'
 import { PosePanel } from './PosePanel'
@@ -21,7 +22,11 @@ export function SoloConsole() {
   const { t } = useTranslation(['common', 'solo'])
   const simMode = vm.simMode
   const [jogMode, setJogMode] = useState<JogMode>('joint')
-  const [showMetrics, setShowMetrics] = useState(true)
+  // 指标面板的折叠选择跨刷新保留（issue #267 R-U-14）。
+  const [showMetrics, setShowMetrics] = useState<boolean>(() => readStoredMetricsVisible())
+  useEffect(() => {
+    storeMetricsVisible(showMetrics)
+  }, [showMetrics])
   // 示教轨迹回放进行中：锁定其它运动入口（回零/就绪姿态/零重力、关节与笛卡尔点动/路点）。
   const [replayActive, setReplayActive] = useState(false)
   const jogTabs: SegItem[] = [

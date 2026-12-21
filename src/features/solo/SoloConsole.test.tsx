@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useEffect, useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
+import { METRICS_VISIBLE_STORAGE_KEY } from '@/lib/arm/metricsVisibility'
 import { SimModeBanner, SoloConsole } from './SoloConsole'
 
 const trajectoryMounts = vi.hoisted(() => ({ mounts: 0, unmounts: 0 }))
@@ -20,6 +21,9 @@ const motionProps = vi.hoisted(() => ({
 const trajectoryProps = vi.hoisted(() => ({
   onReplayActiveChange: null as ((active: boolean) => void) | null,
   onEnterZeroGravity: null as (() => Promise<boolean>) | null,
+}))
+const metricsProps = vi.hoisted(() => ({
+  latest: null as Record<string, unknown> | null,
 }))
 
 vi.mock('./useSoloState', () => ({
@@ -46,7 +50,20 @@ vi.mock('./useSoloState', () => ({
 
 vi.mock('./PreviewPanel', () => ({ PreviewPanel: () => null }))
 vi.mock('./PosePanel', () => ({ PosePanel: () => null }))
-vi.mock('./MetricsPanel', () => ({ MetricsPanel: () => null }))
+vi.mock('./MetricsPanel', () => ({
+  MetricsPanel: (props: Record<string, unknown>) => {
+    metricsProps.latest = props
+    return (
+      <button
+        type="button"
+        data-testid="metrics-toggle"
+        onClick={props.onToggleCollapsed as () => void}
+      >
+        {props.collapsed ? 'collapsed' : 'expanded'}
+      </button>
+    )
+  },
+}))
 vi.mock('./ControlBar', () => ({
   ControlBar: (props: Record<string, unknown>) => {
     motionProps.controlBar = props
@@ -104,6 +121,8 @@ beforeEach(() => {
   soloState.speed = 50
   soloState.setSpeed.mockClear()
   soloState.enterZeroGravity.mockClear()
+  metricsProps.latest = null
+  window.localStorage.clear()
 })
 
 afterEach(cleanup)
@@ -145,6 +164,34 @@ describe('SoloConsole cartesian props', () => {
     expect(latest?.fault).toBe(false)
     expect(latest?.speed).toBe(50)
     expect(latest?.motionLocked).toBe(false)
+  })
+})
+
+// 指标面板的折叠选择要跨刷新记住（issue #267 R-U-14）。
+describe('SoloConsole metrics visibility persistence', () => {
+  it('restores the stored collapsed choice and persists expanding it', async () => {
+    await i18n.changeLanguage('zh')
+    window.localStorage.setItem(METRICS_VISIBLE_STORAGE_KEY, '0')
+    render(<SoloConsole />)
+    expect(metricsProps.latest?.collapsed).toBe(true)
+
+    fireEvent.click(screen.getByTestId('metrics-toggle'))
+    expect(metricsProps.latest?.collapsed).toBe(false)
+    expect(window.localStorage.getItem(METRICS_VISIBLE_STORAGE_KEY)).toBe('1')
+
+    cleanup()
+    render(<SoloConsole />)
+    expect(metricsProps.latest?.collapsed).toBe(false)
+  })
+
+  it('persists collapsing the panel', async () => {
+    await i18n.changeLanguage('zh')
+    render(<SoloConsole />)
+    expect(metricsProps.latest?.collapsed).toBe(false)
+
+    fireEvent.click(screen.getByTestId('metrics-toggle'))
+    expect(metricsProps.latest?.collapsed).toBe(true)
+    expect(window.localStorage.getItem(METRICS_VISIBLE_STORAGE_KEY)).toBe('0')
   })
 })
 
