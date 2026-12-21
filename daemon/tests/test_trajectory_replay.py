@@ -706,6 +706,70 @@ def test_hold_settle_fault_aborts_before_movej() -> None:
     assert len(arm.follow_calls) == stream_frames + 1
 
 
+def test_stop_during_settle_exits_promptly_and_holds() -> None:
+    arm = FakeArm(n=2)
+    stop = threading.Event()
+    plan = _plan(_samples_basic(2))
+    clock = FakeClock()
+    stream_frames = tr.tick_count(plan.duration, plan.speed)
+    stop_at: list[float] = []
+
+    def follow(_arm, idx, q, dq):
+        if idx == stream_frames + 1:
+            stop_at.append(clock.now)
+            stop.set()
+
+    arm.follow_hook = follow
+    result = _stream(arm, plan, clock=clock, stop_event=stop)
+    assert result["frames"] == stream_frames
+    assert result["interrupted"] is False
+    assert len(arm.follow_calls) == stream_frames + 1, \
+        "停止后不应继续发驻留帧"
+    assert clock.now == pytest.approx(stop_at[0]), \
+        "停止后不应再等满驻留节拍"
+    assert len(arm.hold_calls) == 1
+    q, speed = arm.hold_calls[0]
+    assert q == pytest.approx([1.0, 1.0])
+    assert speed == tr.TRAJECTORY_HOLD_SPEED
+
+
+def test_hold_settle_transport_error_propagates_raw() -> None:
+    arm = FakeArm(n=2)
+    plan = _plan(_samples_basic(2))
+    stream_frames = tr.tick_count(plan.duration, plan.speed)
+
+    def follow(_arm, idx, q, dq):
+        if idx == stream_frames + 1:
+            raise litearm.TransportError("链路断了")
+
+    arm.follow_hook = follow
+    with pytest.raises(litearm.TransportError, match="链路断了"):
+        _stream(arm, plan)
+    assert arm.hold_calls == []
+
+
+def test_fault_after_last_stream_frame_raises_hold_error() -> None:
+    arm = FakeArm(n=2)
+    state = SimpleNamespace(q=[1.0, 1.0], enabled=True, faulted=False,
+                            fault_detail="FAULT,POS_VIOL 断轴=J6")
+    plan = _plan(_samples_basic(2))
+    stream_frames = tr.tick_count(plan.duration, plan.speed)
+
+    def follow(_arm, idx, q, dq):
+        if idx == stream_frames:
+            state.faulted = True
+
+    arm.follow_hook = follow
+    with pytest.raises(TrajectoryReplayError) as exc:
+        _stream(arm, plan, get_state=lambda: state)
+    err = exc.value
+    assert err.stage == "hold"
+    assert isinstance(err.cause, litearm.MotorFaultError)
+    assert "POS_VIOL" in str(err)
+    assert arm.hold_calls == []
+    assert len(arm.follow_calls) == stream_frames
+
+
 def test_hold_emits_handoff_event_with_target_and_measured(tmp_path) -> None:
     from litearm_studio_daemon import obs
     from litearm_studio_daemon.obs import handlers

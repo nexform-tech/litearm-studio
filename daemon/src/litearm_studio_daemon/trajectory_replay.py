@@ -471,7 +471,8 @@ class _PlaybackArm(_ArmProxy):
                 break
             self._arm.joint_follow(list(target), list(dq), list(kp), list(kd))
             self.settle_frames += 1
-            if _faulted(_latest_state(self._get_state)):
+            if (self._stop_requested()
+                    or _faulted(_latest_state(self._get_state))):
                 break
             deadline += period
             now = self._clock()
@@ -507,11 +508,22 @@ class _PlaybackArm(_ArmProxy):
                 "sample_total": int(self._total),
             })
 
+    def _fault_exception(self, state: Any, prefix: str) -> litearm.MotorFaultError:
+        detail = str(_field(state, "fault_detail", "") or "")
+        return litearm.MotorFaultError(
+            prefix + (f": {detail}" if detail else ""))
+
     def _hold(self, target: List[float], speed: float) -> None:
         state = _latest_state(self._get_state)
-        if self.stream_failed or _faulted(state):
-            # 流式失败或机械臂故障后不许发保持 (可能掩盖故障或发不安全的目标)。
+        if self.stream_failed:
+            # 流式失败后不许发保持 (可能掩盖故障或发不安全的目标); 原始异常
+            # 会从工具继续上抛, 由 stream_trajectory 归类。
             return
+        if _faulted(state):
+            # 故障出现在流式末尾检查之后、进入保持之前: 不能静默返回成功。
+            exc = self._fault_exception(state, "结尾保持前检测到机械臂故障")
+            self.hold_error = exc
+            raise exc
         # 保持目标取最后下发的 joint_follow 参考点, 不取缓存里的实测 q:
         # 固件 MOVE_J 的 S 曲线从当前参考 q_ref 起步, 目标若是滞后/过期的实测
         # 快照会在交接时把参考反向拽回去并激起抖动 (issue #316)。
@@ -530,9 +542,7 @@ class _PlaybackArm(_ArmProxy):
                 raise
         state = _latest_state(self._get_state)
         if _faulted(state):
-            detail = str(_field(state, "fault_detail", "") or "")
-            exc = litearm.MotorFaultError(
-                "结尾保持前检测到机械臂故障" + (f": {detail}" if detail else ""))
+            exc = self._fault_exception(state, "结尾保持前检测到机械臂故障")
             self.hold_error = exc
             raise exc
         measured = _q(state, len(hold_target))
