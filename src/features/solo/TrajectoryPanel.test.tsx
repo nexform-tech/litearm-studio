@@ -834,6 +834,34 @@ describe('TrajectoryPanel gripper events', () => {
     expect(stored[0].events).toBeUndefined()
   })
 
+  it('does not silently treat an empty or invalid target force as 0 N', () => {
+    connectGripper()
+    renderPanel()
+    startRecordingMock()
+    fireEvent.click(screen.getByTestId('trajectory-record'))
+    const force = screen.getByTestId('trajectory-grasp-force') as HTMLInputElement
+    const mark = screen.getByTestId('trajectory-mark-grasp') as HTMLButtonElement
+
+    fireEvent.change(force, { target: { value: '' } })
+    expect(force.value).toBe('')
+    expect(mark.disabled).toBe(true)
+    expect(screen.getByTestId('trajectory-gripper-reason').textContent).toBe(
+      i18n.t('solo:trajectory.eventsForceInvalid'),
+    )
+    fireEvent.click(mark)
+    expect(screen.queryByTestId('trajectory-recording-event-0')).toBeNull()
+
+    fireEvent.change(force, { target: { value: '41' } })
+    expect(mark.disabled).toBe(true)
+    fireEvent.change(force, { target: { value: 'abc' } })
+    expect(mark.disabled).toBe(true)
+
+    fireEvent.change(force, { target: { value: '0' } })
+    expect(mark.disabled).toBe(false)
+    fireEvent.click(mark)
+    expect(screen.getByTestId('trajectory-recording-event-0').textContent).toContain('夹取 0 N')
+  })
+
   it('disables gripper event controls with a clear reason on a no-gripper host', () => {
     mocks.gripperAvailable = false
     mocks.gripperStatus = 'disconnected'
@@ -1025,6 +1053,70 @@ describe('TrajectoryPanel gripper events', () => {
         sampleTotal: 2,
         message: i18n.t('common:errors.gripperEstopped'),
       }),
+    )
+  })
+
+  it('reports a latched gripper e-stop in failures and stopped replay notices', async () => {
+    connectGripper()
+    const withEvents = makeTrajectory({
+      id: 'events',
+      name: 'Events',
+      events: [{ sampleIndex: 1, action: 'grasp', forceN: 20 }],
+    })
+    seed([withEvents])
+    mocks.trajectoryReplay.mockRejectedValueOnce(
+      Object.assign(new Error('arm fault'), {
+        err: {
+          kind: 'TrajectoryReplayError',
+          msg: '夹爪事件执行期间机械臂故障',
+          stage: 'gripper',
+          sampleIndex: 2,
+          sampleTotal: 2,
+          eventIndex: 1,
+          eventTotal: 1,
+          eventAction: 'grasp',
+          eventForceN: 20,
+          gripperStopped: true,
+        },
+      }),
+    )
+    renderPanel({ zeroGravity: false })
+    fireEvent.click(replayButton())
+    await confirmReplay()
+    expect(screen.getByTestId('trajectory-notice').textContent).toBe(
+      `${i18n.t('solo:trajectory.replayFailedEventDetailed', {
+        stage: i18n.t('solo:trajectory.replayStage.gripper'),
+        index: 1,
+        total: 1,
+        action: i18n.t('solo:trajectory.eventGraspShort', { force: 20 }),
+        sample: 2,
+        sampleTotal: 2,
+        message: '夹爪事件执行期间机械臂故障',
+      })}${i18n.t('solo:trajectory.gripperEstoppedNote')}`,
+    )
+  })
+
+  it('shows the gripper e-stop notice when stop latches the gripper', async () => {
+    connectGripper()
+    const withEvents = makeTrajectory({
+      id: 'events',
+      name: 'Events',
+      events: [{ sampleIndex: 1, action: 'grasp', forceN: 20 }],
+    })
+    seed([withEvents])
+    const replay = deferred<TrajectoryReplayResult>()
+    mocks.trajectoryReplay.mockImplementationOnce(() => replay.promise)
+    mocks.trajectoryStop.mockResolvedValueOnce({ stopped: true, gripperStopped: true })
+    renderPanel({ zeroGravity: false })
+    fireEvent.click(replayButton())
+    await confirmReplay()
+    await clickAndFlush(stopReplayButton())
+    expect(screen.getByTestId('trajectory-notice').textContent).toBe(
+      i18n.t('solo:trajectory.stoppedGripperEstopped'),
+    )
+    await resolveDeferred(
+      replay,
+      okResult({ interrupted: true, gripperStopped: true }),
     )
   })
 })

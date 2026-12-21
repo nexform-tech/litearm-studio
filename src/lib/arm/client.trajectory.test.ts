@@ -52,8 +52,8 @@ describe('trajectoryReplayTimeoutMs', () => {
       { sampleIndex: 0, action: 'grasp', forceN: 20 },
       { sampleIndex: 1, action: 'release' },
     ]
-    // 10s / 1 + 75s + 2 * (30s + 10s) = 165s
-    expect(trajectoryReplayTimeoutMs(samples(10), 1, events)).toBe(165_000)
+    // 10s / 1 + 75s + 2 * (60s + 10s) = 225s
+    expect(trajectoryReplayTimeoutMs(samples(10), 1, events)).toBe(225_000)
     expect(trajectoryReplayTimeoutMs(samples(10), 1, [])).toBe(85_000)
     expect(trajectoryReplayTimeoutMs(samples(10), 1, 'nope')).toBe(85_000)
   })
@@ -186,6 +186,23 @@ describe('trajectory progress/result normalizers', () => {
       interrupted: false,
       total: 0,
     })
+    expect(
+      normalizeTrajectoryReplayResult({
+        frames: 1,
+        lateTicks: 0,
+        elapsedMs: 1,
+        interrupted: true,
+        total: 2,
+        gripperStopped: true,
+      }),
+    ).toEqual({
+      frames: 1,
+      lateTicks: 0,
+      elapsedMs: 1,
+      interrupted: true,
+      total: 2,
+      gripperStopped: true,
+    })
   })
 })
 
@@ -250,8 +267,8 @@ describe('ArmClient trajectory replay commands', () => {
     void outcome.then(() => {
       done = true
     })
-    // 10s + 75s + 2 * 40s = 165s.
-    await vi.advanceTimersByTimeAsync(164_999)
+    // 10s + 75s + 2 * 70s = 225s.
+    await vi.advanceTimersByTimeAsync(224_999)
     await Promise.resolve()
     expect(done).toBe(false)
     ws.receive({
@@ -356,6 +373,16 @@ describe('ArmClient trajectory replay commands', () => {
     const frame2 = ws.lastFrame('cmd')!
     ws.receive({ t: 'res', id: frame2.id, ok: true, v: null })
     await expect(stop2).resolves.toEqual({ stopped: false })
+
+    const stop3 = client.trajectoryStop()
+    const frame3 = ws.lastFrame('cmd')!
+    ws.receive({
+      t: 'res',
+      id: frame3.id,
+      ok: true,
+      v: { stopped: true, gripperStopped: true },
+    })
+    await expect(stop3).resolves.toEqual({ stopped: true, gripperStopped: true })
   })
 
   it('records through the daemon without the motion mutex and stops via takeover', async () => {

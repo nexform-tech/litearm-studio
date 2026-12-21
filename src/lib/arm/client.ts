@@ -104,6 +104,8 @@ export type TrajectoryReplayResult = {
   elapsedMs: number
   interrupted: boolean
   total: number
+  /** 中止时触发了夹爪急停（需在夹爪面板解除急停）；仅发生时出现。 */
+  gripperStopped?: boolean
 }
 
 /** `trajectory_record_progress` 广播帧归一化后的录制进度。 */
@@ -269,7 +271,7 @@ export function jointMoveTimeoutMs(
 /** 轨迹回放 socket 兜底比 daemon 服务端预算（duration/speed + 60s）再晚 15s。 */
 const TRAJECTORY_REPLAY_TIMEOUT_HEADROOM_MS = 75_000
 /** 单个夹爪事件等待上限（与 daemon `TRAJECTORY_GRIPPER_EVENT_TIMEOUT_S` 对齐）。 */
-export const TRAJECTORY_GRIPPER_EVENT_TIMEOUT_MS = 30_000
+export const TRAJECTORY_GRIPPER_EVENT_TIMEOUT_MS = 60_000
 const TRAJECTORY_GRIPPER_EVENT_HEADROOM_MS = 10_000
 
 /**
@@ -334,13 +336,15 @@ export function normalizeTrajectoryReplayProgress(raw: unknown): TrajectoryRepla
 /** 归一化 `trajectory_replay` 的终局应答。 */
 export function normalizeTrajectoryReplayResult(raw: unknown): TrajectoryReplayResult {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
-  return {
+  const out: TrajectoryReplayResult = {
     frames: finiteNum(r.frames),
     lateTicks: finiteNum(r.lateTicks),
     elapsedMs: finiteNum(r.elapsedMs),
     interrupted: r.interrupted === true,
     total: finiteNum(r.total),
   }
+  if (r.gripperStopped === true) out.gripperStopped = true
+  return out
 }
 
 /** 归一化 `trajectory_record_progress` 帧。 */
@@ -963,10 +967,12 @@ export class ArmClient {
    * `_motionPending` 本来就是 true，走守卫只会在本地被拒、机械臂继续走完整条轨迹。
    * daemon 收到后停流并等待保持指令确认（最长 15s），socket 兜底 30s。
    */
-  async trajectoryStop(): Promise<{ stopped: boolean }> {
+  async trajectoryStop(): Promise<{ stopped: boolean; gripperStopped?: boolean }> {
     const raw = await this._sendCmd('trajectory_stop', {}, 30_000)
     const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
-    return { stopped: r.stopped === true }
+    const out: { stopped: boolean; gripperStopped?: boolean } = { stopped: r.stopped === true }
+    if (r.gripperStopped === true) out.gripperStopped = true
+    return out
   }
 
   /** 订阅轨迹回放进度帧。返回退订函数。 */

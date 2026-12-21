@@ -91,7 +91,10 @@
     "replayFailedEventAtStage": "Replay failed ({{stage}}, gripper event {{index}}/{{total}}: {{action}}): {{message}}",
     "replayFailedEvent": "Replay failed (gripper event {{index}}/{{total}}: {{action}}): {{message}}",
     "replayEventsHint": "Gripper events in this trajectory: {{count}}",
-    "eventsNeedGripperTitle": "This host has no gripper session; this trajectory cannot run here"
+    "eventsNeedGripperTitle": "This host has no gripper session; this trajectory cannot run here",
+    "eventsForceInvalid": "Enter a target force between 0 and 40 N",
+    "gripperEstoppedNote": " (gripper e-stop latched — press Reset Stop in the gripper panel)",
+    "stoppedGripperEstopped": "Replay stopped; the gripper e-stop is latched — press Reset Stop in the gripper panel"
   },
   "simBanner": "Sim Mode · Local preview only: commands are not sent to the arm, and the simulated pose is discarded when you switch back to Real",
   "fault": {

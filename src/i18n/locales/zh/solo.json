@@ -91,7 +91,10 @@
     "replayFailedEventAtStage": "回放失败（{{stage}}，夹爪事件 {{index}}/{{total}}：{{action}}）：{{message}}",
     "replayFailedEvent": "回放失败（夹爪事件 {{index}}/{{total}}：{{action}}）：{{message}}",
     "replayEventsHint": "这条轨迹包含 {{count}} 个夹爪事件",
-    "eventsNeedGripperTitle": "当前主机没有夹爪会话，无法回放包含夹爪事件的轨迹"
+    "eventsNeedGripperTitle": "当前主机没有夹爪会话，无法回放包含夹爪事件的轨迹",
+    "eventsForceInvalid": "请输入 0–40 N 的目标夹持力",
+    "gripperEstoppedNote": "（已触发夹爪急停，请在夹爪面板点「解除急停」）",
+    "stoppedGripperEstopped": "已停止回放；夹爪急停已锁存，请在夹爪面板点「解除急停」"
   },
   "simBanner": "仿真模式 · 纯前端临时模拟：指令不会下发到真机，切回实机后仿真状态全部丢弃",
   "fault": {

@@ -19,6 +19,8 @@ export type DaemonErrorInfo = {
   eventTotal?: number
   eventAction?: string
   eventForceN?: number
+  /** 中止回放时是否触发了夹爪急停（需在夹爪面板解除急停）。 */
+  gripperStopped?: boolean
   causeKind?: string
   causeMsg?: string
   causeCmd?: number

@@ -189,7 +189,11 @@ function errorMessage(err: unknown, info: DaemonErrorInfo | null): string {
 /** 回放失败 notice：结构化失败给出阶段/失败点序号/总数与成因，普通失败也保留实际消息。 */
 function formatReplayFailure(err: unknown, t: TFunction): string {
   const info = extractDaemonInfo(err)
-  const message = errorMessage(err, info) || t('common:transport.commandFailed')
+  const baseMessage = errorMessage(err, info) || t('common:transport.commandFailed')
+  const message =
+    info?.gripperStopped === true
+      ? `${baseMessage}${t('trajectory.gripperEstoppedNote')}`
+      : baseMessage
   const hasEvent = info != null && info.eventIndex != null && info.eventTotal != null
   const hasStructured =
     info != null &&
@@ -291,7 +295,7 @@ export function TrajectoryPanel({
   const [sampleCount, setSampleCount] = useState(0)
   const [elapsedMs, setElapsedMs] = useState(0)
   const [recordingEvents, setRecordingEventsState] = useState<TrajectoryEvent[]>([])
-  const [graspForceN, setGraspForceN] = useState(GRASP_FORCE_DEFAULT_N)
+  const [graspForceText, setGraspForceText] = useState(String(GRASP_FORCE_DEFAULT_N))
   const [pending, setPending] = useState<{
     samples: TrajectorySample[]
     name: string
@@ -702,7 +706,7 @@ export function TrajectoryPanel({
     stoppingRef.current = true
     setStopping(true)
     try {
-      await armClient.trajectoryStop()
+      const result = await armClient.trajectoryStop()
       if (!mountedRef.current || replayGenerationRef.current !== gen) return
       // 回放已经先一步失败：保留失败进度与失败提示，只收掉停止中的按钮状态。
       if (replayFailedRef.current) {
@@ -721,7 +725,12 @@ export function TrajectoryPanel({
       setProgress(null)
       setReplayFailed(false)
       setProgressName(null)
-      setNotice({ text: t('trajectory.stopped'), tone: 'ok' })
+      setNotice({
+        text: result.gripperStopped
+          ? t('trajectory.stoppedGripperEstopped')
+          : t('trajectory.stopped'),
+        tone: 'ok',
+      })
       if (wasActive) onReplayActiveChangeRef.current?.(false)
     } catch (err) {
       if (!mountedRef.current || replayGenerationRef.current !== gen) return
@@ -767,19 +776,29 @@ export function TrajectoryPanel({
     }
     return ''
   })()
-  const canMarkGrasp = recording && zeroGravity && gripperGraspReady
+  const parsedGraspForce = (() => {
+    const trimmed = graspForceText.trim()
+    if (!trimmed) return null
+    const value = Number(trimmed)
+    return Number.isFinite(value) ? value : null
+  })()
+  const graspForceValid =
+    parsedGraspForce !== null &&
+    parsedGraspForce >= GRASP_FORCE_MIN_N &&
+    parsedGraspForce <= GRASP_FORCE_MAX_N
+  const effectiveGraspForce = graspForceValid ? parsedGraspForce : GRASP_FORCE_DEFAULT_N
+  const canMarkGrasp = recording && zeroGravity && gripperGraspReady && graspForceValid
   const canMarkRelease = recording && zeroGravity && gripperOpenReady
   const gripperUnavailable = gripperAvailable === false
+  const gripperReasonText =
+    gripperEventReason ||
+    (!graspForceValid ? t('trajectory.eventsForceInvalid') : '')
 
   const markRecordingEvent = (action: 'grasp' | 'release') => {
     const sampleIndex = Math.max(0, sampleCount - 1)
-    const force = Math.min(
-      GRASP_FORCE_MAX_N,
-      Math.max(GRASP_FORCE_MIN_N, Number.isFinite(graspForceN) ? graspForceN : GRASP_FORCE_DEFAULT_N),
-    )
     const event: TrajectoryEvent =
       action === 'grasp'
-        ? { sampleIndex, action, forceN: force }
+        ? { sampleIndex, action, forceN: effectiveGraspForce }
         : { sampleIndex, action }
     setRecordingEvents(sortTrajectoryEvents([...recordingEventsRef.current, event]))
   }
@@ -839,6 +858,7 @@ export function TrajectoryPanel({
 
     let failed = false
     let interrupted = false
+    let interruptedGripperStopped = false
     try {
       const result = await armClient.trajectoryReplay(
         trajectory.samples,
@@ -847,6 +867,7 @@ export function TrajectoryPanel({
       )
       if (replayGenerationRef.current !== gen) return
       interrupted = result.interrupted
+      interruptedGripperStopped = result.gripperStopped === true
     } catch (err) {
       if (replayGenerationRef.current !== gen) return
       failed = true
@@ -865,7 +886,14 @@ export function TrajectoryPanel({
           setProgress(null)
           setReplayFailed(false)
           setProgressName(null)
-          if (interrupted) setNotice({ text: t('trajectory.stopped'), tone: 'ok' })
+          if (interrupted) {
+            setNotice({
+              text: interruptedGripperStopped
+                ? t('trajectory.stoppedGripperEstopped')
+                : t('trajectory.stopped'),
+              tone: 'ok',
+            })
+          }
         }
         onReplayActiveChangeRef.current?.(false)
       }
@@ -996,16 +1024,10 @@ export function TrajectoryPanel({
             min={GRASP_FORCE_MIN_N}
             max={GRASP_FORCE_MAX_N}
             step={0.5}
-            value={graspForceN}
-            disabled={!canMarkGrasp}
+            value={graspForceText}
+            disabled={!recording || !zeroGravity || !gripperGraspReady}
             aria-label={t('trajectory.graspForce')}
-            onChange={(e) => {
-              const parsed = Number(e.target.value)
-              if (!Number.isFinite(parsed)) return
-              setGraspForceN(
-                Math.min(GRASP_FORCE_MAX_N, Math.max(GRASP_FORCE_MIN_N, parsed)),
-              )
-            }}
+            onChange={(e) => setGraspForceText(e.target.value)}
             className="h-6 w-16 font-mono text-[0.75rem]"
           />
           <span className="font-mono text-muted-foreground">N</span>
@@ -1020,7 +1042,10 @@ export function TrajectoryPanel({
               !canMarkGrasp
                 ? !zeroGravity
                   ? t('trajectory.needExitZeroGravity')
-                  : gripperEventReason || t('trajectory.needEnabled')
+                  : gripperEventReason ||
+                    (!graspForceValid
+                      ? t('trajectory.eventsForceInvalid')
+                      : t('trajectory.needEnabled'))
                 : undefined
             }
             className="h-auto cursor-pointer px-2 py-1 text-[0.75rem] disabled:cursor-not-allowed"
@@ -1045,12 +1070,12 @@ export function TrajectoryPanel({
           >
             {t('trajectory.markRelease')}
           </Button>
-          {!gripperGraspReady || !gripperOpenReady ? (
+          {!gripperGraspReady || !gripperOpenReady || !graspForceValid ? (
             <span
               data-testid="trajectory-gripper-reason"
               className="min-w-0 basis-full text-[0.6875rem] leading-snug text-muted-foreground"
             >
-              {gripperEventReason}
+              {gripperReasonText}
             </span>
           ) : null}
           {recordingEvents.length > 0 ? (
