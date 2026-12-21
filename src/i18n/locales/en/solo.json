@@ -54,6 +54,8 @@
     "replayFailedAtSample": "Replay failed (sample {{index}}/{{total}}): {{message}}",
     "replayFailedAtStage": "Replay failed ({{stage}}): {{message}}",
     "replayFailedLabel": "Replay failed",
+    "replayDone": "Replay completed",
+    "dismiss": "Dismiss replay status",
     "replayStage": {
       "approach": "Approach",
       "stream": "Streaming",
