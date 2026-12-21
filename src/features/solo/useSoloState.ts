@@ -696,6 +696,11 @@ export function useSoloState() {
   const realStateFault = s.real && armState?.state === 'fault'
   // 实机模式展示真实状态；仿真模式保留本地开关（纯前端临时模拟）。
   const enableOn = s.real ? realEnabled : s.enabled
+  // 驱动是否带电只看固件 enabled 位，不看状态机 state（issue #231）：daemon 的
+  // statemap 把 faulted 排在 enabled 前面，故障但电机仍使能时 state 报 'fault'，
+  // realEnabled 为假；此时使能开关必须仍显示「失能」并真发 disable，否则操作员
+  // 无法从开关切断力矩。运动门禁仍用 enableOn，故障时照旧禁止运动。
+  const driveEnergized = s.real ? connected && armState != null && armState.enabled : s.enabled
 
   // 断开 / 切仿真 / 失能 / 故障 / 急停时，未落地的目标立即作废：滑条回到广播的
   // 测量值，不把一条已经不可能到达的目标留在界面上。`pendingJoints` 也要在依赖里：
@@ -1143,16 +1148,19 @@ export function useSoloState() {
 
     speed: s.speed,
     setSpeed: (v: number) => update({ speed: v }),
+    /** 运动门禁用的「已使能」：实机要求状态机处于可运行态，故障时仍为假。 */
     enabled: enableOn,
+    /** 使能开关用的「驱动带电」：实机只看固件 enabled 位，故障但带电时仍为真。 */
+    driveEnergized,
     toggleEnable: () => {
       // 仿真模式：纯前端开关，只影响虚拟姿态面板。
       if (!s.real) {
         update({ enabled: !s.enabled })
         return
       }
-      // 实机模式：已使能 → 失能（ControlBar 会先弹确认再调到这里）；
-      // 未使能/故障 → 清锁存故障并重新使能驱动。
-      if (realEnabled) {
+      // 实机模式：驱动带电 → 失能（含故障但电机仍使能的情况，issue #231）；
+      // 未带电 → 清锁存故障并重新使能驱动。
+      if (driveEnergized) {
         update({ fault: false })
         // 失能后手臂会掉下来，滑条上那条目标已经不可能到达；立即撤掉，不等广播。
         clearJointTarget()

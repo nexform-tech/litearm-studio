@@ -44,7 +44,9 @@ vi.mock('./useSoloState', () => ({
       simMode: true,
       speed,
       setSpeed,
-      enabled: true,
+      // 故障但驱动仍带电的场景：运动门禁为假，使能开关仍应拿到 driveEnergized（issue #231）。
+      enabled: false,
+      driveEnergized: true,
       zeroGravity: true,
       cartesianZeroGravityBlocked: true,
       fault: false,
@@ -196,6 +198,7 @@ describe('SoloConsole ready pose customization props', () => {
     render(<SoloConsole />)
 
     const controlBar = motionProps.controlBar as Record<string, unknown> | null
+    expect(controlBar?.enabled).toBe(true)
     expect(controlBar?.readyPoseCustom).toBe(true)
     expect(controlBar?.readyPoseStoredCustom).toBe(true)
     expect(controlBar?.readyPoseSaveBlockedReason).toBeNull()

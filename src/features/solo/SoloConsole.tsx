@@ -67,7 +67,7 @@ export function SoloConsole() {
       {/* MIDDLE: 操作 */}
       <div style={{ ...SCROLL_COLUMN, flex: '1 1 26rem', minWidth: '23rem', gap: '0.75rem' }}>
         <ControlBar
-          enabled={vm.enabled}
+          enabled={vm.driveEnergized}
           toggleEnable={vm.toggleEnable}
           faultReason={vm.faultReason}
           reset={vm.resetArm}
