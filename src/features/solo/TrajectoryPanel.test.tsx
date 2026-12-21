@@ -724,6 +724,94 @@ describe('TrajectoryPanel recording', () => {
   })
 })
 
+describe('TrajectoryPanel stop auto-exit', () => {
+  it('exits zero gravity after a confirmed stop and keeps the pending take', async () => {
+    const rec = startRecordingMock()
+    const stop = deferred<{ stopped: boolean }>()
+    const exit = deferred<boolean>()
+    mocks.trajectoryRecordStop.mockImplementationOnce(() => stop.promise)
+    mocks.exitZeroGravity.mockImplementationOnce(() => exit.promise)
+    const { rerender } = renderPanel({ zeroGravity: true })
+
+    fireEvent.click(screen.getByTestId('trajectory-record'))
+    emitRecordProgress(2, 100)
+    fireEvent.click(screen.getByTestId('trajectory-stop'))
+    expect(mocks.trajectoryRecordStop).toHaveBeenCalledTimes(1)
+    expect(mocks.exitZeroGravity).not.toHaveBeenCalled()
+
+    await resolveDeferred(stop, { stopped: true })
+    expect(mocks.exitZeroGravity).toHaveBeenCalledTimes(1)
+
+    // 模拟 hook 乐观切到位置模式：仍在途的录制结果必须保留为待保存轨迹。
+    rerender(
+      <TrajectoryPanel
+        zeroGravity={false}
+        enabled
+        connected
+        fault={false}
+        simMode={false}
+        onEnterZeroGravity={mocks.enterZeroGravity}
+        onExitZeroGravity={mocks.exitZeroGravity}
+      />,
+    )
+    expect(screen.queryByText(i18n.t('solo:trajectory.dragEnded'))).toBeNull()
+    expect(mocks.trajectoryRecordStop).toHaveBeenCalledTimes(1)
+
+    await resolveDeferred(rec, recordResult([sample(0, 0), sample(0.1, 0.1)]))
+    expect(screen.getByTestId('trajectory-pending')).toBeTruthy()
+    await resolveDeferred(exit, true)
+    expect(screen.getByTestId('trajectory-pending')).toBeTruthy()
+  })
+
+  it('does not exit zero gravity when the stop request fails', async () => {
+    renderPanel({ zeroGravity: true })
+    startRecordingMock()
+    const stop = deferred<{ stopped: boolean }>()
+    mocks.trajectoryRecordStop.mockImplementationOnce(() => stop.promise)
+
+    fireEvent.click(screen.getByTestId('trajectory-record'))
+    emitRecordProgress(1, 50)
+    fireEvent.click(screen.getByTestId('trajectory-stop'))
+    await rejectDeferred(stop, new Error('stop refused'))
+
+    expect(mocks.exitZeroGravity).not.toHaveBeenCalled()
+    expect(screen.getByTestId('trajectory-stop')).toBeTruthy()
+    expect(screen.getByTestId('trajectory-notice').textContent).toContain('stop refused')
+  })
+
+  it('keeps the pending take when auto-exit fails and leaves the guided replay exit available', async () => {
+    seed([saved])
+    const rec = startRecordingMock()
+    mocks.exitZeroGravity.mockResolvedValueOnce(false)
+    renderPanel({ zeroGravity: true })
+
+    fireEvent.click(screen.getByTestId('trajectory-record'))
+    emitRecordProgress(2, 100)
+    fireEvent.click(screen.getByTestId('trajectory-stop'))
+    await flush()
+    expect(mocks.exitZeroGravity).toHaveBeenCalledTimes(1)
+
+    await resolveDeferred(rec, recordResult([sample(0, 0), sample(0.1, 0.1)]))
+    expect(screen.getByTestId('trajectory-pending')).toBeTruthy()
+    // 面板不重复报错（错误 toast 由 hook 的 exitZeroGravity 统一发出）。
+    expect(screen.queryByTestId('trajectory-notice')).toBeNull()
+
+    const replay = deferred<TrajectoryReplayResult>()
+    const exit2 = deferred<boolean>()
+    mocks.trajectoryReplay.mockImplementationOnce(() => replay.promise)
+    mocks.exitZeroGravity.mockImplementationOnce(() => exit2.promise)
+    fireEvent.click(replayButton())
+    expect(screen.getByTestId('trajectory-replay-zero-gravity-hint')).toBeTruthy()
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('trajectory-replay-confirm'))
+    })
+    expect(mocks.exitZeroGravity).toHaveBeenCalledTimes(2)
+    await resolveDeferred(exit2, true)
+    expect(mocks.trajectoryReplay).toHaveBeenCalledTimes(1)
+    await resolveDeferred(replay, okResult())
+  })
+})
+
 describe('TrajectoryPanel replay', () => {
   it('keeps replay clickable in zero gravity and explains the exit transition in the dialog', () => {
     seed([saved])

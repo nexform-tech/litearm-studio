@@ -241,6 +241,8 @@ export function TrajectoryPanel({
   libraryRef.current = library
 
   // Latest props for async paths and unmount cleanup.
+  const zeroGravityRef = useRef(zeroGravity)
+  zeroGravityRef.current = zeroGravity
   const connectedRef = useRef(connected)
   connectedRef.current = connected
   const simModeRef = useRef(simMode)
@@ -313,12 +315,14 @@ export function TrajectoryPanel({
   // 丢弃本轮录制: 作废在途 `trajectory_record` 应答并 best-effort 通知 daemon 收尾。
   const cancelRecording = useCallback((tryStopArm = true) => {
     const wasRecording = recordingRef.current
+    // 已经停止（或从未在录）时不推进代数：停止后仍在途的 trajectory_record 应答
+    // 必须还能把待保存轨迹交给界面，不能被随后退出零重力的 effect 误作废。
+    if (!wasRecording) return false
     recordGenerationRef.current += 1
     recordingRef.current = false
     setRecording(false)
     setSampleCount(0)
     setElapsedMs(0)
-    if (!wasRecording) return false
     if (tryStopArm && connectedRef.current && !simModeRef.current) {
       void armClient.trajectoryRecordStop().catch((err) => {
         console.warn('trajectory record stop failed', err)
@@ -527,15 +531,31 @@ export function TrajectoryPanel({
     const gen = recordGenerationRef.current
     recordingRef.current = false
     setRecording(false)
-    void armClient.trajectoryRecordStop().catch((err) => {
+    void (async () => {
+      try {
+        await armClient.trajectoryRecordStop()
+      } catch (err) {
+        if (!mountedRef.current || recordGenerationRef.current !== gen) return
+        // 停止失败: daemon 侧录制可能仍在进行, 恢复界面状态并提示；不退出零重力。
+        recordingRef.current = true
+        setRecording(true)
+        const message =
+          errorMessage(err, extractDaemonInfo(err)) || t('common:transport.commandFailed')
+        setNotice({ text: message, tone: 'danger' })
+        return
+      }
       if (!mountedRef.current || recordGenerationRef.current !== gen) return
-      // 停止失败: daemon 侧录制可能仍在进行, 恢复界面状态并提示。
-      recordingRef.current = true
-      setRecording(true)
-      const message =
-        errorMessage(err, extractDaemonInfo(err)) || t('common:transport.commandFailed')
-      setNotice({ text: message, tone: 'danger' })
-    })
+      // 停止确认后自动退出零重力（错误由 hook 的 exitZeroGravity 统一提示）。
+      if (
+        zeroGravityRef.current &&
+        enabledRef.current &&
+        connectedRef.current &&
+        !simModeRef.current &&
+        !faultRef.current
+      ) {
+        void onExitZeroGravity().catch(() => {})
+      }
+    })()
   }
 
   /** 先写本地 daemon（成功后再 best-effort 缓存 localStorage），失败则回退 localStorage。 */
