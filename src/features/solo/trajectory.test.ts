@@ -3,18 +3,24 @@ import {
   addTrajectory,
   canAddTrajectory,
   DEFAULT_REPLAY_SPEED,
+  deleteTrajectorySample,
+  editTrajectorySample,
   estimatedReplayDurationMs,
   formatDuration,
   formatTimestamp,
   loadTrajectories,
   MAX_TRAJECTORIES,
   MAX_TRAJECTORY_SAMPLES,
+  parseJointInput,
   removeTrajectory,
   renameTrajectory,
   REPLAY_SPEED_OPTIONS,
   saveTrajectories,
   TRAJECTORY_STORAGE_KEY,
   trajectoryDurationMs,
+  trimTrajectorySamples,
+  updateTrajectorySamples,
+  validateTrajectorySamples,
   type Trajectory,
   type TrajectorySample,
 } from './trajectory'
@@ -244,6 +250,173 @@ describe('trajectory storage', () => {
       },
     } as Storage
     expect(loadTrajectories(throwing)).toEqual([])
+  })
+})
+
+describe('trajectory editing helpers', () => {
+  const good = [sample(0, [0, 0, 0]), sample(0.5, [0.1, 0.2, 0.3])]
+
+  it('accepts valid edited samples including values exactly on soft limits', () => {
+    expect(validateTrajectorySamples(good, { jointCount: 3 })).toBeNull()
+    const atLimits = [
+      sample(0, [2.809547, -1.727547, 0, 0.017547, 0, 0, 0]),
+      sample(1, [-2.809547, 1.727547, 0, -3.071547, 0, 0, 0]),
+    ]
+    expect(validateTrajectorySamples(atLimits)).toBeNull()
+    // 裁剪首部后首点时间戳大于 0 仍然合法。
+    expect(
+      validateTrajectorySamples([sample(0.25, [0, 0, 0]), sample(0.75, [0, 0, 0])]),
+    ).toBeNull()
+  })
+
+  it('rejects too few or too many samples', () => {
+    expect(validateTrajectorySamples([sample(0)])).toEqual({ code: 'tooFew', min: 2 })
+    expect(validateTrajectorySamples([])).toEqual({ code: 'tooFew', min: 2 })
+    const tooMany = Array.from({ length: MAX_TRAJECTORY_SAMPLES + 1 }, (_, i) =>
+      sample(i / 100, [0]),
+    )
+    expect(validateTrajectorySamples(tooMany)).toEqual({
+      code: 'tooMany',
+      max: MAX_TRAJECTORY_SAMPLES,
+    })
+  })
+
+  it('rejects invalid numbers, time order, joint counts and velocities', () => {
+    expect(
+      validateTrajectorySamples([
+        sample(0, [0, 0, 0]),
+        sample(0.5, [Number.NaN, 0, 0]),
+      ]),
+    ).toEqual({ code: 'invalidNumber', index: 1, joint: 0 })
+    expect(
+      validateTrajectorySamples([
+        sample(0, [0, 0, 0]),
+        { t: Number.POSITIVE_INFINITY, q: [0, 0, 0], dq: [0, 0, 0] },
+      ]),
+    ).toEqual({ code: 'invalidTime', index: 1 })
+    expect(
+      validateTrajectorySamples([sample(-0.1, [0, 0, 0]), sample(0.5, [0, 0, 0])]),
+    ).toEqual({ code: 'invalidTime', index: 0 })
+    expect(
+      validateTrajectorySamples([sample(0, [0, 0, 0]), sample(0, [0, 0, 0])]),
+    ).toEqual({ code: 'timeOrder', index: 1 })
+    expect(
+      validateTrajectorySamples([sample(0, [0, 0, 0]), sample(0.5, [0, 0, 0]), sample(0.4, [0, 0, 0])]),
+    ).toEqual({ code: 'timeOrder', index: 2 })
+    expect(
+      validateTrajectorySamples(
+        [sample(0, [0, 0, 0]), sample(0.5, [0, 0])],
+        { jointCount: 3 },
+      ),
+    ).toEqual({ code: 'jointCount', index: 1, joints: 3 })
+    expect(
+      validateTrajectorySamples([
+        sample(0, [0, 0, 0]),
+        { t: 0.5, q: [0, 0, 0], dq: [0, 0] },
+      ]),
+    ).toEqual({ code: 'jointCount', index: 1, joints: 3 })
+    expect(
+      validateTrajectorySamples([
+        sample(0, [0, 0, 0]),
+        { t: 0.5, q: [0, 0, 0], dq: [0, Number.NaN, 0] },
+      ]),
+    ).toEqual({ code: 'invalidVelocity', index: 1 })
+  })
+
+  it('rejects joint values outside the controller soft limits', () => {
+    expect(
+      validateTrajectorySamples([sample(0, [0, 0, 0]), sample(0.5, [2.9, 0, 0])]),
+    ).toEqual({
+      code: 'outOfLimit',
+      index: 1,
+      joint: 0,
+      min: -2.809547,
+      max: 2.809547,
+    })
+    // J4 上限只有 0.017547 rad，且限位非对称。
+    expect(
+      validateTrajectorySamples([
+        sample(0, [0, 0, 0, 0]),
+        sample(0.5, [0, 0, 0, 0.02]),
+      ]),
+    ).toEqual({
+      code: 'outOfLimit',
+      index: 1,
+      joint: 3,
+      min: -3.071547,
+      max: 0.017547,
+    })
+  })
+
+  it('parses finite decimal joint inputs and rejects malformed text', () => {
+    expect(parseJointInput('0')).toBe(0)
+    expect(parseJointInput(' -0.5 ')).toBe(-0.5)
+    expect(parseJointInput('+1.25')).toBe(1.25)
+    expect(parseJointInput('1e-3')).toBe(0.001)
+    expect(parseJointInput('.5')).toBe(0.5)
+    for (const bad of ['', '   ', 'abc', 'NaN', 'Infinity', '-Infinity', '1e999', '0x10', '1,2']) {
+      expect(parseJointInput(bad)).toBeNull()
+    }
+  })
+
+  it('edits a sample joint value and recomputes its dq from neighbours only', () => {
+    const samples = [
+      sample(0, [0], [0]),
+      sample(1, [1], [1]),
+      sample(2, [3], [3]),
+    ]
+    const central = editTrajectorySample(samples, 1, [2])
+    expect(central.map((s) => s.t)).toEqual([0, 1, 2])
+    expect(central[1].q).toEqual([2])
+    expect(central[1].dq).toEqual([1.5]) // (3 - 0) / (2 - 0)
+    expect(central[0]).toEqual(samples[0])
+    expect(central[2]).toEqual(samples[2])
+    // 原数组不被修改。
+    expect(samples[1].q).toEqual([1])
+    expect(samples[1].dq).toEqual([1])
+
+    expect(editTrajectorySample(samples, 0, [2])[0].dq).toEqual([-1]) // (1 - 2) / 1
+    expect(editTrajectorySample(samples, 2, [4])[2].dq).toEqual([3]) // (4 - 1) / 1
+  })
+
+  it('deletes a sample and trims head/tail while preserving remaining timestamps', () => {
+    const samples = [
+      sample(0, [0], [0]),
+      sample(0.5, [0.1], [0.2]),
+      sample(1, [0.2], [0.3]),
+      sample(1.5, [0.3], [0.4]),
+      sample(2, [0.4], [0.5]),
+    ]
+    const deleted = deleteTrajectorySample(samples, 2)
+    expect(deleted.map((s) => s.t)).toEqual([0, 0.5, 1.5, 2])
+    expect(deleted[1].dq).toEqual([0.2])
+    expect(deleteTrajectorySample(samples, 99).map((s) => s.t)).toEqual([
+      0, 0.5, 1, 1.5, 2,
+    ])
+
+    const trimmed = trimTrajectorySamples(samples, 1, 2)
+    expect(trimmed?.map((s) => s.t)).toEqual([0.5, 1])
+    expect(trimmed?.[0].dq).toEqual([0.2])
+    // 至少保留一个点；负数、非整数或裁光全部点都拒绝。
+    expect(trimTrajectorySamples(samples, 4, 0)?.map((s) => s.t)).toEqual([2])
+    expect(trimTrajectorySamples(samples, 3, 2)).toBeNull()
+    expect(trimTrajectorySamples(samples, -1, 0)).toBeNull()
+    expect(trimTrajectorySamples(samples, 0.5, 0)).toBeNull()
+  })
+
+  it('replaces samples by id while keeping identity fields', () => {
+    const list = [trajectory(0), trajectory(1)]
+    const replacement = [sample(0.25, [0.2]), sample(0.75, [0.3])]
+    const next = updateTrajectorySamples(list, 't1', replacement)
+    expect(next[0]).toBe(list[0])
+    expect(next[1]).toEqual({
+      ...list[1],
+      samples: replacement,
+    })
+    expect(next[1].id).toBe('t1')
+    expect(next[1].name).toBe(list[1].name)
+    expect(next[1].createdAt).toBe(list[1].createdAt)
+    expect(updateTrajectorySamples(list, 'missing', replacement)).toBe(list)
   })
 })
 

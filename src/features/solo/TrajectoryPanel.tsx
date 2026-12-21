@@ -9,6 +9,7 @@ import {
   Play,
   RefreshCw,
   Save,
+  SlidersHorizontal,
   Square,
   Trash2,
 } from 'lucide-react'
@@ -46,9 +47,12 @@ import {
   saveTrajectories,
   saveTrajectoriesToDaemon,
   trajectoryDurationMs,
+  updateTrajectorySamples,
+  validateTrajectorySamples,
   type Trajectory,
   type TrajectorySample,
 } from './trajectory'
+import { TrajectoryEditorDialog } from './TrajectoryEditorDialog'
 
 type NoticeTone = 'warn' | 'danger' | 'ok'
 
@@ -213,6 +217,7 @@ export function TrajectoryPanel({
   const [replaySpeed, setReplaySpeed] = useState<number>(DEFAULT_REPLAY_SPEED)
   const [renameTarget, setRenameTarget] = useState<{ id: string; draft: string } | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<Trajectory | null>(null)
+  const [editTarget, setEditTarget] = useState<Trajectory | null>(null)
 
   const recordingRef = useRef(false)
   const recordGenerationRef = useRef(0)
@@ -560,6 +565,42 @@ export function TrajectoryPanel({
     }
   }
 
+  const openEditor = (trajectory: Trajectory) => {
+    if (replayingRef.current !== null) return
+    setEditTarget(trajectory)
+  }
+
+  const closeEditor = () => {
+    setEditTarget(null)
+  }
+
+  /** 保存编辑后的采样点：保持 id/name/createdAt，走与保存/改名/删除同一套持久化与竞态保护。 */
+  const saveEditedTrajectory = async (samples: TrajectorySample[]): Promise<boolean> => {
+    const target = editTarget
+    if (!target || persistBusyRef.current || replayingRef.current !== null) return false
+    const jointCount = target.samples[0]?.q.length ?? 0
+    if (validateTrajectorySamples(samples, { jointCount })) return false
+    const current = libraryRef.current.find((item) => item.id === target.id)
+    if (!current) {
+      setEditTarget(null)
+      setNotice({ text: t('trajectory.editorErrorNotFound'), tone: 'danger' })
+      return false
+    }
+    const next = updateTrajectorySamples(libraryRef.current, target.id, samples)
+    persistBusyRef.current = true
+    try {
+      const persisted = await persistTrajectories(next)
+      if (!mountedRef.current) return false
+      if (!persisted) return false
+      setLibrary(next)
+      setEditTarget(null)
+      setNotice({ text: t('trajectory.saved'), tone: 'ok' })
+      return true
+    } finally {
+      persistBusyRef.current = false
+    }
+  }
+
   const openDelete = (trajectory: Trajectory) => {
     if (replayingRef.current !== null) return
     setDeleteTarget(trajectory)
@@ -635,7 +676,7 @@ export function TrajectoryPanel({
       setNotice({ text: t('trajectory.needEnabled'), tone: 'warn' })
       return
     }
-    if (recording || replayingRef.current !== null) return
+    if (recording || replayingRef.current !== null || editTarget !== null) return
     if (trajectory.samples.length < 2) return
     cancelEnteringZeroGravity()
     setReplaySpeed(DEFAULT_REPLAY_SPEED)
@@ -1030,6 +1071,19 @@ export function TrajectoryPanel({
                   type="button"
                   size="icon-sm"
                   variant="ghost"
+                  data-testid={`trajectory-edit-${trajectory.id}`}
+                  aria-label={t('trajectory.edit')}
+                  title={replayActive ? t('trajectory.editLocked') : t('trajectory.edit')}
+                  onClick={() => openEditor(trajectory)}
+                  disabled={replayActive}
+                  className="cursor-pointer border border-transparent text-muted-foreground hover:border-line-soft hover:bg-[var(--hover)] hover:text-foreground disabled:cursor-not-allowed"
+                >
+                  <SlidersHorizontal className="size-3.5" />
+                </Button>
+                <Button
+                  type="button"
+                  size="icon-sm"
+                  variant="ghost"
                   aria-label={t('trajectory.rename')}
                   title={t('trajectory.rename')}
                   onClick={() => openRename(trajectory)}
@@ -1226,6 +1280,16 @@ export function TrajectoryPanel({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      {editTarget ? (
+        <TrajectoryEditorDialog
+          key={editTarget.id}
+          trajectory={editTarget}
+          locked={replayActive}
+          onCancel={closeEditor}
+          onSave={saveEditedTrajectory}
+        />
+      ) : null}
     </Card>
   )
 }
