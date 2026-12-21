@@ -175,7 +175,30 @@ describe('ControlBar ready/folded pose customization', () => {
 
     fireEvent.click(screen.getByTestId('ready-pose-confirm-save'))
     expect(onSaveReadyPose).toHaveBeenCalledTimes(1)
+    expect(onSaveReadyPose).toHaveBeenCalledWith(false)
     expect(screen.queryByTestId('ready-pose-dialog')).toBeNull()
+  })
+
+  it('asks to save (not overwrite) on the first save and disables confirm during replay', () => {
+    const onSaveReadyPose = vi.fn(() => null)
+    const { rerender, props } = renderBar({ onSaveReadyPose })
+
+    openReadyOptions()
+    expect(screen.getByTestId('ready-pose-dialog').textContent).toContain(
+      i18n.t('solo:controlBar.readyPoseStateDefault'),
+    )
+    fireEvent.click(screen.getByTestId('ready-pose-save-current'))
+    const dialog = screen.getByTestId('ready-pose-dialog')
+    expect(dialog.textContent).toContain(i18n.t('solo:controlBar.readyPoseSaveConfirmTitleFirst'))
+    expect(dialog.textContent).not.toContain(i18n.t('solo:controlBar.readyPoseSaveConfirmTitle'))
+
+    // 确认框打开期间回放开始：确认键必须禁用，点击也不能调用保存。
+    rerender(<ControlBar {...props} motionLocked onSaveReadyPose={onSaveReadyPose} />)
+    const confirm = screen.getByTestId('ready-pose-confirm-save') as HTMLButtonElement
+    expect(confirm.disabled).toBe(true)
+    expect(confirm.title).toBe(i18n.t('solo:trajectory.motionLocked'))
+    fireEvent.click(confirm)
+    expect(onSaveReadyPose).not.toHaveBeenCalled()
   })
 
   it('cancelling the confirmation leaves the pose unchanged', () => {
@@ -206,18 +229,20 @@ describe('ControlBar ready/folded pose customization', () => {
     expect(screen.getByTestId('ready-pose-dialog')).toBeTruthy()
   })
 
-  it('restores the default only when a custom pose is active', () => {
-    const onRestoreDefaultReadyPose = vi.fn()
+  it('confirms restoring the default and allows clearing a stale custom pose', () => {
+    const onRestoreDefaultReadyPose = vi.fn(() => null)
     const { rerender, props } = renderBar({ onRestoreDefaultReadyPose })
 
     openReadyOptions()
     expect((screen.getByTestId('ready-pose-restore-default') as HTMLButtonElement).disabled).toBe(true)
     fireEvent.click(screen.getByTestId('ready-pose-close'))
 
+    // 自定义姿态生效时可恢复，且必须先确认。
     rerender(
       <ControlBar
         {...props}
         readyPoseCustom
+        readyPoseStoredCustom
         onRestoreDefaultReadyPose={onRestoreDefaultReadyPose}
       />,
     )
@@ -225,8 +250,45 @@ describe('ControlBar ready/folded pose customization', () => {
     const restore = screen.getByTestId('ready-pose-restore-default') as HTMLButtonElement
     expect(restore.disabled).toBe(false)
     fireEvent.click(restore)
+    expect(onRestoreDefaultReadyPose).not.toHaveBeenCalled()
+    expect(screen.getByTestId('ready-pose-dialog').textContent).toContain(
+      i18n.t('solo:controlBar.readyPoseRestoreConfirmTitle'),
+    )
+    fireEvent.click(screen.getByTestId('ready-pose-confirm-restore'))
     expect(onRestoreDefaultReadyPose).toHaveBeenCalledTimes(1)
     expect(screen.queryByTestId('ready-pose-dialog')).toBeNull()
+
+    // 存储里留着与当前臂不匹配的过期自定义记录：生效的是默认姿态，但仍可清除它。
+    rerender(
+      <ControlBar
+        {...props}
+        readyPoseCustom={false}
+        readyPoseStoredCustom
+        onRestoreDefaultReadyPose={onRestoreDefaultReadyPose}
+      />,
+    )
+    openReadyOptions()
+    expect(screen.getByTestId('ready-pose-dialog').textContent).toContain(
+      i18n.t('solo:controlBar.readyPoseStateStale'),
+    )
+    expect((screen.getByTestId('ready-pose-restore-default') as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('shows a restore failure from the handler and keeps the dialog open', () => {
+    const message = i18n.t('solo:controlBar.readyPoseRestoreFailed')
+    const onRestoreDefaultReadyPose = vi.fn(() => message)
+    renderBar({
+      readyPoseCustom: true,
+      readyPoseStoredCustom: true,
+      onRestoreDefaultReadyPose,
+    })
+
+    openReadyOptions()
+    fireEvent.click(screen.getByTestId('ready-pose-restore-default'))
+    fireEvent.click(screen.getByTestId('ready-pose-confirm-restore'))
+
+    expect(screen.getByTestId('ready-pose-error').textContent).toBe(message)
+    expect(screen.getByTestId('ready-pose-dialog')).toBeTruthy()
   })
 
   it('disables saving while not enabled, moving, faulted, disconnected, in sim or replay', () => {

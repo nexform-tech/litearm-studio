@@ -47,6 +47,7 @@ vi.mock('./useSoloState', () => ({
       realConnected: true,
       enterZeroGravity: soloState.enterZeroGravity,
       readyPoseCustom: true,
+      readyPoseStoredCustom: true,
       readyPoseSaveBlockedReason: null,
       saveReadyPose: soloState.saveReadyPose,
       restoreDefaultReadyPose: soloState.restoreDefaultReadyPose,
@@ -183,6 +184,7 @@ describe('SoloConsole ready pose customization props', () => {
 
     const controlBar = motionProps.controlBar as Record<string, unknown> | null
     expect(controlBar?.readyPoseCustom).toBe(true)
+    expect(controlBar?.readyPoseStoredCustom).toBe(true)
     expect(controlBar?.readyPoseSaveBlockedReason).toBeNull()
     expect(controlBar?.onSaveReadyPose).toBe(soloState.saveReadyPose)
     expect(controlBar?.onRestoreDefaultReadyPose).toBe(soloState.restoreDefaultReadyPose)

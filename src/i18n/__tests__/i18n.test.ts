@@ -30,6 +30,9 @@ describe('i18n Internationalization', () => {
     expect(i18n.t('solo:controlBar.readyPoseRestoreDefault')).toBe('恢复默认')
     expect(i18n.t('solo:controlBar.readyPoseStateCustom')).toContain('自定义')
     expect(i18n.t('solo:controlBar.readyPoseSaveConfirmTitle')).toContain('覆盖')
+    expect(i18n.t('solo:controlBar.readyPoseSaveConfirmTitleFirst')).toContain('当前姿态')
+    expect(i18n.t('solo:controlBar.readyPoseRestoreConfirmTitle')).toContain('恢复默认')
+    expect(i18n.t('solo:controlBar.readyPoseStorageFailed')).toContain('本地存储')
     // 按钮叫什么，点名它的文案就得叫什么。这句报错指的是控制栏这颗按钮（激活写入要求先失能），
     // 而中文名曾经是「下使能」、全 app 其它地方都写「失能」—— 现场照着提示找不到那颗按钮。
     expect(i18n.t('common:errors.activationMustDisable')).toContain(i18n.t('solo:controlBar.disable'))
@@ -88,6 +91,9 @@ describe('i18n Internationalization', () => {
     expect(i18n.t('solo:controlBar.readyPoseRestoreDefault')).toBe('Restore default')
     expect(i18n.t('solo:controlBar.readyPoseStateCustom')).toContain('Custom')
     expect(i18n.t('solo:controlBar.readyPoseSaveConfirmTitle')).toContain('Overwrite')
+    expect(i18n.t('solo:controlBar.readyPoseSaveConfirmTitleFirst')).toContain('Save')
+    expect(i18n.t('solo:controlBar.readyPoseRestoreConfirmTitle')).toContain('Restore')
+    expect(i18n.t('solo:controlBar.readyPoseStorageFailed')).toContain('local storage')
     expect(i18n.t('common:errors.activationMustDisable')).toContain(i18n.t('solo:controlBar.disable'))
     expect(i18n.t('solo:modes.drag')).toBe('Zero Gravity')
     expect(i18n.t('nav:settingsTitle')).toBe('Controller Parameters')
