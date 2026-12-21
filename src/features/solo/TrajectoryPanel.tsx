@@ -941,16 +941,18 @@ export function TrajectoryPanel({
   return (
     <Card
       data-testid="trajectory-panel"
-      className="relative flex min-h-[9rem] flex-1 flex-col gap-2 rounded-[0.875rem] px-3.5 py-3"
+      className="relative flex min-h-[9rem] flex-1 flex-col gap-2.5 rounded-[0.875rem] px-3.5 py-3"
     >
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b pb-2">
-        <div className="flex items-center gap-1.5 text-[0.90625rem] font-semibold text-foreground">
-          <ListVideo className="size-4 text-primary" />
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b border-line-soft pb-2.5">
+        <div className="flex items-center gap-2 text-[0.90625rem] font-semibold text-foreground">
+          <span className="flex size-6 flex-none items-center justify-center rounded-lg bg-primary/10 text-primary">
+            <ListVideo className="size-3.5" />
+          </span>
           {t('trajectory.title')}
         </div>
         <span
           data-testid="trajectory-count"
-          className="rounded-full bg-muted px-1.5 py-0.5 font-mono text-[0.625rem] font-medium text-muted-foreground"
+          className="rounded-full border border-line-soft bg-muted/50 px-2 py-0.5 font-mono text-[0.625rem] font-medium tabular-nums text-muted-foreground"
         >
           {t('trajectory.count', { count: library.length })}
         </span>
@@ -977,7 +979,7 @@ export function TrajectoryPanel({
                 variant="outline"
                 data-testid="trajectory-stop"
                 onClick={stopRecording}
-                className="h-auto cursor-pointer gap-1 px-2 py-1 text-[0.75rem]"
+                className="h-auto cursor-pointer gap-1 px-2.5 py-1.5 text-[0.75rem]"
               >
                 <Square className="size-3.5" />
                 {t('trajectory.stop')}
@@ -1002,7 +1004,7 @@ export function TrajectoryPanel({
                         ? t('trajectory.needEnabled')
                         : undefined
               }
-              className="h-auto cursor-pointer gap-1 px-2 py-1 text-[0.75rem] disabled:cursor-not-allowed"
+              className="h-auto cursor-pointer gap-1 px-2.5 py-1.5 text-[0.75rem] disabled:cursor-not-allowed"
             >
               {enteringZeroGravity ? (
                 <RefreshCw className="size-3.5 animate-spin" />
@@ -1020,7 +1022,7 @@ export function TrajectoryPanel({
       {pending ? (
         <div
           data-testid="trajectory-pending"
-          className="flex flex-wrap items-center gap-2 rounded-[0.5625rem] border border-line-soft bg-muted/20 px-2.5 py-2"
+          className="flex flex-wrap items-center gap-2 rounded-[0.625rem] border border-line-soft bg-muted/20 px-3 py-2"
         >
           <span className="text-[0.6875rem] text-muted-foreground">
             {t('trajectory.pending', {
@@ -1059,8 +1061,10 @@ export function TrajectoryPanel({
 
       <div className="relative flex min-h-0 flex-1 flex-col">
       {library.length === 0 ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-1 rounded-[0.5625rem] border border-dashed border-line-soft bg-muted/10 px-3 py-4 text-center">
-          <ListVideo className="size-5 text-muted-foreground opacity-60" />
+        <div className="flex flex-1 flex-col items-center justify-center gap-1.5 rounded-[0.625rem] border border-dashed border-line bg-muted/10 px-3 py-4 text-center">
+          <span className="flex size-9 flex-none items-center justify-center rounded-full bg-muted/60 text-muted-foreground">
+            <ListVideo className="size-4" />
+          </span>
           <div className="text-[0.75rem] font-medium text-muted-foreground">
             {t('trajectory.empty')}
           </div>
@@ -1071,7 +1075,7 @@ export function TrajectoryPanel({
       ) : (
         <div
           className={cn(
-            'flex min-h-0 flex-1 flex-col divide-y divide-line-soft overflow-y-auto rounded-[0.5625rem] border border-line-soft',
+            'flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto rounded-[0.625rem] border border-line-soft bg-muted/10 p-1.5',
             showProgress && (replayFailed ? 'pb-48' : 'pb-24'),
           )}
           style={
@@ -1112,23 +1116,30 @@ export function TrajectoryPanel({
                 key={trajectory.id}
                 data-testid={`trajectory-row-${trajectory.id}`}
                 className={cn(
-                  'flex items-center gap-1.5 px-2 py-1.5 transition-colors',
+                  'flex items-center gap-2 rounded-[0.5rem] border px-2 py-2 transition-colors',
                   isReplaying
-                    ? 'bg-info-soft ring-1 ring-inset ring-[color:var(--info-line)]'
-                    : 'hover:bg-[var(--hover)]',
+                    ? 'border-[color:var(--info-line)] bg-info-soft'
+                    : 'border-transparent hover:border-line-soft hover:bg-[var(--hover)]',
                 )}
               >
-                <span className="w-6 flex-none font-mono text-[0.6875rem] font-semibold text-ink-strong">
+                <span
+                  className={cn(
+                    'flex size-6 flex-none items-center justify-center rounded-md font-mono text-[0.625rem] font-semibold tabular-nums',
+                    isReplaying
+                      ? 'bg-card text-[var(--info)]'
+                      : 'bg-muted/70 text-muted-foreground',
+                  )}
+                >
                   #{index + 1}
                 </span>
                 <div className="min-w-0 flex-1">
                   <div
-                    className="truncate text-[0.78125rem] font-semibold text-ink-strong"
+                    className="truncate text-[0.8125rem] font-semibold leading-tight text-ink-strong"
                     title={trajectory.name}
                   >
                     {trajectory.name}
                   </div>
-                  <div className="truncate font-mono text-[0.625rem] text-muted-foreground">
+                  <div className="mt-0.5 truncate font-mono text-[0.625rem] leading-tight text-muted-foreground">
                     {t('trajectory.meta', {
                       points: trajectory.samples.length,
                       time: formatDuration(trajectoryDurationMs(trajectory)),
@@ -1136,6 +1147,7 @@ export function TrajectoryPanel({
                     })}
                   </div>
                 </div>
+                <div className="ml-auto flex flex-none items-center gap-0.5">
                 <Button
                   type="button"
                   size="icon-sm"
@@ -1154,9 +1166,9 @@ export function TrajectoryPanel({
                   }
                   disabled={isReplaying ? stopping : replayDisabled}
                   className={cn(
-                    'cursor-pointer disabled:cursor-not-allowed',
+                    'size-7 cursor-pointer rounded-lg disabled:cursor-not-allowed',
                     !isReplaying &&
-                      'text-muted-foreground hover:bg-[var(--hover)] hover:text-foreground',
+                      'border-line-soft bg-card text-muted-foreground hover:border-info-line hover:bg-info-soft hover:text-[var(--info)]',
                   )}
                 >
                   {isReplaying ? (
@@ -1165,6 +1177,7 @@ export function TrajectoryPanel({
                     <Play className="size-3.5" />
                   )}
                 </Button>
+                <span className="mx-0.5 h-4 w-px flex-none bg-line-soft" aria-hidden="true" />
                 <Button
                   type="button"
                   size="icon-sm"
@@ -1174,7 +1187,7 @@ export function TrajectoryPanel({
                   title={replayActive ? t('trajectory.editLocked') : t('trajectory.edit')}
                   onClick={() => openEditor(trajectory)}
                   disabled={replayActive}
-                  className="cursor-pointer border border-transparent text-muted-foreground hover:border-line-soft hover:bg-[var(--hover)] hover:text-foreground disabled:cursor-not-allowed"
+                  className="size-7 cursor-pointer rounded-lg text-muted-foreground hover:bg-[var(--hover)] hover:text-foreground disabled:cursor-not-allowed"
                 >
                   <SlidersHorizontal className="size-3.5" />
                 </Button>
@@ -1186,7 +1199,7 @@ export function TrajectoryPanel({
                   title={t('trajectory.rename')}
                   onClick={() => openRename(trajectory)}
                   disabled={replayFlowBusy}
-                  className="cursor-pointer border border-transparent text-muted-foreground hover:border-line-soft hover:bg-[var(--hover)] hover:text-foreground disabled:cursor-not-allowed"
+                  className="size-7 cursor-pointer rounded-lg text-muted-foreground hover:bg-[var(--hover)] hover:text-foreground disabled:cursor-not-allowed"
                 >
                   <Pencil className="size-3.5" />
                 </Button>
@@ -1198,10 +1211,11 @@ export function TrajectoryPanel({
                   title={t('trajectory.delete')}
                   onClick={() => openDelete(trajectory)}
                   disabled={replayFlowBusy}
-                  className="cursor-pointer border border-transparent text-muted-foreground hover:border-line-soft hover:bg-[var(--hover)] hover:text-danger disabled:cursor-not-allowed"
+                  className="size-7 cursor-pointer rounded-lg text-muted-foreground hover:bg-danger-soft hover:text-danger disabled:cursor-not-allowed"
                 >
                   <Trash2 className="size-3.5" />
                 </Button>
+                </div>
               </div>
             )
           })}

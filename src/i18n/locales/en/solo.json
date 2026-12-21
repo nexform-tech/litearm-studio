@@ -76,12 +76,13 @@
     "edit": "Edit",
     "editLocked": "Replay in progress — editing is locked",
     "editTitle": "Edit trajectory",
-    "editDescription": "Inspect and edit the samples of \"{{name}}\". Editing only changes the saved trajectory; it never moves the arm.",
     "editorDirty": "Unsaved changes",
-    "editorPageRange": "Samples {{from}}–{{to}} of {{total}}",
+    "editorPageRange": "Samples {{from}}–{{to}} of {{total}} · Page {{page}} of {{pages}}",
     "editorPrevPage": "Previous page",
     "editorNextPage": "Next page",
     "editorJumpLabel": "Jump to sample",
+    "editorPageJumpLabel": "Jump to page",
+    "editorPageJumpInvalid": "Enter a page number between 1 and {{pages}}",
     "editorJumpGo": "Go",
     "editorJumpInvalid": "Enter a sample number between 1 and {{total}}",
     "editorTimeColumn": "Time (s)",
@@ -194,10 +195,7 @@
     "speed": "Speed",
     "speedDown": "Decrease speed",
     "speedUp": "Increase speed",
-    "speedHint": "The percentage is a per-motion multiplier (the speed argument to movej/movel), not the global governor. Joint speeds are shown against the rated J1–J4 180°/s and J5–J7 225°/s; TCP speed depends on the pose and cannot be represented by one fixed number.",
-    "speedRated": "J1–J4 ≤ {{j14}} °/s · J5–J7 ≤ {{j57}} °/s",
-    "speedUnit": "J1–J4 speed (°/s)",
-    "speedUnitTitle": "Enter a J1–J4 angular speed; it is converted against the 180°/s rating. J5–J7 have a higher rating."
+    "speedHint": "The percentage is a per-motion multiplier (the speed argument to movej/movel), not the global governor. TCP speed depends on the pose and cannot be represented by one fixed number."
   },
   "cartesian": {
     "title": "Cartesian Motion",

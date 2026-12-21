@@ -1981,7 +1981,6 @@ describe('TrajectoryPanel editor', () => {
 
     fireEvent.click(screen.getByTestId('trajectory-edit-saved'))
     const dialog = screen.getByTestId('trajectory-editor-dialog')
-    expect(within(dialog).getByText(/Saved path/)).toBeTruthy()
     expect(screen.getByTestId('trajectory-editor-row-1').textContent).toContain('0.000')
     expect(screen.getByTestId('trajectory-editor-row-1').textContent).toContain('0.100')
     expect(screen.getByTestId('trajectory-editor-row-2').textContent).toContain('0.500')
@@ -2010,6 +2009,8 @@ describe('TrajectoryPanel editor', () => {
         from: 1,
         to: TRAJECTORY_EDITOR_PAGE_SIZE,
         total,
+        page: 1,
+        pages: 3,
       }),
     )
     expect(screen.queryByTestId(`trajectory-editor-row-${TRAJECTORY_EDITOR_PAGE_SIZE + 1}`)).toBeNull()
@@ -2020,6 +2021,12 @@ describe('TrajectoryPanel editor', () => {
     ).toBeTruthy()
     fireEvent.click(screen.getByTestId('trajectory-editor-prev'))
     expect(screen.getByTestId('trajectory-editor-row-1')).toBeTruthy()
+
+    fireEvent.change(screen.getByTestId('trajectory-editor-page-jump'), {
+      target: { value: '3' },
+    })
+    fireEvent.click(screen.getByTestId('trajectory-editor-page-jump-go'))
+    expect(screen.getByTestId(`trajectory-editor-row-${total}`)).toBeTruthy()
 
     fireEvent.change(screen.getByTestId('trajectory-editor-jump'), {
       target: { value: String(total) },

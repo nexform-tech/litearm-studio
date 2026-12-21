@@ -76,12 +76,13 @@
     "edit": "编辑",
     "editLocked": "回放进行中，无法编辑",
     "editTitle": "编辑轨迹",
-    "editDescription": "查看并编辑「{{name}}」的采样点。编辑只修改已保存的轨迹，不会移动机械臂。",
     "editorDirty": "有未保存的修改",
-    "editorPageRange": "第 {{from}}–{{to}} 点，共 {{total}} 点",
+    "editorPageRange": "第 {{from}}–{{to}} 点，共 {{total}} 点 · 第 {{page}}/{{pages}} 页",
     "editorPrevPage": "上一页",
     "editorNextPage": "下一页",
     "editorJumpLabel": "跳转到采样点",
+    "editorPageJumpLabel": "跳转到页",
+    "editorPageJumpInvalid": "请输入 1 到 {{pages}} 之间的页码",
     "editorJumpGo": "跳转",
     "editorJumpInvalid": "请输入 1 到 {{total}} 之间的采样点序号",
     "editorTimeColumn": "时间 (s)",
@@ -194,10 +195,7 @@
     "speed": "速度",
     "speedDown": "降低速度",
     "speedUp": "提高速度",
-    "speedHint": "百分比是单条运动的倍率（movej/movel 的 speed），不是全局调速器。关节速度按额定 J1–J4 180°/s、J5–J7 225°/s 换算；TCP 速度随位姿变化，不能用一个固定数值表示。",
-    "speedRated": "J1–J4 ≤ {{j14}} °/s · J5–J7 ≤ {{j57}} °/s",
-    "speedUnit": "J1–J4 速度（°/s）",
-    "speedUnitTitle": "输入 J1–J4 的角速度，按 180°/s 额定换算成百分比；J5–J7 的额定速度更高。"
+    "speedHint": "百分比是单条运动的倍率（movej/movel 的 speed），不是全局调速器。TCP 速度随位姿变化，不能用一个固定数值表示。"
   },
   "cartesian": {
     "title": "笛卡尔运动",
