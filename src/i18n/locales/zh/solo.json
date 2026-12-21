@@ -129,6 +129,7 @@
     "readyPoseSaveDisabledSim": "仿真模式下不可用",
     "readyPoseSaveDisabledNotConnected": "请先连接实机",
     "readyPoseSaveDisabledNotEnabled": "请先使能机械臂",
+    "readyPoseSaveDisabledZeroGravity": "请先退出零重力模式",
     "readyPoseSaveDisabledFaulted": "请先清除故障",
     "readyPoseSaveDisabledMoving": "请等待机械臂停止运动",
     "readyPoseSaveConfirmTitle": "覆盖就绪/折叠姿态？",

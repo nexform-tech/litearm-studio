@@ -1,4 +1,5 @@
 import type { RobotState } from '@/lib/arm/client'
+import { DAEMON_STORE_TIMEOUT_MS, daemonStoreRequest } from '@/lib/daemonStore'
 
 export type JointLimits = { min: number; max: number }
 
@@ -337,6 +338,29 @@ export function describeReadyPoseError(t: Translate, failure: ReadyPoseValidatio
   }
 }
 
+/** 序列化成存储/daemon 共用的记录形状。 */
+function readyPoseRecord(pose: StoredReadyPose) {
+  return pose.custom
+    ? { version: READY_POSE_STORAGE_VERSION, custom: true, joints: pose.joints ?? [] }
+    : { version: READY_POSE_STORAGE_VERSION, custom: false }
+}
+
+/** 校验并规整任意来源（localStorage / daemon 应答）的就绪姿态记录；不合法返回 `null`。 */
+export function normalizeStoredReadyPose(value: unknown): StoredReadyPose | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const record = value as Record<string, unknown>
+  if (record.version !== READY_POSE_STORAGE_VERSION) return null
+  if (record.custom === false) return { custom: false, joints: null }
+  if (record.custom !== true) return null
+  if (!Array.isArray(record.joints) || record.joints.length === 0) return null
+  const joints: number[] = []
+  for (const value of record.joints) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return null
+    joints.push(value)
+  }
+  return { custom: true, joints }
+}
+
 /** 读回本地保存的就绪姿态记录。没存过、版本不符、JSON 损坏、字段不合法一律回退默认。
  *  ⚠ 默认参数不能写成 `= globalThis.localStorage`：某些隐私模式下连读这个属性都会抛，
  *  求值发生在函数体之外，try/catch 接不住，渲染会直接崩。属性访问放在 try 里面。 */
@@ -349,19 +373,7 @@ export function readStoredReadyPose(
     if (!store) return fallback
     const raw = store.getItem(READY_POSE_STORAGE_KEY)
     if (!raw) return fallback
-    const parsed: unknown = JSON.parse(raw)
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return fallback
-    const record = parsed as Record<string, unknown>
-    if (record.version !== READY_POSE_STORAGE_VERSION) return fallback
-    if (record.custom === false) return fallback
-    if (record.custom !== true) return fallback
-    if (!Array.isArray(record.joints) || record.joints.length === 0) return fallback
-    const joints: number[] = []
-    for (const value of record.joints) {
-      if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
-      joints.push(value)
-    }
-    return { custom: true, joints }
+    return normalizeStoredReadyPose(JSON.parse(raw)) ?? fallback
   } catch {
     return fallback
   }
@@ -376,14 +388,54 @@ export function writeStoredReadyPose(
   try {
     const store = storage ?? globalThis.localStorage
     if (!store) return false
-    const record = pose.custom
-      ? { version: READY_POSE_STORAGE_VERSION, custom: true, joints: pose.joints ?? [] }
-      : { version: READY_POSE_STORAGE_VERSION, custom: false }
-    store.setItem(READY_POSE_STORAGE_KEY, JSON.stringify(record))
+    store.setItem(READY_POSE_STORAGE_KEY, JSON.stringify(readyPoseRecord(pose)))
     return true
   } catch {
     return false
   }
+}
+
+export const READY_POSE_STORE_URL = '/api/ready-pose'
+export const READY_POSE_STORE_TIMEOUT_MS = DAEMON_STORE_TIMEOUT_MS
+
+/** daemon 读取结果：不可用（离线/纯浏览器）与"确实没有记录"必须分开，后者才触发迁移。 */
+export type DaemonReadyPose =
+  | { status: 'unavailable' }
+  | { status: 'empty' }
+  | { status: 'stored'; pose: StoredReadyPose }
+
+/** 从本地 daemon 读取就绪姿态记录；不可用、非 2xx、坏应答或超时返回 unavailable。 */
+export function loadReadyPoseFromDaemon(): Promise<DaemonReadyPose> {
+  return daemonStoreRequest<DaemonReadyPose>(
+    READY_POSE_STORE_URL,
+    { method: 'GET' },
+    { status: 'unavailable' },
+    (body) => {
+      if (!body || typeof body !== 'object') return { status: 'unavailable' }
+      const r = body as Record<string, unknown>
+      if (r.ok !== true) return { status: 'unavailable' }
+      if (r.pose === null) return { status: 'empty' }
+      const pose = normalizeStoredReadyPose(r.pose)
+      return pose ? { status: 'stored', pose } : { status: 'unavailable' }
+    },
+    READY_POSE_STORE_TIMEOUT_MS,
+  )
+}
+
+/** 把就绪姿态记录写入本地 daemon；仅当 HTTP 成功且应答 `ok === true` 时返回 true。 */
+export function saveReadyPoseToDaemon(pose: StoredReadyPose): Promise<boolean> {
+  return daemonStoreRequest(
+    READY_POSE_STORE_URL,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pose: readyPoseRecord(pose) }),
+    },
+    false,
+    (body) =>
+      !!body && typeof body === 'object' && (body as Record<string, unknown>).ok === true,
+    READY_POSE_STORE_TIMEOUT_MS,
+  )
 }
 
 /** 按当前臂的轴数与软限位解析出生效的就绪姿态：自定义姿态不合法（轴数变了、越限）时

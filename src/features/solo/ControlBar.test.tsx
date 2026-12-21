@@ -291,9 +291,10 @@ describe('ControlBar ready/folded pose customization', () => {
     expect(screen.getByTestId('ready-pose-dialog')).toBeTruthy()
   })
 
-  it('disables saving while not enabled, moving, faulted, disconnected, in sim or replay', () => {
+  it('disables saving while not enabled, moving, faulted, disconnected, in zero gravity, sim or replay', () => {
     const cases: Array<[Parameters<typeof ControlBar>[0]['readyPoseSaveBlockedReason'], string]> = [
       ['notEnabled', i18n.t('solo:controlBar.readyPoseSaveDisabledNotEnabled')],
+      ['zeroGravity', i18n.t('solo:controlBar.readyPoseSaveDisabledZeroGravity')],
       ['moving', i18n.t('solo:controlBar.readyPoseSaveDisabledMoving')],
       ['faulted', i18n.t('solo:controlBar.readyPoseSaveDisabledFaulted')],
       ['notConnected', i18n.t('solo:controlBar.readyPoseSaveDisabledNotConnected')],
@@ -305,6 +306,8 @@ describe('ControlBar ready/folded pose customization', () => {
       const save = screen.getByTestId('ready-pose-save-current') as HTMLButtonElement
       expect(save.disabled).toBe(true)
       expect(save.title).toBe(title)
+      // 内嵌 WebKitGTK 不显示原生 title 悬停提示：原因必须同时以可见文字显示。
+      expect(screen.getByTestId('ready-pose-blocked-reason').textContent).toBe(title)
       cleanup()
     }
 
@@ -313,6 +316,9 @@ describe('ControlBar ready/folded pose customization', () => {
     const lockedSave = screen.getByTestId('ready-pose-save-current') as HTMLButtonElement
     expect(lockedSave.disabled).toBe(true)
     expect(lockedSave.title).toBe(i18n.t('solo:trajectory.motionLocked'))
+    expect(screen.getByTestId('ready-pose-blocked-reason').textContent).toBe(
+      i18n.t('solo:trajectory.motionLocked'),
+    )
   })
 
   it('localizes the ready pose options in English', async () => {

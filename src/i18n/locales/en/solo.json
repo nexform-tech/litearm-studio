@@ -129,6 +129,7 @@
     "readyPoseSaveDisabledSim": "Not available in simulation mode",
     "readyPoseSaveDisabledNotConnected": "Connect to the real arm first",
     "readyPoseSaveDisabledNotEnabled": "Enable the arm first",
+    "readyPoseSaveDisabledZeroGravity": "Exit zero gravity first",
     "readyPoseSaveDisabledFaulted": "Clear the fault first",
     "readyPoseSaveDisabledMoving": "Wait until the arm stops moving",
     "readyPoseSaveConfirmTitle": "Overwrite the ready/folded pose?",

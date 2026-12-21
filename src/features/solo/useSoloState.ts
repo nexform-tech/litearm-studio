@@ -27,6 +27,7 @@ import {
   fitJoints,
   isOutsideJointLimits,
   jointTargetFrom,
+  loadReadyPoseFromDaemon,
   movelUnsettled,
   nextSegmentPoints,
   normalizeLimits,
@@ -34,6 +35,7 @@ import {
   readStoredReadyPose,
   readStoredSpeed,
   resolveReadyPose,
+  saveReadyPoseToDaemon,
   validateReadyPose,
   writeStoredReadyPose,
 } from './soloUtils'
@@ -52,6 +54,7 @@ export type ReadyPoseSaveBlockedReason =
   | 'notConnected'
   | 'faulted'
   | 'notEnabled'
+  | 'zeroGravity'
   | 'moving'
   | null
 
@@ -150,10 +153,44 @@ export function useSoloState() {
     }
   }, [s.speed])
 
-  // ── 就绪/折叠姿态持久化（issue #291）：只读写本地存储，不发送运动指令 ──
+  // ── 就绪/折叠姿态持久化（issue #291）：daemon 是权威副本（与端口/origin 无关），
+  //    localStorage 作缓存与离线兜底；保存/恢复写穿到 daemon，只写存储、不发运动指令 ──
   const [storedReadyPose, setStoredReadyPose] = useState<StoredReadyPose>(() =>
     readStoredReadyPose(),
   )
+  const readyPoseVersionRef = useRef(0)
+  const readyPoseMountedRef = useRef(true)
+  const readyPosePersistRef = useRef<Promise<unknown>>(Promise.resolve())
+
+  const persistReadyPoseToDaemon = (pose: StoredReadyPose) => {
+    readyPosePersistRef.current = readyPosePersistRef.current
+      .then(() => saveReadyPoseToDaemon(pose))
+      .catch(() => false)
+  }
+
+  // 首次挂载：先用 localStorage 同步渲染，再向本地 daemon 读权威记录。
+  // daemon 有记录时以它为准并回写缓存；daemon 为空而本地有自定义姿态时迁移上传；
+  // 读不到（纯浏览器/离线）就继续用本地缓存。迟到的读取不得覆盖期间发生的保存/恢复。
+  useEffect(() => {
+    readyPoseMountedRef.current = true
+    const gen = readyPoseVersionRef.current
+    const local = readStoredReadyPose()
+    void (async () => {
+      const result = await loadReadyPoseFromDaemon()
+      if (!readyPoseMountedRef.current || readyPoseVersionRef.current !== gen) return
+      if (result.status === 'unavailable') return
+      if (result.status === 'empty') {
+        if (local.custom) persistReadyPoseToDaemon(local)
+        return
+      }
+      readyPoseVersionRef.current += 1
+      setStoredReadyPose(result.pose)
+      writeStoredReadyPose(result.pose)
+    })()
+    return () => {
+      readyPoseMountedRef.current = false
+    }
+  }, [])
 
   const { status: armStatus, conn, motionBusy } = useArmConnection()
   const armState = useArmState()
@@ -970,7 +1007,7 @@ export function useSoloState() {
 
   const currentModeName = realMode === '位置' ? t('solo:modes.position') : t('solo:modes.drag')
 
-  // 「将当前姿态设为就绪/折叠姿态」的禁用原因：仿真、未连接、故障、未使能、运动中。
+  // 「将当前姿态设为就绪/折叠姿态」的禁用原因：仿真、未连接、故障、未使能、零重力、运动中。
   const readyPoseSaveBlockedReason: ReadyPoseSaveBlockedReason = !s.real
     ? 'sim'
     : !connected
@@ -979,11 +1016,13 @@ export function useSoloState() {
         ? 'faulted'
         : !enableOn
           ? 'notEnabled'
-          : moving
-            ? 'moving'
-            : null
+          : cartesianZeroGravityBlocked
+            ? 'zeroGravity'
+            : moving
+              ? 'moving'
+              : null
 
-  /** 把当前实测关节角保存为就绪/折叠姿态（仅写本地存储，不发任何运动指令）。
+  /** 把当前实测关节角保存为就绪/折叠姿态（写本地缓存并写穿到 daemon，不发任何运动指令）。
    *  成功返回 null；被拒时返回给操作员看的原因（同时弹 warning）。
    *  `motionLocked` 由调用方传入（示教轨迹回放进行中）：确认框打开期间若回放开始，
    *  hook 自己也要拦住保存，不能只靠按钮置灰。 */
@@ -1005,6 +1044,9 @@ export function useSoloState() {
         case 'notEnabled':
           message = t('solo:controlBar.readyPoseSaveDisabledNotEnabled')
           break
+        case 'zeroGravity':
+          message = t('solo:controlBar.readyPoseSaveDisabledZeroGravity')
+          break
         case 'moving':
           message = t('solo:controlBar.readyPoseSaveDisabledMoving')
           break
@@ -1023,7 +1065,9 @@ export function useSoloState() {
           if (!writeStoredReadyPose(next)) {
             message = t('solo:controlBar.readyPoseStorageFailed')
           } else {
+            readyPoseVersionRef.current += 1
             setStoredReadyPose(next)
+            persistReadyPoseToDaemon(next)
             toast.success(t('solo:controlBar.readyPoseSaved'), { id: 'solo-ready-pose-saved' })
             return null
           }
@@ -1034,7 +1078,7 @@ export function useSoloState() {
     return message
   }
 
-  /** 恢复出厂就绪姿态（HOME_JOINTS）；只改本地存储，不发送运动指令。
+  /** 恢复出厂就绪姿态（HOME_JOINTS）；写本地缓存并写穿到 daemon，不发送运动指令。
    *  成功返回 null；本地存储写入失败时返回原因（同时弹 warning），不改内存状态。 */
   const restoreDefaultReadyPose = (): string | null => {
     const next: StoredReadyPose = { custom: false, joints: null }
@@ -1043,7 +1087,9 @@ export function useSoloState() {
       toast.warning(message, { id: 'solo-ready-pose-restore-failed' })
       return message
     }
+    readyPoseVersionRef.current += 1
     setStoredReadyPose(next)
+    persistReadyPoseToDaemon(next)
     toast.success(t('solo:controlBar.readyPoseRestored'), { id: 'solo-ready-pose-restored' })
     return null
   }

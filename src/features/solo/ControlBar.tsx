@@ -103,7 +103,7 @@ export function ControlBar({
   /** 本地是否存着自定义记录（含与当前臂不匹配而被忽略的旧记录，供清除）。 */
   readyPoseStoredCustom?: boolean
   /** 「将当前姿态设为就绪/折叠姿态」被禁用的原因；null 表示可保存。 */
-  readyPoseSaveBlockedReason?: 'sim' | 'notConnected' | 'faulted' | 'notEnabled' | 'moving' | null
+  readyPoseSaveBlockedReason?: 'sim' | 'notConnected' | 'faulted' | 'notEnabled' | 'zeroGravity' | 'moving' | null
   /** 保存当前实测姿态为就绪/折叠姿态；成功返回 null，被拒返回给操作员看的原因。
    *  `motionLocked` 为 true（轨迹回放中）时 hook 也必须拒绝保存。 */
   onSaveReadyPose?: (motionLocked?: boolean) => string | null
@@ -153,9 +153,11 @@ export function ControlBar({
           ? t('controlBar.readyPoseSaveDisabledFaulted')
           : readyPoseSaveBlockedReason === 'notEnabled'
             ? t('controlBar.readyPoseSaveDisabledNotEnabled')
-            : readyPoseSaveBlockedReason === 'moving'
-              ? t('controlBar.readyPoseSaveDisabledMoving')
-              : null
+            : readyPoseSaveBlockedReason === 'zeroGravity'
+              ? t('controlBar.readyPoseSaveDisabledZeroGravity')
+              : readyPoseSaveBlockedReason === 'moving'
+                ? t('controlBar.readyPoseSaveDisabledMoving')
+                : null
   const saveDisabled = motionLocked || readyPoseSaveBlockedReason !== null
   const saveDisabledTitle = motionLocked ? lockedTitle : (saveBlockedTitle ?? undefined)
 
@@ -317,6 +319,15 @@ export function ControlBar({
             <DialogTitle>{dialogTitle}</DialogTitle>
             <DialogDescription>{dialogDescription}</DialogDescription>
           </DialogHeader>
+          {/* 内嵌 WebKitGTK 窗口不显示禁用按钮的原生 title 悬停提示，原因必须可见。 */}
+          {saveDisabled && saveDisabledTitle ? (
+            <p
+              data-testid="ready-pose-blocked-reason"
+              className="rounded-[0.5rem] bg-info-soft px-2.5 py-1.5 text-[0.78125rem] leading-[1.4] text-[var(--info)]"
+            >
+              {saveDisabledTitle}
+            </p>
+          ) : null}
           {saveError ? (
             <p
               role="alert"

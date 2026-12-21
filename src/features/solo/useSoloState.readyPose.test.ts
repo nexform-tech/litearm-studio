@@ -1,5 +1,5 @@
 import { act, renderHook } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
 import { HOME_JOINTS, READY_POSE_STORAGE_KEY } from './soloUtils'
 
@@ -89,12 +89,26 @@ async function renderSolo() {
   return rendered
 }
 
+function okJson(body: unknown, ok = true, status = ok ? 200 : 400): Response {
+  return { ok, status, json: async () => body } as unknown as Response
+}
+
+async function flushAsync() {
+  await act(async () => {
+    for (let i = 0; i < 8; i++) await Promise.resolve()
+  })
+}
+
 function storedRecord() {
   const raw = localStorage.getItem(READY_POSE_STORAGE_KEY)
   return raw ? JSON.parse(raw) : null
 }
 
 describe('useSoloState custom ready/folded pose', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
   beforeEach(async () => {
     await i18n.changeLanguage('zh')
     localStorage.clear()
@@ -361,6 +375,13 @@ describe('useSoloState custom ready/folded pose', () => {
         reason: 'moving',
       },
       {
+        name: 'zero gravity',
+        setup: () => {
+          mocks.armState = armWith(CUSTOM, { state: 'zero_gravity' })
+        },
+        reason: 'zeroGravity',
+      },
+      {
         name: 'faulted',
         setup: () => {
           mocks.armState = armWith(CUSTOM, { faulted: true })
@@ -432,6 +453,122 @@ describe('useSoloState custom ready/folded pose', () => {
     })
     expect(result.current.readyPoseStoredCustom).toBe(false)
     expect(storedRecord()).toEqual({ version: 1, custom: false })
+  })
+
+  it('loads the daemon ready pose over the local cache and caches it back', async () => {
+    const other = [0.2, 0.1, -0.3, 0.4, -0.5, 0.6, -0.7]
+    localStorage.setItem(
+      READY_POSE_STORAGE_KEY,
+      JSON.stringify({ version: 1, custom: true, joints: CUSTOM }),
+    )
+    const fetchMock = vi.fn(async () =>
+      okJson({ ok: true, pose: { version: 1, custom: true, joints: other } }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    const { result } = await renderSolo()
+    await flushAsync()
+
+    expect(result.current.readyPoseCustom).toBe(true)
+    expect(storedRecord()).toEqual({ version: 1, custom: true, joints: other })
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+    expect(url).toBe('/api/ready-pose')
+    expect(init.method).toBe('GET')
+    expect(init.cache).toBe('no-store')
+  })
+
+  it('migrates a local custom pose to the daemon when it has no record', async () => {
+    localStorage.setItem(
+      READY_POSE_STORAGE_KEY,
+      JSON.stringify({ version: 1, custom: true, joints: CUSTOM }),
+    )
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) =>
+      init?.method === 'PUT' ? okJson({ ok: true }) : okJson({ ok: true, pose: null }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    await renderSolo()
+    await flushAsync()
+
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    const [url, init] = fetchMock.mock.calls[1] as unknown as [string, RequestInit]
+    expect(url).toBe('/api/ready-pose')
+    expect(init.method).toBe('PUT')
+    expect(JSON.parse(init.body as string)).toEqual({
+      pose: { version: 1, custom: true, joints: CUSTOM },
+    })
+    expect(storedRecord()).toEqual({ version: 1, custom: true, joints: CUSTOM })
+  })
+
+  it('keeps the local custom pose when the daemon is unavailable', async () => {
+    localStorage.setItem(
+      READY_POSE_STORAGE_KEY,
+      JSON.stringify({ version: 1, custom: true, joints: CUSTOM }),
+    )
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      throw new TypeError('Failed to fetch')
+    }))
+    const { result } = await renderSolo()
+    await flushAsync()
+
+    expect(result.current.readyPoseCustom).toBe(true)
+    expect(result.current.readyPoseStoredCustom).toBe(true)
+    expect(storedRecord()).toEqual({ version: 1, custom: true, joints: CUSTOM })
+  })
+
+  it('writes saves and restores through to the daemon', async () => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) =>
+      init?.method === 'PUT' ? okJson({ ok: true }) : okJson({ ok: true, pose: null }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    mocks.armState = armWith(CUSTOM)
+    const { result } = await renderSolo()
+    await flushAsync()
+
+    act(() => {
+      result.current.saveReadyPose()
+    })
+    await flushAsync()
+    const last = () => fetchMock.mock.calls[fetchMock.mock.calls.length - 1] as unknown as [string, RequestInit]
+    expect(last()[1].method).toBe('PUT')
+    expect(JSON.parse(last()[1].body as string)).toEqual({
+      pose: { version: 1, custom: true, joints: CUSTOM },
+    })
+
+    act(() => {
+      result.current.restoreDefaultReadyPose()
+    })
+    await flushAsync()
+    expect(last()[1].method).toBe('PUT')
+    expect(JSON.parse(last()[1].body as string)).toEqual({
+      pose: { version: 1, custom: false },
+    })
+  })
+
+  it('does not let a late daemon load overwrite a save made meanwhile', async () => {
+    const other = [0.2, 0.1, -0.3, 0.4, -0.5, 0.6, -0.7]
+    let resolveGet!: (value: Response) => void
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
+      if (init?.method === 'PUT') return Promise.resolve(okJson({ ok: true }))
+      return new Promise<Response>((resolve) => {
+        resolveGet = resolve
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    mocks.armState = armWith(CUSTOM)
+    const { result } = await renderSolo()
+
+    let outcome: string | null = null
+    act(() => {
+      outcome = result.current.saveReadyPose()
+    })
+    expect(outcome).toBeNull()
+    expect(result.current.readyPoseCustom).toBe(true)
+
+    await act(async () => {
+      resolveGet(okJson({ ok: true, pose: { version: 1, custom: true, joints: other } }))
+      for (let i = 0; i < 8; i++) await Promise.resolve()
+    })
+    expect(result.current.readyPoseCustom).toBe(true)
+    expect(storedRecord()).toEqual({ version: 1, custom: true, joints: CUSTOM })
   })
 
   it('localizes the save rejection and blocked-state messages in English', async () => {
