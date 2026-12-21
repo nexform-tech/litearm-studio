@@ -1337,6 +1337,8 @@ def test_precondition_refuses_events_without_gripper_before_motion() -> None:
     ({"enabled": False, "state": {"enabled": False}}, "失能"),
     ({"state": {"state": "fault", "errorCode": 9}}, "故障"),
     ({"state": {"gate": "TEMPLATE", "gateReason": "标称模板"}}, "标定"),
+    ({"state": {"gate": None, "gateReason": ""}}, "标定"),
+    ({"state": {"gate": "", "gateReason": ""}}, "标定"),
 ])
 def test_precondition_refuses_unready_gripper_for_grasp(kwargs, needle) -> None:
     clock = FakeClock()
@@ -1350,6 +1352,18 @@ def test_precondition_refuses_unready_gripper_for_grasp(kwargs, needle) -> None:
     assert needle in str(err)
     assert arm.sync_calls == [] and arm.follow_calls == [] and arm.hold_calls == []
     assert fake.calls == []
+
+
+def test_precondition_refuses_missing_gate_for_release_too() -> None:
+    clock = FakeClock()
+    fake = FakeGripper(clock, state={"gate": None})
+    arm = FakeArm(n=2)
+    plan = _event_plan([{"sampleIndex": 1, "action": "release"}])
+    with pytest.raises(TrajectoryReplayError) as exc:
+        _stream(arm, plan, gripper=fake, clock=clock)
+    assert exc.value.stage == "precondition"
+    assert "标定" in str(exc.value)
+    assert arm.follow_calls == [] and fake.calls == []
 
 
 def test_release_event_runs_on_template_gate_and_uses_open() -> None:
@@ -1464,14 +1478,57 @@ def test_gripper_event_abort_paths_report_structured_error(
     else:
         assert type(err.cause).__name__ == cause_kind
     assert fake.stop_calls == stops
+    assert err.gripper_stopped is (stops == 1)
     wire = error_to_dict(err, method="trajectory_replay")
     assert wire["stage"] == "gripper"
     assert wire["eventIndex"] == 1 and wire["eventTotal"] == 1
     assert wire["eventAction"] == "grasp"
     assert wire["eventForceN"] == 15.0
     assert wire["sampleIndex"] == 2 and wire["sampleTotal"] == 3
+    if stops:
+        assert "急停" in str(err)
+        assert wire["gripperStopped"] is True
+    else:
+        assert "gripperStopped" not in wire
     # The arm was stationary at the event point; a healthy arm still gets hold.
     assert len(arm.hold_calls) == 1
+
+
+def test_zero_force_grasp_completes_as_plain_close() -> None:
+    clock = FakeClock()
+    fake = FakeGripper(clock, grasp_outcome="grasp_fail_settle")
+    arm = FakeArm(n=2)
+    plan = _event_plan([{"sampleIndex": 1, "action": "grasp", "forceN": 0}])
+    result = _stream(arm, plan, gripper=fake, clock=clock)
+    assert result["interrupted"] is False
+    assert fake.calls == [("gripper.grasp", {"forceN": 0.0})]
+    assert fake.stop_calls == 0
+
+
+def test_gripper_event_holds_last_sent_interpolated_pose() -> None:
+    clock = FakeClock()
+    fake = FakeGripper(clock)
+    arm = FakeArm(n=2)
+    samples = [
+        {"t": 0.0, "q": [0.0, 0.0], "dq": [0.0, 0.0]},
+        {"t": 0.0123, "q": [0.123, 0.123], "dq": [1.0, 1.0]},
+        {"t": 0.1, "q": [1.0, 1.0], "dq": [1.0, 1.0]},
+    ]
+    plan = _event_plan([{"sampleIndex": 1, "action": "grasp", "forceN": 10}],
+                       samples=samples)
+    # Event fires on the tick at t=0.02 (first tick whose sample index reaches
+    # sample 1); the hold must repeat that tick's interpolated target, not the
+    # recorded sample-1 q.
+    expected = list(plan.trajectory.sample_at(0.02).q)
+    assert expected != [0.123, 0.123]
+    _stream(arm, plan, gripper=fake, clock=clock)
+    calls_after = arm.follow_calls[3:]
+    first_resume = next(
+        i for i, call in enumerate(calls_after) if call[1] != [0.0, 0.0])
+    hold_calls = calls_after[:first_resume]
+    assert hold_calls, "等待夹爪期间应持续保持机械臂"
+    assert all(q == pytest.approx(expected) for q, _dq, _kp, _kd in hold_calls)
+    assert all(dq == [0.0, 0.0] for _q, dq, _kp, _kd in hold_calls)
 
 
 def test_gripper_event_timeout_aborts_and_stops_gripper() -> None:
@@ -1485,7 +1542,10 @@ def test_gripper_event_timeout_aborts_and_stops_gripper() -> None:
     err = exc.value
     assert err.stage == "gripper"
     assert "超时" in str(err)
+    assert "急停" in str(err)
     assert err.event_index == 1 and err.event_force_n == 10.0
+    assert err.gripper_stopped is True
+    assert error_to_dict(err)["gripperStopped"] is True
     assert fake.stop_calls == 1
 
 
@@ -1508,7 +1568,9 @@ def test_arm_fault_during_gripper_wait_aborts_without_hold() -> None:
     err = exc.value
     assert err.stage == "gripper"
     assert "机械臂故障" in str(err) and "J4 overcurrent" in str(err)
+    assert "急停" in str(err)
     assert err.event_index == 1
+    assert err.gripper_stopped is True
     assert fake.stop_calls == 1
     assert arm.hold_calls == []
 
@@ -1532,6 +1594,8 @@ def test_arm_disable_during_gripper_wait_aborts_and_skips_hold() -> None:
     err = exc.value
     assert err.stage == "gripper"
     assert "失能" in str(err)
+    assert "急停" in str(err)
+    assert err.gripper_stopped is True
     assert fake.stop_calls == 1
     assert arm.hold_calls == []
 
@@ -1576,6 +1640,7 @@ def test_trajectory_stop_during_gripper_wait_returns_promptly() -> None:
                      stop_event=stop, on_progress=progress.append,
                      gripper_event_timeout_s=30.0)
     assert result["interrupted"] is True
+    assert result["gripperStopped"] is True
     assert fake.stop_calls == 1
     assert [c for c in fake.calls if c[0] == "gripper.open"] == []
     assert len(arm.hold_calls) == 1
@@ -1692,9 +1757,74 @@ def test_session_disable_cancels_replay_during_gripper_wait(
         assert time.monotonic() - t0 < 2.0
         assert errors == []
         assert results and results[0]["interrupted"] is True
+        assert results[0]["gripperStopped"] is True
         assert fake.stop_calls == 1
         assert len(calls["hold"]) == 1
     finally:
         release.set()
         thread.join(5.0)
+        s.set_gripper(None)
+
+
+def test_session_trajectory_stop_during_gripper_wait_reports_estopped(
+        replay_session, monkeypatch) -> None:
+    s, _state = replay_session
+    clock = FakeClock()
+    s._trajectory_clock = clock
+    s._trajectory_sleep = clock.sleep
+    fake = FakeGripper(clock, grasp_outcome="never")
+    s.set_gripper(fake)
+    _arm, _calls = _install_session_arm(monkeypatch, s)
+    waiting = threading.Event()
+    release = threading.Event()
+
+    def on_poll(count):
+        if count >= 2:
+            waiting.set()
+            assert release.wait(5.0)
+
+    fake.on_poll = on_poll
+    replay_results: list = []
+    replay_errors: list[BaseException] = []
+
+    def run_replay():
+        try:
+            replay_results.append(s.execute("trajectory_replay", {
+                "samples": _session_samples(),
+                "events": [{"sampleIndex": 1, "action": "grasp",
+                            "forceN": 20}],
+            }))
+        except BaseException as exc:  # noqa: BLE001
+            replay_errors.append(exc)
+
+    replay_thread = threading.Thread(target=run_replay)
+    replay_thread.start()
+    try:
+        assert waiting.wait(5.0)
+        stop_result: list = []
+
+        def run_stop():
+            try:
+                stop_result.append(s.execute("trajectory_stop", {}))
+            except BaseException as exc:  # noqa: BLE001
+                stop_result.append(exc)
+
+        stop_thread = threading.Thread(target=run_stop)
+        stop_thread.start()
+        with s._lock:
+            active = s._active_replay
+        assert active is not None
+        assert _wait(lambda: active.cancel.is_set(), 2.0)
+        release.set()
+        stop_thread.join(5.0)
+        replay_thread.join(5.0)
+        assert not stop_thread.is_alive() and not replay_thread.is_alive()
+        assert stop_result == [{"stopped": True, "gripperStopped": True}]
+        assert replay_errors == []
+        assert replay_results and replay_results[0]["interrupted"] is True
+        assert replay_results[0]["gripperStopped"] is True
+        assert fake.stop_calls == 1
+    finally:
+        release.set()
+        replay_thread.join(5.0)
         s.set_gripper(None)

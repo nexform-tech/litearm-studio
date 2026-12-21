@@ -86,9 +86,9 @@ TRAJECTORY_APPROACH_TIMEOUT_MIN_S = 1.5
 TRAJECTORY_APPROACH_TIMEOUT_MARGIN_S = 1.5
 TRAJECTORY_HOLD_TIMEOUT_MIN_S = 2.0
 TRAJECTORY_HOLD_TIMEOUT_MARGIN_S = 1.5
-#: 单个夹爪事件 (抓取/放开) 的等待上限 (秒)。夹爪在 5 mm/s 慢速下走完
-#: 85 mm 行程约 17 s, 再留出加速/建力余量; 超时会中止回放并报告。
-TRAJECTORY_GRIPPER_EVENT_TIMEOUT_S = 30.0
+#: 单个夹爪事件 (抓取/放开) 的等待上限 (秒)。最慢档 5 mm/s 走满 120 mm
+#: 行程约 24 s, 再留出加速/建力/收尾余量; 超时会中止回放并报告。
+TRAJECTORY_GRIPPER_EVENT_TIMEOUT_S = 60.0
 #: 服务层/前端为每个夹爪事件额外预留的超时余量 (秒)。
 TRAJECTORY_GRIPPER_EVENT_HEADROOM_S = 10.0
 #: 等夹爪 worker 真正取走命令的上限 (秒); 正常只需一个 5ms tick。
@@ -432,17 +432,21 @@ def _event_elapsed_ms(plan: TrajectoryPlan, event: TrajectoryEvent) -> int:
 def _event_error(plan: TrajectoryPlan, event: TrajectoryEvent, event_index: int,
                  message: str, *, elapsed_ms: Optional[int] = None,
                  cause: Optional[BaseException] = None,
+                 gripper_stopped: bool = False,
                  stage: str = "gripper") -> TrajectoryReplayError:
     if elapsed_ms is None:
         elapsed_ms = _event_elapsed_ms(plan, event)
+    full_message = f"{message}（{_event_label(plan, event, event_index)}）"
+    if gripper_stopped:
+        full_message += "；已触发夹爪急停，请先解除急停"
     return TrajectoryReplayError(
-        f"{message}（{_event_label(plan, event, event_index)}）",
+        full_message,
         stage=stage, sample_index=event.sample_index + 1,
         sample_total=plan.total, elapsed_ms=int(elapsed_ms),
         event_index=int(event_index), event_total=len(plan.events),
         event_action=event.action,
         event_force_n=(event.force_n if event.action == "grasp" else None),
-        cause=cause)
+        gripper_stopped=gripper_stopped, cause=cause)
 
 
 def _cause_from_alert(alert: dict) -> BaseException:
@@ -464,21 +468,27 @@ def _cause_from_alert(alert: dict) -> BaseException:
     return ValueError(text)
 
 
-def _safe_stop_gripper(gripper: Any) -> None:
-    """Best-effort stop for an in-flight gripper action when replay aborts."""
+def _safe_stop_gripper(gripper: Any) -> bool:
+    """Best-effort stop for an in-flight gripper action when replay aborts.
+
+    Returns ``True`` when ``gripper.stop`` was issued (it latches the gripper
+    e-stop, so callers must report that the operator has to reset it).
+    """
     if gripper is None:
-        return
+        return False
     try:
         state = _gripper_state(gripper)
         if not _gripper_connected(gripper):
-            return
+            return False
         if _gripper_estopped(gripper) or _gripper_faulted(state):
-            return
+            return False
         execute = getattr(gripper, "execute", None)
         if callable(execute):
             execute("gripper.stop", {})
+            return True
     except Exception:  # noqa: BLE001 - abort path must still report the cause
         log.warning("中止轨迹回放时停止夹爪失败 (已忽略)", exc_info=True)
+    return False
 
 
 def check_gripper_preconditions(gripper: Optional[Any],
@@ -518,17 +528,21 @@ def check_gripper_preconditions(gripper: Optional[Any],
     if problem is not None:
         fail(problem[0], cause=problem[1])
     gate = state.get("gate") if isinstance(state, dict) else None
-    if isinstance(gate, str) and gate:
-        reason = state.get("gateReason") or gate
-        if gate not in ("READY", "TEMPLATE"):
-            fail(f"夹爪标定未就绪（{reason}），无法回放包含夹爪事件的轨迹",
-                 cause=GripperCalibrationError(str(reason)))
-        if gate == "TEMPLATE":
-            for idx, event in enumerate(plan.events, start=1):
-                if event.action == "grasp":
-                    fail(f"夹爪标定未就绪（{reason}），无法执行夹取事件",
-                         event=event, event_index=idx,
-                         cause=GripperCalibrationError(str(reason)))
+    raw_reason = state.get("gateReason") if isinstance(state, dict) else ""
+    if not isinstance(gate, str) or not gate:
+        reason = str(raw_reason or "未知标定状态")
+        fail(f"夹爪标定未就绪（{reason}），无法回放包含夹爪事件的轨迹",
+             cause=GripperCalibrationError(reason))
+    reason = str(raw_reason or gate)
+    if gate not in ("READY", "TEMPLATE"):
+        fail(f"夹爪标定未就绪（{reason}），无法回放包含夹爪事件的轨迹",
+             cause=GripperCalibrationError(reason))
+    if gate == "TEMPLATE":
+        for idx, event in enumerate(plan.events, start=1):
+            if event.action == "grasp":
+                fail(f"夹爪标定未就绪（{reason}），无法执行夹取事件",
+                     event=event, event_index=idx,
+                     cause=GripperCalibrationError(reason))
 
 
 # ---------------------------------------------------------------------- 节拍
@@ -594,7 +608,8 @@ class _PlaybackArm(_ArmProxy):
                  clock: Callable[[], float],
                  sleep: Callable[[float], None],
                  gripper_event_timeout_s: float,
-                 gripper_poll_s: float) -> None:
+                 gripper_poll_s: float,
+                 on_gripper_stopped: Optional[Callable[[], None]] = None) -> None:
         super().__init__(arm)
         self._get_state = get_state
         self._on_progress = on_progress
@@ -619,6 +634,7 @@ class _PlaybackArm(_ArmProxy):
         self._sleep = sleep
         self._gripper_event_timeout_s = float(gripper_event_timeout_s)
         self._gripper_poll_s = float(gripper_poll_s)
+        self._on_gripper_stopped = on_gripper_stopped
         self.phase: Optional[str] = None
         self.frames = 0
         self.last_current = 1
@@ -626,6 +642,7 @@ class _PlaybackArm(_ArmProxy):
         self.last_traj_t = 0.0
         self.stream_failed = False
         self.stopped_during_event = False
+        self.gripper_stopped = False
         self.hold_error: Optional[BaseException] = None
 
     def get_state(self, refresh: bool = False, timeout: float = 0.5) -> Any:
@@ -904,6 +921,17 @@ class _PlaybackArm(_ArmProxy):
                 except Exception:  # noqa: BLE001
                     pass
 
+    def _stop_gripper(self) -> bool:
+        stopped = _safe_stop_gripper(self._gripper)
+        if stopped:
+            self.gripper_stopped = True
+            if self._on_gripper_stopped is not None:
+                try:
+                    self._on_gripper_stopped()
+                except Exception:  # noqa: BLE001
+                    log.warning("夹爪急停通知回调失败 (已忽略)", exc_info=True)
+        return stopped
+
     def _counter(self, fn: Any) -> int:
         try:
             value = fn()
@@ -927,7 +955,7 @@ class _PlaybackArm(_ArmProxy):
         frame_fn = getattr(gripper, "frame_seq", None) if frame_needed else None
         grasp = event.action == "grasp"
         action_text = ("夹取" if grasp else "张开")
-        q_hold = [float(v) for v in self._samples[event.sample_index].q]
+        q_hold = [float(v) for v in q]
         zero_dq = [0.0] * len(q_hold)
         kp_list = [float(v) for v in kp]
         kd_list = [float(v) for v in kd]
@@ -941,33 +969,36 @@ class _PlaybackArm(_ArmProxy):
 
         while True:
             if self._stop_event is not None and self._stop_event.is_set():
-                _safe_stop_gripper(gripper)
+                self._stop_gripper()
                 return True
             with alerts_lock:
                 alert = alerts[0] if alerts else None
             if alert is not None:
                 text = str(alert.get("text") or "夹爪动作失败")
-                _safe_stop_gripper(gripper)
+                stopped = self._stop_gripper()
                 raise _event_error(
                     plan, event, event_index,
                     f"夹爪{action_text}被拒绝或失败: {text}",
-                    elapsed_ms=event_ms, cause=_cause_from_alert(alert))
+                    elapsed_ms=event_ms, cause=_cause_from_alert(alert),
+                    gripper_stopped=stopped)
 
             arm_state = _latest_state(self._get_state)
             if arm_state is not None:
                 if _faulted(arm_state):
-                    _safe_stop_gripper(gripper)
+                    stopped = self._stop_gripper()
                     detail = str(_field(arm_state, "fault_detail", "") or "")
                     message = "夹爪事件执行期间机械臂故障"
                     if detail:
                         message += f": {detail}"
                     raise _event_error(plan, event, event_index, message,
-                                       elapsed_ms=event_ms)
+                                       elapsed_ms=event_ms,
+                                       gripper_stopped=stopped)
                 if not _enabled_ok(arm_state):
-                    _safe_stop_gripper(gripper)
+                    stopped = self._stop_gripper()
                     raise _event_error(
                         plan, event, event_index,
-                        "夹爪事件执行期间机械臂已失能", elapsed_ms=event_ms)
+                        "夹爪事件执行期间机械臂已失能", elapsed_ms=event_ms,
+                        gripper_stopped=stopped)
 
             state = _gripper_state(gripper)
             problem = _gripper_connection_problem(gripper, state)
@@ -979,7 +1010,6 @@ class _PlaybackArm(_ArmProxy):
                 state_problem = _gripper_state_problem(gripper, state)
                 if state_problem is not None:
                     message, cause = state_problem
-                    _safe_stop_gripper(gripper)
                     raise _event_error(plan, event, event_index, message,
                                        elapsed_ms=event_ms, cause=cause)
                 if _gripper_moving(state):
@@ -1004,6 +1034,10 @@ class _PlaybackArm(_ArmProxy):
                     if _gripper_grasping(state):
                         return False
                     if _gripper_settled_not_grasping(state):
+                        # A 0 N grasp is a plain position close: it settles in
+                        # HOLD with grasped=False and is a completed close.
+                        if event.force_n is not None and event.force_n <= 0.0:
+                            return False
                         # With an explicit command ack + fresh frame this is a
                         # real failed grasp (stalled/refused); without counters
                         # require evidence the command actually moved the FSM.
@@ -1018,17 +1052,18 @@ class _PlaybackArm(_ArmProxy):
 
             now = self._clock()
             if ack_needed and not ack_done and now >= ack_deadline:
-                _safe_stop_gripper(gripper)
+                stopped = self._stop_gripper()
                 raise _event_error(
                     plan, event, event_index,
-                    f"等待夹爪取走{action_text}命令超时", elapsed_ms=event_ms)
+                    f"等待夹爪取走{action_text}命令超时", elapsed_ms=event_ms,
+                    gripper_stopped=stopped)
             if now >= deadline:
-                _safe_stop_gripper(gripper)
+                stopped = self._stop_gripper()
                 raise _event_error(
                     plan, event, event_index,
                     f"等待夹爪{action_text}完成超时 "
                     f"({self._gripper_event_timeout_s:g}s)",
-                    elapsed_ms=event_ms)
+                    elapsed_ms=event_ms, gripper_stopped=stopped)
 
             # Keep the arm's joint-follow servo loop alive while the gripper
             # acts; otherwise the firmware fails soft after 0.1 s without a
@@ -1038,11 +1073,12 @@ class _PlaybackArm(_ArmProxy):
             except litearm.TransportError:
                 raise
             except Exception as exc:  # noqa: BLE001
-                _safe_stop_gripper(gripper)
+                stopped = self._stop_gripper()
                 raise _event_error(
                     plan, event, event_index,
                     f"夹爪事件期间机械臂保持失败: {type(exc).__name__}: {exc}",
-                    elapsed_ms=event_ms, cause=exc) from exc
+                    elapsed_ms=event_ms, cause=exc,
+                    gripper_stopped=stopped) from exc
 
             remaining = deadline - now
             step = self._gripper_poll_s
@@ -1119,6 +1155,7 @@ def stream_trajectory(
     gripper: Optional[Any] = None,
     gripper_event_timeout_s: float = TRAJECTORY_GRIPPER_EVENT_TIMEOUT_S,
     gripper_poll_s: float = TRAJECTORY_GRIPPER_POLL_S,
+    on_gripper_stopped: Optional[Callable[[], None]] = None,
 ) -> dict:
     """按 `plan` 流式驱动机械臂; 返回线上 `res.v` 形状的结果字典。
 
@@ -1143,7 +1180,8 @@ def stream_trajectory(
         hold_tolerance_rad=hold_tolerance_rad, rate_hz=rate_hz,
         gripper=gripper, stop_event=stop_event, clock=clock, sleep=sleep,
         gripper_event_timeout_s=gripper_event_timeout_s,
-        gripper_poll_s=gripper_poll_s)
+        gripper_poll_s=gripper_poll_s,
+        on_gripper_stopped=on_gripper_stopped)
 
     try:
         stats = tool_play(
@@ -1178,13 +1216,16 @@ def stream_trajectory(
             stage="hold", sample_index=total, sample_total=total,
             elapsed_ms=duration_ms, cause=exc) from exc
 
-    return {
+    result = {
         "frames": int(stats.frames),
         "lateTicks": int(stats.late_ticks),
         "elapsedMs": int(round(stats.elapsed_s * 1000.0)),
         "interrupted": bool(stats.interrupted or proxy.stopped_during_event),
         "total": int(total),
     }
+    if proxy.gripper_stopped:
+        result["gripperStopped"] = True
+    return result
 
 
 # ---------------------------------------------------------------------- 录制代理

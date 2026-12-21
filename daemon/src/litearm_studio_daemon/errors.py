@@ -76,6 +76,8 @@ def error_to_dict(exc: BaseException, method: Optional[str] = None) -> dict:
     event_action = getattr(exc, "event_action", None)
     if isinstance(event_action, str) and event_action:
         out["eventAction"] = event_action
+    if getattr(exc, "gripper_stopped", False) is True:
+        out["gripperStopped"] = True
     event_force_n = getattr(exc, "event_force_n", None)
     if (not isinstance(event_force_n, bool)
             and isinstance(event_force_n, (int, float))):
@@ -116,6 +118,7 @@ class TrajectoryReplayError(DaemonError):
     * `elapsed_ms` —— 失败时的轨迹时间 (毫秒)；
     * `event_index` / `event_total` / `event_action` / `event_force_n` —— 夹爪
       事件失败 (stage=`gripper`) 时所在事件 (1 基) 与动作/目标力；
+    * `gripper_stopped` —— 中止时是否触发了夹爪急停 (需要操作员解除急停)；
     * `cause` —— 原始 SDK 异常 (若有; `error_to_dict` 会拆成 `causeKind`/`causeMsg`
       以及可能的 `causeCmd`/`causeCode`)。
     """
@@ -126,6 +129,7 @@ class TrajectoryReplayError(DaemonError):
                  event_index: int = 0, event_total: int = 0,
                  event_action: str = "",
                  event_force_n: Optional[float] = None,
+                 gripper_stopped: bool = False,
                  cause: Optional[BaseException] = None):
         super().__init__(message)
         self.stage = str(stage)
@@ -136,6 +140,7 @@ class TrajectoryReplayError(DaemonError):
         self.event_total = int(event_total)
         self.event_action = str(event_action)
         self.event_force_n = event_force_n
+        self.gripper_stopped = bool(gripper_stopped)
         self.cause = cause
 
 

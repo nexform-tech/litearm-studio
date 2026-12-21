@@ -939,10 +939,10 @@ def test_command_timeout_adds_budget_for_gripper_events() -> None:
         {"sampleIndex": 0, "action": "grasp", "forceN": 20},
         {"sampleIndex": 1, "action": "release"},
     ]
-    # 10s + 60s headroom + 2 * (30s event timeout + 10s headroom) = 150s
+    # 10s + 60s headroom + 2 * (60s event timeout + 10s headroom) = 210s
     assert command_timeout_s(
         "trajectory_replay", {**base, "events": events}
-    ) == pytest.approx(150.0)
+    ) == pytest.approx(210.0)
     assert command_timeout_s(
         "trajectory_replay", {**base, "events": []}
     ) == pytest.approx(70.0)
@@ -1171,7 +1171,8 @@ def test_ws_trajectory_replay_error_carries_gripper_event_fields() -> None:
             raise TrajectoryReplayError(
                 "夹爪夹取失败", stage="gripper", sample_index=5,
                 sample_total=10, elapsed_ms=250, event_index=2,
-                event_total=3, event_action="grasp", event_force_n=20.0)
+                event_total=3, event_action="grasp", event_force_n=20.0,
+                gripper_stopped=True)
         return None
 
     session.execute = fake_execute  # type: ignore[method-assign]
@@ -1195,6 +1196,7 @@ def test_ws_trajectory_replay_error_carries_gripper_event_fields() -> None:
                 assert err["eventTotal"] == 3
                 assert err["eventAction"] == "grasp"
                 assert err["eventForceN"] == 20.0
+                assert err["gripperStopped"] is True
                 assert err["sampleIndex"] == 5
                 assert err["sampleTotal"] == 10
     finally:

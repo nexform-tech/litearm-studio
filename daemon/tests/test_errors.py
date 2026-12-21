@@ -100,6 +100,7 @@ def test_trajectory_replay_error_serializes_gripper_event_fields() -> None:
         "夹爪夹取失败", stage="gripper", sample_index=7, sample_total=20,
         elapsed_ms=300, event_index=2, event_total=3,
         event_action="grasp", event_force_n=20.0,
+        gripper_stopped=True,
         cause=GripperEstoppedError("夹爪急停已触发"))
     out = error_to_dict(exc, method="trajectory_replay")
     assert out["stage"] == "gripper"
@@ -107,6 +108,7 @@ def test_trajectory_replay_error_serializes_gripper_event_fields() -> None:
     assert out["eventTotal"] == 3
     assert out["eventAction"] == "grasp"
     assert out["eventForceN"] == 20.0
+    assert out["gripperStopped"] is True
     assert out["sampleIndex"] == 7 and out["sampleTotal"] == 20
     assert out["causeKind"] == "GripperEstoppedError"
     # Zero/absent event metadata and non-finite force are not emitted.
@@ -115,6 +117,7 @@ def test_trajectory_replay_error_serializes_gripper_event_fields() -> None:
         event_force_n=float("nan")))
     assert "eventIndex" not in plain and "eventTotal" not in plain
     assert "eventForceN" not in plain
+    assert "gripperStopped" not in plain
     assert plain["eventAction"] == "release"
     assert "eventIndex" not in error_to_dict(TrajectoryReplayError("x"))
 

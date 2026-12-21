@@ -1191,7 +1191,7 @@ class GripperSession:
         return bool(loop is not None and loop.estopped)
 
     def applied_commands(self) -> int:
-        """How many queued commands the worker has drained and applied."""
+        """How many queued commands the worker has drained and started."""
         loop = self._loop
         return int(getattr(loop, "applied_commands", 0)) if loop is not None else 0
 

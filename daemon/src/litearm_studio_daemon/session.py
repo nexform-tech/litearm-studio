@@ -621,7 +621,8 @@ class _ActiveReplay:
     进度字段由 `Session._lock` 保护 (进度回调与停止超时读它)。
     """
 
-    __slots__ = ("cancel", "done", "sample_index", "sample_total", "elapsed_ms")
+    __slots__ = ("cancel", "done", "sample_index", "sample_total", "elapsed_ms",
+                 "gripper_stopped")
 
     def __init__(self, sample_total: int = 0) -> None:
         self.cancel = threading.Event()
@@ -629,6 +630,8 @@ class _ActiveReplay:
         self.sample_index = 1
         self.sample_total = int(sample_total)
         self.elapsed_ms = 0
+        #: 回放中止时是否触发了夹爪急停 (trajectory_stop 要如实转告界面)。
+        self.gripper_stopped = False
 
 
 class _ActiveRecord:
@@ -2219,6 +2222,12 @@ class Session:
 
         with self._lock:
             gripper = self._gripper
+
+        def on_gripper_stopped() -> None:
+            if replay is not None:
+                with self._lock:
+                    replay.gripper_stopped = True
+
         return trajectory_replay.stream_trajectory(
             arm, plan,
             stop_event=replay.cancel if replay is not None else None,
@@ -2227,6 +2236,7 @@ class Session:
             clock=self._trajectory_clock,
             sleep=self._trajectory_sleep,
             gripper=gripper,
+            on_gripper_stopped=on_gripper_stopped,
         )
 
     def _stop_trajectory(self) -> dict:
@@ -2242,7 +2252,10 @@ class Session:
         replay.cancel.set()
         wait_s = self._replay_stop_wait_s()
         if replay.done.wait(wait_s) or replay.done.is_set():
-            return {"stopped": True}
+            result = {"stopped": True}
+            if replay.gripper_stopped:
+                result["gripperStopped"] = True
+            return result
         with self._lock:
             if self._active_replay is replay:
                 last_index = int(replay.sample_index)
