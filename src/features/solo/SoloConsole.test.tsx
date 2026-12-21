@@ -15,6 +15,7 @@ const soloState = vi.hoisted(() => ({
   enterZeroGravity: vi.fn().mockResolvedValue(true),
   saveReadyPose: vi.fn(() => null),
   restoreDefaultReadyPose: vi.fn(),
+  jointLimits: null as Array<{ min: number; max: number }> | null,
 }))
 const motionProps = vi.hoisted(() => ({
   controlBar: null as Record<string, unknown> | null,
@@ -23,6 +24,7 @@ const motionProps = vi.hoisted(() => ({
 const trajectoryProps = vi.hoisted(() => ({
   onReplayActiveChange: null as ((active: boolean) => void) | null,
   onEnterZeroGravity: null as (() => Promise<boolean>) | null,
+  jointLimits: null as Array<{ min: number; max: number }> | null,
 }))
 const metricsProps = vi.hoisted(() => ({
   latest: null as Record<string, unknown> | null,
@@ -45,6 +47,7 @@ vi.mock('./useSoloState', () => ({
       cartesianZeroGravityBlocked: true,
       fault: false,
       realConnected: true,
+      jointLimits: soloState.jointLimits,
       enterZeroGravity: soloState.enterZeroGravity,
       readyPoseCustom: true,
       readyPoseStoredCustom: true,
@@ -96,9 +99,11 @@ vi.mock('./TrajectoryPanel', () => ({
   TrajectoryPanel: (props: {
     onReplayActiveChange?: (active: boolean) => void
     onEnterZeroGravity?: () => Promise<boolean>
+    jointLimits?: Array<{ min: number; max: number }> | null
   }) => {
     trajectoryProps.onReplayActiveChange = props.onReplayActiveChange ?? null
     trajectoryProps.onEnterZeroGravity = props.onEnterZeroGravity ?? null
+    trajectoryProps.jointLimits = props.jointLimits ?? null
     useEffect(() => {
       trajectoryMounts.mounts += 1
       return () => {
@@ -130,6 +135,8 @@ beforeEach(() => {
   soloState.enterZeroGravity.mockClear()
   soloState.saveReadyPose.mockClear()
   soloState.restoreDefaultReadyPose.mockClear()
+  soloState.jointLimits = null
+  trajectoryProps.jointLimits = null
   metricsProps.latest = null
   window.localStorage.clear()
 })
@@ -226,6 +233,14 @@ describe('SoloConsole trajectory recording props', () => {
     trajectoryProps.onEnterZeroGravity = null
     render(<SoloConsole />)
     expect(trajectoryProps.onEnterZeroGravity).toBe(soloState.enterZeroGravity)
+  })
+
+  it('passes daemon-reported joint limits to the trajectory panel', async () => {
+    await i18n.changeLanguage('zh')
+    const limits = [{ min: -0.5, max: 0.5 }]
+    soloState.jointLimits = limits
+    render(<SoloConsole />)
+    expect(trajectoryProps.jointLimits).toEqual(limits)
   })
 })
 
