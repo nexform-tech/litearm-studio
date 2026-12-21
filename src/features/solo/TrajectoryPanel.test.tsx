@@ -4,6 +4,7 @@ import i18n from '@/i18n'
 import {
   formatDuration,
   formatTimestamp,
+  TRAJECTORY_EDITOR_PAGE_SIZE,
   TRAJECTORY_STORAGE_KEY,
   type Trajectory,
   type TrajectorySample,
@@ -28,6 +29,7 @@ const mocks = vi.hoisted(() => ({
   trajectoryRecord: vi.fn(),
   trajectoryRecordStop: vi.fn(),
   enterZeroGravity: vi.fn(),
+  exitZeroGravity: vi.fn(),
   loadDaemon: vi.fn(),
   saveDaemon: vi.fn(),
 }))
@@ -88,6 +90,7 @@ const toastMocks = vi.hoisted(() => ({
 vi.mock('sonner', () => ({ toast: toastMocks }))
 
 const { TrajectoryPanel } = await import('./TrajectoryPanel')
+const { TrajectoryEditorDialog } = await import('./TrajectoryEditorDialog')
 
 const NOTICE_ID = 'solo-trajectory-notice'
 
@@ -118,6 +121,7 @@ function renderPanel(overrides: Partial<Parameters<typeof TrajectoryPanel>[0]> =
       fault={false}
       simMode={false}
       onEnterZeroGravity={mocks.enterZeroGravity}
+      onExitZeroGravity={mocks.exitZeroGravity}
       {...overrides}
     />,
   )
@@ -266,6 +270,7 @@ beforeEach(async () => {
   mocks.trajectoryRecord.mockReset()
   mocks.trajectoryRecordStop.mockReset().mockResolvedValue({ stopped: true })
   mocks.enterZeroGravity.mockReset().mockResolvedValue(true)
+  mocks.exitZeroGravity.mockReset().mockResolvedValue(true)
   // 默认模拟纯浏览器/dev：daemon 轨迹接口不可用，维持 localStorage 回退行为。
   mocks.loadDaemon.mockReset().mockResolvedValue(null)
   mocks.saveDaemon.mockReset().mockResolvedValue(false)
@@ -306,6 +311,7 @@ describe('TrajectoryPanel recording', () => {
         fault={false}
         simMode={false}
         onEnterZeroGravity={mocks.enterZeroGravity}
+        onExitZeroGravity={mocks.exitZeroGravity}
       />,
     )
     expect(
@@ -319,6 +325,7 @@ describe('TrajectoryPanel recording', () => {
         fault={false}
         simMode
         onEnterZeroGravity={mocks.enterZeroGravity}
+        onExitZeroGravity={mocks.exitZeroGravity}
       />,
     )
     expect(
@@ -439,6 +446,7 @@ describe('TrajectoryPanel recording', () => {
         fault
         simMode={false}
         onEnterZeroGravity={mocks.enterZeroGravity}
+        onExitZeroGravity={mocks.exitZeroGravity}
       />,
     )
     const btn = screen.getByTestId('trajectory-record') as HTMLButtonElement
@@ -465,6 +473,7 @@ describe('TrajectoryPanel recording', () => {
         fault={false}
         simMode={false}
         onEnterZeroGravity={mocks.enterZeroGravity}
+        onExitZeroGravity={mocks.exitZeroGravity}
       />,
     )
     await resolveDeferred(enter, true)
@@ -473,29 +482,31 @@ describe('TrajectoryPanel recording', () => {
     expect(screen.queryByTestId('trajectory-recording-indicator')).toBeNull()
   })
 
-  it('cancels a pending enter when a replay starts and keeps replaying without recording', async () => {
+  it('disables replay while an automatic zero-gravity entry is pending', async () => {
     seed([saved])
     const enter = deferred<boolean>()
-    const replay = deferred<TrajectoryReplayResult>()
+    const rec = startRecordingMock()
     mocks.enterZeroGravity.mockImplementationOnce(() => enter.promise)
-    mocks.trajectoryReplay.mockImplementationOnce(() => replay.promise)
     renderPanel({ zeroGravity: false })
 
     await act(async () => {
       fireEvent.click(screen.getByTestId('trajectory-record'))
     })
-    fireEvent.click(replayButton())
-    await confirmReplay()
-    expect(mocks.trajectoryReplay).toHaveBeenCalledTimes(1)
-    expect(screen.getByTestId('trajectory-progress')).toBeTruthy()
+    expect(mocks.enterZeroGravity).toHaveBeenCalledTimes(1)
+    const btn = replayButton()
+    expect(btn.disabled).toBe(true)
+    expect(btn.title).toBe(i18n.t('solo:trajectory.enteringZeroGravity'))
+    fireEvent.click(btn)
+    expect(screen.queryByTestId('trajectory-replay-dialog')).toBeNull()
+    expect(mocks.exitZeroGravity).not.toHaveBeenCalled()
+    expect(mocks.trajectoryReplay).not.toHaveBeenCalled()
 
-    // 迟到的进入成功不应开始录制，也不应打断正在进行的回放。
+    // 进入成功后按操作员的录制意图开始录制，不会误触发回放或并发的 zero_g_stop。
     await resolveDeferred(enter, true)
-    expect(mocks.trajectoryRecord).not.toHaveBeenCalled()
-    expect(screen.queryByTestId('trajectory-stop')).toBeNull()
-    expect(screen.queryByTestId('trajectory-recording-indicator')).toBeNull()
-    expect(screen.getByTestId('trajectory-progress')).toBeTruthy()
-    await resolveDeferred(replay, okResult())
+    expect(mocks.trajectoryRecord).toHaveBeenCalledTimes(1)
+    expect(mocks.exitZeroGravity).not.toHaveBeenCalled()
+    expect(mocks.trajectoryReplay).not.toHaveBeenCalled()
+    await resolveDeferred(rec, recordResult([sample(0, 0), sample(0.1, 0.1)]))
   })
 
   it('disables recording while the arm is in a fault state', () => {
@@ -594,6 +605,7 @@ describe('TrajectoryPanel recording', () => {
         fault={false}
         simMode={false}
         onEnterZeroGravity={mocks.enterZeroGravity}
+        onExitZeroGravity={mocks.exitZeroGravity}
       />,
     )
 
@@ -623,6 +635,7 @@ describe('TrajectoryPanel recording', () => {
         fault
         simMode={false}
         onEnterZeroGravity={mocks.enterZeroGravity}
+        onExitZeroGravity={mocks.exitZeroGravity}
       />,
     )
 
@@ -649,6 +662,7 @@ describe('TrajectoryPanel recording', () => {
         fault={false}
         simMode={false}
         onEnterZeroGravity={mocks.enterZeroGravity}
+        onExitZeroGravity={mocks.exitZeroGravity}
       />,
     )
     expect(mocks.trajectoryRecordStop).toHaveBeenCalledTimes(1)
@@ -673,6 +687,7 @@ describe('TrajectoryPanel recording', () => {
         fault={false}
         simMode={false}
         onEnterZeroGravity={mocks.enterZeroGravity}
+        onExitZeroGravity={mocks.exitZeroGravity}
       />,
     )
     expect(mocks.trajectoryRecordStop).not.toHaveBeenCalled()
@@ -759,13 +774,385 @@ describe('TrajectoryPanel recording', () => {
   })
 })
 
-describe('TrajectoryPanel replay', () => {
-  it('disables replay in zero gravity with an exit hint', () => {
+describe('TrajectoryPanel stop auto-exit', () => {
+  it('exits zero gravity after a confirmed stop and keeps the pending take', async () => {
+    const rec = startRecordingMock()
+    const stop = deferred<{ stopped: boolean }>()
+    const exit = deferred<boolean>()
+    mocks.trajectoryRecordStop.mockImplementationOnce(() => stop.promise)
+    mocks.exitZeroGravity.mockImplementationOnce(() => exit.promise)
+    const { rerender } = renderPanel({ zeroGravity: true })
+
+    fireEvent.click(screen.getByTestId('trajectory-record'))
+    emitRecordProgress(2, 100)
+    fireEvent.click(screen.getByTestId('trajectory-stop'))
+    expect(mocks.trajectoryRecordStop).toHaveBeenCalledTimes(1)
+    expect(mocks.exitZeroGravity).not.toHaveBeenCalled()
+
+    await resolveDeferred(stop, { stopped: true })
+    expect(mocks.exitZeroGravity).toHaveBeenCalledTimes(1)
+
+    // 模拟 hook 乐观切到位置模式：仍在途的录制结果必须保留为待保存轨迹。
+    rerender(
+      <TrajectoryPanel
+        zeroGravity={false}
+        enabled
+        connected
+        fault={false}
+        simMode={false}
+        onEnterZeroGravity={mocks.enterZeroGravity}
+        onExitZeroGravity={mocks.exitZeroGravity}
+      />,
+    )
+    expect(screen.queryByText(i18n.t('solo:trajectory.dragEnded'))).toBeNull()
+    expect(mocks.trajectoryRecordStop).toHaveBeenCalledTimes(1)
+
+    await resolveDeferred(rec, recordResult([sample(0, 0), sample(0.1, 0.1)]))
+    expect(screen.getByTestId('trajectory-pending')).toBeTruthy()
+    await resolveDeferred(exit, true)
+    expect(screen.getByTestId('trajectory-pending')).toBeTruthy()
+  })
+
+  it('does not exit zero gravity when the stop request fails', async () => {
+    renderPanel({ zeroGravity: true })
+    startRecordingMock()
+    const stop = deferred<{ stopped: boolean }>()
+    mocks.trajectoryRecordStop.mockImplementationOnce(() => stop.promise)
+
+    fireEvent.click(screen.getByTestId('trajectory-record'))
+    emitRecordProgress(1, 50)
+    fireEvent.click(screen.getByTestId('trajectory-stop'))
+    await rejectDeferred(stop, new Error('stop refused'))
+
+    expect(mocks.exitZeroGravity).not.toHaveBeenCalled()
+    expect(screen.getByTestId('trajectory-stop')).toBeTruthy()
+    expect(toastMocks.error).toHaveBeenLastCalledWith(
+      expect.stringContaining('stop refused'),
+      { id: NOTICE_ID },
+    )
+  })
+
+  it('keeps the pending take when auto-exit fails and leaves the guided replay exit available', async () => {
     seed([saved])
-    renderPanel()
+    const rec = startRecordingMock()
+    mocks.exitZeroGravity.mockResolvedValueOnce(false)
+    renderPanel({ zeroGravity: true })
+
+    fireEvent.click(screen.getByTestId('trajectory-record'))
+    emitRecordProgress(2, 100)
+    fireEvent.click(screen.getByTestId('trajectory-stop'))
+    await flush()
+    expect(mocks.exitZeroGravity).toHaveBeenCalledTimes(1)
+
+    await resolveDeferred(rec, recordResult([sample(0, 0), sample(0.1, 0.1)]))
+    expect(screen.getByTestId('trajectory-pending')).toBeTruthy()
+    // 面板不重复报错（错误 toast 由 hook 的 exitZeroGravity 统一发出）。
+    expect(screen.queryByTestId('trajectory-notice')).toBeNull()
+
+    const replay = deferred<TrajectoryReplayResult>()
+    const exit2 = deferred<boolean>()
+    mocks.trajectoryReplay.mockImplementationOnce(() => replay.promise)
+    mocks.exitZeroGravity.mockImplementationOnce(() => exit2.promise)
+    fireEvent.click(replayButton())
+    expect(screen.getByTestId('trajectory-replay-zero-gravity-hint')).toBeTruthy()
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('trajectory-replay-confirm'))
+    })
+    expect(mocks.exitZeroGravity).toHaveBeenCalledTimes(2)
+    await resolveDeferred(exit2, true)
+    expect(mocks.trajectoryReplay).toHaveBeenCalledTimes(1)
+    await resolveDeferred(replay, okResult())
+  })
+})
+
+describe('TrajectoryPanel replay', () => {
+  it('keeps replay clickable in zero gravity and explains the exit transition in the dialog', () => {
+    seed([saved])
+    renderPanel({ zeroGravity: true })
     const btn = replayButton()
-    expect(btn.disabled).toBe(true)
-    expect(btn.title).toBe(i18n.t('solo:trajectory.needExitZeroGravity'))
+    expect(btn.disabled).toBe(false)
+    expect(btn.title).toBe(i18n.t('solo:trajectory.replayWillExitZeroGravity'))
+
+    fireEvent.click(btn)
+    const dialog = screen.getByTestId('trajectory-replay-dialog')
+    expect(
+      within(dialog).getByTestId('trajectory-replay-zero-gravity-hint').textContent,
+    ).toBe(i18n.t('solo:trajectory.replayExitZeroGravityHint'))
+    expect(screen.getByTestId('trajectory-replay-confirm').textContent).toContain(
+      i18n.t('solo:trajectory.exitZeroGravityAndReplay'),
+    )
+  })
+
+  it('shows the normal replay action without the zero-gravity hint in position mode', () => {
+    seed([saved])
+    renderPanel({ zeroGravity: false })
+    const btn = replayButton()
+    expect(btn.title).toBe(i18n.t('solo:trajectory.replay'))
+    fireEvent.click(btn)
+    expect(screen.queryByTestId('trajectory-replay-zero-gravity-hint')).toBeNull()
+    expect(screen.getByTestId('trajectory-replay-confirm').textContent).toContain(
+      i18n.t('solo:trajectory.replayConfirmAction'),
+    )
+  })
+
+  it('exits zero gravity first, then starts replay with the selected speed', async () => {
+    seed([saved])
+    const exit = deferred<boolean>()
+    const replay = deferred<TrajectoryReplayResult>()
+    mocks.exitZeroGravity.mockImplementationOnce(() => exit.promise)
+    mocks.trajectoryReplay.mockImplementationOnce(() => replay.promise)
+    const active = vi.fn()
+    renderPanel({ zeroGravity: true, onReplayActiveChange: active })
+
+    fireEvent.click(replayButton())
+    fireEvent.click(screen.getByTestId('trajectory-replay-speed-0.5'))
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('trajectory-replay-confirm'))
+    })
+
+    expect(screen.queryByTestId('trajectory-replay-dialog')).toBeNull()
+    expect(mocks.exitZeroGravity).toHaveBeenCalledTimes(1)
+    expect(mocks.trajectoryReplay).not.toHaveBeenCalled()
+    expect(active).toHaveBeenLastCalledWith(true)
+    expect(toastMocks.warning).toHaveBeenLastCalledWith(
+      i18n.t('solo:trajectory.exitingZeroGravity'),
+      { id: NOTICE_ID },
+    )
+    expect((screen.getByTestId('trajectory-record') as HTMLButtonElement).disabled).toBe(true)
+    expect(replayButton().disabled).toBe(true)
+    expect(replayButton().title).toBe(i18n.t('solo:trajectory.exitingZeroGravity'))
+
+    await resolveDeferred(exit, true)
+    expect(mocks.trajectoryReplay).toHaveBeenCalledTimes(1)
+    expect(mocks.trajectoryReplay.mock.calls[0][1]).toBe(0.5)
+    expect(screen.getByTestId('trajectory-progress')).toBeTruthy()
+    expect(active).toHaveBeenLastCalledWith(true)
+
+    await resolveDeferred(replay, okResult())
+    expect(active).toHaveBeenLastCalledWith(false)
+  })
+
+  it('ignores a second confirm while the exit transition is already running', async () => {
+    seed([saved])
+    const exit = deferred<boolean>()
+    const replay = deferred<TrajectoryReplayResult>()
+    mocks.exitZeroGravity.mockImplementationOnce(() => exit.promise)
+    mocks.trajectoryReplay.mockImplementationOnce(() => replay.promise)
+    const active = vi.fn()
+    renderPanel({ zeroGravity: true, onReplayActiveChange: active })
+
+    fireEvent.click(replayButton())
+    const confirm = screen.getByTestId('trajectory-replay-confirm')
+    await act(async () => {
+      fireEvent.click(confirm)
+      fireEvent.click(confirm)
+    })
+    expect(mocks.exitZeroGravity).toHaveBeenCalledTimes(1)
+    expect(mocks.trajectoryReplay).not.toHaveBeenCalled()
+    expect(active).toHaveBeenCalledTimes(1)
+    expect(active).toHaveBeenLastCalledWith(true)
+
+    await resolveDeferred(exit, true)
+    expect(mocks.trajectoryReplay).toHaveBeenCalledTimes(1)
+    await resolveDeferred(replay, okResult())
+    expect(active).toHaveBeenLastCalledWith(false)
+  })
+
+  it('does not start replay when leaving zero gravity returns false', async () => {
+    seed([saved])
+    mocks.exitZeroGravity.mockResolvedValueOnce(false)
+    const active = vi.fn()
+    renderPanel({ zeroGravity: true, onReplayActiveChange: active })
+
+    fireEvent.click(replayButton())
+    await confirmReplay()
+
+    expect(mocks.exitZeroGravity).toHaveBeenCalledTimes(1)
+    expect(mocks.trajectoryReplay).not.toHaveBeenCalled()
+    expect(toastMocks.error).toHaveBeenLastCalledWith(
+      i18n.t('solo:trajectory.exitZeroGravityFailed'),
+      { id: NOTICE_ID },
+    )
+    expect(active).toHaveBeenLastCalledWith(false)
+    expect(replayButton().disabled).toBe(false)
+    expect((screen.getByTestId('trajectory-record') as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('does not start replay when leaving zero gravity rejects', async () => {
+    seed([saved])
+    mocks.exitZeroGravity.mockRejectedValueOnce(new Error('zero-g stop refused'))
+    renderPanel({ zeroGravity: true })
+
+    fireEvent.click(replayButton())
+    await confirmReplay()
+
+    expect(mocks.trajectoryReplay).not.toHaveBeenCalled()
+    expect(toastMocks.error).toHaveBeenLastCalledWith(
+      i18n.t('solo:trajectory.exitZeroGravityFailed'),
+      { id: NOTICE_ID },
+    )
+  })
+
+  it('aborts a pending exit-and-replay when a fault appears (e.g. global STOP)', async () => {
+    seed([saved])
+    const exit = deferred<boolean>()
+    mocks.exitZeroGravity.mockImplementationOnce(() => exit.promise)
+    const active = vi.fn()
+    const { rerender } = renderPanel({ zeroGravity: true, onReplayActiveChange: active })
+
+    fireEvent.click(replayButton())
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('trajectory-replay-confirm'))
+    })
+    expect(active).toHaveBeenLastCalledWith(true)
+    rerender(
+      <TrajectoryPanel
+        zeroGravity={false}
+        enabled
+        connected
+        fault
+        simMode={false}
+        onEnterZeroGravity={mocks.enterZeroGravity}
+        onExitZeroGravity={mocks.exitZeroGravity}
+        onReplayActiveChange={active}
+      />,
+    )
+    expect(toastMocks.error).toHaveBeenLastCalledWith(
+      i18n.t('solo:trajectory.exitZeroGravityFailed'),
+      { id: NOTICE_ID },
+    )
+    expect(active).toHaveBeenLastCalledWith(false)
+    await resolveDeferred(exit, true)
+    expect(mocks.trajectoryReplay).not.toHaveBeenCalled()
+    expect(active).toHaveBeenLastCalledWith(false)
+  })
+
+  it('aborts a pending exit-and-replay when the arm is disabled or disconnected', async () => {
+    seed([saved])
+    const exit = deferred<boolean>()
+    mocks.exitZeroGravity.mockImplementationOnce(() => exit.promise)
+    const active = vi.fn()
+    const { rerender } = renderPanel({ zeroGravity: true, onReplayActiveChange: active })
+
+    fireEvent.click(replayButton())
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('trajectory-replay-confirm'))
+    })
+    expect(active).toHaveBeenLastCalledWith(true)
+    rerender(
+      <TrajectoryPanel
+        zeroGravity={false}
+        enabled={false}
+        connected
+        fault={false}
+        simMode={false}
+        onEnterZeroGravity={mocks.enterZeroGravity}
+        onExitZeroGravity={mocks.exitZeroGravity}
+        onReplayActiveChange={active}
+      />,
+    )
+    expect(toastMocks.error).toHaveBeenLastCalledWith(
+      i18n.t('solo:trajectory.exitZeroGravityFailed'),
+      { id: NOTICE_ID },
+    )
+    expect(active).toHaveBeenLastCalledWith(false)
+    await resolveDeferred(exit, true)
+    expect(mocks.trajectoryReplay).not.toHaveBeenCalled()
+    expect(active).toHaveBeenLastCalledWith(false)
+
+    cleanup()
+    mocks.listeners = []
+    mocks.progressListeners = []
+    mocks.recordProgressListeners = []
+    seed([saved])
+    const exit2 = deferred<boolean>()
+    mocks.exitZeroGravity.mockImplementationOnce(() => exit2.promise)
+    const active2 = vi.fn()
+    const second = renderPanel({ zeroGravity: true, onReplayActiveChange: active2 })
+    fireEvent.click(replayButton())
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('trajectory-replay-confirm'))
+    })
+    expect(active2).toHaveBeenLastCalledWith(true)
+    second.rerender(
+      <TrajectoryPanel
+        zeroGravity={false}
+        enabled
+        connected={false}
+        fault={false}
+        simMode={false}
+        onEnterZeroGravity={mocks.enterZeroGravity}
+        onExitZeroGravity={mocks.exitZeroGravity}
+        onReplayActiveChange={active2}
+      />,
+    )
+    expect(toastMocks.error).toHaveBeenLastCalledWith(
+      i18n.t('solo:trajectory.exitZeroGravityFailed'),
+      { id: NOTICE_ID },
+    )
+    expect(active2).toHaveBeenLastCalledWith(false)
+    await resolveDeferred(exit2, true)
+    expect(mocks.trajectoryReplay).not.toHaveBeenCalled()
+    expect(active2).toHaveBeenLastCalledWith(false)
+  })
+
+  it('replaces the leaving warning with a failure notice when the arm becomes unavailable before exit resolves', async () => {
+    seed([saved])
+    const exit = deferred<boolean>()
+    mocks.exitZeroGravity.mockImplementationOnce(() => exit.promise)
+    const active = vi.fn()
+    const { rerender } = renderPanel({ zeroGravity: true, onReplayActiveChange: active })
+
+    fireEvent.click(replayButton())
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('trajectory-replay-confirm'))
+    })
+    expect(toastMocks.warning).toHaveBeenLastCalledWith(
+      i18n.t('solo:trajectory.exitingZeroGravity'),
+      { id: NOTICE_ID },
+    )
+    await act(async () => {
+      rerender(
+        <TrajectoryPanel
+          zeroGravity={false}
+          enabled={false}
+          connected
+          fault={false}
+          simMode={false}
+          onEnterZeroGravity={mocks.enterZeroGravity}
+          onExitZeroGravity={mocks.exitZeroGravity}
+          onReplayActiveChange={active}
+        />,
+      )
+    })
+    expect(toastMocks.error).toHaveBeenLastCalledWith(
+      i18n.t('solo:trajectory.exitZeroGravityFailed'),
+      { id: NOTICE_ID },
+    )
+    expect(active).toHaveBeenLastCalledWith(false)
+    // 迟到的成功结果不会再启动回放，也不会把失败提示改回「正在退出」。
+    await resolveDeferred(exit, true)
+    expect(mocks.trajectoryReplay).not.toHaveBeenCalled()
+    expect(toastMocks.error).toHaveBeenLastCalledWith(
+      i18n.t('solo:trajectory.exitZeroGravityFailed'),
+      { id: NOTICE_ID },
+    )
+    expect(active).toHaveBeenLastCalledWith(false)
+  })
+
+  it('does not start replay when unmounted while leaving zero gravity', async () => {
+    seed([saved])
+    const exit = deferred<boolean>()
+    mocks.exitZeroGravity.mockImplementationOnce(() => exit.promise)
+    const { unmount } = renderPanel({ zeroGravity: true })
+
+    fireEvent.click(replayButton())
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('trajectory-replay-confirm'))
+    })
+    unmount()
+    await resolveDeferred(exit, true)
+    expect(mocks.trajectoryReplay).not.toHaveBeenCalled()
   })
 
   it('does not replay when the arm is not enabled', () => {
@@ -786,6 +1173,7 @@ describe('TrajectoryPanel replay', () => {
         fault={false}
         simMode
         onEnterZeroGravity={mocks.enterZeroGravity}
+        onExitZeroGravity={mocks.exitZeroGravity}
       />,
     )
     expect(replayButton().disabled).toBe(true)
@@ -797,6 +1185,7 @@ describe('TrajectoryPanel replay', () => {
         fault
         simMode={false}
         onEnterZeroGravity={mocks.enterZeroGravity}
+        onExitZeroGravity={mocks.exitZeroGravity}
       />,
     )
     expect(replayButton().disabled).toBe(true)
@@ -808,6 +1197,7 @@ describe('TrajectoryPanel replay', () => {
         fault={false}
         simMode={false}
         onEnterZeroGravity={mocks.enterZeroGravity}
+        onExitZeroGravity={mocks.exitZeroGravity}
       />,
     )
     expect(replayButton().disabled).toBe(false)
@@ -1299,6 +1689,7 @@ describe('TrajectoryPanel replay', () => {
         simMode={false}
         onReplayActiveChange={active}
         onEnterZeroGravity={mocks.enterZeroGravity}
+        onExitZeroGravity={mocks.exitZeroGravity}
       />,
     )
 
@@ -1333,13 +1724,14 @@ describe('TrajectoryPanel replay', () => {
         fault={false}
         simMode={false}
         onEnterZeroGravity={mocks.enterZeroGravity}
+        onExitZeroGravity={mocks.exitZeroGravity}
       />,
     )
 
     expect(mocks.trajectoryStop).toHaveBeenCalledTimes(1)
     expect(screen.queryByTestId('trajectory-replay-panel')).toBeNull()
-    expect(replayButton().disabled).toBe(true)
-    expect(replayButton().title).toBe(i18n.t('solo:trajectory.needExitZeroGravity'))
+    expect(replayButton().disabled).toBe(false)
+    expect(replayButton().title).toBe(i18n.t('solo:trajectory.replayWillExitZeroGravity'))
     await resolveDeferred(replay, okResult({ interrupted: true }))
     expect(toastMocks.success).not.toHaveBeenCalled()
     expect(toastMocks.error).not.toHaveBeenCalled()
@@ -1361,6 +1753,7 @@ describe('TrajectoryPanel replay', () => {
         fault={false}
         simMode={false}
         onEnterZeroGravity={mocks.enterZeroGravity}
+        onExitZeroGravity={mocks.exitZeroGravity}
       />,
     )
     expect(mocks.trajectoryStop).toHaveBeenCalledTimes(1)
@@ -1386,6 +1779,7 @@ describe('TrajectoryPanel replay', () => {
         fault={false}
         simMode={false}
         onEnterZeroGravity={mocks.enterZeroGravity}
+        onExitZeroGravity={mocks.exitZeroGravity}
       />,
     )
     expect(mocks.trajectoryStop).not.toHaveBeenCalled()
@@ -1410,6 +1804,7 @@ describe('TrajectoryPanel replay', () => {
         fault={false}
         simMode
         onEnterZeroGravity={mocks.enterZeroGravity}
+        onExitZeroGravity={mocks.exitZeroGravity}
       />,
     )
     expect(mocks.trajectoryStop).not.toHaveBeenCalled()
@@ -1570,6 +1965,510 @@ describe('TrajectoryPanel library', () => {
       localStorage.getItem(TRAJECTORY_STORAGE_KEY) ?? '[]',
     ) as Trajectory[]
     expect(stored).toHaveLength(0)
+  })
+})
+
+describe('TrajectoryPanel editor', () => {
+  it('opens a saved trajectory with sample index, time and joints without sending motion', () => {
+    const trajectory = makeTrajectory({
+      samples: [
+        { t: 0, q: [0.1, 0.2, 0.3, 0], dq: [0, 0, 0, 0] },
+        { t: 0.5, q: [0.4, 0.5, 0.6, 0], dq: [0, 0, 0, 0] },
+      ],
+    })
+    seed([trajectory])
+    renderPanel({ zeroGravity: false })
+
+    fireEvent.click(screen.getByTestId('trajectory-edit-saved'))
+    const dialog = screen.getByTestId('trajectory-editor-dialog')
+    expect(within(dialog).getByText(/Saved path/)).toBeTruthy()
+    expect(screen.getByTestId('trajectory-editor-row-1').textContent).toContain('0.000')
+    expect(screen.getByTestId('trajectory-editor-row-1').textContent).toContain('0.100')
+    expect(screen.getByTestId('trajectory-editor-row-2').textContent).toContain('0.500')
+    expect(screen.getByTestId('trajectory-editor-row-2').textContent).toContain('0.600')
+    // 关节列数随轨迹的关节数变化（这条是 4 轴）。
+    expect(within(dialog).getByText('J4')).toBeTruthy()
+    expect(within(dialog).queryByText('J5')).toBeNull()
+
+    expect(mocks.trajectoryReplay).not.toHaveBeenCalled()
+    expect(mocks.trajectoryStop).not.toHaveBeenCalled()
+    expect(mocks.trajectoryRecord).not.toHaveBeenCalled()
+    expect(mocks.trajectoryRecordStop).not.toHaveBeenCalled()
+    expect(mocks.enterZeroGravity).not.toHaveBeenCalled()
+    expect(mocks.saveDaemon).not.toHaveBeenCalled()
+  })
+
+  it('paginates long recordings and jumps to a sample by index', () => {
+    const total = TRAJECTORY_EDITOR_PAGE_SIZE * 2 + 5
+    const samples = Array.from({ length: total }, (_, i) => sample(i * 0.01, i * 0.01))
+    seed([makeTrajectory({ samples })])
+    renderPanel({ zeroGravity: false })
+
+    fireEvent.click(screen.getByTestId('trajectory-edit-saved'))
+    expect(screen.getByTestId('trajectory-editor-page').textContent).toBe(
+      i18n.t('solo:trajectory.editorPageRange', {
+        from: 1,
+        to: TRAJECTORY_EDITOR_PAGE_SIZE,
+        total,
+      }),
+    )
+    expect(screen.queryByTestId(`trajectory-editor-row-${TRAJECTORY_EDITOR_PAGE_SIZE + 1}`)).toBeNull()
+
+    fireEvent.click(screen.getByTestId('trajectory-editor-next'))
+    expect(
+      screen.getByTestId(`trajectory-editor-row-${TRAJECTORY_EDITOR_PAGE_SIZE + 1}`),
+    ).toBeTruthy()
+    fireEvent.click(screen.getByTestId('trajectory-editor-prev'))
+    expect(screen.getByTestId('trajectory-editor-row-1')).toBeTruthy()
+
+    fireEvent.change(screen.getByTestId('trajectory-editor-jump'), {
+      target: { value: String(total) },
+    })
+    fireEvent.click(screen.getByTestId('trajectory-editor-jump-go'))
+    expect(screen.getByTestId(`trajectory-editor-row-${total}`)).toBeTruthy()
+    expect(screen.getByTestId('trajectory-editor-selected').textContent).toContain(String(total))
+
+    fireEvent.change(screen.getByTestId('trajectory-editor-jump'), {
+      target: { value: String(total + 1) },
+    })
+    fireEvent.click(screen.getByTestId('trajectory-editor-jump-go'))
+    expect(screen.getByTestId('trajectory-editor-error').textContent).toBe(
+      i18n.t('solo:trajectory.editorJumpInvalid', { total }),
+    )
+  })
+
+  it('edits a sample, persists via daemon and localStorage, survives reload and replays edited data', async () => {
+    const trajectory = makeTrajectory({
+      samples: [
+        { t: 0, q: [0, 0, 0, 0, 0, 0, 0], dq: [0, 0, 0, 0, 0, 0, 0] },
+        { t: 1, q: [0.1, 0, 0, 0, 0, 0, 0], dq: [0.1, 0, 0, 0, 0, 0, 0] },
+        { t: 2, q: [0.3, 0, 0, 0, 0, 0, 0], dq: [0.2, 0, 0, 0, 0, 0, 0] },
+      ],
+    })
+    seed([trajectory])
+    mocks.saveDaemon.mockResolvedValue(true)
+    const first = renderPanel({ zeroGravity: false })
+
+    fireEvent.click(screen.getByTestId('trajectory-edit-saved'))
+    fireEvent.click(screen.getByTestId('trajectory-editor-row-2'))
+    fireEvent.change(screen.getByTestId('trajectory-editor-q-1'), {
+      target: { value: '0.2' },
+    })
+    fireEvent.click(screen.getByTestId('trajectory-editor-apply'))
+    expect(screen.getByTestId('trajectory-editor-dirty')).toBeTruthy()
+    expect(screen.getByTestId('trajectory-editor-row-2').textContent).toContain('0.200')
+
+    await clickAndFlush(screen.getByTestId('trajectory-editor-save'))
+    expect(mocks.saveDaemon).toHaveBeenCalledTimes(1)
+    const sent = mocks.saveDaemon.mock.calls[0][0] as Trajectory[]
+    expect(sent[0].id).toBe('saved')
+    expect(sent[0].name).toBe('Saved path')
+    expect(sent[0].createdAt).toBe(SAVED_AT)
+    expect(sent[0].samples[1]).toEqual({
+      t: 1,
+      q: [0.2, 0, 0, 0, 0, 0, 0],
+      // 编辑点按相邻采样点中心差分重算 dq：(0.3 - 0) / (2 - 0)。
+      dq: [0.15, 0, 0, 0, 0, 0, 0],
+    })
+    expect(sent[0].samples.map((s) => s.t)).toEqual([0, 1, 2])
+    expect(screen.queryByTestId('trajectory-editor-dialog')).toBeNull()
+    const cached = JSON.parse(
+      localStorage.getItem(TRAJECTORY_STORAGE_KEY) ?? '[]',
+    ) as Trajectory[]
+    expect(cached).toEqual(sent)
+
+    // 模拟重新加载页面：新面板从 localStorage 缓存恢复编辑后的轨迹。
+    first.unmount()
+    renderPanel({ zeroGravity: false })
+    fireEvent.click(screen.getByTestId('trajectory-edit-saved'))
+    expect(screen.getByTestId('trajectory-editor-row-2').textContent).toContain('0.200')
+    fireEvent.click(screen.getByTestId('trajectory-editor-cancel'))
+
+    fireEvent.click(replayButton())
+    await confirmReplay()
+    expect(mocks.trajectoryReplay).toHaveBeenCalledTimes(1)
+    expect(mocks.trajectoryReplay.mock.calls[0][0]).toEqual(sent[0].samples)
+    expect(mocks.trajectoryReplay.mock.calls[0][1]).toBe(1)
+
+    // 打开、编辑、保存全程不下发任何运动命令。
+    expect(mocks.trajectoryStop).not.toHaveBeenCalled()
+    expect(mocks.trajectoryRecord).not.toHaveBeenCalled()
+    expect(mocks.trajectoryRecordStop).not.toHaveBeenCalled()
+    expect(mocks.enterZeroGravity).not.toHaveBeenCalled()
+  })
+
+  it('rejects invalid numbers and out-of-soft-limit values before applying an edit', () => {
+    seed([saved])
+    renderPanel({ zeroGravity: false })
+    fireEvent.click(screen.getByTestId('trajectory-edit-saved'))
+    fireEvent.click(screen.getByTestId('trajectory-editor-row-2'))
+
+    const input = screen.getByTestId('trajectory-editor-q-1') as HTMLInputElement
+    expect(input.value).toBe('0.1')
+
+    fireEvent.change(input, { target: { value: 'abc' } })
+    fireEvent.click(screen.getByTestId('trajectory-editor-apply'))
+    expect(screen.getByTestId('trajectory-editor-error').textContent).toBe(
+      i18n.t('solo:trajectory.editorErrorInvalidNumber', { index: 2, joint: 1 }),
+    )
+    expect(screen.queryByTestId('trajectory-editor-dirty')).toBeNull()
+
+    fireEvent.change(input, { target: { value: 'Infinity' } })
+    fireEvent.click(screen.getByTestId('trajectory-editor-apply'))
+    expect(screen.getByTestId('trajectory-editor-error').textContent).toBe(
+      i18n.t('solo:trajectory.editorErrorInvalidNumber', { index: 2, joint: 1 }),
+    )
+
+    fireEvent.change(input, { target: { value: '2.9' } })
+    fireEvent.click(screen.getByTestId('trajectory-editor-apply'))
+    expect(screen.getByTestId('trajectory-editor-error').textContent).toBe(
+      i18n.t('solo:trajectory.editorErrorOutOfLimit', {
+        index: 2,
+        joint: 1,
+        min: -2.809547,
+        max: 2.809547,
+      }),
+    )
+    expect(screen.queryByTestId('trajectory-editor-dirty')).toBeNull()
+    expect(screen.getByTestId('trajectory-editor-row-2').textContent).toContain('0.100')
+
+    // J4 软限位非对称（上限 0.017547 rad）。
+    fireEvent.change(input, { target: { value: '0.1' } })
+    fireEvent.change(screen.getByTestId('trajectory-editor-q-4'), {
+      target: { value: '0.02' },
+    })
+    fireEvent.click(screen.getByTestId('trajectory-editor-apply'))
+    expect(screen.getByTestId('trajectory-editor-error').textContent).toBe(
+      i18n.t('solo:trajectory.editorErrorOutOfLimit', {
+        index: 2,
+        joint: 4,
+        min: -3.071547,
+        max: 0.017547,
+      }),
+    )
+
+    fireEvent.change(screen.getByTestId('trajectory-editor-q-4'), {
+      target: { value: '0' },
+    })
+    fireEvent.change(input, { target: { value: '0.25' } })
+    fireEvent.click(screen.getByTestId('trajectory-editor-apply'))
+    expect(screen.queryByTestId('trajectory-editor-error')).toBeNull()
+    expect(screen.getByTestId('trajectory-editor-dirty')).toBeTruthy()
+    expect(screen.getByTestId('trajectory-editor-row-2').textContent).toContain('0.250')
+  })
+
+  it('deletes a sample and trims head/tail while preserving remaining timestamps', async () => {
+    const trajectory = makeTrajectory({
+      samples: [
+        sample(0, 0),
+        sample(0.5, 0.1),
+        sample(1, 0.2),
+        sample(1.5, 0.3),
+        sample(2, 0.4),
+      ],
+    })
+    seed([trajectory])
+    mocks.saveDaemon.mockResolvedValue(true)
+    renderPanel({ zeroGravity: false })
+    fireEvent.click(screen.getByTestId('trajectory-edit-saved'))
+
+    fireEvent.click(screen.getByTestId('trajectory-editor-row-3'))
+    fireEvent.click(screen.getByTestId('trajectory-editor-delete-sample'))
+    expect(screen.getByTestId('trajectory-editor-summary').textContent).toContain('4 个采样')
+    expect(screen.getByTestId('trajectory-editor-row-3').textContent).toContain('1.500')
+    expect(screen.getByTestId('trajectory-editor-row-4').textContent).toContain('2.000')
+
+    // 非法裁剪（会裁光全部点 / 负数）给出提示且不改草稿。
+    fireEvent.change(screen.getByTestId('trajectory-editor-trim-head'), {
+      target: { value: '4' },
+    })
+    fireEvent.click(screen.getByTestId('trajectory-editor-trim-apply'))
+    expect(screen.getByTestId('trajectory-editor-error').textContent).toBe(
+      i18n.t('solo:trajectory.editorTrimInvalid'),
+    )
+    expect(screen.getByTestId('trajectory-editor-summary').textContent).toContain('4 个采样')
+    fireEvent.change(screen.getByTestId('trajectory-editor-trim-head'), {
+      target: { value: '-1' },
+    })
+    fireEvent.click(screen.getByTestId('trajectory-editor-trim-apply'))
+    expect(screen.getByTestId('trajectory-editor-error').textContent).toBe(
+      i18n.t('solo:trajectory.editorTrimInvalid'),
+    )
+
+    fireEvent.change(screen.getByTestId('trajectory-editor-trim-head'), {
+      target: { value: '1' },
+    })
+    fireEvent.change(screen.getByTestId('trajectory-editor-trim-tail'), {
+      target: { value: '1' },
+    })
+    fireEvent.click(screen.getByTestId('trajectory-editor-trim-apply'))
+    expect(screen.queryByTestId('trajectory-editor-error')).toBeNull()
+    expect(screen.getByTestId('trajectory-editor-page').textContent).toContain('共 2 点')
+    expect(screen.getByTestId('trajectory-editor-row-1').textContent).toContain('0.500')
+    expect(screen.getByTestId('trajectory-editor-row-2').textContent).toContain('1.500')
+
+    await clickAndFlush(screen.getByTestId('trajectory-editor-save'))
+    const sent = mocks.saveDaemon.mock.calls[0][0] as Trajectory[]
+    expect(sent[0].samples.map((s) => s.t)).toEqual([0.5, 1.5])
+    expect(sent[0].samples.map((s) => s.q[0])).toEqual([0.1, 0.3])
+    const cached = JSON.parse(
+      localStorage.getItem(TRAJECTORY_STORAGE_KEY) ?? '[]',
+    ) as Trajectory[]
+    expect(cached[0].samples.map((s) => s.t)).toEqual([0.5, 1.5])
+  })
+
+  it('rejects saving when fewer than 2 samples remain', async () => {
+    seed([saved])
+    renderPanel({ zeroGravity: false })
+    fireEvent.click(screen.getByTestId('trajectory-edit-saved'))
+    fireEvent.click(screen.getByTestId('trajectory-editor-row-1'))
+    fireEvent.click(screen.getByTestId('trajectory-editor-delete-sample'))
+
+    expect(screen.getByTestId('trajectory-editor-page').textContent).toContain('共 1 点')
+    expect(screen.getByTestId('trajectory-editor-error').textContent).toBe(
+      i18n.t('solo:trajectory.editorErrorTooFew', { min: 2 }),
+    )
+    expect(
+      (screen.getByTestId('trajectory-editor-delete-sample') as HTMLButtonElement).disabled,
+    ).toBe(true)
+
+    await clickAndFlush(screen.getByTestId('trajectory-editor-save'))
+    expect(mocks.saveDaemon).not.toHaveBeenCalled()
+    expect(screen.getByTestId('trajectory-editor-dialog')).toBeTruthy()
+    const stored = JSON.parse(
+      localStorage.getItem(TRAJECTORY_STORAGE_KEY) ?? '[]',
+    ) as Trajectory[]
+    expect(stored[0].samples).toHaveLength(2)
+  })
+
+  it('discards edits only after confirming on cancel', () => {
+    seed([saved])
+    renderPanel({ zeroGravity: false })
+    fireEvent.click(screen.getByTestId('trajectory-edit-saved'))
+    fireEvent.click(screen.getByTestId('trajectory-editor-row-2'))
+    fireEvent.change(screen.getByTestId('trajectory-editor-q-1'), {
+      target: { value: '0.5' },
+    })
+    fireEvent.click(screen.getByTestId('trajectory-editor-apply'))
+    expect(screen.getByTestId('trajectory-editor-dirty')).toBeTruthy()
+
+    fireEvent.click(screen.getByTestId('trajectory-editor-cancel'))
+    expect(screen.getByTestId('trajectory-editor-discard-dialog')).toBeTruthy()
+    expect(screen.getByTestId('trajectory-editor-dialog')).toBeTruthy()
+    // 继续编辑：保留草稿与弹窗。
+    fireEvent.click(screen.getByTestId('trajectory-editor-discard-cancel'))
+    expect(screen.queryByTestId('trajectory-editor-discard-dialog')).toBeNull()
+    expect(screen.getByTestId('trajectory-editor-dirty')).toBeTruthy()
+
+    fireEvent.click(screen.getByTestId('trajectory-editor-cancel'))
+    fireEvent.click(screen.getByTestId('trajectory-editor-discard-confirm'))
+    expect(screen.queryByTestId('trajectory-editor-dialog')).toBeNull()
+    expect(mocks.saveDaemon).not.toHaveBeenCalled()
+    const stored = JSON.parse(
+      localStorage.getItem(TRAJECTORY_STORAGE_KEY) ?? '[]',
+    ) as Trajectory[]
+    expect(stored[0].samples).toEqual(saved.samples)
+
+    fireEvent.click(screen.getByTestId('trajectory-edit-saved'))
+    fireEvent.click(screen.getByTestId('trajectory-editor-row-2'))
+    expect((screen.getByTestId('trajectory-editor-q-1') as HTMLInputElement).value).toBe('0.1')
+  })
+
+  it('closes directly on cancel when there are no unsaved edits', () => {
+    seed([saved])
+    renderPanel({ zeroGravity: false })
+    fireEvent.click(screen.getByTestId('trajectory-edit-saved'))
+    fireEvent.click(screen.getByTestId('trajectory-editor-cancel'))
+    expect(screen.queryByTestId('trajectory-editor-discard-dialog')).toBeNull()
+    expect(screen.queryByTestId('trajectory-editor-dialog')).toBeNull()
+  })
+
+  it('asks for confirmation before closing via the close button or Escape', () => {
+    seed([saved])
+    renderPanel({ zeroGravity: false })
+    fireEvent.click(screen.getByTestId('trajectory-edit-saved'))
+    fireEvent.click(screen.getByTestId('trajectory-editor-row-2'))
+    // 尚未点「应用修改」的输入也算未保存改动。
+    fireEvent.change(screen.getByTestId('trajectory-editor-q-1'), {
+      target: { value: '0.5' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('common:close') }))
+    expect(screen.getByTestId('trajectory-editor-discard-dialog')).toBeTruthy()
+    expect(screen.getByTestId('trajectory-editor-dialog')).toBeTruthy()
+
+    fireEvent.click(screen.getByTestId('trajectory-editor-discard-cancel'))
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.getByTestId('trajectory-editor-discard-dialog')).toBeTruthy()
+    expect(screen.getByTestId('trajectory-editor-dialog')).toBeTruthy()
+  })
+
+  it('validates edits against daemon-reported joint limits with built-in fallback', () => {
+    seed([saved])
+    renderPanel({ zeroGravity: false, jointLimits: [{ min: -0.5, max: 0.5 }] })
+    fireEvent.click(screen.getByTestId('trajectory-edit-saved'))
+    fireEvent.click(screen.getByTestId('trajectory-editor-row-2'))
+    expect(screen.getByTestId('trajectory-editor-q-1').closest('label')?.title).toBe(
+      '-0.5..0.5 rad',
+    )
+
+    const input = screen.getByTestId('trajectory-editor-q-1') as HTMLInputElement
+    fireEvent.change(input, { target: { value: '0.6' } })
+    fireEvent.click(screen.getByTestId('trajectory-editor-apply'))
+    expect(screen.getByTestId('trajectory-editor-error').textContent).toBe(
+      i18n.t('solo:trajectory.editorErrorOutOfLimit', {
+        index: 2,
+        joint: 1,
+        min: -0.5,
+        max: 0.5,
+      }),
+    )
+    expect(screen.queryByTestId('trajectory-editor-dirty')).toBeNull()
+
+    // 自定义限位内可应用；未提供限位的 J2 回退到内置 JOINT_LIMITS。
+    fireEvent.change(input, { target: { value: '0.2' } })
+    fireEvent.click(screen.getByTestId('trajectory-editor-apply'))
+    expect(screen.queryByTestId('trajectory-editor-error')).toBeNull()
+    expect(screen.getByTestId('trajectory-editor-dirty')).toBeTruthy()
+    fireEvent.change(screen.getByTestId('trajectory-editor-q-2'), {
+      target: { value: '2.9' },
+    })
+    fireEvent.click(screen.getByTestId('trajectory-editor-apply'))
+    expect(screen.getByTestId('trajectory-editor-error').textContent).toBe(
+      i18n.t('solo:trajectory.editorErrorOutOfLimit', {
+        index: 2,
+        joint: 2,
+        min: -1.727547,
+        max: 1.727547,
+      }),
+    )
+  })
+
+  it('selects samples with the keyboard and labels the sample table', () => {
+    seed([saved])
+    renderPanel({ zeroGravity: false })
+    fireEvent.click(screen.getByTestId('trajectory-edit-saved'))
+    const table = screen.getByRole('table', {
+      name: i18n.t('solo:trajectory.editorTableLabel', { name: saved.name }),
+    })
+    for (const header of within(table).getAllByRole('columnheader')) {
+      expect(header.getAttribute('scope')).toBe('col')
+    }
+    const row2 = screen.getByTestId('trajectory-editor-row-2')
+    expect(row2.getAttribute('tabindex')).toBe('0')
+    row2.focus()
+    fireEvent.keyDown(row2, { key: 'Enter' })
+    expect(screen.getByTestId('trajectory-editor-selected').textContent).toContain('2')
+    expect(row2.getAttribute('aria-selected')).toBe('true')
+    const row1 = screen.getByTestId('trajectory-editor-row-1')
+    fireEvent.keyDown(row1, { key: ' ' })
+    expect(screen.getByTestId('trajectory-editor-selected').textContent).toContain('1')
+    expect(row1.getAttribute('aria-selected')).toBe('true')
+  })
+
+  it('shows the specific validation error returned by the save handler', async () => {
+    const onSave = vi.fn().mockResolvedValue({
+      ok: false,
+      validation: { code: 'outOfLimit', index: 0, joint: 0, min: -0.5, max: 0.5 },
+    })
+    render(
+      <TrajectoryEditorDialog
+        trajectory={saved}
+        locked={false}
+        onCancel={vi.fn()}
+        onSave={onSave}
+      />,
+    )
+    await clickAndFlush(screen.getByTestId('trajectory-editor-save'))
+    expect(onSave).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('trajectory-editor-error').textContent).toBe(
+      i18n.t('solo:trajectory.editorErrorOutOfLimit', {
+        index: 1,
+        joint: 1,
+        min: -0.5,
+        max: 0.5,
+      }),
+    )
+    expect(screen.queryByText(i18n.t('solo:trajectory.saveFailed'))).toBeNull()
+  })
+
+  it('keeps the editor open with saveFailed when persistence fails', async () => {
+    seed([saved])
+    renderPanel({ zeroGravity: false })
+    fireEvent.click(screen.getByTestId('trajectory-edit-saved'))
+    fireEvent.click(screen.getByTestId('trajectory-editor-row-2'))
+    fireEvent.change(screen.getByTestId('trajectory-editor-q-1'), {
+      target: { value: '0.2' },
+    })
+    fireEvent.click(screen.getByTestId('trajectory-editor-apply'))
+
+    mocks.saveDaemon.mockResolvedValueOnce(false)
+    const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('quota')
+    })
+    await clickAndFlush(screen.getByTestId('trajectory-editor-save'))
+    spy.mockRestore()
+
+    expect(mocks.saveDaemon).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('trajectory-editor-dialog')).toBeTruthy()
+    expect(screen.getByTestId('trajectory-editor-error').textContent).toBe(
+      i18n.t('solo:trajectory.saveFailed'),
+    )
+    expect(screen.getByTestId('trajectory-editor-dirty')).toBeTruthy()
+  })
+
+  it('blocks editing while a replay is active', async () => {
+    const second = makeTrajectory({
+      id: 'second',
+      name: 'Second path',
+      samples: [sample(0, 0.2), sample(1, 0.3)],
+    })
+    seed([saved, second])
+    const replay = deferred<TrajectoryReplayResult>()
+    mocks.trajectoryReplay.mockImplementationOnce(() => replay.promise)
+    renderPanel({ zeroGravity: false })
+
+    startReplayOnRow('saved')
+    await confirmReplay()
+    for (const id of ['saved', 'second']) {
+      const btn = screen.getByTestId(`trajectory-edit-${id}`) as HTMLButtonElement
+      expect(btn.disabled).toBe(true)
+      expect(btn.title).toBe(i18n.t('solo:trajectory.editLocked'))
+      fireEvent.click(btn)
+    }
+    expect(screen.queryByTestId('trajectory-editor-dialog')).toBeNull()
+    expect(mocks.trajectoryReplay).toHaveBeenCalledTimes(1)
+
+    await resolveDeferred(replay, okResult())
+    expect(
+      (screen.getByTestId('trajectory-edit-saved') as HTMLButtonElement).disabled,
+    ).toBe(false)
+  })
+
+  it('does not let a late daemon load overwrite an edited save', async () => {
+    seed([saved])
+    const remote = makeTrajectory({ id: 'remote', name: 'Stale remote' })
+    const load = deferred<Trajectory[] | null>()
+    mocks.loadDaemon.mockImplementationOnce(() => load.promise)
+    mocks.saveDaemon.mockResolvedValue(true)
+    renderPanel({ zeroGravity: false })
+
+    fireEvent.click(screen.getByTestId('trajectory-edit-saved'))
+    fireEvent.click(screen.getByTestId('trajectory-editor-row-2'))
+    fireEvent.change(screen.getByTestId('trajectory-editor-q-1'), {
+      target: { value: '0.2' },
+    })
+    fireEvent.click(screen.getByTestId('trajectory-editor-apply'))
+    await clickAndFlush(screen.getByTestId('trajectory-editor-save'))
+    expect(mocks.saveDaemon).toHaveBeenCalledTimes(1)
+
+    await resolveDeferred(load, [remote])
+    expect(screen.getByTestId('trajectory-row-saved')).toBeTruthy()
+    expect(screen.queryByTestId('trajectory-row-remote')).toBeNull()
+    const cached = JSON.parse(
+      localStorage.getItem(TRAJECTORY_STORAGE_KEY) ?? '[]',
+    ) as Trajectory[]
+    expect(cached[0].samples[1].q[0]).toBe(0.2)
+    expect(cached.some((t) => t.id === 'remote')).toBe(false)
   })
 })
 

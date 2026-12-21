@@ -195,12 +195,16 @@ Run `litearm-studio-daemon --fake --no-open` alongside it.
 
 ### 4. Prebuilt artifacts
 
-Each release attaches a Debian package, standalone one-file executables for other Linux and for
-Windows, and a `.sha256` next to each. They bundle the daemon, the `litearm` SDK and the built UI,
-so a target machine needs **no Python, no pnpm and no repository checkout**.
+Each release attaches Debian packages and standalone one-file executables for Linux (x86-64 and
+arm64), a standalone executable for Windows, and a `.sha256` next to each. They bundle the daemon,
+the `litearm` SDK and the built UI, so a target machine needs **no Python, no pnpm and no
+repository checkout**.
 
 On Ubuntu 22.04+ and Debian 12+, install the package: it makes itself executable, grants the
-serial-port permission and adds an entry to the application list.
+serial-port permission and adds an entry to the application list. On arm64 machines, including a
+Jetson Orin on JetPack 6 (Ubuntu 22.04) or newer, use the `_arm64.deb` file: replace `amd64`
+with `arm64` in the commands below. The arm64 build has the same glibc 2.35 floor; Ubuntu 20.04
+(JetPack 5) is too old.
 
 ```bash
 cd ~/Downloads
@@ -221,11 +225,13 @@ downloads that older build and you only notice after installing that it is sever
 behind. Check the releases page before you install.
 
 Asset names are fixed per release: `litearm-studio_<version>_amd64.deb`,
-`litearm-studio-<version>-linux-amd64`, `litearm-studio-<version>-windows-amd64.exe`, each with a
+`litearm-studio_<version>_arm64.deb`, `litearm-studio-<version>-linux-amd64`,
+`litearm-studio-<version>-linux-arm64`, `litearm-studio-<version>-windows-amd64.exe`, each with a
 matching `.sha256`.
 
 Everywhere else — and on Windows — use the standalone file. It is not executable as downloaded, so
-`chmod +x` it first; the Linux one needs glibc 2.35 or newer:
+`chmod +x` it first; the Linux one needs glibc 2.35 or newer. On arm64, replace `linux-amd64` with
+`linux-arm64` in the commands below:
 
 ```bash
 mkdir -p ~/Applications && cd ~/Applications
