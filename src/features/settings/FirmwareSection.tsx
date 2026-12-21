@@ -7,7 +7,7 @@ import { Card } from '@/components/ui/card'
 import { Progress } from '@/components/ui/progress'
 import { FIRMWARE_PHASE_KEYS, formatFirmwareReason } from '@/lib/arm'
 import { cn } from '@/lib/utils'
-import { useFirmwareUpgrade } from './useFirmwareUpgrade'
+import { useFirmwareUpgrade, type FirmwareEngineStatus } from './useFirmwareUpgrade'
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
@@ -43,12 +43,20 @@ function hex(n: number): string {
  * ⚠ 按钮禁用与界面上的原因提示必须来自**同一份列表**（见 `firmwareStartBlockers`），
  *   否则又会出现 issue #301 那种"按钮是灰的、但没人知道为什么"的静默禁用。
  */
-type StartBlocker = 'running' | 'busy' | 'disconnected' | 'engine' | 'noImage' | 'safety'
+type StartBlocker =
+  | 'running'
+  | 'busy'
+  | 'disconnected'
+  | 'engineChecking'
+  | 'engine'
+  | 'noImage'
+  | 'safety'
 
 const START_BLOCKER_KEYS = {
   running: 'settings:firmware.startBlockedRunning',
   busy: 'settings:firmware.startBlockedBusy',
   disconnected: 'settings:firmware.startBlockedDisconnected',
+  engineChecking: 'settings:firmware.startBlockedEngineChecking',
   engine: 'settings:firmware.startBlockedEngine',
   noImage: 'settings:firmware.startBlockedNoImage',
   safety: 'settings:firmware.startBlockedSafety',
@@ -64,7 +72,7 @@ const START_BLOCKER_KEYS = {
 function firmwareStartBlockers(state: {
   connected: boolean
   dfuPresent: boolean
-  engineReady: boolean
+  engineStatus: FirmwareEngineStatus
   hasSummary: boolean
   supported: boolean
   inspecting: boolean
@@ -77,7 +85,10 @@ function firmwareStartBlockers(state: {
   // ⚠ 两个条件**或**在一起：连着应用（常规升级）**或**板子在 bootloader 里（救援）。
   //   后者恰恰没有会话 —— 只按 `connected` 把关就是 issue #152 那个死循环。
   if (!state.connected && !state.dfuPresent) blockers.push('disconnected')
-  if (!state.engineReady) blockers.push('engine')
+  // ⚠ 状态探测在途时不能说"烧录引擎不可用"（issue #313）：那是还没检查完，不是检查
+  //   出问题。仍然挡住开始，但给出中性的"正在检查"原因。
+  if (state.engineStatus === 'checking') blockers.push('engineChecking')
+  else if (state.engineStatus !== 'ready') blockers.push('engine')
   if (!state.hasSummary) blockers.push('noImage')
   if (!state.supported) blockers.push('safety')
   return blockers
@@ -112,7 +123,7 @@ export function FirmwareSection() {
   const blockers = firmwareStartBlockers({
     connected: vm.connected,
     dfuPresent: vm.dfuPresent,
-    engineReady: vm.engineReady,
+    engineStatus: vm.engineStatus,
     hasSummary,
     supported,
     inspecting: vm.inspecting,
@@ -134,6 +145,7 @@ export function FirmwareSection() {
       reasons: blockerSignature.split(','),
       connected: vm.connected,
       dfuPresent: vm.dfuPresent,
+      engineStatus: vm.engineStatus,
       engineReady: vm.engineReady,
       hasSummary,
       supported,
@@ -145,6 +157,7 @@ export function FirmwareSection() {
     blockerSignature,
     vm.connected,
     vm.dfuPresent,
+    vm.engineStatus,
     vm.engineReady,
     hasSummary,
     supported,

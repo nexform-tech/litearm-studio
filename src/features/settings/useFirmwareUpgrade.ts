@@ -89,10 +89,24 @@ export function useFirmwareUpgrade() {
   // 重复上传（一次几 MB 的 base64 不便宜）。
   const lastFile = useRef<File | null>(null)
 
+  /**
+   * 引擎探测的代号：新的探测开始或组件卸载时递增，旧应答据此丢弃。
+   *
+   * ⚠ 否则并发的两次刷新里，先发的失败可能晚到并覆盖后发的成功；卸载后的应答也不该
+   *   再写状态。
+   */
+  const engineRequest = useRef(0)
+
+  useEffect(() => () => {
+    engineRequest.current += 1
+  }, [])
+
   /** 引擎可不可用 —— **开跑之前**就要知道。跳进 bootloader 才发现没引擎最难收场。 */
   const refreshEngine = useCallback(async () => {
+    const req = ++engineRequest.current
     try {
       const st = await armClient.firmwareStatus()
+      if (engineRequest.current !== req) return
       setEngine({ ready: st.engineReady, label: st.engine })
       setEngineStatus(st.engineReady ? 'ready' : 'unavailable')
       setDfuPresent(st.dfuPresent === true)
@@ -112,6 +126,7 @@ export function useFirmwareUpgrade() {
         setResult(null)
       }
     } catch (err) {
+      if (engineRequest.current !== req) return
       // 守护进程没起来时不弹错：这一段是"顺手问一下"，不是用户动作。
       setEngine(null)
       setEngineStatus('error')

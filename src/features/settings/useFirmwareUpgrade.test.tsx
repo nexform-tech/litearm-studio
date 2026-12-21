@@ -150,6 +150,38 @@ describe('useFirmwareUpgrade', () => {
     expect(result.current.engineReady).toBe(false)
   })
 
+  it('ignores a stale status response that arrives after a newer one', async () => {
+    const first = deferred<unknown>()
+    const second = deferred<unknown>()
+    mocks.firmwareStatus
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise)
+    const { result } = renderHook(() => useFirmwareUpgrade())
+
+    act(() => {
+      void result.current.refreshEngine()
+    })
+    expect(mocks.firmwareStatus).toHaveBeenCalledTimes(2)
+
+    await act(async () => {
+      second.resolve({
+        job: null, engine: 'libusb-package: /x/libusb-1.0.so', engineReady: true,
+        running: false,
+      })
+      await second.promise
+    })
+    await waitFor(() => expect(result.current.engineStatus).toBe('ready'))
+
+    await act(async () => {
+      first.reject(new Error('late failure'))
+      await first.promise.catch(() => undefined)
+      await Promise.resolve()
+    })
+    // 先发的那次已经过时：它的失败不能把后来的成功覆盖成 error。
+    expect(result.current.engineStatus).toBe('ready')
+    expect(result.current.engineReady).toBe(true)
+  })
+
   it('returns to checking on remount instead of remembering the previous result', async () => {
     mocks.firmwareStatus.mockRejectedValueOnce(new Error('daemon unavailable'))
     const first = renderHook(() => useFirmwareUpgrade())

@@ -126,6 +126,23 @@ describe('FirmwareSection', () => {
     expect(badge.textContent).not.toMatch(/controller offline|控制器未连接|unavailable|不可用/i)
   })
 
+  it('does not call the engine unavailable in the start reason while status is checking', () => {
+    // 禁用原因与徽标同源：检查还没结束时，原因里也不能出现"烧录引擎不可用"。
+    mocks.vm = baseVm({
+      summary: SUMMARY,
+      engine: null,
+      engineReady: false,
+      engineStatus: 'checking',
+    })
+    render(<FirmwareSection />)
+    fireEvent.click(screen.getByTestId('firmware-safety-arm'))
+
+    expect((screen.getByTestId('firmware-start') as HTMLButtonElement).disabled).toBe(true)
+    const reason = screen.getByTestId('firmware-start-reason').textContent ?? ''
+    expect(reason).toMatch(/checking the flashing engine|正在检查烧录引擎/i)
+    expect(reason).not.toMatch(/flashing engine is unavailable|烧录引擎不可用|pyusb/i)
+  })
+
   it('describes flashing-engine availability instead of controller connectivity', () => {
     mocks.vm = baseVm({
       engineReady: false,
