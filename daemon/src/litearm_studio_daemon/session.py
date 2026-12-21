@@ -2343,6 +2343,33 @@ class Session:
             f"停止轨迹录制超时 ({wait_s:g}s 内录制未结束, 已录 {count} 点 @ "
             f"{elapsed}ms) —— 录制可能仍在运行, 请使用急停或失能")
 
+    def _run_energy_down(self, arm: Arm, m: str,
+                         on_event: Optional[Callable[[dict], None]]) -> None:
+        """失能/急停的共用路径 (#324): 先发降能量命令, 再尽力收尾零重力会话。
+
+        固件的 `disable`/`emergency_stop` 绕过 SDK 零重力守卫 (`guarded=False`),
+        但 SDK 的保活线程不会自己停, `_zg_active` 仍为真 —— 后续 `enable`/
+        `clear_faults`/`reset` 都会被 `ZeroGActiveError` 拦住。故降能量命令之后
+        尽力 `zero_g_stop()` 并清会话零重力记录; 清理失败只告警, 不掩盖降能量
+        命令的结果/异常。`_note_zero_g` 自带 `self._lock`, 可在 `_safety_executor`
+        线程上安全调用。
+        """
+        try:
+            if m == "disable":
+                arm.disable()
+            else:
+                arm.emergency_stop()
+        finally:
+            try:
+                self._cancel_active_record()
+            except Exception:  # noqa: BLE001 - 清理失败不能掩盖降能量结果
+                log.warning("命令 %s 后取消在途录制失败", m, exc_info=True)
+            try:
+                arm.zero_g_stop()
+            except Exception:  # noqa: BLE001 - 清理失败不能掩盖降能量结果
+                log.warning("命令 %s 后停止零重力保活失败", m, exc_info=True)
+            self._note_zero_g(False, on_event)
+
     def _run_command(self, arm: Arm, m: str, p: dict,
                      on_event: Optional[Callable[[dict], None]]) -> Any:
         """在命令执行器线程上跑一条 SDK 调用 (串行域内)。"""
@@ -2364,13 +2391,8 @@ class Session:
             if m == "enable":
                 arm.enable()
                 return None
-            if m == "disable":
-                self._cancel_active_record()
-                arm.disable()
-                return None
-            if m == "estop":
-                self._cancel_active_record()
-                arm.emergency_stop()
+            if m in ENERGY_DOWN_COMMANDS:
+                self._run_energy_down(arm, m, on_event)
                 return None
             if m == "clear_faults":
                 arm.clear_faults()
