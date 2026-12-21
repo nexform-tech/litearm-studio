@@ -6,6 +6,10 @@
  * 失真）。回放由 daemon 按这些时间戳插值、以 `joint_follow` 流式下发。
  * 轨迹库最多 10 条，由本地 daemon 持久化到 `trajectories.json`（与页面端口/origin 无关），
  * 浏览器 localStorage 只作后备与缓存；v2 模型与旧 v1（只有 `points`）不兼容，旧键丢弃。
+ *
+ * 力控抓取复现（issue #289）：v2 轨迹增加可选的 `events`（`grasp` / `release` 挂在
+ * 0 基采样下标 `sampleIndex` 上，`grasp` 带 0–40 N 的 `forceN`）。没有 `events` 的
+ * 旧 v2 数据原样合法、无需迁移、也不会丢；键名保持不变。
  */
 
 import { DAEMON_STORE_TIMEOUT_MS, daemonStoreRequest } from '@/lib/daemonStore'
@@ -13,6 +17,11 @@ import { DAEMON_STORE_TIMEOUT_MS, daemonStoreRequest } from '@/lib/daemonStore'
 export const TRAJECTORY_STORAGE_KEY = 'litearm_trajectories_v2'
 export const MAX_TRAJECTORIES = 10
 export const MAX_TRAJECTORY_SAMPLES = 60_000
+export const MAX_TRAJECTORY_EVENTS = 1000
+/** 夹取事件的目标力范围（N）—— 与夹爪面板 `FORCE_MAX_N` 及 daemon 上限一致。 */
+export const GRASP_FORCE_MIN_N = 0
+export const GRASP_FORCE_MAX_N = 40
+export const GRASP_FORCE_DEFAULT_N = 20
 /**
  * 回放倍率只能放慢（≤1×）：加速会压缩时间轴并把 `dq` 前馈按倍率放大，固件
  * joint-follow 的速度表跟不上时会产生超调/切弯，走出录制时没有经过的点位
@@ -30,11 +39,36 @@ export type TrajectorySample = {
   dq: number[]
 }
 
+export type TrajectoryEventAction = 'grasp' | 'release'
+
+/** 挂在轨迹采样点上的夹爪事件；`sampleIndex` 是 0 基下标。 */
+export type TrajectoryEvent = {
+  sampleIndex: number
+  action: TrajectoryEventAction
+  /** 仅 `grasp` 使用：目标夹持力（0–40 N）。`release` 不带该字段。 */
+  forceN?: number
+}
+
 export type Trajectory = {
   id: string
   name: string
   samples: TrajectorySample[]
   createdAt: number
+  /** 可选：旧轨迹没有该字段，加载/回放行为不变。 */
+  events?: TrajectoryEvent[]
+}
+
+/** 轨迹携带的夹爪事件（没有时返回空数组）。 */
+export function trajectoryEvents(trajectory: Trajectory | null | undefined): TrajectoryEvent[] {
+  return Array.isArray(trajectory?.events) ? trajectory.events : []
+}
+
+/** 把夹爪事件按采样下标稳定排序（同一点上的多条事件保持原有先后）。 */
+export function sortTrajectoryEvents(events: TrajectoryEvent[]): TrajectoryEvent[] {
+  return events
+    .map((event, index) => ({ event, index }))
+    .sort((a, b) => a.event.sampleIndex - b.event.sampleIndex || a.index - b.index)
+    .map(({ event }) => event)
 }
 
 /** 轨迹的总时长（毫秒）：按首尾采样时间戳之差计算（不是按样本数均分）。 */
@@ -85,6 +119,33 @@ function isTrajectory(value: unknown): value is Trajectory {
     if (jointCount === 0) jointCount = s.q.length
     else if (s.q.length !== jointCount) return false
     prevT = s.t
+  }
+  if (t.events !== undefined) {
+    if (!Array.isArray(t.events) || t.events.length > MAX_TRAJECTORY_EVENTS) return false
+    for (const rawEvent of t.events) {
+      if (!rawEvent || typeof rawEvent !== 'object') return false
+      const e = rawEvent as Record<string, unknown>
+      if (
+        typeof e.sampleIndex !== 'number' ||
+        !Number.isInteger(e.sampleIndex) ||
+        e.sampleIndex < 0 ||
+        e.sampleIndex >= t.samples.length
+      ) {
+        return false
+      }
+      if (e.action !== 'grasp' && e.action !== 'release') return false
+      if (e.action === 'grasp') {
+        if (
+          !isFiniteNumber(e.forceN) ||
+          e.forceN < GRASP_FORCE_MIN_N ||
+          e.forceN > GRASP_FORCE_MAX_N
+        ) {
+          return false
+        }
+      } else if (e.forceN !== undefined && e.forceN !== null) {
+        return false
+      }
+    }
   }
   return true
 }

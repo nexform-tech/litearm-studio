@@ -15,7 +15,12 @@ import {
   saveTrajectories,
   TRAJECTORY_STORAGE_KEY,
   trajectoryDurationMs,
+  trajectoryEvents,
+  sortTrajectoryEvents,
+  MAX_TRAJECTORY_EVENTS,
+  GRASP_FORCE_MAX_N,
   type Trajectory,
+  type TrajectoryEvent,
   type TrajectorySample,
 } from './trajectory'
 
@@ -244,6 +249,77 @@ describe('trajectory storage', () => {
       },
     } as Storage
     expect(loadTrajectories(throwing)).toEqual([])
+  })
+})
+
+describe('trajectory grasp events', () => {
+  it('loads legacy trajectories without events unchanged and round-trips events', () => {
+    const store = storage()
+    const legacy = trajectory(0)
+    store.setItem(TRAJECTORY_STORAGE_KEY, JSON.stringify([legacy]))
+    expect(loadTrajectories(store)).toEqual([legacy])
+
+    const withEvents: Trajectory = {
+      ...trajectory(1),
+      events: [
+        { sampleIndex: 1, action: 'grasp', forceN: 20 },
+        { sampleIndex: 1, action: 'release' },
+      ],
+    }
+    store.setItem(TRAJECTORY_STORAGE_KEY, JSON.stringify([legacy, withEvents]))
+    expect(loadTrajectories(store)).toEqual([legacy, withEvents])
+    expect(saveTrajectories([legacy, withEvents], store)).toBe(true)
+    expect(loadTrajectories(store)[1].events).toEqual(withEvents.events)
+    expect(trajectoryEvents(legacy)).toEqual([])
+    expect(trajectoryEvents(withEvents)).toEqual(withEvents.events)
+  })
+
+  it('sorts events stably by sample index and accepts force boundaries', () => {
+    const events: TrajectoryEvent[] = [
+      { sampleIndex: 1, action: 'release' },
+      { sampleIndex: 0, action: 'grasp', forceN: 40 },
+      { sampleIndex: 0, action: 'grasp', forceN: 0 },
+    ]
+    expect(sortTrajectoryEvents(events)).toEqual([
+      { sampleIndex: 0, action: 'grasp', forceN: 40 },
+      { sampleIndex: 0, action: 'grasp', forceN: 0 },
+      { sampleIndex: 1, action: 'release' },
+    ])
+    const store = storage()
+    const traj = { ...trajectory(0), events }
+    store.setItem(TRAJECTORY_STORAGE_KEY, JSON.stringify([traj]))
+    expect(loadTrajectories(store)).toEqual([traj])
+  })
+
+  it('rejects malformed events on load (bad index/action/force/range)', () => {
+    const base = trajectory(0)
+    const badEvents: unknown[] = [
+      'nope',
+      [null],
+      [{ sampleIndex: 0, action: 'pinch', forceN: 10 }],
+      [{ sampleIndex: -1, action: 'grasp', forceN: 10 }],
+      [{ sampleIndex: 2, action: 'grasp', forceN: 10 }],
+      [{ sampleIndex: 1.5, action: 'grasp', forceN: 10 }],
+      [{ sampleIndex: '0', action: 'grasp', forceN: 10 }],
+      [{ sampleIndex: 0, action: 'grasp' }],
+      [{ sampleIndex: 0, action: 'grasp', forceN: -1 }],
+      [{ sampleIndex: 0, action: 'grasp', forceN: GRASP_FORCE_MAX_N + 0.1 }],
+      [{ sampleIndex: 0, action: 'grasp', forceN: Number.NaN }],
+      [{ sampleIndex: 0, action: 'grasp', forceN: Number.POSITIVE_INFINITY }],
+      [{ sampleIndex: 0, action: 'release', forceN: 10 }],
+      Array.from({ length: MAX_TRAJECTORY_EVENTS + 1 }, () => ({
+        sampleIndex: 0,
+        action: 'release',
+      })),
+    ]
+    for (const events of badEvents) {
+      const store = storage()
+      store.setItem(
+        TRAJECTORY_STORAGE_KEY,
+        JSON.stringify([{ ...base, events }]),
+      )
+      expect(loadTrajectories(store)).toEqual([])
+    }
   })
 })
 

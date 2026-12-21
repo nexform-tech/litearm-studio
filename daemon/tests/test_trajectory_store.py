@@ -187,6 +187,85 @@ def test_validate_library_allows_an_empty_name() -> None:
     assert validate_library([_trajectory(name="")])[0]["name"] == ""
 
 
+def test_validate_library_preserves_and_sorts_events() -> None:
+    traj = _trajectory(events=[
+        {"sampleIndex": 2, "action": "release"},
+        {"sampleIndex": 0, "action": "grasp", "forceN": 20},
+        {"sampleIndex": 1, "action": "grasp", "forceN": 0},
+    ])
+    out = validate_library([traj])
+    assert out[0]["events"] == [
+        {"sampleIndex": 0, "action": "grasp", "forceN": 20.0},
+        {"sampleIndex": 1, "action": "grasp", "forceN": 0.0},
+        {"sampleIndex": 2, "action": "release"},
+    ]
+    # Empty events are canonicalised away: old trajectories keep their shape.
+    assert "events" not in validate_library(
+        [_trajectory(events=[])])[0]
+    assert "events" not in validate_library([_trajectory()])[0]
+
+
+@pytest.mark.parametrize("events", [
+    "nope",
+    [None],
+    [{"sampleIndex": 0, "action": "pinch", "forceN": 10}],
+    [{"sampleIndex": 3, "action": "grasp", "forceN": 10}],
+    [{"sampleIndex": 0, "action": "grasp"}],
+    [{"sampleIndex": 0, "action": "grasp", "forceN": -1}],
+    [{"sampleIndex": 0, "action": "grasp", "forceN": 41}],
+    [{"sampleIndex": 0, "action": "grasp", "forceN": float("nan")}],
+    [{"sampleIndex": 0, "action": "release", "forceN": 10}],
+])
+def test_validate_library_rejects_bad_events(events) -> None:
+    with pytest.raises(ValueError, match="events"):
+        validate_library([_trajectory(events=events)])
+
+
+def test_store_loads_old_library_without_events_unchanged(tmp_path: Path) -> None:
+    path = tmp_path / "trajectories.json"
+    old = [_trajectory()]
+    path.write_text(json.dumps(old), encoding="utf-8")
+    loaded = TrajectoryStore(path).load()
+    assert loaded == old
+    assert "events" not in loaded[0]
+
+
+def test_store_round_trips_events_across_restart(tmp_path: Path) -> None:
+    path = tmp_path / "trajectories.json"
+    library = [_trajectory(events=[
+        {"sampleIndex": 1, "action": "grasp", "forceN": 12.5},
+        {"sampleIndex": 2, "action": "release"},
+    ])]
+    TrajectoryStore(path).save(validate_library(library))
+    loaded = TrajectoryStore(path).load()
+    assert loaded == validate_library(library)
+    assert loaded[0]["events"][0]["forceN"] == 12.5
+
+
+def test_api_round_trips_events_and_keeps_old_entries(tmp_path: Path) -> None:
+    path = tmp_path / "trajectories.json"
+    path.write_text(json.dumps([_trajectory()]), encoding="utf-8")
+    with _client(TrajectoryStore(path)) as client:
+        old = client.get("/api/trajectories").json()["trajectories"]
+        assert old == [_trajectory()]
+        with_events = _trajectory(id="traj-events", name="带夹爪事件", events=[
+            {"sampleIndex": 2, "action": "release"},
+            {"sampleIndex": 1, "action": "grasp", "forceN": 20},
+        ])
+        saved = client.put("/api/trajectories",
+                           json={"trajectories": [old[0], with_events]})
+        assert saved.status_code == 200
+        loaded = client.get("/api/trajectories").json()["trajectories"]
+    assert loaded[0] == _trajectory()
+    assert loaded[1]["events"] == [
+        {"sampleIndex": 1, "action": "grasp", "forceN": 20.0},
+        {"sampleIndex": 2, "action": "release"},
+    ]
+    with _client(TrajectoryStore(path)) as client:
+        again = client.get("/api/trajectories").json()["trajectories"]
+    assert again == loaded
+
+
 def test_validate_library_accepts_up_to_the_trajectory_cap() -> None:
     library = [_trajectory(id=f"traj-{i}") for i in range(MAX_TRAJECTORIES)]
     assert len(validate_library(library)) == MAX_TRAJECTORIES

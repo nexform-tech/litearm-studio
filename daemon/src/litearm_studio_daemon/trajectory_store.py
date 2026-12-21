@@ -27,6 +27,8 @@ from litearm_tool_trajectory import (
     TrajectoryFormatError,
 )
 
+from .trajectory_events import normalize_events
+
 log = logging.getLogger("litearm_studio_daemon.trajectory_store")
 
 #: Environment override for the trajectory library's location.
@@ -119,20 +121,31 @@ def _validate_trajectory(index: int, raw: Any) -> dict:
     if len(samples) > MAX_TRAJECTORY_SAMPLES:
         raise ValueError(
             f"{where}的采样点不能超过 {MAX_TRAJECTORY_SAMPLES} 个")
-    return {
+    samples_out = _validate_samples(where, samples)
+    # Optional grasp/release events: older trajectories have no `events` key and
+    # load unchanged; an empty list is canonicalised away so the stored shape
+    # stays identical to the pre-events format.
+    events_raw = raw.get("events")
+    events = (normalize_events(events_raw, len(samples_out), where=where)
+              if events_raw is not None else [])
+    out = {
         "id": traj_id,
         "name": name,
         "createdAt": created_at,
-        "samples": _validate_samples(where, samples),
+        "samples": samples_out,
     }
+    if events:
+        out["events"] = events
+    return out
 
 
 def validate_library(value: Any) -> List[dict]:
     """校验并规整一份轨迹库; 不合法时抛 ``ValueError`` (中文原因)。
 
     **不静默丢条目**: 前端在 PUT 时整份替换库, 悄悄丢掉一条会让操作员以为存上了。
-    只保留约定字段 (`id/name/createdAt/samples`, 采样点 `t/q/dq`), 不把请求里的
-    任意杂项写进磁盘。
+    只保留约定字段 (`id/name/createdAt/samples`, 采样点 `t/q/dq`, 可选的
+    `events` 夹爪事件), 不把请求里的任意杂项写进磁盘。没有 `events` 的旧数据
+    原样通过 —— 旧库不需要迁移、也不会丢。
     """
     if not isinstance(value, list):
         raise ValueError("轨迹库必须是数组")
