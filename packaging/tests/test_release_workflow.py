@@ -258,6 +258,17 @@ def test_the_preview_uploads_artifacts_and_never_publishes_a_release():
         "package-preview.yml must not request contents: write")
 
 
+def test_the_preview_installs_the_same_sdk_submodules_as_a_release():
+    """build.py refuses to package without litearm_tool_trajectory (PR #317)."""
+    for text in (_workflow_text(), _preview_text()):
+        for module in (
+            "./sdk/litearm-python",
+            "./sdk/litearm-tool-trajectory",
+            "./sdk/litegrip-python",
+        ):
+            assert module in text, f"workflow does not install {module}"
+
+
 def test_the_preview_runs_on_dispatch_and_on_packaging_pull_requests():
     """A preview is available on demand and whenever packaging code changes.
 
