@@ -13,7 +13,9 @@
 | `litearm-studio-<版本号>-linux-amd64` | 其他 64 位 x86 Linux | 单文件可执行程序，见 § 3 |
 | `litearm-studio-<版本号>-linux-arm64` | 其他 64 位 arm64 Linux | 单文件可执行程序，见 § 3 |
 | `litearm-studio-<版本号>-windows-amd64.exe` | 64 位 x86 Windows | 同一程序的 `.exe` 版本，见 § 4 |
-| `<文件名>.sha256` | — | 同目录文件的 SHA-256 校验值 |
+| `SHA256SUMS` | — | 本次 release 所有文件的 SHA-256 校验值 |
+
+release 里还有给应用内更新器用的 `latest*.json` 清单，普通安装不需要下载。
 
 只发布 x86-64 与 arm64 两种架构。按 `uname -m` 的输出选文件：`x86_64` 用 `amd64`，`aarch64` 用 `arm64`。运行另一种架构的文件会报 `Exec format error`。
 
@@ -38,10 +40,12 @@ cd ~/Downloads
 version=0.12.0
 base="https://github.com/nexform-tech/litearm-studio/releases/download/v${version}"
 curl -LO "$base/litearm-studio_${version}_amd64.deb"
-curl -LO "$base/litearm-studio_${version}_amd64.deb.sha256"
-sha256sum -c "litearm-studio_${version}_amd64.deb.sha256"
+curl -LO "$base/SHA256SUMS"
+sha256sum -c --ignore-missing SHA256SUMS
 # litearm-studio_0.12.0_amd64.deb: OK
 ```
+
+`SHA256SUMS` 列出本次 release 的所有文件；`--ignore-missing` 只校验你已经下载的文件，其余条目跳过。
 
 arm64 机器请使用 `_arm64.deb`：把 § 2.1 与 § 2.2 命令中的 `amd64` 换成 `arm64`。§ 2 其余步骤相同。
 
@@ -103,7 +107,7 @@ cd ~/Applications
 version=0.12.0
 base="https://github.com/nexform-tech/litearm-studio/releases/download/v${version}"
 curl -LO "$base/litearm-studio-${version}-linux-amd64"
-curl -LO "$base/litearm-studio-${version}-linux-amd64.sha256"
+curl -LO "$base/SHA256SUMS"
 ```
 
 arm64 机器请使用 `-linux-arm64` 文件：把上面以及 § 3.2、§ 3.3 命令中的 `amd64` 换成 `arm64`。
@@ -112,11 +116,11 @@ arm64 机器请使用 `-linux-arm64` 文件：把上面以及 § 3.2、§ 3.3 �
 
 ```bash
 cd ~/Applications
-sha256sum -c litearm-studio-0.12.0-linux-amd64.sha256
+sha256sum -c --ignore-missing SHA256SUMS
 # litearm-studio-0.12.0-linux-amd64: OK
 ```
 
-`.sha256` 文件里记录的是可执行文件的文件名，因此两个文件必须放在同一目录下，`sha256sum -c` 才能通过。移动了可执行文件，就要连同校验文件一起移动。
+`SHA256SUMS` 列出本次 release 的所有文件，请把它和要校验的文件放在同一目录下。`--ignore-missing` 会跳过没有下载的条目。
 
 ### 3.3 设置执行权限并运行
 
@@ -162,7 +166,7 @@ chmod +x litearm-studio-0.12.0-linux-amd64
 
 出现的只有应用窗口：可执行文件按**图形子系统**打包，Windows 不会再配一个控制台窗口。双击到窗口出来之间有几秒：单文件版每次启动都要把整包解到 `%TEMP%`，之后才是内嵌浏览器的初始化。程序若起不来，原因会以对话框弹出，完整记录见 [docs/LOGS.md](LOGS.md) 里指出的那个日志文件。想在终端里读同样的消息，就从 `cmd` 或 PowerShell 启动它 —— 它会把输出接回那个终端。
 
-校验下载文件：在文件所在目录执行以下命令，并将输出与 `.sha256` 文件的内容比对。
+校验下载文件：在文件所在目录执行以下命令，并将输出与 `SHA256SUMS` 中该文件那一行比对。
 
 ```powershell
 certutil -hashfile litearm-studio-0.12.0-windows-amd64.exe SHA256

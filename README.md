@@ -196,7 +196,7 @@ Run `litearm-studio-daemon --fake --no-open` alongside it.
 ### 4. Prebuilt artifacts
 
 Each release attaches Debian packages and standalone one-file executables for Linux (x86-64 and
-arm64), a standalone executable for Windows, and a `.sha256` next to each. They bundle the daemon,
+arm64), a standalone executable for Windows, and one `SHA256SUMS` file listing their checksums. They bundle the daemon,
 the `litearm` SDK and the built UI, so a target machine needs **no Python, no pnpm and no
 repository checkout**.
 
@@ -214,8 +214,8 @@ cd ~/Downloads
 version=0.17.4
 base="https://github.com/nexform-tech/litearm-studio/releases/download/v${version}"
 curl -LO "$base/litearm-studio_${version}_amd64.deb"
-curl -LO "$base/litearm-studio_${version}_amd64.deb.sha256"
-sha256sum -c "litearm-studio_${version}_amd64.deb.sha256"   # prints: ...: OK
+curl -LO "$base/SHA256SUMS"
+sha256sum -c --ignore-missing SHA256SUMS   # prints: ...: OK
 sudo apt install ./litearm-studio_${version}_amd64.deb
 litearm-studio --fake     # offline, no hardware
 ```
@@ -226,8 +226,8 @@ behind. Check the releases page before you install.
 
 Asset names are fixed per release: `litearm-studio_<version>_amd64.deb`,
 `litearm-studio_<version>_arm64.deb`, `litearm-studio-<version>-linux-amd64`,
-`litearm-studio-<version>-linux-arm64`, `litearm-studio-<version>-windows-amd64.exe`, each with a
-matching `.sha256`.
+`litearm-studio-<version>-linux-arm64`, `litearm-studio-<version>-windows-amd64.exe`, all listed in
+`SHA256SUMS`.
 
 Everywhere else — and on Windows — use the standalone file. It is not executable as downloaded, so
 `chmod +x` it first; the Linux one needs glibc 2.35 or newer. On arm64, replace `linux-amd64` with
@@ -237,8 +237,8 @@ Everywhere else — and on Windows — use the standalone file. It is not execut
 mkdir -p ~/Applications && cd ~/Applications
 # $base and $version are the ones set above
 curl -LO "$base/litearm-studio-${version}-linux-amd64"
-curl -LO "$base/litearm-studio-${version}-linux-amd64.sha256"
-sha256sum -c "litearm-studio-${version}-linux-amd64.sha256"
+curl -LO "$base/SHA256SUMS"
+sha256sum -c --ignore-missing SHA256SUMS
 chmod +x "litearm-studio-${version}-linux-amd64"
 ./"litearm-studio-${version}-linux-amd64" --fake     # offline, no hardware
 ./"litearm-studio-${version}-linux-amd64"            # real arm, USB auto-discovery
@@ -247,7 +247,7 @@ chmod +x "litearm-studio-${version}-linux-amd64"
 [docs/INSTALL.md](docs/INSTALL.md) covers the requirements, the serial-port permission and
 first-run activation in full.
 
-Release assets are produced by the `package` job in `.github/workflows/release.yml`. To build
+Release assets are produced by the `package` and `publish` jobs in `.github/workflows/release.yml`. To build
 the Debian package yourself, run `make deb` (Docker; it pins the Ubuntu 22.04 toolchain the
 frozen runtime has to be linked against — see [daemon/README.md](daemon/README.md#打包phase-5)).
 For the bare executable instead, run `pnpm build` and then `python packaging/build.py`.

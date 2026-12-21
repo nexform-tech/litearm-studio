@@ -438,16 +438,18 @@ python packaging/build.py      # 产物：packaging/dist/litearm-studio-daemon[.
   release 工作流从**仓库变量**取它（`vars.LITEARM_ACTIVATION_URL`），所以换地址不必
   改工作流、更不必让用户设环境变量。
 - **安装形态可注入**：`LITEARM_STUDIO_DISTRIBUTION`（`portable` / `deb`）写进
-  `_build_distribution.py`（不入库）。`.deb` 构建必须显式传 `deb`：更新器据此选择
-  `latest-<platform>-deb.json`，不能拿便携产物去覆盖 dpkg 拥有的文件。
+  `_build_distribution.py`（不入库）。`.deb` 构建必须显式传 `deb`：更新器据此在清单里
+  选择 `-deb` 的条目（旧格式是 `latest-<platform>-deb.json`），不能拿便携产物去覆盖
+  dpkg 拥有的文件。
 - **更新清单 base 可注入**：`LITEARM_STUDIO_UPDATE_BASE_URL`（可选，必须是 http(s)）
   写进 `_build_update_base_url.py`（不入库）。不设置 = 用内置 GitHub 地址；release
   工作流从**仓库变量**取它（`vars.LITEARM_STUDIO_UPDATE_BASE_URL`）。
 - 五个生成文件（version / activation / distribution / update base / update pubkey）都在
   构建的 `finally` 里删除 —— 留在源码树里会让下一次"源码直接运行"读到上一次打包的值。
 
-发布时由 `.github/workflows/release.yml` 的 `package` job 在 Ubuntu 22.04 与
-windows runner 上各出一个可执行程序，并附各自的 `.sha256` 校验和一起挂到 release。
+发布时由 `.github/workflows/release.yml` 的 `package` job 在 Ubuntu 22.04（x86-64 与
+arm64）与 windows runner 上各出一个可执行程序，交给 `publish` job 统一写出
+`SHA256SUMS` 与更新清单 `latest.json` 后一起挂到 release。
 
 ## 测试
 
@@ -480,7 +482,8 @@ pytest daemon/tests -q
 
 ## 应用内更新
 
-`updates.py` 在启动后由后台线程拉一次 `${base}latest-<platform>.json`，判断是否有新版本；
+`updates.py` 在启动后由后台线程拉一次 `${base}latest.json`（404 时回退到
+`${base}latest-<platform>.json`，兼容旧 release），判断是否有新版本；
 界面在「设置 → 关于与更新」和顶栏 banner 里提示。用户确认后，daemon 下载产物、边下边算
 SHA-256、校验尺寸与哈希，然后按安装形态走两条路径:
 

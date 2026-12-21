@@ -68,6 +68,33 @@ def _manifest(**overrides) -> dict:
     return doc
 
 
+def _combined_manifest(**overrides) -> dict:
+    """一份合法的合并清单 (schema 2): Windows 便携 + Linux deb 两个平台。"""
+    windows = _manifest()
+    deb = _manifest(
+        platform="linux-amd64-deb", kind="deb",
+        asset={
+            "name": "litearm-studio_0.27.0_amd64.deb",
+            "url": "https://github.com/nexform-tech/litearm-studio/releases/download/v0.27.0/litearm-studio_0.27.0_amd64.deb",
+            "sha256": SHA,
+            "size": 23837852,
+        })
+    doc = {
+        "schema": 2,
+        "channel": windows["channel"],
+        "version": windows["version"],
+        "tag": windows["tag"],
+        "notesUrl": windows["notesUrl"],
+        "minimumVersion": windows["minimumVersion"],
+        "platforms": {
+            "windows-amd64": {"kind": "exe", "asset": windows["asset"]},
+            "linux-amd64-deb": {"kind": "deb", "asset": deb["asset"]},
+        },
+    }
+    doc.update(overrides)
+    return doc
+
+
 def _raw(doc: dict) -> bytes:
     return json.dumps(doc).encode("utf-8")
 
@@ -121,8 +148,23 @@ def test_a_valid_manifest_parses():
     assert manifest.minimum_version is None
 
 
+def test_a_combined_manifest_parses_the_entry_for_this_platform():
+    doc = _combined_manifest()
+
+    manifest = parse_manifest(_raw(doc), platform="linux-amd64-deb", kind="deb")
+    assert manifest.version == Version(0, 27, 0)
+    assert manifest.asset_name == "litearm-studio_0.27.0_amd64.deb"
+
+    with pytest.raises(UpdateError) as excinfo:
+        parse_manifest(_raw(doc), platform="linux-arm64", kind="exe")
+    assert excinfo.value.reason == "bad-manifest"
+    with pytest.raises(UpdateError) as excinfo:
+        parse_manifest(_raw(doc), platform="windows-amd64", kind="deb")
+    assert excinfo.value.reason == "bad-manifest"
+
+
 @pytest.mark.parametrize("doc,reason", [
-    ({"schema": 2}, "bad-manifest"),
+    ({"schema": 3}, "bad-manifest"),
     ({"platform": "linux-amd64"}, "bad-manifest"),
     ({"kind": "deb"}, "bad-manifest"),
     ({"version": "0.27"}, "bad-manifest"),
@@ -283,30 +325,49 @@ def test_check_async_reports_checking_before_the_worker_finishes():
     assert updater.state()["status"] == "available"
 
 
-def test_the_manifest_url_is_derived_from_the_platform_and_base():
+def test_the_combined_manifest_is_fetched_first():
     seen = []
 
     def fetch(url, timeout):
         seen.append(url)
-        return _raw(_manifest())
+        return _raw(_combined_manifest())
 
-    _updater(fetch).check()
+    state = _updater(fetch).check()
 
+    assert state["status"] == "available"
+    assert seen == ["https://updates.example.test/litearm/latest.json"]
+
+
+def test_an_old_release_falls_back_to_the_per_platform_manifest():
+    seen = []
+
+    def fetch(url, timeout):
+        seen.append(url)
+        if url.endswith("/latest.json"):
+            raise UpdateError("no-manifest", "这个平台没有更新清单")
+        return _raw(_manifest(platform="linux-amd64-deb", kind="deb"))
+
+    state = _updater(fetch, platform="linux-amd64-deb", distribution="deb").check()
+
+    assert state["status"] == "available"
     assert seen == [
-        "https://updates.example.test/litearm/latest-windows-amd64.json",
+        "https://updates.example.test/litearm/latest.json",
+        "https://updates.example.test/litearm/latest-linux-amd64-deb.json",
     ]
 
 
-def test_a_deb_installation_uses_the_deb_manifest():
+def test_only_a_missing_combined_manifest_falls_back():
     seen = []
 
     def fetch(url, timeout):
         seen.append(url)
-        return _raw(_manifest(platform="linux-amd64-deb", kind="deb"))
+        raise UpdateError("offline", "连不上更新源")
 
-    _updater(fetch, platform="linux-amd64-deb", distribution="deb").check()
+    state = _updater(fetch).check()
 
-    assert seen == ["https://updates.example.test/litearm/latest-linux-amd64-deb.json"]
+    assert state["status"] == "error"
+    assert state["error"]["reason"] == "offline"
+    assert seen == ["https://updates.example.test/litearm/latest.json"]
 
 
 def test_an_offline_check_is_an_error_state_but_not_an_exception():

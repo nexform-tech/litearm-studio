@@ -99,7 +99,7 @@ jobs:
           PY="$PWD/.venv-build/bin/python"
           echo "PYTHON=$PY" >> "$GITHUB_ENV"
           "$PY" -m pip install --upgrade pip
-          "$PY" -m pip install ./sdk/litearm-python
+          "$PY" -m pip install ./sdk/litearm-python ./sdk/litearm-tool-trajectory
           "$PY" -m pip install ./sdk/litegrip-python
           "$PY" -m pip install -e "daemon[test,ui]" pyinstaller
 
@@ -177,5 +177,5 @@ jobs:
             ls -lh upload
             echo '```'
             echo
-            cat upload/*.sha256
+            cat upload/SHA256SUMS
           } >> "$GITHUB_STEP_SUMMARY"
