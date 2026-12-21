@@ -10,10 +10,13 @@ const mocks = vi.hoisted(() => ({
   getJointParams: vi.fn(),
   getTcpPose: vi.fn(),
   clearFaults: vi.fn(),
+  enable: vi.fn(),
+  disable: vi.fn(),
   reset: vi.fn(),
   // 连接时的调速器归一化（issue #236）会走这条；缺了 effect 里会抛 `not a function`。
   setSpeed: vi.fn(),
   toastError: vi.fn(),
+  armState: null as unknown,
 }))
 
 vi.mock('sonner', () => ({
@@ -30,13 +33,15 @@ vi.mock('@/lib/arm', () => ({
     getJointParams: mocks.getJointParams,
     getTcpPose: mocks.getTcpPose,
     clearFaults: mocks.clearFaults,
+    enable: mocks.enable,
+    disable: mocks.disable,
     reset: mocks.reset,
     setSpeed: mocks.setSpeed,
   },
   formatArmError: (e: unknown) => (e instanceof Error ? e.message : String(e)),
   isMotionSuperseded: () => false,
   useArmConnection: () => ({ status: 'connected' }),
-  useArmState: () => null,
+  useArmState: () => mocks.armState,
   useArmMetrics: () => ({}),
 }))
 
@@ -48,9 +53,35 @@ describe('useSoloState fault recovery', () => {
     mocks.getJointParams.mockReset().mockResolvedValue(null)
     mocks.getTcpPose.mockReset().mockResolvedValue(null)
     mocks.clearFaults.mockReset().mockResolvedValue(null)
+    mocks.enable.mockReset().mockResolvedValue(null)
+    mocks.disable.mockReset().mockResolvedValue(null)
     mocks.reset.mockReset().mockResolvedValue(null)
     mocks.setSpeed.mockReset().mockResolvedValue(null)
     mocks.toastError.mockReset()
+    mocks.armState = null
+  })
+
+  /** J1 断轴：daemon 把 faulted 排在 enabled 前面，state 报 'fault'，但 enabled 位仍为真。 */
+  const faultedArm = (overrides: Record<string, unknown> = {}) => ({
+    q: [0, 0, 0, 0, 0, 0, 0],
+    dq: [0, 0, 0, 0, 0, 0, 0],
+    tau: [1, 1, 1, 1, 1, 1, 1],
+    errs: [0xd, 1, 1, 1, 1, 1, 1],
+    temps: [],
+    fault: [{ joint: 1, errCode: 0xd }],
+    mode: 1,
+    modeName: 'MOVE_J',
+    flags: 0,
+    flagNames: [],
+    jointFault: 1,
+    faultAxes: [1],
+    enabled: true,
+    cartBusy: false,
+    faulted: true,
+    faultDetail: '',
+    seq: 1,
+    state: 'fault',
+    ...overrides,
   })
 
   it('sends clear_faults for 清除故障 and reset for 复位, never the other way round', async () => {
@@ -84,6 +115,43 @@ describe('useSoloState fault recovery', () => {
     // 仿真模式是纯前端 dry-run：故障按钮可以点亮故障灯复位，但不能真去动机械臂。
     expect(mocks.clearFaults).not.toHaveBeenCalled()
     expect(mocks.reset).not.toHaveBeenCalled()
+  })
+
+  it('sends disable from the toggle when a faulted arm is still energized', async () => {
+    mocks.armState = faultedArm()
+    const { result } = renderHook(() => useSoloState())
+    await act(async () => {})
+
+    // 运动门禁仍按故障拦截，但使能开关必须显示「失能」并能真的切断力矩（issue #231）。
+    expect(result.current.enabled).toBe(false)
+    expect(result.current.driveEnergized).toBe(true)
+    await act(async () => {
+      result.current.toggleEnable()
+    })
+
+    expect(mocks.disable).toHaveBeenCalledTimes(1)
+    expect(mocks.clearFaults).not.toHaveBeenCalled()
+    expect(mocks.enable).not.toHaveBeenCalled()
+  })
+
+  it('clears faults then enables when a faulted arm is not energized', async () => {
+    mocks.armState = faultedArm({ enabled: false })
+    const { result } = renderHook(() => useSoloState())
+    await act(async () => {})
+
+    expect(result.current.driveEnergized).toBe(false)
+    await act(async () => {
+      result.current.toggleEnable()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(mocks.disable).not.toHaveBeenCalled()
+    expect(mocks.clearFaults).toHaveBeenCalledTimes(1)
+    expect(mocks.enable).toHaveBeenCalledTimes(1)
+    expect(mocks.clearFaults.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.enable.mock.invocationCallOrder[0],
+    )
   })
 
   it('surfaces a rejected clear_faults instead of failing silently', async () => {
