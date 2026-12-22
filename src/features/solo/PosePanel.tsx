@@ -42,21 +42,21 @@ export function PosePanel({
 
   return (
     <Card className="flex-none gap-2 rounded-[0.875rem] px-3.5 py-3">
-      <div className="flex items-center gap-1.5 text-[0.90625rem] font-semibold text-foreground">
-        <Gauge className="size-4 text-primary" />
-        {t('solo:pose.title')}
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex items-center gap-1.5 text-[0.90625rem] font-semibold text-foreground">
+          <Gauge className="size-4 text-primary" />
+          {t('solo:pose.title')}
+        </div>
+        {cartPose && cartPoseNotice ? (
+          <div className="text-right text-[0.6875rem] leading-tight text-warn">
+            {t(cartPoseNotice)}
+          </div>
+        ) : null}
       </div>
       <div className="grid min-h-0 grid-cols-2 gap-x-5">
         <PoseColumn items={jointPose} labelOf={(_row, i) => t('solo:pose.jointLabel', { n: i + 1 })} />
         {cartPose ? (
-          <div className="flex min-h-0 flex-col">
-            <PoseColumn items={cartPose} labelOf={(row) => `${row.k}:`} />
-            {cartPoseNotice ? (
-              <div className="mt-1 text-[0.6875rem] leading-tight text-warn">
-                {t(cartPoseNotice)}
-              </div>
-            ) : null}
-          </div>
+          <PoseColumn items={cartPose} labelOf={(row) => `${row.k}:`} />
         ) : (
           <div className="flex items-center px-2 text-center text-[0.71875rem] leading-relaxed text-muted-foreground">
             {t(cartPoseHintKey ?? cartHintKey ?? 'solo:cartesian.poseUnavailable')}
