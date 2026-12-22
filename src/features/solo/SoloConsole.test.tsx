@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
 import { METRICS_VISIBLE_STORAGE_KEY } from '@/lib/arm/metricsVisibility'
+import { resetConsoleStatus } from '@/lib/arm/consoleStatus'
 import { SimModeBanner, SoloConsole } from './SoloConsole'
 
 const trajectoryMounts = vi.hoisted(() => ({ mounts: 0, unmounts: 0 }))
@@ -137,6 +138,7 @@ vi.mock('../../components/SegmentedControl', () => ({
 }))
 
 beforeEach(() => {
+  resetConsoleStatus()
   soloState.speed = 50
   soloState.setSpeed.mockClear()
   soloState.enterZeroGravity.mockClear()

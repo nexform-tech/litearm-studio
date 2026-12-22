@@ -70,7 +70,6 @@ const ZERO_G_BUTTON = cn(
 export function ControlBar({
   enabled,
   toggleEnable,
-  faultReason,
   reset,
   clearFault,
   zeroJoints,
@@ -86,7 +85,6 @@ export function ControlBar({
 }: {
   enabled: boolean
   toggleEnable: () => void
-  faultReason: string | null
   /** 复位控制器（`reset`）：清锁存故障并把轨迹参考重新锚定到当前位姿。 */
   reset: () => void
   /** 清除故障（`clear_faults`）：只清驱动器 RAM 里的锁存故障位。 */
@@ -422,21 +420,6 @@ export function ControlBar({
         </DialogContent>
       </Dialog>
 
-      {motionLocked ? (
-        <div
-          data-testid="control-bar-motion-locked"
-          className="flex items-start gap-1.5 rounded-[0.5rem] bg-info-soft px-2.5 py-1.5 text-[0.75rem] leading-[1.4] text-[var(--info)]"
-        >
-          <span>{lockedTitle}</span>
-        </div>
-      ) : null}
-
-      {faultReason ? (
-        <div className="flex items-start gap-1.5 rounded-[0.5rem] bg-danger-soft px-2.5 py-1.5 text-[0.78125rem] leading-[1.4] text-danger">
-          <TriangleAlert size="0.875rem" className="mt-px shrink-0" />
-          <span>{faultReason}</span>
-        </div>
-      ) : null}
     </Card>
   )
 }

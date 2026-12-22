@@ -638,6 +638,11 @@ export class ArmClient {
     return this._connectError
   }
 
+  /** 操作员关掉「换口被拒」提示：只清这条提示，链路与会话状态不动。 */
+  clearConnectError() {
+    this._clearConnectError()
+  }
+
   /**
    * daemon 的版本信息（`hello` 帧）。
    *

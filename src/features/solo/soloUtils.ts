@@ -208,15 +208,19 @@ export function cartUnsupportedHintKey(probeSilent: boolean): string {
   return probeSilent ? 'solo:cartesian.probeSilentHint' : 'solo:cartesian.unsupportedHint'
 }
 
-export function describeArmFault(st: RobotState | null, t: Translate): string | null {
-  if (!st) return null
-  const reasons: string[] = []
+export type ArmFaultPart = { kind: 'controller' | 'joint' | 'bitmap'; text: string }
+
+/** 把广播里的故障线索拆成一条条可读原因（顶栏报警区逐条展示，`describeArmFault` 再拼成一句）。 */
+export function describeArmFaultParts(st: RobotState | null, t: Translate): ArmFaultPart[] {
+  if (!st) return []
+  const parts: ArmFaultPart[] = []
   if (st.faulted) {
-    reasons.push(
-      st.faultDetail
+    parts.push({
+      kind: 'controller',
+      text: st.faultDetail
         ? t('solo:fault.controllerDetail', { detail: st.faultDetail })
         : t('solo:fault.controller'),
-    )
+    })
   }
   // fault 是 daemon 由 joint_fault 位图 + 逐轴 err 合并后的去重结果；缺失时退回逐轴 err。
   const errs = Array.isArray(st.errs) ? st.errs : []
@@ -230,13 +234,18 @@ export function describeArmFault(st: RobotState | null, t: Translate): string | 
       const reason = key
         ? t(`solo:fault.motor.${key}`)
         : t('solo:fault.driverFaultUnknown', { code: f.errCode })
-      reasons.push(t('solo:fault.jointDriver', { joint: f.joint, reason }))
+      parts.push({ kind: 'joint', text: t('solo:fault.jointDriver', { joint: f.joint, reason }) })
     }
   }
-  if (!reasons.length && st.jointFault) {
-    reasons.push(t('solo:fault.jointBitmap', { hex: st.jointFault.toString(16) }))
+  if (!parts.length && st.jointFault) {
+    parts.push({ kind: 'bitmap', text: t('solo:fault.jointBitmap', { hex: st.jointFault.toString(16) }) })
   }
-  return reasons.length ? reasons.join(t('solo:fault.listSeparator')) : null
+  return parts
+}
+
+export function describeArmFault(st: RobotState | null, t: Translate): string | null {
+  const parts = describeArmFaultParts(st, t)
+  return parts.length ? parts.map((p) => p.text).join(t('solo:fault.listSeparator')) : null
 }
 
 /** 关节滑条的**回退**量程（rad）—— 连上后优先用 daemon `get_joint_params` 报的实际软限位

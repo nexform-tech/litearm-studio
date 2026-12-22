@@ -28,6 +28,47 @@
   "portAuto": "自动发现",
   "portPickerHint": "要连接的串口。自动发现 = 先试守护进程上次连上的口，再自动搜索。已连接时锁定：换口请先断开。",
   "statusOffline": "控制器未连接（展示离线/缓存数据）",
+  "alert": {
+    "title": "报警详情",
+    "count": "{{count}} 项",
+    "hint": "处理建议",
+    "viewLogs": "查看日志",
+    "justNow": "刚刚",
+    "dismiss": "关闭此条",
+    "source": {
+      "link": "链路",
+      "device": "设备",
+      "op": "操作"
+    },
+    "state": {
+      "offline": "设备离线",
+      "disabled": "未使能",
+      "enabledIdle": "已使能 · 待命",
+      "enabledMoving": "已使能 · 运动中",
+      "enabledReplay": "已使能 · 回放中",
+      "enabledOnly": "已使能",
+      "zeroGravity": "已使能 · 零重力",
+      "zeroGravityOnly": "零重力",
+      "stopped": "已停止"
+    },
+    "link": {
+      "down": "链路已断开",
+      "downBody": "与机械臂的连接已断开：请检查 USB 线缆与设备供电，然后重新连接。",
+      "reconnecting": "正在重新连接",
+      "reconnectingBody": "连接已中断，本地程序正在尝试重新连接机械臂。若长时间停在重连中，请检查 USB 线缆、设备供电与本地程序状态。",
+      "reconnectingFootnote": "重连期间设备状态未知；连上后自动消失，彻底失败时转为「连接失败」。",
+      "connectFailedBody": "与机械臂的通信失败，请检查 USB 连接、设备供电与本地程序状态",
+      "portRejected": "换口被拒"
+    },
+    "actions": {
+      "reconnect": "重新连接",
+      "retryConnect": "重试连接",
+      "disconnect": "断开",
+      "activate": "去激活"
+    },
+    "opFailed": "{{op}}失败",
+    "operationFootnote": "操作失败会保留到下一次成功操作，或点 × 关闭。"
+  },
   "enabled": "已使能",
   "disabled": "已失能",
   "enable": "使能",

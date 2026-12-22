@@ -97,7 +97,11 @@ describe('TopBar port picker, real lifecycle', () => {
     expect(armClient.status).toBe('connected')
     expect(armClient.lastError).toBeNull()
     expect(document.getElementById('topbar-connection-status')?.textContent).toMatch(/Connected|已连接/)
-    expect(screen.getByTestId('topbar-error').textContent).toMatch(/断开|Disconnect/)
+    const portAlert = screen.getByTestId('topbar-alert')
+    expect(portAlert.textContent).toMatch(/换口被拒|Port change rejected/)
+    fireEvent.click(portAlert)
+    expect(screen.getByTestId('alert-popover').textContent).toMatch(/断开|Disconnect/)
+    fireEvent.click(portAlert)
 
     // 断开: 真客户端会**先等 daemon 确认**（带 id 的请求, #82）。⚠ 会话结束、**链路不关**
     // —— 那条 WebSocket 是与本地守护进程唯一的命令通道, 会话只是它的用途之一。
@@ -110,7 +114,9 @@ describe('TopBar port picker, real lifecycle', () => {
     expect(armClient.conn).toBeNull()
     // 「断开」也要把那条拒绝提示收掉 (它描述的是上一条链路的事)。
     expect(armClient.connectError).toBeNull()
-    expect(screen.queryByTestId('topbar-error')).toBeNull()
+    // 「换口被拒」解开后，同一位置只剩链路本身的提示（未连接），不再提改口。
+    expect(screen.getByTestId('topbar-alert').textContent).toMatch(/链路已断开|Link disconnected/)
+    expect(screen.getByTestId('topbar-alert').textContent).not.toMatch(/换口被拒|Port change rejected/)
     expect(ws.readyState).toBe(FakeWebSocket.OPEN)
 
     // 打开下拉会触发一次重新枚举: 断开之后这次枚举仍然真的走得到 daemon (旧实现把链路
