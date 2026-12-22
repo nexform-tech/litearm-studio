@@ -770,7 +770,7 @@ export function CartesianPanel({
           </div>
           <span
             data-testid="waypoint-count"
-            className="rounded-full bg-muted px-1.5 py-0.5 font-mono text-[0.625rem] font-medium text-muted-foreground"
+            className="rounded-full bg-muted px-1.5 py-0.5 font-mono text-[0.6875rem] font-medium text-muted-foreground"
           >
             {t('solo:cartesian.waypoints.count', { count: waypoints.length })}
           </span>
@@ -862,7 +862,7 @@ export function CartesianPanel({
                   </span>
                   <span
                     className={cn(
-                      'truncate font-mono text-[0.625rem]',
+                      'truncate font-mono text-[0.6875rem]',
                       selected === i ? 'text-ink-strong' : 'text-muted-foreground',
                     )}
                   >

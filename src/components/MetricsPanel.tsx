@@ -317,8 +317,8 @@ export function MetricsPanel({
             {compact ? null : (
               <div className="flex items-baseline gap-1.5">
                 <span className="text-[0.78125rem] font-semibold text-foreground">{active.name}</span>
-                <span className="font-mono text-[0.625rem] text-muted-foreground">{active.unit}</span>
-                <span className="font-mono text-[0.5625rem] text-muted-foreground/70">
+                <span className="font-mono text-[0.6875rem] text-muted-foreground">{active.unit}</span>
+                <span className="font-mono text-[0.6875rem] text-muted-foreground/70">
                   {active.axis}
                 </span>
               </div>
@@ -328,7 +328,7 @@ export function MetricsPanel({
               {chips.map((c, i) => (
                 <span
                   key={c.key}
-                  className="font-mono text-[0.625rem] whitespace-nowrap"
+                  className="font-mono text-[0.6875rem] whitespace-nowrap"
                   style={{ color: c.on ? 'var(--ink-muted)' : 'var(--line-strong)' }}
                 >
                   {c.k} {active.live?.[i] ?? '—'}
@@ -365,7 +365,7 @@ export function MetricsPanel({
                   : `translate(0.75rem, ${hover.flipY ? 'calc(-100% - 0.75rem)' : '0.75rem'})`,
               }}
             >
-              <div className="text-[0.625rem] font-semibold text-white">
+              <div className="text-[0.6875rem] font-semibold text-white">
                 {hover.title}
                 {active ? (
                   <span className="ml-1 font-normal text-[#9aa6b6]">{active.unit}</span>

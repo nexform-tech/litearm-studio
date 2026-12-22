@@ -100,7 +100,7 @@ export function Sparkline({ series, times, locale }: SparklineProps) {
           vectorEffect="non-scaling-stroke"
         />
       </svg>
-      <div className="flex justify-between font-mono text-[0.625rem] text-muted-foreground">
+      <div className="flex justify-between font-mono text-[0.6875rem] text-muted-foreground">
         <span>{axisClock(times[0] ?? 0, timeDisplay, locale)}</span>
         <span>{axisClock(times[times.length - 1] ?? 0, timeDisplay, locale)}</span>
       </div>

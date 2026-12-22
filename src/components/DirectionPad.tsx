@@ -110,7 +110,7 @@ export function DirectionPad({
     return (
       <div key={key} className="flex flex-col items-center justify-center leading-tight">
         <div className="text-[0.75rem] text-muted-foreground">{label}</div>
-        {sub ? <div className="text-[0.625rem] text-muted-foreground/80">{sub}</div> : null}
+        {sub ? <div className="text-[0.6875rem] text-muted-foreground/80">{sub}</div> : null}
       </div>
     )
   }

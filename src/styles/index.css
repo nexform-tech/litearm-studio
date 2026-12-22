@@ -54,8 +54,8 @@
   --ink-strong: #3c4a5c; /* 次级标题、按钮文字 */
   --ink-muted: #46596f; /* 正文次要文本 */
   --ink-soft: #5d6b7d; /* 三级文本 */
-  --ink-subtle: #6b7787; /* 非激活态文本 */
-  --ink-faint: #9aa6b6; /* 占位、禁用、图表刻度 */
+  --ink-subtle: #5f6c7d; /* 非激活态文本 */
+  --ink-faint: #8794a6; /* 占位、禁用、图表刻度 */
   --ink-ghost: #b3bcc8; /* 更弱的禁用态文本 */
   --line: #e4e9f0; /* 标准描边 */
   --line-strong: #c3cbd6; /* 强调描边、未选中的开关 */
@@ -93,7 +93,9 @@ body,
 /* Fluid root font-size: every rem-based size in the app (spacing, type,
    card/control dimensions) scales together with the viewport, instead of
    the app clipping/scrolling panels that no longer fit a shorter or
-   narrower screen. Calibrated so 1rem == 16.44px at a 1920x1080 reference
+   narrower screen. The 15px floor keeps the 0.625–0.75rem labels readable
+   on laptop-height windows (at 13–14px they shrank below 10px). Calibrated
+   so 1rem == 16.44px at a 1920x1080 reference
    viewport (the size the design's original px values were tuned for),
    and clamped so text never becomes unreadably small or comically large.
 
@@ -110,7 +112,7 @@ body,
    the pads at 48-51% everywhere else. The 36px ceiling is a backstop for
    displays taller than 4K, where it does not engage today. */
 html {
-  font-size: clamp(13px, 1.522vh, 36px);
+  font-size: clamp(15px, 1.522vh, 36px);
 }
 
 body {
@@ -218,7 +220,7 @@ a:hover {
   --secondary: #26313f;
   --secondary-foreground: #e7edf6;
   --muted: #232e3b;
-  --muted-foreground: #a7b4c7;
+  --muted-foreground: #b4c1d3;
   --accent: #26313f;
   --accent-foreground: #e7edf6;
   --destructive: #f0707a;
@@ -246,13 +248,13 @@ a:hover {
   --app-bg: #0e151d;
   --ink: #e7edf6;
   --ink-strong: #ccd6e4;
-  --ink-muted: #a7b4c7;
-  --ink-soft: #98a6ba;
-  --ink-subtle: #8f9db2;
-  --ink-faint: #6f7d90;
-  --ink-ghost: #5d6b7f;
-  --line: #2c3745;
-  --line-strong: #3d4a5c;
+  --ink-muted: #b4c1d3;
+  --ink-soft: #a9b7ca;
+  --ink-subtle: #9dabc0;
+  --ink-faint: #8492a7;
+  --ink-ghost: #6f7d92;
+  --line: #334155;
+  --line-strong: #495a70;
   --line-soft: #232e3b;
   --hover: rgb(255 255 255 / 6%);
   --overlay: rgb(13 22 33 / 78%);

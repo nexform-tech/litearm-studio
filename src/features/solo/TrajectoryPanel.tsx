@@ -952,7 +952,7 @@ export function TrajectoryPanel({
         </div>
         <span
           data-testid="trajectory-count"
-          className="rounded-full border border-line-soft bg-muted/50 px-2 py-0.5 font-mono text-[0.625rem] font-medium tabular-nums text-muted-foreground"
+          className="rounded-full border border-line-soft bg-muted/50 px-2 py-0.5 font-mono text-[0.6875rem] font-medium tabular-nums text-muted-foreground"
         >
           {t('trajectory.count', { count: library.length })}
         </span>
@@ -1124,7 +1124,7 @@ export function TrajectoryPanel({
               >
                 <span
                   className={cn(
-                    'flex size-6 flex-none items-center justify-center rounded-md font-mono text-[0.625rem] font-semibold tabular-nums',
+                    'flex size-6 flex-none items-center justify-center rounded-md font-mono text-[0.6875rem] font-semibold tabular-nums',
                     isReplaying
                       ? 'bg-card text-[var(--info)]'
                       : 'bg-muted/70 text-muted-foreground',
@@ -1139,7 +1139,7 @@ export function TrajectoryPanel({
                   >
                     {trajectory.name}
                   </div>
-                  <div className="mt-0.5 truncate font-mono text-[0.625rem] leading-tight text-muted-foreground">
+                  <div className="mt-0.5 truncate font-mono text-[0.6875rem] leading-tight text-muted-foreground">
                     {t('trajectory.meta', {
                       points: trajectory.samples.length,
                       time: formatDuration(trajectoryDurationMs(trajectory)),
@@ -1258,7 +1258,7 @@ export function TrajectoryPanel({
             ) : null}
             <span
               data-testid="trajectory-replay-phase"
-              className="rounded-full border border-current/20 px-1.5 py-0.5 text-[0.625rem] opacity-80"
+              className="rounded-full border border-current/20 px-1.5 py-0.5 text-[0.6875rem] opacity-80"
             >
               {replayStageLabel(progress.phase, t)}
             </span>

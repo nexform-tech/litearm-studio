@@ -123,7 +123,7 @@ export function GripperPanel() {
     <Card
       id="gripper-panel"
       data-testid="gripper-panel"
-      className="flex flex-[1_0_auto] flex-col justify-between gap-3 rounded-[0.875rem] border border-line bg-card p-3.5 shadow-sm"
+      className="flex flex-[1_0_auto] flex-col justify-between gap-3 rounded-[0.875rem] border border-line bg-card p-3.5"
     >
       {/* ── 顶部标题与通讯状态 ─────────────────────────────────── */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2.5">
@@ -140,7 +140,7 @@ export function GripperPanel() {
             id="gripper-status"
             data-testid="gripper-status"
             variant={statusTone}
-            className="h-auto rounded-full px-2 py-0.5 text-[0.625rem] font-semibold"
+            className="h-auto rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold"
             title={vm.available === false ? t('gripper:connection.unsupportedWhy') : undefined}
           >
             {vm.available === false
@@ -158,7 +158,7 @@ export function GripperPanel() {
               id="gripper-gate"
               data-testid="gripper-gate"
               variant={gateKey === 'READY' ? 'success' : gateKey === 'BLOCKED' ? 'destructive' : 'outline'}
-              className={`h-auto rounded-full px-2 py-0.5 text-[0.625rem] font-semibold ${
+              className={`h-auto rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold ${
                 gateKey === 'READY' ? '' : 'border-warn-line bg-warn-soft text-warn'
               }`}
             >
@@ -310,7 +310,7 @@ export function GripperPanel() {
           onPointerCancel={() => vm.setDragging(false)}
         />
 
-        <div className="flex items-center justify-between gap-2 text-[0.625rem]">
+        <div className="flex items-center justify-between gap-2 text-[0.6875rem]">
           <div className="flex items-center gap-1.5">
             <button
               type="button"
@@ -319,7 +319,7 @@ export function GripperPanel() {
                 vm.setAperture(0)
                 vm.commitAperture(0)
               }}
-              className="cursor-pointer rounded border border-line bg-muted/40 px-2 py-0.5 font-mono text-[0.59375rem] font-medium text-ink-muted transition-colors hover:bg-muted disabled:opacity-40"
+              className="cursor-pointer rounded border border-line bg-muted/40 px-2 py-0.5 font-mono text-[0.6875rem] font-medium text-ink-muted transition-colors hover:bg-muted disabled:opacity-40"
             >
               0%
             </button>
@@ -331,7 +331,7 @@ export function GripperPanel() {
                 vm.setAperture(half)
                 vm.commitAperture(half)
               }}
-              className="cursor-pointer rounded border border-line bg-muted/40 px-2 py-0.5 font-mono text-[0.59375rem] font-medium text-ink-muted transition-colors hover:bg-muted disabled:opacity-40"
+              className="cursor-pointer rounded border border-line bg-muted/40 px-2 py-0.5 font-mono text-[0.6875rem] font-medium text-ink-muted transition-colors hover:bg-muted disabled:opacity-40"
             >
               50%
             </button>
@@ -342,7 +342,7 @@ export function GripperPanel() {
                 vm.setAperture(vm.travelMm)
                 vm.commitAperture(vm.travelMm)
               }}
-              className="cursor-pointer rounded border border-line bg-muted/40 px-2 py-0.5 font-mono text-[0.59375rem] font-medium text-ink-muted transition-colors hover:bg-muted disabled:opacity-40"
+              className="cursor-pointer rounded border border-line bg-muted/40 px-2 py-0.5 font-mono text-[0.6875rem] font-medium text-ink-muted transition-colors hover:bg-muted disabled:opacity-40"
             >
               100%
             </button>
@@ -464,7 +464,7 @@ export function GripperPanel() {
       {probing && vm.calib ? (
         <div className="flex flex-col gap-1.5 rounded-lg border border-line bg-muted/20 p-2">
           <Progress value={Math.round(vm.calib.progress * 100)} />
-          <div className="text-[0.625rem] text-muted-foreground">{vm.calib.detail}</div>
+          <div className="text-[0.6875rem] text-muted-foreground">{vm.calib.detail}</div>
         </div>
       ) : null}
 
@@ -472,29 +472,29 @@ export function GripperPanel() {
       <div className="overflow-hidden rounded-lg border border-line bg-background shadow-xs">
         <div className="grid grid-cols-3 divide-x divide-line py-2.5">
           <div className="flex flex-col items-center justify-center px-1">
-            <span className="text-[0.625rem] font-medium text-muted-foreground">{t('gripper:readout.force')}</span>
+            <span className="text-[0.6875rem] font-medium text-muted-foreground">{t('gripper:readout.force')}</span>
             <span className="font-mono text-[0.875rem] font-bold text-foreground">
               {state ? state.forceN.toFixed(2) : '--'}
-              <span className="ml-0.5 text-[0.625rem] font-normal text-muted-foreground">N</span>
+              <span className="ml-0.5 text-[0.6875rem] font-normal text-muted-foreground">N</span>
             </span>
           </div>
           <div className="flex flex-col items-center justify-center px-1">
-            <span className="text-[0.625rem] font-medium text-muted-foreground">{t('gripper:readout.torque')}</span>
+            <span className="text-[0.6875rem] font-medium text-muted-foreground">{t('gripper:readout.torque')}</span>
             <span className="font-mono text-[0.875rem] font-bold text-foreground">
               {state ? state.torqueNm.toFixed(2) : '--'}
-              <span className="ml-0.5 text-[0.625rem] font-normal text-muted-foreground">Nm</span>
+              <span className="ml-0.5 text-[0.6875rem] font-normal text-muted-foreground">Nm</span>
             </span>
           </div>
           <div className="flex flex-col items-center justify-center px-1">
-            <span className="text-[0.625rem] font-medium text-muted-foreground">{t('gripper:readout.velocity')}</span>
+            <span className="text-[0.6875rem] font-medium text-muted-foreground">{t('gripper:readout.velocity')}</span>
             <span className="font-mono text-[0.875rem] font-bold text-foreground">
               {state ? state.velocityMmS.toFixed(1) : '--'}
-              <span className="ml-0.5 text-[0.625rem] font-normal text-muted-foreground">mm/s</span>
+              <span className="ml-0.5 text-[0.6875rem] font-normal text-muted-foreground">mm/s</span>
             </span>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 border-t border-line/70 bg-muted/20 px-2.5 py-1.5 text-[0.625rem] text-muted-foreground">
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 border-t border-line/70 bg-muted/20 px-2.5 py-1.5 text-[0.6875rem] text-muted-foreground">
           <span className="flex items-center gap-1">
             <Thermometer size="0.6875rem" />
             <span

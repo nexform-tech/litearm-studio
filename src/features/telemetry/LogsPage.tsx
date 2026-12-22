@@ -270,7 +270,7 @@ function JointReadings({ entry }: { entry: LogEntry }) {
           </tbody>
         </table>
       </div>
-      <div className="mt-1 flex flex-wrap gap-x-3 text-[0.625rem] text-muted-foreground">
+      <div className="mt-1 flex flex-wrap gap-x-3 text-[0.6875rem] text-muted-foreground">
         <span>{t('angleColumn')} rad · {t('velocityColumn')} rad/s · {t('torqueColumn')} Nm · {t('mosColumn')}/{t('coilColumn')} °C</span>
       </div>
     </div>
@@ -610,7 +610,7 @@ export function LogsPage() {
                                 {entry.kind === 'sample' ? (
                                   <JointReadings entry={entry} />
                                 ) : null}
-                                <div className="mt-2 text-[0.625rem] font-medium text-muted-foreground">
+                                <div className="mt-2 text-[0.6875rem] font-medium text-muted-foreground">
                                   {t('logs:rawFields')}
                                 </div>
                                 <pre className="max-h-[18rem] overflow-auto font-mono text-[0.6875rem] leading-relaxed text-ink-muted">

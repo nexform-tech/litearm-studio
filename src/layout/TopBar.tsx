@@ -163,7 +163,8 @@ export function TopBar() {
 
           {/* 当前时刻（按「设置 → 显示」的时区与 12/24 小时制）—— 常驻在顶栏右侧，
               控制页上也能和日志 / 导出里的时间对上基准。 */}
-          <div className="flex flex-none items-center border-l border-border pl-3">
+          <div className="flex flex-none items-center gap-[0.875rem]">
+            <span aria-hidden="true" className="h-[1.375rem] w-px flex-none bg-line" />
             <TopBarClock />
           </div>
         </div>

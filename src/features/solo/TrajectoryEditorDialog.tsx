@@ -337,7 +337,7 @@ export function TrajectoryEditorDialog({
           {dirty ? (
             <span
               data-testid="trajectory-editor-dirty"
-              className="rounded-full border border-warn-line bg-warn-soft px-1.5 py-0.5 font-sans text-[0.625rem] font-medium text-warn"
+              className="rounded-full border border-warn-line bg-warn-soft px-1.5 py-0.5 font-sans text-[0.6875rem] font-medium text-warn"
             >
               {t('trajectory.editorDirty')}
             </span>
@@ -535,7 +535,7 @@ export function TrajectoryEditorDialog({
                 return (
                   <label
                     key={j}
-                    className="flex flex-col gap-0.5 text-[0.625rem] text-muted-foreground"
+                    className="flex flex-col gap-0.5 text-[0.6875rem] text-muted-foreground"
                     title={`${limit.min}..${limit.max} rad`}
                   >
                     <span>{t('trajectory.editorJointLabel', { joint: j + 1 })}</span>
@@ -591,7 +591,7 @@ export function TrajectoryEditorDialog({
           <div className="w-full text-[0.75rem] font-medium text-foreground">
             {t('trajectory.editorTrimTitle')}
           </div>
-          <label className="flex flex-col gap-0.5 text-[0.625rem] text-muted-foreground">
+          <label className="flex flex-col gap-0.5 text-[0.6875rem] text-muted-foreground">
             <span>{t('trajectory.editorTrimHead')}</span>
             <Input
               data-testid="trajectory-editor-trim-head"
@@ -602,7 +602,7 @@ export function TrajectoryEditorDialog({
               className="h-7 w-20 font-mono text-[0.75rem]"
             />
           </label>
-          <label className="flex flex-col gap-0.5 text-[0.625rem] text-muted-foreground">
+          <label className="flex flex-col gap-0.5 text-[0.6875rem] text-muted-foreground">
             <span>{t('trajectory.editorTrimTail')}</span>
             <Input
               data-testid="trajectory-editor-trim-tail"
