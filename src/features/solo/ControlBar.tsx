@@ -37,11 +37,10 @@ import { Toggle } from '@/components/ui/toggle'
  *  改字号、改横排为竖排或改按钮文案之前，先把两种语言都在中间列最窄的窗口下量一遍 ——
  *  门槛按英文最宽那颗算，不是按中文估的。 */
 const BIG_BUTTON =
-  'h-11! w-full min-w-0 cursor-pointer gap-1.5! rounded-[0.6875rem]! px-1! text-[0.875rem]! font-semibold!'
+  'h-11! w-full min-w-0 cursor-pointer gap-1.5! rounded-[0.6875rem]! px-1! text-[1rem]! font-semibold!'
 
-/** 按钮图标统一尺寸：base 的 `[&_svg:not([class*='size-'])]:size-4`（1rem）对这颗 11px 的
- *  标签偏大，带上 `size-3.5` 这个类正好让那条规则让位（选择器靠 `class*=size-` 判断）。 */
-const ICON = 'size-3.5 flex-none'
+/** 按钮图标统一尺寸：与标签同高（1rem），按钮外框尺寸不变，只放大图标和字。 */
+const ICON = 'size-4 flex-none'
 
 /** 使能开关：按下 = 机械臂已使能，这时它才是这一行**唯一**的实心按钮 —— `--ok-solid` 实心绿、
  *  文字与图标反白，一眼看出"这台臂现在带电、在持位"。其余五颗（含「复位」）都走 outline 变体，
