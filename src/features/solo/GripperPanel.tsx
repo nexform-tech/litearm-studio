@@ -49,7 +49,7 @@ const WARNING_KEYS: Record<string, string> = {
  * `aria-pressed:bg-muted` / `data-[state=on]:bg-muted` 盖掉。`!` 是必要的，见 ControlBar 注释。
  */
 const ZERO_G_BUTTON = cn(
-  'h-9 min-w-0 cursor-pointer gap-1.5 rounded-lg border-line bg-background text-[0.75rem] font-semibold text-ink-strong shadow-xs transition-all',
+  'h-9 min-w-0 cursor-pointer gap-1.5 rounded-lg border-line bg-background text-[0.8125rem] font-semibold text-ink-strong shadow-xs transition-all',
   'hover:border-line-strong hover:bg-muted/30',
   'aria-pressed:border-primary! aria-pressed:bg-primary/10! aria-pressed:text-primary!',
   'data-[state=on]:border-primary! data-[state=on]:bg-primary/10! data-[state=on]:text-primary!',
@@ -131,7 +131,7 @@ export function GripperPanel() {
           <div className="flex size-6 items-center justify-center rounded-md bg-primary/10 text-primary">
             <Grab size="0.875rem" />
           </div>
-          <div className="text-[0.875rem] font-bold text-foreground">
+          <div className="text-[0.9375rem] font-bold text-foreground">
             {t('gripper:page.title')}
           </div>
         </div>
@@ -140,7 +140,7 @@ export function GripperPanel() {
             id="gripper-status"
             data-testid="gripper-status"
             variant={statusTone}
-            className="h-auto rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold"
+            className="h-auto rounded-full px-2 py-0.5 text-[0.75rem] font-semibold"
             title={vm.available === false ? t('gripper:connection.unsupportedWhy') : undefined}
           >
             {vm.available === false
@@ -158,7 +158,7 @@ export function GripperPanel() {
               id="gripper-gate"
               data-testid="gripper-gate"
               variant={gateKey === 'READY' ? 'success' : gateKey === 'BLOCKED' ? 'destructive' : 'outline'}
-              className={`h-auto rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold ${
+              className={`h-auto rounded-full px-2 py-0.5 text-[0.75rem] font-semibold ${
                 gateKey === 'READY' ? '' : 'border-warn-line bg-warn-soft text-warn'
               }`}
             >
@@ -172,7 +172,7 @@ export function GripperPanel() {
           ⚠ 连着的时候锁住 —— daemon 会拒"先断开再改通道/ID"之外的一切改法
           (`GripperSession._cmd_connect`), 在这里放开只会让操作员撞一条拒绝。 */}
       <div className="flex items-center gap-2">
-        <span className="flex-none text-[0.6875rem] font-medium text-ink-muted">
+        <span className="flex-none text-[0.75rem] font-medium text-ink-muted">
           {t('gripper:connection.channel')}
         </span>
         <Select
@@ -191,7 +191,7 @@ export function GripperPanel() {
                   ? t('gripper:settings.needsDisconnect')
                   : t('gripper:connection.connectHint')
             }
-            className="h-7.5 min-w-0 flex-1 rounded-md font-mono text-[0.71875rem]"
+            className="h-7.5 min-w-0 flex-1 rounded-md font-mono text-[0.78125rem]"
           >
             <SelectValue placeholder="—" />
           </SelectTrigger>
@@ -213,7 +213,7 @@ export function GripperPanel() {
             data-testid="gripper-connect"
             size="sm"
             variant={vm.connected ? 'ghost' : 'default'}
-            className="h-7.5 flex-1 rounded-md px-2 text-[0.71875rem] font-medium"
+            className="h-7.5 flex-1 rounded-md px-2 text-[0.78125rem] font-medium"
             disabled={!vm.present || vm.connected || vm.status === 'connecting'}
             title={
               vm.available === false
@@ -229,7 +229,7 @@ export function GripperPanel() {
             data-testid="gripper-disconnect"
             size="sm"
             variant="ghost"
-            className="h-7.5 flex-1 rounded-md px-2 text-[0.71875rem] font-medium text-muted-foreground hover:text-foreground"
+            className="h-7.5 flex-1 rounded-md px-2 text-[0.78125rem] font-medium text-muted-foreground hover:text-foreground"
             disabled={!vm.present || vm.status === 'disconnected'}
             onClick={() => vm.disconnect()}
           >
@@ -243,7 +243,7 @@ export function GripperPanel() {
             data-testid="gripper-enable"
             size="sm"
             variant={vm.enabled ? 'default' : 'ghost'}
-            className="h-7.5 flex-1 rounded-md px-2 text-[0.71875rem] font-medium"
+            className="h-7.5 flex-1 rounded-md px-2 text-[0.78125rem] font-medium"
             disabled={!vm.connected || vm.enabled || vm.estopped}
             onClick={vm.enable}
           >
@@ -255,7 +255,7 @@ export function GripperPanel() {
             data-testid="gripper-disable"
             size="sm"
             variant="ghost"
-            className="h-7.5 flex-1 rounded-md px-2 text-[0.71875rem] font-medium text-muted-foreground hover:text-foreground"
+            className="h-7.5 flex-1 rounded-md px-2 text-[0.78125rem] font-medium text-muted-foreground hover:text-foreground"
             disabled={!vm.connected || !vm.enabled}
             onClick={vm.disable}
           >
@@ -269,7 +269,7 @@ export function GripperPanel() {
         <div
           id="gripper-disabled-reason"
           data-testid="gripper-disabled-reason"
-          className="flex items-center gap-1.5 rounded-lg border border-warn-line bg-warn-soft px-2.5 py-1.5 text-[0.65625rem] leading-snug text-warn"
+          className="flex items-center gap-1.5 rounded-lg border border-warn-line bg-warn-soft px-2.5 py-1.5 text-[0.71875rem] leading-snug text-warn"
           title={vm.available === false ? t('gripper:connection.noSession') : undefined}
         >
           <TriangleAlert size="0.75rem" className="flex-none" />
@@ -280,7 +280,7 @@ export function GripperPanel() {
       {/* 开度位置主控区 */}
       <div className="flex flex-col gap-2 rounded-xl border border-line/80 bg-background p-2.5 shadow-xs">
         <div className="flex items-baseline justify-between">
-          <div className="flex items-center gap-1.5 text-[0.75rem] font-semibold text-ink-strong">
+          <div className="flex items-center gap-1.5 text-[0.8125rem] font-semibold text-ink-strong">
             <SlidersHorizontal size="0.75rem" className="text-muted-foreground" />
             <span>{t('gripper:aperture.title')}</span>
           </div>
@@ -288,11 +288,11 @@ export function GripperPanel() {
             <span
               id="gripper-position"
               data-testid="gripper-position"
-              className="font-mono text-[1.5rem] leading-none font-extrabold tracking-tight text-foreground"
+              className="font-mono text-[1.625rem] leading-none font-extrabold tracking-tight text-foreground"
             >
               {positionText}
             </span>
-            <span className="ml-1 text-[0.6875rem] font-medium text-muted-foreground">mm</span>
+            <span className="ml-1 text-[0.75rem] font-medium text-muted-foreground">mm</span>
           </div>
         </div>
 
@@ -310,7 +310,7 @@ export function GripperPanel() {
           onPointerCancel={() => vm.setDragging(false)}
         />
 
-        <div className="flex items-center justify-between gap-2 text-[0.6875rem]">
+        <div className="flex items-center justify-between gap-2 text-[0.75rem]">
           <div className="flex items-center gap-1.5">
             <button
               type="button"
@@ -319,7 +319,7 @@ export function GripperPanel() {
                 vm.setAperture(0)
                 vm.commitAperture(0)
               }}
-              className="cursor-pointer rounded border border-line bg-muted/40 px-2 py-0.5 font-mono text-[0.6875rem] font-medium text-ink-muted transition-colors hover:bg-muted disabled:opacity-40"
+              className="cursor-pointer rounded border border-line bg-muted/40 px-2 py-0.5 font-mono text-[0.75rem] font-medium text-ink-muted transition-colors hover:bg-muted disabled:opacity-40"
             >
               0%
             </button>
@@ -331,7 +331,7 @@ export function GripperPanel() {
                 vm.setAperture(half)
                 vm.commitAperture(half)
               }}
-              className="cursor-pointer rounded border border-line bg-muted/40 px-2 py-0.5 font-mono text-[0.6875rem] font-medium text-ink-muted transition-colors hover:bg-muted disabled:opacity-40"
+              className="cursor-pointer rounded border border-line bg-muted/40 px-2 py-0.5 font-mono text-[0.75rem] font-medium text-ink-muted transition-colors hover:bg-muted disabled:opacity-40"
             >
               50%
             </button>
@@ -342,7 +342,7 @@ export function GripperPanel() {
                 vm.setAperture(vm.travelMm)
                 vm.commitAperture(vm.travelMm)
               }}
-              className="cursor-pointer rounded border border-line bg-muted/40 px-2 py-0.5 font-mono text-[0.6875rem] font-medium text-ink-muted transition-colors hover:bg-muted disabled:opacity-40"
+              className="cursor-pointer rounded border border-line bg-muted/40 px-2 py-0.5 font-mono text-[0.75rem] font-medium text-ink-muted transition-colors hover:bg-muted disabled:opacity-40"
             >
               100%
             </button>
@@ -359,7 +359,7 @@ export function GripperPanel() {
           id="gripper-open"
           data-testid="gripper-open"
           variant="outline"
-          className="h-9 gap-1.5 rounded-lg border-line bg-background text-[0.75rem] font-semibold text-ink-strong shadow-xs transition-all hover:border-line-strong hover:bg-muted/30"
+          className="h-9 gap-1.5 rounded-lg border-line bg-background text-[0.8125rem] font-semibold text-ink-strong shadow-xs transition-all hover:border-line-strong hover:bg-muted/30"
           disabled={!vm.canDirection}
           onClick={vm.open}
         >
@@ -370,7 +370,7 @@ export function GripperPanel() {
           id="gripper-close"
           data-testid="gripper-close"
           variant="outline"
-          className="h-9 gap-1.5 rounded-lg border-line bg-background text-[0.75rem] font-semibold text-ink-strong shadow-xs transition-all hover:border-line-strong hover:bg-muted/30"
+          className="h-9 gap-1.5 rounded-lg border-line bg-background text-[0.8125rem] font-semibold text-ink-strong shadow-xs transition-all hover:border-line-strong hover:bg-muted/30"
           disabled={!vm.canDirection}
           onClick={vm.close}
         >
@@ -381,7 +381,7 @@ export function GripperPanel() {
           id="gripper-grasp"
           data-testid="gripper-grasp"
           variant="outline"
-          className="h-9 gap-1.5 rounded-lg border-line bg-background text-[0.75rem] font-semibold text-ink-strong shadow-xs transition-all hover:border-line-strong hover:bg-muted/30"
+          className="h-9 gap-1.5 rounded-lg border-line bg-background text-[0.8125rem] font-semibold text-ink-strong shadow-xs transition-all hover:border-line-strong hover:bg-muted/30"
           disabled={!vm.canControl}
           onClick={vm.grasp}
         >
@@ -409,7 +409,7 @@ export function GripperPanel() {
         <div
           id="gripper-zero-gravity"
           data-testid="gripper-zero-gravity"
-          className="flex items-center gap-1.5 rounded-lg border border-primary/30 bg-primary/10 px-2.5 py-1.5 text-[0.65625rem] leading-snug text-primary"
+          className="flex items-center gap-1.5 rounded-lg border border-primary/30 bg-primary/10 px-2.5 py-1.5 text-[0.71875rem] leading-snug text-primary"
         >
           <Feather size="0.75rem" className="flex-none" />
           <span className="truncate">{t('gripper:zeroGravity.active')}</span>
@@ -422,7 +422,7 @@ export function GripperPanel() {
           id="gripper-stop"
           data-testid="gripper-stop"
           variant="destructive"
-          className="h-8.5 flex-1 gap-1.5 rounded-lg text-[0.75rem] font-bold shadow-xs"
+          className="h-8.5 flex-1 gap-1.5 rounded-lg text-[0.8125rem] font-bold shadow-xs"
           disabled={!vm.present}
           title={t('gripper:actions.stop')}
           onClick={vm.stop}
@@ -434,7 +434,7 @@ export function GripperPanel() {
           id="gripper-reset-stop"
           data-testid="gripper-reset-stop"
           variant="outline"
-          className="h-8.5 gap-1 rounded-lg px-2.5 text-[0.71875rem] font-medium"
+          className="h-8.5 gap-1 rounded-lg px-2.5 text-[0.78125rem] font-medium"
           disabled={!vm.present || !vm.estopped}
           onClick={vm.resetStop}
         >
@@ -445,7 +445,7 @@ export function GripperPanel() {
           id="gripper-clear-fault"
           data-testid="gripper-clear-fault"
           variant="outline"
-          className="h-8.5 gap-1 rounded-lg px-2.5 text-[0.71875rem] font-medium"
+          className="h-8.5 gap-1 rounded-lg px-2.5 text-[0.78125rem] font-medium"
           disabled={!vm.connected}
           onClick={vm.clearFault}
         >
@@ -455,7 +455,7 @@ export function GripperPanel() {
       </div>
 
       {busyText ? (
-        <div id="gripper-busy" data-testid="gripper-busy" className="flex items-center gap-1.5 text-[0.65625rem] text-muted-foreground">
+        <div id="gripper-busy" data-testid="gripper-busy" className="flex items-center gap-1.5 text-[0.71875rem] text-muted-foreground">
           <div className="size-1.5 animate-ping rounded-full bg-primary" />
           <span>{busyText}</span>
         </div>
@@ -464,7 +464,7 @@ export function GripperPanel() {
       {probing && vm.calib ? (
         <div className="flex flex-col gap-1.5 rounded-lg border border-line bg-muted/20 p-2">
           <Progress value={Math.round(vm.calib.progress * 100)} />
-          <div className="text-[0.6875rem] text-muted-foreground">{vm.calib.detail}</div>
+          <div className="text-[0.75rem] text-muted-foreground">{vm.calib.detail}</div>
         </div>
       ) : null}
 
@@ -472,29 +472,29 @@ export function GripperPanel() {
       <div className="overflow-hidden rounded-lg border border-line bg-background shadow-xs">
         <div className="grid grid-cols-3 divide-x divide-line py-2.5">
           <div className="flex flex-col items-center justify-center px-1">
-            <span className="text-[0.6875rem] font-medium text-muted-foreground">{t('gripper:readout.force')}</span>
-            <span className="font-mono text-[0.875rem] font-bold text-foreground">
+            <span className="text-[0.75rem] font-medium text-muted-foreground">{t('gripper:readout.force')}</span>
+            <span className="font-mono text-[0.9375rem] font-bold text-foreground">
               {state ? state.forceN.toFixed(2) : '--'}
-              <span className="ml-0.5 text-[0.6875rem] font-normal text-muted-foreground">N</span>
+              <span className="ml-0.5 text-[0.75rem] font-normal text-muted-foreground">N</span>
             </span>
           </div>
           <div className="flex flex-col items-center justify-center px-1">
-            <span className="text-[0.6875rem] font-medium text-muted-foreground">{t('gripper:readout.torque')}</span>
-            <span className="font-mono text-[0.875rem] font-bold text-foreground">
+            <span className="text-[0.75rem] font-medium text-muted-foreground">{t('gripper:readout.torque')}</span>
+            <span className="font-mono text-[0.9375rem] font-bold text-foreground">
               {state ? state.torqueNm.toFixed(2) : '--'}
-              <span className="ml-0.5 text-[0.6875rem] font-normal text-muted-foreground">Nm</span>
+              <span className="ml-0.5 text-[0.75rem] font-normal text-muted-foreground">Nm</span>
             </span>
           </div>
           <div className="flex flex-col items-center justify-center px-1">
-            <span className="text-[0.6875rem] font-medium text-muted-foreground">{t('gripper:readout.velocity')}</span>
-            <span className="font-mono text-[0.875rem] font-bold text-foreground">
+            <span className="text-[0.75rem] font-medium text-muted-foreground">{t('gripper:readout.velocity')}</span>
+            <span className="font-mono text-[0.9375rem] font-bold text-foreground">
               {state ? state.velocityMmS.toFixed(1) : '--'}
-              <span className="ml-0.5 text-[0.6875rem] font-normal text-muted-foreground">mm/s</span>
+              <span className="ml-0.5 text-[0.75rem] font-normal text-muted-foreground">mm/s</span>
             </span>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 border-t border-line/70 bg-muted/20 px-2.5 py-1.5 text-[0.6875rem] text-muted-foreground">
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 border-t border-line/70 bg-muted/20 px-2.5 py-1.5 text-[0.75rem] text-muted-foreground">
           <span className="flex items-center gap-1">
             <Thermometer size="0.6875rem" />
             <span
@@ -603,7 +603,7 @@ export function GripperPanel() {
             <span
               id="gripper-source"
               data-testid="gripper-source"
-              className="truncate font-mono text-[0.6875rem] font-medium text-muted-foreground"
+              className="truncate font-mono text-[0.75rem] font-medium text-muted-foreground"
             >
               {sourceLabel(vm, t)}
             </span>
@@ -621,21 +621,21 @@ export function GripperPanel() {
               <span className="text-muted-foreground">{t('gripper:source.closed')}</span>
               <span className="font-mono font-medium text-foreground">
                 <span>{vm.conn?.closedRad == null ? '—' : vm.conn.closedRad.toFixed(4)}</span>
-                {vm.conn?.closedRad != null ? <span className="ml-1 text-[0.6875rem] text-muted-foreground">rad</span> : null}
+                {vm.conn?.closedRad != null ? <span className="ml-1 text-[0.75rem] text-muted-foreground">rad</span> : null}
               </span>
             </div>
             <div className="flex items-baseline justify-between">
               <span className="text-muted-foreground">{t('gripper:source.open')}</span>
               <span className="font-mono font-medium text-foreground">
                 <span>{vm.conn?.openRad == null ? '—' : vm.conn.openRad.toFixed(4)}</span>
-                {vm.conn?.openRad != null ? <span className="ml-1 text-[0.6875rem] text-muted-foreground">rad</span> : null}
+                {vm.conn?.openRad != null ? <span className="ml-1 text-[0.75rem] text-muted-foreground">rad</span> : null}
               </span>
             </div>
             <div className="flex items-baseline justify-between">
               <span className="text-muted-foreground">{t('gripper:connection.travel')}</span>
               <span className="font-mono font-medium text-foreground">
                 <span>{vm.travelMm.toFixed(1)}</span>
-                <span className="ml-1 text-[0.6875rem] text-muted-foreground">mm</span>
+                <span className="ml-1 text-[0.75rem] text-muted-foreground">mm</span>
               </span>
             </div>
             <div className="flex items-baseline justify-between">
@@ -646,7 +646,7 @@ export function GripperPanel() {
             </div>
           </div>
 
-          <div className="font-mono text-[0.6875rem] text-muted-foreground">
+          <div className="font-mono text-[0.75rem] text-muted-foreground">
             {connectionLine(vm, t)}
           </div>
 
@@ -662,7 +662,7 @@ export function GripperPanel() {
           ) : null}
 
           {vm.conn?.path ? (
-            <div className="truncate font-mono text-[0.6875rem] text-muted-foreground" title={vm.conn.path}>
+            <div className="truncate font-mono text-[0.75rem] text-muted-foreground" title={vm.conn.path}>
               {vm.conn.path}
             </div>
           ) : null}

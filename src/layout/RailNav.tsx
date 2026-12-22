@@ -48,7 +48,7 @@ export function RailNav() {
             {({ isActive }) => (
               <>
                 <Icon size="1.25rem" color={isActive ? '#fff' : '#8b97a6'} />
-                <div className={cn('text-[0.65625rem] font-semibold text-center leading-tight', isActive ? 'text-white' : 'text-[#8b97a6]')}>
+                <div className={cn('text-[0.71875rem] font-semibold text-center leading-tight', isActive ? 'text-white' : 'text-[#8b97a6]')}>
                   {t(r.navKey)}
                 </div>
               </>
@@ -69,7 +69,7 @@ export function RailNav() {
         className={cn(railItemClass, 'cursor-pointer')}
       >
         <ThemeIcon size="1.25rem" color="#8b97a6" />
-        <div className="text-[0.65625rem] font-semibold text-center leading-tight text-[#8b97a6]">
+        <div className="text-[0.71875rem] font-semibold text-center leading-tight text-[#8b97a6]">
           {toDark ? t('themeDarkLabel') : t('themeLightLabel')}
         </div>
       </button>
@@ -81,7 +81,7 @@ export function RailNav() {
         className={cn(railItemClass, 'cursor-pointer')}
       >
         <Languages size="1.25rem" color="#8b97a6" />
-        <div className="text-[0.65625rem] font-semibold text-center leading-tight text-[#8b97a6]">
+        <div className="text-[0.71875rem] font-semibold text-center leading-tight text-[#8b97a6]">
           {i18n.language.startsWith('en') ? 'EN' : '中文'}
         </div>
       </button>

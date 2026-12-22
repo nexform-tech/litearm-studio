@@ -187,7 +187,7 @@ export function SimModeBanner() {
   return (
     <div className="flex items-center gap-2 rounded-xl border border-warn-line bg-warn-soft px-3.5 py-2.5">
       <div className="size-2 flex-none rounded-full bg-[#f5a524]" />
-      <div className="text-[0.8125rem] font-medium text-warn">
+      <div className="text-[0.875rem] font-medium text-warn">
         {t('simBanner')}
       </div>
     </div>

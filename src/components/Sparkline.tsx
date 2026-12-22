@@ -55,7 +55,7 @@ export function Sparkline({ series, times, locale }: SparklineProps) {
   const timeDisplay = useTimeDisplay().settings
   const values = series.values
   if (values.length === 0) {
-    return <div className="text-[0.6875rem] text-muted-foreground">{t('contextNoSamples')}</div>
+    return <div className="text-[0.75rem] text-muted-foreground">{t('contextNoSamples')}</div>
   }
 
   const min = Math.min(...values)
@@ -76,7 +76,7 @@ export function Sparkline({ series, times, locale }: SparklineProps) {
 
   return (
     <div className="flex min-w-0 flex-col gap-0.5">
-      <div className="flex items-baseline justify-between gap-2 text-[0.6875rem]">
+      <div className="flex items-baseline justify-between gap-2 text-[0.75rem]">
         <span className="font-mono font-semibold text-foreground">
           {series.label}
           <span className="ml-1 font-normal text-muted-foreground">{series.unit}</span>
@@ -100,7 +100,7 @@ export function Sparkline({ series, times, locale }: SparklineProps) {
           vectorEffect="non-scaling-stroke"
         />
       </svg>
-      <div className="flex justify-between font-mono text-[0.6875rem] text-muted-foreground">
+      <div className="flex justify-between font-mono text-[0.75rem] text-muted-foreground">
         <span>{axisClock(times[0] ?? 0, timeDisplay, locale)}</span>
         <span>{axisClock(times[times.length - 1] ?? 0, timeDisplay, locale)}</span>
       </div>

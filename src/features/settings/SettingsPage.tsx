@@ -49,7 +49,7 @@ function Section({
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
     <label className="flex flex-col gap-1">
-      <span className="text-[0.6875rem] font-medium text-muted-foreground">{label}</span>
+      <span className="text-[0.75rem] font-medium text-muted-foreground">{label}</span>
       {children}
     </label>
   )
@@ -90,14 +90,14 @@ function PayloadSection({ vm }: { vm: SettingsState }) {
           <Save className="size-3.5" />
           {t('settings:actions.save')}
         </Button>
-        <span className="font-mono text-[0.6875rem] text-muted-foreground">
+        <span className="font-mono text-[0.75rem] text-muted-foreground">
           {t('settings:payload.effective', {
             mass: vm.payload.mass,
             com: vm.payload.com.map((v) => v.toFixed(3)).join(', '),
           })}
         </span>
       </div>
-      <p className="text-[0.6875rem] leading-relaxed text-muted-foreground">{t('settings:payload.clampHint')}</p>
+      <p className="text-[0.75rem] leading-relaxed text-muted-foreground">{t('settings:payload.clampHint')}</p>
     </Section>
   )
 }
@@ -121,7 +121,7 @@ function rpyForRead(read: readonly number[]): [number, number, number] {
 function InlineField({ label, children }: { label: string; children: ReactNode }) {
   return (
     <label className="flex items-center gap-1.5">
-      <span className="font-mono text-[0.6875rem] text-muted-foreground">{label}</span>
+      <span className="font-mono text-[0.75rem] text-muted-foreground">{label}</span>
       {children}
     </label>
   )
@@ -286,7 +286,7 @@ function InstallationSection({ vm }: { vm: SettingsState }) {
       </p>
 
       <div className="flex flex-col gap-2">
-        <h3 className="text-[0.8125rem] font-semibold text-foreground">
+        <h3 className="text-[0.875rem] font-semibold text-foreground">
           {t('settings:installation.stepChoose')}
         </h3>
         <SegmentedControl
@@ -314,19 +314,19 @@ function InstallationSection({ vm }: { vm: SettingsState }) {
           ]}
           {...segmentStyles}
         />
-        <p className="text-[0.6875rem] leading-relaxed text-muted-foreground">
+        <p className="text-[0.75rem] leading-relaxed text-muted-foreground">
           {t('settings:installation.presetHint')}
         </p>
       </div>
 
       <div className="flex flex-col gap-2 border-t border-line-soft pt-3.5">
-        <h3 className="text-[0.8125rem] font-semibold text-foreground">
+        <h3 className="text-[0.875rem] font-semibold text-foreground">
           {t('settings:installation.stepPose')}
         </h3>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
           {/* ⚠ 前缀是 `<span>` 而不是 `<label>`: 每个轴自己已经是 label, 嵌套 label 会把
               输入框的关联关系搞乱 (点 "base_rpy" 也会跳进第一个框)。 */}
-          <span className="font-mono text-[0.6875rem] text-muted-foreground">base_rpy</span>
+          <span className="font-mono text-[0.75rem] text-muted-foreground">base_rpy</span>
           {RPY_AXES.map((axis, i) => (
             <InlineField key={axis} label={axis}>
               <NumberField
@@ -342,13 +342,13 @@ function InstallationSection({ vm }: { vm: SettingsState }) {
             </InlineField>
           ))}
           {rpyCustom ? (
-            <span className="text-[0.6875rem] text-muted-foreground">
+            <span className="text-[0.75rem] text-muted-foreground">
               {t('settings:installation.rpyCustom')}
             </span>
           ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-          <span className="font-mono text-[0.6875rem] text-muted-foreground">gravity</span>
+          <span className="font-mono text-[0.75rem] text-muted-foreground">gravity</span>
           {/* 量程取固件对 item 6 的范围（±50），**不是** ±9.81：一轴 9.81 是"正装"的
               样子，不是输入的边界。出带的向量要走确认闸去拦，而不是被控件悄悄夹回来。 */}
           {GRAVITY_AXES.map((axis, i) => (
@@ -379,13 +379,13 @@ function InstallationSection({ vm }: { vm: SettingsState }) {
             {magnitudeOk ? <Check className="size-3.5" /> : <TriangleAlert className="size-3.5" />}
           </span>
         </div>
-        <p className="text-[0.6875rem] leading-relaxed text-muted-foreground">
+        <p className="text-[0.75rem] leading-relaxed text-muted-foreground">
           {t('settings:installation.rpyHint')}
         </p>
       </div>
 
       <div className="flex flex-col gap-2 border-t border-line-soft pt-3.5">
-        <h3 className="text-[0.8125rem] font-semibold text-foreground">
+        <h3 className="text-[0.875rem] font-semibold text-foreground">
           {t('settings:installation.stepApply')}
         </h3>
         <div className="flex flex-wrap items-center gap-2">
@@ -420,24 +420,24 @@ function InstallationSection({ vm }: { vm: SettingsState }) {
           </Button>
         </div>
         {vm.connected && !vm.gravitySynced ? (
-          <p className="text-[0.6875rem] leading-relaxed text-muted-foreground">
+          <p className="text-[0.75rem] leading-relaxed text-muted-foreground">
             {t('settings:installation.gateNotRead')}
           </p>
         ) : null}
         {vm.connected && !vm.stateKnown ? (
-          <p className="text-[0.6875rem] leading-relaxed text-amber-700 dark:text-amber-400">
+          <p className="text-[0.75rem] leading-relaxed text-amber-700 dark:text-amber-400">
             {t('settings:installation.gateStateUnknown')}
           </p>
         ) : null}
         {vm.enabled ? (
-          <p className="text-[0.6875rem] leading-relaxed text-amber-700 dark:text-amber-400">
+          <p className="text-[0.75rem] leading-relaxed text-amber-700 dark:text-amber-400">
             {t('settings:installation.armedHint')}
           </p>
         ) : null}
         {checkLine ? (
-          <p className="font-mono text-[0.6875rem] leading-relaxed text-muted-foreground">{checkLine}</p>
+          <p className="font-mono text-[0.75rem] leading-relaxed text-muted-foreground">{checkLine}</p>
         ) : null}
-        <p className="font-mono text-[0.6875rem] text-muted-foreground">
+        <p className="font-mono text-[0.75rem] text-muted-foreground">
           {t('settings:installation.effective', {
             vector: vm.gravityVector.map(signed).join(', '),
             pose: poseLabel(devicePose),
@@ -472,7 +472,7 @@ function JointsSection({ vm }: { vm: SettingsState }) {
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full text-xs">
-            <thead className="text-[0.6875rem] text-muted-foreground">
+            <thead className="text-[0.75rem] text-muted-foreground">
               <tr>
                 <th className="py-1 text-left">{t('settings:joints.joint')}</th>
                 <th className="py-1 text-left">Kp</th>
@@ -543,7 +543,7 @@ function JointsSection({ vm }: { vm: SettingsState }) {
           <Upload className="size-3.5" />
           {t('settings:joints.factory')}
         </Button>
-        <span className="text-[0.6875rem] text-muted-foreground">{t('settings:joints.persistHint')}</span>
+        <span className="text-[0.75rem] text-muted-foreground">{t('settings:joints.persistHint')}</span>
       </div>
     </Section>
   )

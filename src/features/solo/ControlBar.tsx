@@ -37,7 +37,7 @@ import { Toggle } from '@/components/ui/toggle'
  *  改字号、改横排为竖排或改按钮文案之前，先把两种语言都在中间列最窄的窗口下量一遍 ——
  *  门槛按英文最宽那颗算，不是按中文估的。 */
 const BIG_BUTTON =
-  'h-11! w-full min-w-0 cursor-pointer gap-1.5! rounded-[0.6875rem]! px-1! text-[0.8125rem]! font-semibold!'
+  'h-11! w-full min-w-0 cursor-pointer gap-1.5! rounded-[0.6875rem]! px-1! text-[0.875rem]! font-semibold!'
 
 /** 按钮图标统一尺寸：base 的 `[&_svg:not([class*='size-'])]:size-4`（1rem）对这颗 11px 的
  *  标签偏大，带上 `size-3.5` 这个类正好让那条规则让位（选择器靠 `class*=size-` 判断）。 */
@@ -321,7 +321,7 @@ export function ControlBar({
           {saveDisabled && saveDisabledTitle ? (
             <p
               data-testid="ready-pose-blocked-reason"
-              className="rounded-[0.5rem] bg-info-soft px-2.5 py-1.5 text-[0.78125rem] leading-[1.4] text-[var(--info)]"
+              className="rounded-[0.5rem] bg-info-soft px-2.5 py-1.5 text-[0.84375rem] leading-[1.4] text-[var(--info)]"
             >
               {saveDisabledTitle}
             </p>
@@ -330,7 +330,7 @@ export function ControlBar({
             <p
               role="alert"
               data-testid="ready-pose-error"
-              className="rounded-[0.5rem] bg-danger-soft px-2.5 py-1.5 text-[0.78125rem] leading-[1.4] text-danger"
+              className="rounded-[0.5rem] bg-danger-soft px-2.5 py-1.5 text-[0.84375rem] leading-[1.4] text-danger"
             >
               {saveError}
             </p>

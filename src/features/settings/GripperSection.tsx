@@ -13,7 +13,7 @@ import { useGripperSettings } from './useGripperSettings'
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <label className="flex flex-col gap-1">
-      <span className="text-[0.6875rem] font-medium text-muted-foreground">{label}</span>
+      <span className="text-[0.75rem] font-medium text-muted-foreground">{label}</span>
       {children}
     </label>
   )
@@ -42,7 +42,7 @@ export function GripperSection() {
             id="gripper-settings-status"
             data-testid="gripper-settings-status"
             variant={vm.connected ? 'success' : 'outline'}
-            className="h-auto flex-none rounded-full px-2.5 py-0.5 text-[0.71875rem] font-semibold"
+            className="h-auto flex-none rounded-full px-2.5 py-0.5 text-[0.78125rem] font-semibold"
             title={vm.available === false ? t('gripper:connection.unsupportedWhy') : undefined}
           >
             {vm.available === false
@@ -54,7 +54,7 @@ export function GripperSection() {
         </div>
 
         {vm.available === false ? (
-          <p className="rounded-lg border border-line bg-muted/40 px-3 py-2 text-[0.71875rem] text-muted-foreground">
+          <p className="rounded-lg border border-line bg-muted/40 px-3 py-2 text-[0.78125rem] text-muted-foreground">
             {t('gripper:connection.noSession')}
           </p>
         ) : null}
@@ -121,18 +121,18 @@ export function GripperSection() {
             {vm.applying ? t('gripper:settings.applying') : t('gripper:settings.apply')}
           </Button>
           {!vm.connected ? (
-            <span className="text-[0.6875rem] text-muted-foreground">{t('gripper:settings.needsDisconnect')}</span>
+            <span className="text-[0.75rem] text-muted-foreground">{t('gripper:settings.needsDisconnect')}</span>
           ) : null}
           {/* 声明恒为正向：这句话说的是设备**实际**在跑的方向，不一致时提醒接线。 */}
           {vm.conn && vm.conn.mount !== vm.mount ? (
-            <span id="gripper-effective-mount" data-testid="gripper-effective-mount" className="text-[0.6875rem] text-warn">
+            <span id="gripper-effective-mount" data-testid="gripper-effective-mount" className="text-[0.75rem] text-warn">
               {t('gripper:settings.effectiveMount', {
                 mount: t(`gripper:connection.mount${vm.conn.mount === 'reverse' ? 'Reverse' : 'Normal'}`),
               })}
             </span>
           ) : null}
         </div>
-        <p className="text-[0.6875rem] leading-relaxed text-muted-foreground">{t('gripper:settings.travelDesc')}</p>
+        <p className="text-[0.75rem] leading-relaxed text-muted-foreground">{t('gripper:settings.travelDesc')}</p>
       </Card>
 
       <Card className="flex flex-col gap-3 rounded-[0.875rem] p-5">
@@ -202,7 +202,7 @@ export function GripperSection() {
             {writingZero ? t('gripper:writeZero.running') : t('gripper:writeZero.button')}
           </Button>
           {vm.state ? (
-            <span className="text-[0.6875rem] text-muted-foreground">
+            <span className="text-[0.75rem] text-muted-foreground">
               {t('gripper:writeZero.current', {
                 pos: vm.state.positionMm == null ? t('gripper:readout.unknown') : `${vm.state.positionMm.toFixed(2)} mm`,
               })}
@@ -210,9 +210,9 @@ export function GripperSection() {
           ) : null}
         </div>
 
-        <p className="text-[0.6875rem] leading-relaxed text-warn">{t('gripper:writeZero.warning')}</p>
+        <p className="text-[0.75rem] leading-relaxed text-warn">{t('gripper:writeZero.warning')}</p>
         {!vm.enabled && vm.connected ? (
-          <p className="text-[0.6875rem] text-warn">{t('gripper:writeZero.needsEnabled')}</p>
+          <p className="text-[0.75rem] text-warn">{t('gripper:writeZero.needsEnabled')}</p>
         ) : null}
       </Card>
 

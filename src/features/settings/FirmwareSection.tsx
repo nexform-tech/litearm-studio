@@ -12,7 +12,7 @@ import { useFirmwareUpgrade, type FirmwareEngineStatus } from './useFirmwareUpgr
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="flex flex-col gap-1">
-      <span className="text-[0.6875rem] font-medium text-muted-foreground">{label}</span>
+      <span className="text-[0.75rem] font-medium text-muted-foreground">{label}</span>
       <span className="font-mono text-xs text-foreground">{children}</span>
     </div>
   )
@@ -23,8 +23,8 @@ function Notice({ children, tone }: { children: ReactNode; tone?: 'danger' }) {
     <p
       className={
         tone === 'danger'
-          ? 'flex items-start gap-2 rounded-lg border border-line bg-muted/40 px-3 py-2 text-[0.71875rem] leading-relaxed text-danger'
-          : 'rounded-lg border border-line bg-muted/40 px-3 py-2 text-[0.71875rem] leading-relaxed text-muted-foreground'
+          ? 'flex items-start gap-2 rounded-lg border border-line bg-muted/40 px-3 py-2 text-[0.78125rem] leading-relaxed text-danger'
+          : 'rounded-lg border border-line bg-muted/40 px-3 py-2 text-[0.78125rem] leading-relaxed text-muted-foreground'
       }
     >
       {tone === 'danger' ? <ShieldAlert className="mt-0.5 size-3.5 flex-none" /> : null}
@@ -219,7 +219,7 @@ export function FirmwareSection() {
             data-testid="firmware-engine"
             variant={engineBadge.variant}
             className={cn(
-              'h-auto flex-none gap-1.5 rounded-full px-2.5 py-0.5 text-[0.71875rem] font-semibold',
+              'h-auto flex-none gap-1.5 rounded-full px-2.5 py-0.5 text-[0.78125rem] font-semibold',
               engineBadge.muted && 'text-muted-foreground',
             )}
           >
@@ -229,7 +229,7 @@ export function FirmwareSection() {
         </div>
 
         {vm.engine ? (
-          <p className="text-[0.6875rem] leading-relaxed text-muted-foreground">
+          <p className="text-[0.75rem] leading-relaxed text-muted-foreground">
             {vm.engineReady
               ? t('settings:firmware.engineReady', { engine: vm.engine.label })
               : t('settings:firmware.engineMissing', { engine: vm.engine.label })}
@@ -262,7 +262,7 @@ export function FirmwareSection() {
                   {vm.dfuLocation ? (
                     <span
                       data-testid="firmware-dfu-location"
-                      className="mt-1 block text-[0.6875rem] text-muted-foreground"
+                      className="mt-1 block text-[0.75rem] text-muted-foreground"
                     >
                       {t('settings:firmware.dfuLocation', { location: vm.dfuLocation })}
                     </span>
@@ -276,7 +276,7 @@ export function FirmwareSection() {
             <Notice>{t('settings:firmware.notConnected')}</Notice>
           </div>
         ) : (
-          <p className="text-[0.6875rem] leading-relaxed text-muted-foreground">
+          <p className="text-[0.75rem] leading-relaxed text-muted-foreground">
             {t('settings:firmware.connectedHint', {
               firmware: vm.firmware || '—',
               port: vm.port || '—',
@@ -310,13 +310,13 @@ export function FirmwareSection() {
             {vm.summary ? t('settings:firmware.rePick') : t('settings:firmware.pick')}
           </Button>
           {vm.inspecting ? (
-            <span className="text-[0.6875rem] text-muted-foreground">
+            <span className="text-[0.75rem] text-muted-foreground">
               <RefreshCw className="mr-1 inline size-3 animate-spin" />
               {t('settings:firmware.reading')}
             </span>
           ) : null}
           {vm.summary ? (
-            <span className="font-mono text-[0.6875rem] text-muted-foreground">
+            <span className="font-mono text-[0.75rem] text-muted-foreground">
               {vm.summary.name}
             </span>
           ) : null}
@@ -325,7 +325,7 @@ export function FirmwareSection() {
         {vm.error ? (
           <p
             data-testid="firmware-error"
-            className="flex items-start gap-2 rounded-lg border border-line bg-muted/40 px-3 py-2 text-[0.71875rem] leading-relaxed text-danger"
+            className="flex items-start gap-2 rounded-lg border border-line bg-muted/40 px-3 py-2 text-[0.78125rem] leading-relaxed text-danger"
           >
             <ShieldAlert className="mt-0.5 size-3.5 flex-none" />
             {vm.error}
@@ -338,7 +338,7 @@ export function FirmwareSection() {
             data-testid="firmware-summary"
             className="flex flex-col gap-3 rounded-lg border border-line bg-muted/30 p-3"
           >
-            <div className="text-[0.6875rem] font-semibold text-foreground">
+            <div className="text-[0.75rem] font-semibold text-foreground">
               {t('settings:firmware.imageTitle')}
             </div>
             <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
@@ -381,12 +381,12 @@ export function FirmwareSection() {
           data-testid="firmware-safety"
           className="flex flex-col gap-2.5 rounded-lg border border-warn-line bg-warn-soft px-3 py-2.5"
         >
-          <div className="flex items-center gap-1.5 text-[0.71875rem] font-semibold text-warn">
+          <div className="flex items-center gap-1.5 text-[0.78125rem] font-semibold text-warn">
             <ShieldAlert className="size-3.5 flex-none" />
             {t('settings:firmware.safetyTitle')}
           </div>
           <ul className="flex flex-col gap-1">
-            <li className="flex items-start gap-1.5 text-[0.6875rem] leading-relaxed text-ink-muted">
+            <li className="flex items-start gap-1.5 text-[0.75rem] leading-relaxed text-ink-muted">
               <AlertTriangle className="mt-[0.1875rem] size-3 flex-none" />
               {/* ⚠ 这一条要跟着**路径**变：从 bootloader 起跑时不会再失能（应用早已停下、
                   电机早已松开），照抄"会先失能"会让操作员以为还要再来一次。 */}
@@ -396,11 +396,11 @@ export function FirmwareSection() {
                   : t('settings:firmware.safetyDisarm')}
               </span>
             </li>
-            <li className="flex items-start gap-1.5 text-[0.6875rem] leading-relaxed text-ink-muted">
+            <li className="flex items-start gap-1.5 text-[0.75rem] leading-relaxed text-ink-muted">
               <Ban className="mt-[0.1875rem] size-3 flex-none" />
               <span>{t('settings:firmware.safetyStop')}</span>
             </li>
-            <li className="flex items-start gap-1.5 text-[0.6875rem] leading-relaxed text-ink-muted">
+            <li className="flex items-start gap-1.5 text-[0.75rem] leading-relaxed text-ink-muted">
               <ShieldCheck className="mt-[0.1875rem] size-3 flex-none" />
               <span>{t('settings:firmware.safetyKeep')}</span>
             </li>
@@ -409,7 +409,7 @@ export function FirmwareSection() {
               文字用正文本色（这一块里最易读的一层），整行可点。 */}
           <label
             htmlFor="firmware-safety-arm"
-            className="flex cursor-pointer items-start gap-2 rounded-md border border-warn-line/60 bg-card px-2.5 py-2 text-[0.71875rem] leading-relaxed text-foreground transition-colors hover:border-warn-line"
+            className="flex cursor-pointer items-start gap-2 rounded-md border border-warn-line/60 bg-card px-2.5 py-2 text-[0.78125rem] leading-relaxed text-foreground transition-colors hover:border-warn-line"
           >
             <input
               id="firmware-safety-arm"
@@ -468,7 +468,7 @@ export function FirmwareSection() {
             <div
               id="firmware-start-reason"
               data-testid="firmware-start-reason"
-              className="flex items-start gap-1.5 rounded-lg border border-warn-line bg-warn-soft px-2.5 py-1.5 text-[0.65625rem] leading-snug text-warn"
+              className="flex items-start gap-1.5 rounded-lg border border-warn-line bg-warn-soft px-2.5 py-1.5 text-[0.71875rem] leading-snug text-warn"
             >
               <AlertTriangle className="mt-0.5 size-3 flex-none" aria-hidden="true" />
               <span>
@@ -484,7 +484,7 @@ export function FirmwareSection() {
             结束的 job 只恢复结果、不恢复进度），所以这里不会出现"进行中 · 完成"。 */}
         {vm.progress && !vm.result ? (
           <div data-testid="firmware-progress" className="flex flex-col gap-1.5">
-            <div className="flex items-center justify-between text-[0.71875rem]">
+            <div className="flex items-center justify-between text-[0.78125rem]">
               <span className="font-semibold text-foreground">
                 {t('settings:firmware.running')} · {phaseLabel}
               </span>
@@ -501,7 +501,7 @@ export function FirmwareSection() {
               value={percent ?? 0}
               className={percent === null ? 'animate-pulse' : undefined}
             />
-            <div className="min-h-4 font-mono text-[0.6875rem] text-muted-foreground">
+            <div className="min-h-4 font-mono text-[0.75rem] text-muted-foreground">
               {vm.progress.detail}
             </div>
           </div>

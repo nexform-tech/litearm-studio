@@ -179,15 +179,15 @@ function EventContext({ entry, samples, locale }: {
   if (context.samples.length === 0) {
     return (
       <div className="mt-2 border-t border-border/60 pt-2">
-        <div className="text-[0.6875rem] font-medium text-muted-foreground">{title}</div>
-        <div className="text-[0.6875rem] text-muted-foreground">{t('contextNoSamples')}</div>
+        <div className="text-[0.75rem] font-medium text-muted-foreground">{title}</div>
+        <div className="text-[0.75rem] text-muted-foreground">{t('contextNoSamples')}</div>
       </div>
     )
   }
 
   return (
     <div className="mt-2 border-t border-border/60 pt-2">
-      <div className="mb-1.5 flex items-baseline gap-3 text-[0.6875rem]">
+      <div className="mb-1.5 flex items-baseline gap-3 text-[0.75rem]">
         <span className="font-medium text-muted-foreground">{title}</span>
         <span className="font-mono text-muted-foreground">
           {t('contextSampleCount', { count: context.samples.length })}
@@ -223,12 +223,12 @@ function JointReadings({ entry }: { entry: LogEntry }) {
   const num = (v: number | undefined, digits: number) =>
     typeof v === 'number' && Number.isFinite(v) ? v.toFixed(digits) : '—'
 
-  const headClass = 'px-2 py-1 text-[0.6875rem] font-semibold text-muted-foreground'
-  const cellClass = 'px-2 py-1 font-mono text-[0.6875rem] text-foreground'
+  const headClass = 'px-2 py-1 text-[0.75rem] font-semibold text-muted-foreground'
+  const cellClass = 'px-2 py-1 font-mono text-[0.75rem] text-foreground'
 
   return (
     <div className="mt-2 border-t border-border/60 pt-2">
-      <div className="mb-1 flex flex-wrap items-baseline gap-x-3 text-[0.6875rem]">
+      <div className="mb-1 flex flex-wrap items-baseline gap-x-3 text-[0.75rem]">
         <span className="font-medium text-muted-foreground">{t('sampleReadings')}</span>
         <span className="text-muted-foreground">
           {t('summaryLine', {
@@ -270,7 +270,7 @@ function JointReadings({ entry }: { entry: LogEntry }) {
           </tbody>
         </table>
       </div>
-      <div className="mt-1 flex flex-wrap gap-x-3 text-[0.6875rem] text-muted-foreground">
+      <div className="mt-1 flex flex-wrap gap-x-3 text-[0.75rem] text-muted-foreground">
         <span>{t('angleColumn')} rad · {t('velocityColumn')} rad/s · {t('torqueColumn')} Nm · {t('mosColumn')}/{t('coilColumn')} °C</span>
       </div>
     </div>
@@ -347,13 +347,13 @@ export function LogsPage() {
     <div className="flex min-h-0 flex-1 flex-col gap-3 p-3.5">
       <Card className="flex flex-none flex-row flex-nowrap items-center gap-x-3 overflow-x-auto rounded-[0.875rem] px-4 py-3">
         <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
-          <span className="text-[0.75rem] font-medium text-muted-foreground">{t('logs:status')}</span>
+          <span className="text-[0.8125rem] font-medium text-muted-foreground">{t('logs:status')}</span>
           {vm.recording ? (
-            <Badge variant="outline" className="rounded-full px-2.5 py-0.5 text-[0.71875rem] font-semibold text-emerald-700 dark:text-emerald-300">
+            <Badge variant="outline" className="rounded-full px-2.5 py-0.5 text-[0.78125rem] font-semibold text-emerald-700 dark:text-emerald-300">
               {t('logs:recording')}
             </Badge>
           ) : (
-            <Badge variant="outline" className="rounded-full px-2.5 py-0.5 text-[0.71875rem] font-semibold text-slate-600 dark:text-slate-300">
+            <Badge variant="outline" className="rounded-full px-2.5 py-0.5 text-[0.78125rem] font-semibold text-slate-600 dark:text-slate-300">
               {vm.connected ? t('logs:connectedIdle') : t('logs:notConnected')}
             </Badge>
           )}
@@ -395,7 +395,7 @@ export function LogsPage() {
             type="button"
             variant="outline"
             size="sm"
-            className="h-auto gap-1.5 rounded-[0.5625rem] px-3 py-1.5 text-[0.78125rem] font-semibold"
+            className="h-auto gap-1.5 rounded-[0.5625rem] px-3 py-1.5 text-[0.84375rem] font-semibold"
             onClick={vm.refresh}
             disabled={vm.loading}
           >
@@ -410,7 +410,7 @@ export function LogsPage() {
           onClick={() => setRetentionDialogOpen(true)}
           aria-label={t('logs:retentionDialogTitle')}
           title={t('logs:retentionDialogTitle')}
-          className="shrink-0 gap-1 text-[0.78125rem] text-muted-foreground hover:text-foreground"
+          className="shrink-0 gap-1 text-[0.84375rem] text-muted-foreground hover:text-foreground"
         >
           {t('logs:retentionLimit')}:
           <span className="font-mono font-semibold text-foreground">{vm.retentionMb}</span>
@@ -475,7 +475,7 @@ export function LogsPage() {
                   type="button"
                   variant="outline"
                   size="sm"
-                  className="h-8 gap-1.5 text-[0.78125rem] font-semibold"
+                  className="h-8 gap-1.5 text-[0.84375rem] font-semibold"
                   onClick={logs.loadEarlier}
                   disabled={logs.status.loadingHistory || !logs.status.historyAvailable}
                 >
@@ -486,7 +486,7 @@ export function LogsPage() {
                   type="button"
                   variant="outline"
                   size="sm"
-                  className="h-8 gap-1.5 text-[0.78125rem] font-semibold"
+                  className="h-8 gap-1.5 text-[0.84375rem] font-semibold"
                   onClick={() => void exportJsonl()}
                   disabled={logs.visible.length === 0}
                 >
@@ -497,7 +497,7 @@ export function LogsPage() {
                   type="button"
                   variant="ghost"
                   size="sm"
-                  className="h-8 gap-1.5 text-[0.78125rem] text-muted-foreground"
+                  className="h-8 gap-1.5 text-[0.84375rem] text-muted-foreground"
                   onClick={() => void logs.clearCache()}
                   title={t('logs:clearCacheHint')}
                   disabled={logs.cacheCount === 0}
@@ -507,7 +507,7 @@ export function LogsPage() {
                 </Button>
               </div>
             </div>
-            <div className="flex flex-wrap items-center gap-x-3 text-[0.6875rem] text-muted-foreground">
+            <div className="flex flex-wrap items-center gap-x-3 text-[0.75rem] text-muted-foreground">
               <span>
                 {logs.status.logDir
                   ? t('logs:logFileHint', { path: logs.status.logDir })
@@ -533,19 +533,19 @@ export function LogsPage() {
                 <Table className="table-fixed">
                   <TableHeader>
                     <TableRow className="hover:bg-transparent">
-                      <TableHead style={{ width: '9rem' }} className="text-[0.6875rem] font-semibold text-muted-foreground">
+                      <TableHead style={{ width: '9rem' }} className="text-[0.75rem] font-semibold text-muted-foreground">
                         {t('logs:time')}
                       </TableHead>
-                      <TableHead style={{ width: '5rem' }} className="text-[0.6875rem] font-semibold text-muted-foreground">
+                      <TableHead style={{ width: '5rem' }} className="text-[0.75rem] font-semibold text-muted-foreground">
                         {t('logs:level')}
                       </TableHead>
-                      <TableHead style={{ width: '14rem' }} className="text-[0.6875rem] font-semibold text-muted-foreground">
+                      <TableHead style={{ width: '14rem' }} className="text-[0.75rem] font-semibold text-muted-foreground">
                         {t('logs:event')}
                       </TableHead>
-                      <TableHead className="text-[0.6875rem] font-semibold text-muted-foreground">
+                      <TableHead className="text-[0.75rem] font-semibold text-muted-foreground">
                         {t('logs:message')}
                       </TableHead>
-                      <TableHead style={{ width: '3.5rem' }} className="text-[0.6875rem] font-semibold text-muted-foreground">
+                      <TableHead style={{ width: '3.5rem' }} className="text-[0.75rem] font-semibold text-muted-foreground">
                         {t('logs:details')}
                       </TableHead>
                     </TableRow>
@@ -562,18 +562,18 @@ export function LogsPage() {
                             className="cursor-pointer align-top"
                             onClick={() => setExpandedId(expanded ? null : key)}
                           >
-                            <TableCell className="font-mono text-[0.6875rem] text-ink-muted">
+                            <TableCell className="font-mono text-[0.75rem] text-ink-muted">
                               {formatClock(entry.tsNs / 1e6, timeDisplay, i18n.language, { milliseconds: true })}
                             </TableCell>
                             <TableCell>
                               <Badge
                                 variant="outline"
-                                className={`rounded-full px-2 py-0.5 text-[0.65625rem] font-semibold ${LEVEL_STYLES[entry.severity] ?? ''}`}
+                                className={`rounded-full px-2 py-0.5 text-[0.71875rem] font-semibold ${LEVEL_STYLES[entry.severity] ?? ''}`}
                               >
                                 {entry.severity}
                               </Badge>
                             </TableCell>
-                            <TableCell className="font-mono text-[0.6875rem] break-all text-foreground">
+                            <TableCell className="font-mono text-[0.75rem] break-all text-foreground">
                               {entry.event}
                             </TableCell>
                             <TableCell className="text-xs break-words text-foreground">{entry.body}</TableCell>
@@ -588,7 +588,7 @@ export function LogsPage() {
                           {expanded ? (
                             <TableRow className="hover:bg-transparent">
                               <TableCell colSpan={5} className="bg-muted/30 py-2">
-                                <div className="mb-1.5 flex items-center gap-3 text-[0.6875rem] text-muted-foreground">
+                                <div className="mb-1.5 flex items-center gap-3 text-[0.75rem] text-muted-foreground">
                                   <span className="font-mono">seq={entry.seq}</span>
                                   {entry.traceId ? <span className="font-mono">trace={entry.traceId}</span> : null}
                                   {entry.spanId ? <span className="font-mono">span={entry.spanId}</span> : null}
@@ -597,7 +597,7 @@ export function LogsPage() {
                                     type="button"
                                     variant="ghost"
                                     size="sm"
-                                    className="ml-auto h-6 gap-1 px-2 text-[0.6875rem]"
+                                    className="ml-auto h-6 gap-1 px-2 text-[0.75rem]"
                                     onClick={(e) => {
                                       e.stopPropagation()
                                       void copyRecord(entry)
@@ -610,10 +610,10 @@ export function LogsPage() {
                                 {entry.kind === 'sample' ? (
                                   <JointReadings entry={entry} />
                                 ) : null}
-                                <div className="mt-2 text-[0.6875rem] font-medium text-muted-foreground">
+                                <div className="mt-2 text-[0.75rem] font-medium text-muted-foreground">
                                   {t('logs:rawFields')}
                                 </div>
-                                <pre className="max-h-[18rem] overflow-auto font-mono text-[0.6875rem] leading-relaxed text-ink-muted">
+                                <pre className="max-h-[18rem] overflow-auto font-mono text-[0.75rem] leading-relaxed text-ink-muted">
                                   {recordDetail(entry)}
                                 </pre>
                                 {/* ⚠ 采样记录自己不需要这条上下文 (它就是数值)。 */}
@@ -643,10 +643,10 @@ export function LogsPage() {
               这一张是守护进程记的, 关掉页面、换台机器都还在。 */}
           <Card className="flex max-h-[16rem] min-h-0 flex-none flex-col gap-2 rounded-[0.875rem] px-4 py-3">
             <div className="flex items-center justify-between gap-2">
-              <div className="text-[0.8125rem] font-semibold text-foreground">
+              <div className="text-[0.875rem] font-semibold text-foreground">
                 {t('logs:daemonSamples')}
               </div>
-              <span className="text-[0.6875rem] text-muted-foreground">
+              <span className="text-[0.75rem] text-muted-foreground">
                 {t('logs:daemonSampleHint', { count: logs.samples.length })}
               </span>
             </div>
@@ -659,22 +659,22 @@ export function LogsPage() {
                 <Table className="table-fixed">
                   <TableHeader>
                     <TableRow className="hover:bg-transparent">
-                      <TableHead style={{ width: '9rem' }} className="text-[0.6875rem] font-semibold text-muted-foreground">
+                      <TableHead style={{ width: '9rem' }} className="text-[0.75rem] font-semibold text-muted-foreground">
                         {t('logs:time')}
                       </TableHead>
-                      <TableHead style={{ width: '7rem' }} className="text-[0.6875rem] font-semibold text-muted-foreground">
+                      <TableHead style={{ width: '7rem' }} className="text-[0.75rem] font-semibold text-muted-foreground">
                         {t('logs:state')}
                       </TableHead>
-                      <TableHead style={{ width: '7rem' }} className="text-[0.6875rem] font-semibold text-muted-foreground">
+                      <TableHead style={{ width: '7rem' }} className="text-[0.75rem] font-semibold text-muted-foreground">
                         {t('logs:maxTemp')}
                       </TableHead>
-                      <TableHead style={{ width: '7rem' }} className="text-[0.6875rem] font-semibold text-muted-foreground">
+                      <TableHead style={{ width: '7rem' }} className="text-[0.75rem] font-semibold text-muted-foreground">
                         {t('logs:maxSpeed')}
                       </TableHead>
-                      <TableHead style={{ width: '7rem' }} className="text-[0.6875rem] font-semibold text-muted-foreground">
+                      <TableHead style={{ width: '7rem' }} className="text-[0.75rem] font-semibold text-muted-foreground">
                         {t('logs:maxTorque')}
                       </TableHead>
-                      <TableHead style={{ width: '5rem' }} className="text-[0.6875rem] font-semibold text-muted-foreground">
+                      <TableHead style={{ width: '5rem' }} className="text-[0.75rem] font-semibold text-muted-foreground">
                         {t('logs:faultCount')}
                       </TableHead>
                     </TableRow>
@@ -688,7 +688,7 @@ export function LogsPage() {
                             {formatClock(entry.tsNs / 1e6, timeDisplay, i18n.language, { milliseconds: true })}
                           </TableCell>
                           <TableCell>
-                            <Badge variant="outline" className="rounded-full px-2.5 py-0.5 text-[0.71875rem] font-semibold">
+                            <Badge variant="outline" className="rounded-full px-2.5 py-0.5 text-[0.78125rem] font-semibold">
                               {summary.state
                                 ? t(`common:${summary.state}`, { defaultValue: summary.state })
                                 : '—'}
@@ -705,7 +705,7 @@ export function LogsPage() {
                           </TableCell>
                           <TableCell className="text-xs text-foreground">
                             {summary.faults.length > 0 ? (
-                              <Badge variant="outline" className="rounded-full px-2.5 py-0.5 text-[0.71875rem] font-semibold text-destructive">
+                              <Badge variant="outline" className="rounded-full px-2.5 py-0.5 text-[0.78125rem] font-semibold text-destructive">
                                 {summary.faults
                                   .map((f) => `J${(f?.joint ?? 0) + 1}`)
                                   .join(' ')}
@@ -728,10 +728,10 @@ export function LogsPage() {
           ) : (
             <div className="flex min-h-0 flex-1 gap-3">
               <Card className="flex w-[26rem] flex-none flex-col gap-2.5 rounded-[0.875rem] px-4 py-3.5">
-                <div className="text-[0.8125rem] font-semibold text-foreground">{t('logs:sessions')}</div>
+                <div className="text-[0.875rem] font-semibold text-foreground">{t('logs:sessions')}</div>
                 <div className="min-h-0 flex-1 overflow-auto">
                   {vm.sessions.length === 0 ? (
-                    <div className="px-4 py-8 text-center text-[0.8125rem] leading-relaxed text-muted-foreground">
+                    <div className="px-4 py-8 text-center text-[0.875rem] leading-relaxed text-muted-foreground">
                       {vm.connected ? t('logs:noSessionsWaiting') : t('logs:notConnected')}
                     </div>
                   ) : (
@@ -754,20 +754,20 @@ export function LogsPage() {
                             }`}
                           >
                             <div className="flex items-center justify-between gap-2">
-                              <span className="text-[0.78125rem] font-semibold text-foreground">
+                              <span className="text-[0.84375rem] font-semibold text-foreground">
                                 #{s.id} · {formatDateTime(s.startedAt * 1000, timeDisplay, i18n.language)}
                               </span>
                               {s.endedAt === null ? (
-                                <Badge variant="outline" className="rounded-full px-2 py-0.5 text-[0.65625rem] font-semibold text-emerald-700 dark:text-emerald-300">
+                                <Badge variant="outline" className="rounded-full px-2 py-0.5 text-[0.71875rem] font-semibold text-emerald-700 dark:text-emerald-300">
                                   {t('logs:recording')}
                                 </Badge>
                               ) : (
-                                <Badge variant="outline" className="rounded-full px-2 py-0.5 text-[0.65625rem] font-semibold text-slate-500 dark:text-slate-400">
+                                <Badge variant="outline" className="rounded-full px-2 py-0.5 text-[0.71875rem] font-semibold text-slate-500 dark:text-slate-400">
                                   {t('logs:notRecording')}
                                 </Badge>
                               )}
                             </div>
-                            <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[0.6875rem] text-muted-foreground">
+                            <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[0.75rem] text-muted-foreground">
                               <span>
                                 {t('logs:samples')}: <span className="font-mono">{s.sampleCount}</span>
                               </span>
@@ -782,7 +782,7 @@ export function LogsPage() {
 
               <Card className="flex min-w-0 flex-1 flex-col gap-2.5 rounded-[0.875rem] px-4 py-3.5">
                 <div className="flex items-center justify-between gap-2">
-                  <div className="text-[0.8125rem] font-semibold text-foreground">
+                  <div className="text-[0.875rem] font-semibold text-foreground">
                     {vm.session ? `${t('logs:sessionTitle')} #${vm.session.id}` : t('logs:samples')}
                   </div>
                   {vm.session ? (
@@ -790,7 +790,7 @@ export function LogsPage() {
                       type="button"
                       variant="outline"
                       size="sm"
-                      className="h-auto gap-1.5 rounded-[0.5625rem] px-3 py-1.5 text-[0.78125rem] font-semibold"
+                      className="h-auto gap-1.5 rounded-[0.5625rem] px-3 py-1.5 text-[0.84375rem] font-semibold"
                       onClick={() => vm.exportSession(vm.session!.id)}
                       disabled={vm.exporting === vm.session.id}
                     >
@@ -811,25 +811,25 @@ export function LogsPage() {
                     <Table className="table-fixed">
                       <TableHeader>
                         <TableRow className="hover:bg-transparent">
-                          <TableHead style={{ width: '11rem' }} className="text-[0.6875rem] font-semibold text-muted-foreground">
+                          <TableHead style={{ width: '11rem' }} className="text-[0.75rem] font-semibold text-muted-foreground">
                             {t('logs:time')}
                           </TableHead>
-                          <TableHead style={{ width: '6rem' }} className="text-[0.6875rem] font-semibold text-muted-foreground">
+                          <TableHead style={{ width: '6rem' }} className="text-[0.75rem] font-semibold text-muted-foreground">
                             {t('logs:state')}
                           </TableHead>
-                          <TableHead style={{ width: '7rem' }} className="text-[0.6875rem] font-semibold text-muted-foreground">
+                          <TableHead style={{ width: '7rem' }} className="text-[0.75rem] font-semibold text-muted-foreground">
                             {t('logs:maxTemp')}
                           </TableHead>
-                          <TableHead style={{ width: '7rem' }} className="text-[0.6875rem] font-semibold text-muted-foreground">
+                          <TableHead style={{ width: '7rem' }} className="text-[0.75rem] font-semibold text-muted-foreground">
                             {t('logs:maxSpeed')}
                           </TableHead>
-                          <TableHead style={{ width: '7rem' }} className="text-[0.6875rem] font-semibold text-muted-foreground">
+                          <TableHead style={{ width: '7rem' }} className="text-[0.75rem] font-semibold text-muted-foreground">
                             {t('logs:maxTorque')}
                           </TableHead>
-                          <TableHead style={{ width: '5rem' }} className="text-[0.6875rem] font-semibold text-muted-foreground">
+                          <TableHead style={{ width: '5rem' }} className="text-[0.75rem] font-semibold text-muted-foreground">
                             {t('logs:faultCount')}
                           </TableHead>
-                          <TableHead style={{ width: '2.5rem' }} className="text-[0.6875rem] font-semibold text-muted-foreground">
+                          <TableHead style={{ width: '2.5rem' }} className="text-[0.75rem] font-semibold text-muted-foreground">
                             {t('logs:details')}
                           </TableHead>
                         </TableRow>
@@ -848,7 +848,7 @@ export function LogsPage() {
                               >
                                 <TableCell className="font-mono text-xs text-ink-muted">{formatDateTime(s.ts * 1000, timeDisplay, i18n.language)}</TableCell>
                                 <TableCell>
-                                  <Badge variant="outline" className="rounded-full px-2.5 py-0.5 text-[0.71875rem] font-semibold">
+                                  <Badge variant="outline" className="rounded-full px-2.5 py-0.5 text-[0.78125rem] font-semibold">
                                     {s.state || '—'}
                                   </Badge>
                                 </TableCell>
@@ -863,7 +863,7 @@ export function LogsPage() {
                                 </TableCell>
                                 <TableCell className="text-xs text-foreground">
                                   {s.faults.length > 0 ? (
-                                    <Badge variant="outline" className="rounded-full px-2.5 py-0.5 text-[0.71875rem] font-semibold text-destructive">
+                                    <Badge variant="outline" className="rounded-full px-2.5 py-0.5 text-[0.78125rem] font-semibold text-destructive">
                                       {s.faults.length}
                                     </Badge>
                                   ) : (
@@ -881,7 +881,7 @@ export function LogsPage() {
                               {expanded ? (
                                 <TableRow className="hover:bg-transparent">
                                   <TableCell colSpan={7} className="bg-muted/30 py-2">
-                                    <pre className="overflow-auto font-mono text-[0.6875rem] leading-relaxed text-ink-muted">
+                                    <pre className="overflow-auto font-mono text-[0.75rem] leading-relaxed text-ink-muted">
                                       {jointDetailLines(s).join('\n')}
                                     </pre>
                                   </TableCell>
@@ -901,7 +901,7 @@ export function LogsPage() {
                       type="button"
                       variant="outline"
                       size="sm"
-                      className="h-auto rounded-[0.5625rem] px-3 py-1.5 text-[0.78125rem] font-semibold"
+                      className="h-auto rounded-[0.5625rem] px-3 py-1.5 text-[0.84375rem] font-semibold"
                       onClick={vm.loadOlder}
                       disabled={vm.samplesLoading}
                     >

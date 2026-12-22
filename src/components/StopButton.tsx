@@ -23,7 +23,7 @@ export function StopButton({ inert = false }: { inert?: boolean }) {
         ...(disabled ? { opacity: 0.45, cursor: 'not-allowed', filter: 'grayscale(0.6)' } : {}),
       }}
     >
-      <div className="text-[2.5rem] font-extrabold tracking-[0.1875rem] text-white">
+      <div className="text-[2.75rem] font-extrabold tracking-[0.1875rem] text-white">
         STOP
       </div>
     </button>

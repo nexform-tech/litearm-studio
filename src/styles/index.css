@@ -93,9 +93,10 @@ body,
 /* Fluid root font-size: every rem-based size in the app (spacing, type,
    card/control dimensions) scales together with the viewport, instead of
    the app clipping/scrolling panels that no longer fit a shorter or
-   narrower screen. The 15px floor keeps the 0.625–0.75rem labels readable
-   on laptop-height windows (at 13–14px they shrank below 10px). Calibrated
-   so 1rem == 16.44px at a 1920x1080 reference
+   narrower screen. Text sizes are lifted separately in the `@theme` block
+   below (not by raising this root size), so labels stay readable without
+   inflating padding, controls and rows. Calibrated so 1rem == 16.44px at a
+   1920x1080 reference
    viewport (the size the design's original px values were tuned for),
    and clamped so text never becomes unreadably small or comically large.
 
@@ -112,7 +113,7 @@ body,
    the pads at 48-51% everywhere else. The 36px ceiling is a backstop for
    displays taller than 4K, where it does not engage today. */
 html {
-  font-size: clamp(15px, 1.522vh, 36px);
+  font-size: clamp(13px, 1.522vh, 36px);
 }
 
 body {
@@ -127,6 +128,16 @@ a {
 a:hover {
   color: color-mix(in oklab, var(--link) 82%, black);
   text-decoration: underline;
+}
+
+/* 字号单独放大一档（约 +9%，对齐 15px 根字号时的观感），但根字号仍按原比例
+   缩放间距、内边距与控件尺寸 —— 否则整页一起放大，短窗口里轨迹列表会被挤没。 */
+@theme {
+  --text-xs: 0.8125rem;
+  --text-sm: 0.9375rem;
+  --text-base: 1.0625rem;
+  --text-lg: 1.1875rem;
+  --text-xl: 1.375rem;
 }
 
 @theme inline {

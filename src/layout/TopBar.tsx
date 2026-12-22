@@ -80,7 +80,7 @@ export function TopBar() {
           className="h-auto flex-none gap-[0.4375rem] rounded-full px-[0.6875rem] py-1 whitespace-nowrap"
         >
           <div className={cn('size-[0.4375rem] rounded-full', dotClass)} />
-          <span className="text-[0.78125rem] font-semibold">{statusLabel}</span>
+          <span className="text-[0.84375rem] font-semibold">{statusLabel}</span>
         </Badge>
 
         {/* 选「这次连哪台」，旁边只读显示「现在连着哪台 · 固件」——两者不是一回事:

@@ -159,7 +159,7 @@ export function PreviewPanel(vm: {
           工具按功能分两组：左边是合并后的坐标系三态选择，右边是只保留图标的
           视角操作（聚焦/俯视/放大）；两组靠两端对齐分开，窄卡片里也不折行。 */}
       <div className="flex items-center justify-between gap-2">
-        <div className="flex min-w-0 items-center gap-1.5 text-[0.90625rem] font-semibold text-foreground">
+        <div className="flex min-w-0 items-center gap-1.5 text-[1rem] font-semibold text-foreground">
           <Box size="0.9375rem" className="shrink-0" />
           <span className="truncate">{t('solo:preview.title')}</span>
         </div>
@@ -234,7 +234,7 @@ export function PreviewPanel(vm: {
 
       <Dialog open={expanded} onOpenChange={setExpanded}>
         <DialogContent className="flex h-[85vh] w-[92vw] max-w-6xl flex-col gap-3 overflow-hidden p-4 sm:max-w-6xl">
-          <DialogTitle className="flex items-center gap-2 text-[0.9375rem]">
+          <DialogTitle className="flex items-center gap-2 text-[1.03125rem]">
             <Box size="1rem" /> {t('solo:preview.title')}
           </DialogTitle>
           <div className="min-h-0 flex-1">
@@ -326,7 +326,7 @@ const PreviewViewport = forwardRef<
         <div
           data-testid="preview-moving"
           aria-hidden="true"
-          className="pointer-events-none absolute right-[0.875rem] top-[0.75rem] z-[2] inline-flex items-center gap-1.5 rounded-[0.375rem] border border-info-line bg-info-soft px-2 py-1 text-[0.6875rem] font-semibold text-[var(--info)]"
+          className="pointer-events-none absolute right-[0.875rem] top-[0.75rem] z-[2] inline-flex items-center gap-1.5 rounded-[0.375rem] border border-info-line bg-info-soft px-2 py-1 text-[0.75rem] font-semibold text-[var(--info)]"
         >
           <span className="size-1.5 animate-pulse rounded-full bg-[var(--info)]" />
           {t('common:moving')}

@@ -222,7 +222,7 @@ export function TopBarStatus({
         data-testid="topbar-state"
         data-tone={chip.tone}
         className={cn(
-          'inline-flex h-7 flex-none items-center gap-1.5 rounded-full border px-[0.6875rem] text-[0.78125rem] font-semibold whitespace-nowrap',
+          'inline-flex h-7 flex-none items-center gap-1.5 rounded-full border px-[0.6875rem] text-[0.84375rem] font-semibold whitespace-nowrap',
           chip.tone === 'ok' && 'border-ok-line bg-ok-soft text-ok',
           chip.tone === 'info' && 'border-info-line bg-info-soft text-info',
           chip.tone === 'off' && 'border-line bg-line-soft text-ink-soft',
@@ -256,7 +256,7 @@ export function TopBarStatus({
                   : alert.items[0].title
               }
               className={cn(
-                'inline-flex h-7 max-w-[18rem] min-w-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[0.78125rem] font-semibold',
+                'inline-flex h-7 max-w-[18rem] min-w-0 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[0.84375rem] font-semibold',
                 alert.tone === 'warn'
                   ? 'border-warn-line bg-warn-soft text-warn'
                   : 'border-danger-line bg-danger-soft text-danger',
@@ -266,7 +266,7 @@ export function TopBarStatus({
               {alert.items.length > 1 ? (
                 <span
                   className={cn(
-                    'inline-grid h-[1.125rem] min-w-[1.125rem] flex-none place-items-center rounded-full px-1 text-[0.6875rem] font-bold',
+                    'inline-grid h-[1.125rem] min-w-[1.125rem] flex-none place-items-center rounded-full px-1 text-[0.75rem] font-bold',
                     alert.tone === 'warn'
                       ? 'bg-warn text-[var(--warn-soft)]'
                       : 'bg-danger text-[var(--danger-soft)]',
@@ -288,7 +288,7 @@ export function TopBarStatus({
             <div className="mb-1 flex items-center justify-between gap-2">
               <div className="flex items-baseline gap-1.5">
                 <span className="text-sm font-bold text-ink">{t('common:alert.title')}</span>
-                <span className="text-[0.71875rem] font-semibold text-ink-subtle">
+                <span className="text-[0.78125rem] font-semibold text-ink-subtle">
                   {t('common:alert.count', { count: alert.items.length })}
                 </span>
               </div>
@@ -317,8 +317,8 @@ export function TopBarStatus({
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[0.8125rem] font-semibold text-ink">{item.title}</span>
-                    <span className="rounded-full border border-line px-1.5 py-px text-[0.65625rem] font-semibold text-ink-subtle">
+                    <span className="text-[0.875rem] font-semibold text-ink">{item.title}</span>
+                    <span className="rounded-full border border-line px-1.5 py-px text-[0.71875rem] font-semibold text-ink-subtle">
                       {t(`common:alert.source.${item.source}`)}
                     </span>
                     {item.dismiss ? (
@@ -359,7 +359,7 @@ export function TopBarStatus({
               </div>
             ) : null}
             {alert.footnote ? (
-              <div className="mt-2 text-[0.71875rem] text-ink-subtle">{alert.footnote}</div>
+              <div className="mt-2 text-[0.78125rem] text-ink-subtle">{alert.footnote}</div>
             ) : null}
 
             <div className="mt-2.5 flex items-center justify-between border-t border-line-soft pt-2.5 text-xs text-ink-subtle">

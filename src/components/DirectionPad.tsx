@@ -100,7 +100,7 @@ export function DirectionPad({
         onBlur={release}
         className={cn('h-full max-h-[3.25rem] min-h-[2.5rem] touch-none p-0', !width && 'w-full')}
       >
-        <span className="font-mono text-[1.0625rem] font-semibold">{label}</span>
+        <span className="font-mono text-[1.15625rem] font-semibold">{label}</span>
       </Button>
     )
   }
@@ -109,8 +109,8 @@ export function DirectionPad({
     const [label, sub] = cell ?? ['', '']
     return (
       <div key={key} className="flex flex-col items-center justify-center leading-tight">
-        <div className="text-[0.75rem] text-muted-foreground">{label}</div>
-        {sub ? <div className="text-[0.6875rem] text-muted-foreground/80">{sub}</div> : null}
+        <div className="text-[0.8125rem] text-muted-foreground">{label}</div>
+        {sub ? <div className="text-[0.75rem] text-muted-foreground/80">{sub}</div> : null}
       </div>
     )
   }

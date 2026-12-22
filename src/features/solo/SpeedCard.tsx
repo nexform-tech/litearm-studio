@@ -26,7 +26,7 @@ export function SpeedCard({ speed, setSpeed }: { speed: number; setSpeed: (v: nu
     <div className="flex min-w-0 flex-1 flex-col gap-1 rounded-[0.875rem] border border-line bg-card px-3 py-2">
       <div className="flex items-center gap-[0.5rem]">
         <div
-          className="flex-none text-[0.8125rem] font-semibold text-ink-strong"
+          className="flex-none text-[0.875rem] font-semibold text-ink-strong"
           title={t('controlBar.speedHint')}
         >
           {t('controlBar.speed')}

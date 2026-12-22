@@ -106,7 +106,7 @@ export function TimeDisplaySection() {
 
       <div className="rounded-lg border border-line bg-muted/40 px-3 py-2">
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-          <span className="text-[0.6875rem] font-medium text-muted-foreground">
+          <span className="text-[0.75rem] font-medium text-muted-foreground">
             {t('settings:display.currentTime')}
           </span>
           <span
@@ -116,7 +116,7 @@ export function TimeDisplaySection() {
             {currentTime}
           </span>
         </div>
-        <div className="mt-1 flex flex-wrap items-baseline gap-x-3 text-[0.6875rem] text-muted-foreground">
+        <div className="mt-1 flex flex-wrap items-baseline gap-x-3 text-[0.75rem] text-muted-foreground">
           <span>
             {t('settings:display.timeZone')}:{' '}
             <span data-testid="display-zone" className="font-mono text-foreground">
@@ -130,7 +130,7 @@ export function TimeDisplaySection() {
       </div>
 
       <div className="flex flex-col gap-2">
-        <h3 className="text-[0.8125rem] font-semibold text-foreground">
+        <h3 className="text-[0.875rem] font-semibold text-foreground">
           {t('settings:display.timeZone')}
         </h3>
         <SegmentedControl
@@ -156,7 +156,7 @@ export function TimeDisplaySection() {
         {customMode ? (
           <div className="flex flex-wrap items-end gap-2">
             <label className="flex flex-col gap-1">
-              <span className="text-[0.6875rem] font-medium text-muted-foreground">
+              <span className="text-[0.75rem] font-medium text-muted-foreground">
                 {t('settings:display.zoneLabel')}
               </span>
               <TimeZoneCombobox
@@ -184,7 +184,7 @@ export function TimeDisplaySection() {
         {invalidZone !== null ? (
           <p
             data-testid="display-invalid-zone"
-            className="text-[0.6875rem] leading-relaxed text-destructive"
+            className="text-[0.75rem] leading-relaxed text-destructive"
           >
             {t('settings:display.invalidZone', { zone: invalidZone })}
           </p>
@@ -192,7 +192,7 @@ export function TimeDisplaySection() {
       </div>
 
       <div className="flex flex-col gap-2 border-t border-line-soft pt-3.5">
-        <h3 className="text-[0.8125rem] font-semibold text-foreground">
+        <h3 className="text-[0.875rem] font-semibold text-foreground">
           {t('settings:display.hourFormat')}
         </h3>
         <SegmentedControl

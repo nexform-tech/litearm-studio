@@ -170,7 +170,7 @@ export function HoldStepper({
   useEffect(() => () => stopRef.current(), [])
 
   const buttonClass = cn(
-    'h-7 w-7 cursor-pointer text-[0.9375rem] leading-none text-muted-foreground transition-colors hover:bg-[var(--hover)] hover:text-foreground disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent disabled:hover:text-muted-foreground',
+    'h-7 w-7 cursor-pointer text-[1.03125rem] leading-none text-muted-foreground transition-colors hover:bg-[var(--hover)] hover:text-foreground disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent disabled:hover:text-muted-foreground',
     buttonClassName,
   )
 
@@ -197,7 +197,7 @@ export function HoldStepper({
       </button>
       <div
         className={cn(
-          'w-[3rem] text-center font-mono text-[0.8125rem] font-bold text-foreground',
+          'w-[3rem] text-center font-mono text-[0.875rem] font-bold text-foreground',
           valueClassName,
         )}
       >
