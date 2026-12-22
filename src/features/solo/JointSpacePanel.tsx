@@ -97,7 +97,7 @@ export function JointSpacePanel({
           <span
             data-testid="joint-jog-cap"
             title={t('jointSpace.jogCapTitle', { pct: Math.round(JOINT_JOG_SPEED * 100) })}
-            className="rounded-full border border-line-soft bg-muted px-1.5 py-0.5 font-mono text-[0.75rem] text-muted-foreground"
+            className="rounded-full border border-line-soft bg-muted px-1.5 py-0.5 text-[0.75rem] text-ink-soft tabular-nums"
           >
             {t('jointSpace.jogCap', { pct: Math.round(JOINT_JOG_SPEED * 100) })}
           </span>

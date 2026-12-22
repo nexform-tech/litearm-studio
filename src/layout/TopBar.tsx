@@ -100,7 +100,7 @@ export function TopBar() {
             data-testid="topbar-port"
             aria-label={t('common:serialPort')}
             title={ports.error ?? t('common:portPickerHint')}
-            className="h-7 w-[12.5rem] flex-none font-mono text-xs"
+            className="h-7 w-[12.5rem] flex-none text-xs"
           >
             <SelectValue />
           </SelectTrigger>

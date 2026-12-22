@@ -325,7 +325,7 @@ export function TrajectoryEditorDialog({
 
         <div
           data-testid="trajectory-editor-summary"
-          className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[0.75rem] text-muted-foreground"
+          className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[0.8125rem] text-ink-soft tabular-nums"
         >
           <span>
             {t('trajectory.meta', {
@@ -360,7 +360,7 @@ export function TrajectoryEditorDialog({
           </Button>
           <span
             data-testid="trajectory-editor-page"
-            className="font-mono text-[0.75rem] text-muted-foreground"
+            className="text-[0.8125rem] text-ink-soft tabular-nums"
           >
             {t('trajectory.editorPageRange', {
               from: rangeFrom,
@@ -460,7 +460,7 @@ export function TrajectoryEditorDialog({
             className="w-full border-collapse font-mono text-[0.75rem]"
           >
             <thead>
-              <tr className="border-b border-line-soft bg-muted/30 text-left text-muted-foreground">
+              <tr className="border-b border-line-soft bg-muted/30 text-left font-sans text-[0.8125rem] text-muted-foreground">
                 <th scope="col" className="px-2 py-1 font-medium">
                   #
                 </th>
@@ -522,7 +522,7 @@ export function TrajectoryEditorDialog({
           >
             <div
               data-testid="trajectory-editor-selected"
-              className="font-mono text-[0.75rem] font-medium text-ink-strong"
+              className="text-[0.8125rem] font-medium text-ink-strong tabular-nums"
             >
               {t('trajectory.editorSelected', {
                 index: (selected ?? 0) + 1,

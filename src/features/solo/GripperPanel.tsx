@@ -127,10 +127,8 @@ export function GripperPanel() {
     >
       {/* ── 顶部标题与通讯状态 ─────────────────────────────────── */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2.5">
-        <div className="flex items-center gap-2">
-          <div className="flex size-6 items-center justify-center rounded-md bg-primary/10 text-primary">
-            <Grab size="0.875rem" />
-          </div>
+        <div className="flex items-center gap-1.5">
+          <Grab className="size-4 flex-none text-primary" />
           <div className="text-[0.9375rem] font-bold text-foreground">
             {t('gripper:page.title')}
           </div>
@@ -347,7 +345,7 @@ export function GripperPanel() {
               100%
             </button>
           </div>
-          <span className="font-mono text-muted-foreground">
+          <span className="text-muted-foreground tabular-nums">
             {t('gripper:aperture.open', { max: vm.travelMm.toFixed(0) })}
           </span>
         </div>
@@ -508,7 +506,7 @@ export function GripperPanel() {
           </span>
           {state && !state.fresh ? <span className="text-warn">{t('gripper:readout.stale')}</span> : null}
           {state && state.errorCode !== 0 && state.errorCode !== 1 ? (
-            <span className="text-destructive font-mono">
+            <span className="text-destructive tabular-nums">
               {t('gripper:readout.errorCode')}: 0x{state.errorCode.toString(16).toUpperCase()}
             </span>
           ) : null}

@@ -90,7 +90,7 @@ function PayloadSection({ vm }: { vm: SettingsState }) {
           <Save className="size-3.5" />
           {t('settings:actions.save')}
         </Button>
-        <span className="font-mono text-[0.75rem] text-muted-foreground">
+        <span className="text-[0.8125rem] text-ink-soft tabular-nums">
           {t('settings:payload.effective', {
             mass: vm.payload.mass,
             com: vm.payload.com.map((v) => v.toFixed(3)).join(', '),
@@ -435,9 +435,9 @@ function InstallationSection({ vm }: { vm: SettingsState }) {
           </p>
         ) : null}
         {checkLine ? (
-          <p className="font-mono text-[0.75rem] leading-relaxed text-muted-foreground">{checkLine}</p>
+          <p className="text-[0.8125rem] leading-relaxed text-ink-soft tabular-nums">{checkLine}</p>
         ) : null}
-        <p className="font-mono text-[0.75rem] text-muted-foreground">
+        <p className="text-[0.8125rem] text-ink-soft tabular-nums">
           {t('settings:installation.effective', {
             vector: vm.gravityVector.map(signed).join(', '),
             pose: poseLabel(devicePose),

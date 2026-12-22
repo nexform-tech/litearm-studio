@@ -189,7 +189,7 @@ function EventContext({ entry, samples, locale }: {
     <div className="mt-2 border-t border-border/60 pt-2">
       <div className="mb-1.5 flex items-baseline gap-3 text-[0.75rem]">
         <span className="font-medium text-muted-foreground">{title}</span>
-        <span className="font-mono text-muted-foreground">
+        <span className="text-ink-soft tabular-nums">
           {t('contextSampleCount', { count: context.samples.length })}
         </span>
       </div>
@@ -361,13 +361,13 @@ export function LogsPage() {
         <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">
           {t('logs:stream')}:{' '}
           {logs.status.metaAt === 0 ? (
-            <span className="font-mono text-foreground">{t('logs:streamWaiting')}</span>
+            <span className="text-foreground">{t('logs:streamWaiting')}</span>
           ) : logs.stale ? (
-            <span className="font-mono text-amber-700 dark:text-amber-400">
+            <span className="text-amber-700 dark:text-amber-400">
               {t('logs:streamStale', { seconds: logs.staleSeconds })}
             </span>
           ) : (
-            <span className="font-mono text-emerald-700 dark:text-emerald-300">{t('logs:streamLive')}</span>
+            <span className="text-emerald-700 dark:text-emerald-300">{t('logs:streamLive')}</span>
           )}
         </span>
         <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">
@@ -924,7 +924,7 @@ export function LogsPage() {
           <div className="flex flex-col gap-1.5">
             <div className="flex items-baseline justify-between gap-2">
               <span className="text-sm font-medium text-foreground">{t('logs:retentionLimit')}</span>
-              <span className="font-mono text-xs text-muted-foreground">
+              <span className="text-xs text-ink-soft tabular-nums">
                 {t('logs:retentionRange', { min: vm.retentionMinMb, max: vm.retentionMaxMb })}
               </span>
             </div>

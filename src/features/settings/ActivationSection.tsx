@@ -178,7 +178,7 @@ export function ActivationSection() {
               </span>
             </Field>
             <Field label={t('settings:activation.flags')}>
-              <span className="font-mono text-xs text-foreground">
+              <span className={record.factoryMode ? 'text-xs text-foreground' : 'font-mono text-xs text-foreground'}>
                 {record.factoryMode
                   ? t('settings:activation.flagsFactory')
                   : record.flags

@@ -338,7 +338,7 @@ export function MetricsPanel({
           </div>
           <div className="relative min-h-0 flex-1">
             {!liveData && (
-              <div className="absolute inset-0 z-10 flex items-center justify-center px-2 text-center font-mono text-[0.75rem] text-muted-foreground/80">
+              <div className="absolute inset-0 z-10 flex items-center justify-center px-2 text-center text-[0.8125rem] text-ink-soft">
                 {simMode ? t('common:metrics.simData') : t('common:metrics.noLiveData')}
               </div>
             )}
