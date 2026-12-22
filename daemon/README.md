@@ -402,8 +402,10 @@ python packaging/build.py      # 产物：packaging/dist/litearm-studio-daemon[.
   `--collect-all litegrip` 把三份 JSON 与 `py.typed` 一起收进去；缺了它会**直接判
   失败**——一个"忘了装 SDK"的 Linux 产物会静默地没有夹爪。Windows 上不装、也不收：
   那个平台没有 `PF_CAN`，夹爪是**缺席**的（不是禁用）。版本钉在 `sdk/` 的 submodule
-  指针上，夹爪 SDK 全仓只有这一处版本来源 —— 当前是 `litegrip-python` v1.3.1，含
-  `LiteGrip.write_zero()`（"写零位"，CAN `0xFE`）以及按名字载入的标定模板。
+  指针上，夹爪 SDK 全仓只有这一处版本来源 —— 当前是 `litegrip-python`
+  `test/device-validation-20261125` 的 `e206ea6`（2.x API）。daemon 通过
+  `gripper/litegrip_compat.py` 适配层继续使用原来的 1.x 调用面（`LiteGrip(config=...)`、
+  `send_mit_frame`、`poll`、`write_zero`、带 `progress` 的 `open/close`），SDK 本身不改。
 - **桌面栈一份都不带**：`--additional-hooks-dir packaging/hooks` 里的那几条钩子**替掉**
   PyInstaller 自带的 `hook-gi.*` —— 后者会把**构建机**上的 GTK/GLib/GIO 共享库、它们的
   typelib、gdk-pixbuf 加载器、GIO 模块与 `/usr/share` 下的图标/schema/翻译全收进产物。
