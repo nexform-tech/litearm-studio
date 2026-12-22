@@ -250,15 +250,24 @@ export function MetricsPanel({
             {t(collapsed ? 'common:metrics.show' : 'common:metrics.hide')}
           </Button>
         ) : null}
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={togglePause}
-          className="ml-auto h-auto px-1.5 py-0.5 text-[0.71875rem] text-muted-foreground"
-        >
-          {pauseLabel}
-        </Button>
+        {collapsed ? (
+          <span
+            data-testid="metrics-auto-paused"
+            className="ml-auto text-[0.71875rem] text-muted-foreground"
+          >
+            {t('common:metrics.autoPaused')}
+          </span>
+        ) : (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={togglePause}
+            className="ml-auto h-auto px-1.5 py-0.5 text-[0.71875rem] text-muted-foreground"
+          >
+            {pauseLabel}
+          </Button>
+        )}
       </div>
 
       {collapsed ? null : (

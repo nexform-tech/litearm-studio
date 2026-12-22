@@ -74,7 +74,8 @@
     "pause": "暂停",
     "resume": "继续",
     "show": "显示关节指标",
-    "hide": "隐藏关节指标"
+    "hide": "隐藏关节指标",
+    "autoPaused": "已暂停"
   },
   "render": {
     "webglUnsupported": "当前环境不支持 WebGL，无法显示机械臂模型。请检查显卡驱动或使用支持 WebGL 的浏览器。",

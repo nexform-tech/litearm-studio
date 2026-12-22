@@ -128,6 +128,9 @@ describe('MetricsPanel collapse control', () => {
 
     expect(screen.queryByTestId('metric-joint-list')).toBeNull()
     expect(screen.queryByTestId('metric-chart')).toBeNull()
+    expect(screen.getByTestId('metrics-auto-paused').textContent).toBe(
+      i18n.t('common:metrics.autoPaused'),
+    )
     fireEvent.click(screen.getByTestId('metrics-collapse'))
     expect(onToggleCollapsed).toHaveBeenCalledTimes(1)
   })
