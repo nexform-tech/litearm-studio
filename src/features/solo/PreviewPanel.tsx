@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import type { RobotViewportHandle } from '@/components/RobotViewport'
 import { armClient } from '@/lib/arm'
+import { readStoredPreviewAxes, storePreviewAxes, type PreviewAxesView } from '@/lib/arm/previewAxes'
 import type { PreviewFeed } from './useSoloState'
 
 const HOME_Q = [0, 0, 0, 0, 0, 0, 0]
@@ -50,10 +51,13 @@ export function PreviewPanel(vm: {
 }) {
   const { t } = useTranslation(['common', 'solo'])
   // 坐标系开关与「基座/关节」合并成一个三态选择：关 / 基座 / 关节。
-  const [axesView, setAxesView] = useState<'off' | 'base' | 'joint'>('base')
+  const [axesView, setAxesView] = useState<PreviewAxesView>(() => readStoredPreviewAxes())
   const showAxes = axesView !== 'off'
   const axesMode: 'base' | 'joint' = axesView === 'joint' ? 'joint' : 'base'
   const [expanded, setExpanded] = useState(false)
+  useEffect(() => {
+    storePreviewAxes(axesView)
+  }, [axesView])
   const axesTabs: SegItem[] = [
     {
       key: 'base',
