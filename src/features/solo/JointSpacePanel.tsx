@@ -11,7 +11,7 @@ import { JOINT_JOG_INTERVAL_MS, JOINT_JOG_SPEED } from './soloUtils'
 /** 按住超过这个时间才从“1% 单击”切到连续，避免正常单击误触发。 */
 const HOLD_DELAY_MS = 300
 
-type Joint = { key: number; name: string; val: string; pct: number; dot: string; dotRing: string; dotTitle: string }
+type Joint = { key: number; name: string; val: string; pct: number; dot: string; dotTitle: string }
 
 export function JointSpacePanel({
   joints,
@@ -142,7 +142,7 @@ export function JointSpacePanel({
           </button>
         </div>
       </div>
-      <div className="flex min-h-0 flex-[1_1_auto] flex-col gap-0.5 overflow-y-auto">
+            <div className="flex min-h-0 flex-[1_1_auto] flex-col gap-0.5 overflow-y-auto">
         {joints.map((j) => (
           <JointRow
             key={j.key}
@@ -206,7 +206,7 @@ function JointRow({
   return (
     <div className="flex items-center gap-[0.5625rem] border-b border-line-soft py-[0.125rem]">
       <div title={joint.dotTitle} className="flex w-[4.125rem] flex-none items-center gap-[0.4375rem]">
-        <div className="size-[0.4375rem] flex-none rounded-full" style={{ background: joint.dot, boxShadow: joint.dotRing }} />
+        <div className="size-[0.4375rem] flex-none rounded-full" style={{ background: joint.dot }} />
         <div className="text-[0.875rem] font-semibold text-ink-strong">{joint.name}</div>
       </div>
       <Slider

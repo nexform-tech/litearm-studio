@@ -30,7 +30,6 @@ function joints(count: number) {
     val: '0.000',
     pct: 50,
     dot: 'var(--ok)',
-    dotRing: 'none',
     dotTitle: `关节 ${i + 1} · 正常`,
   }))
 }

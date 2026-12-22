@@ -953,10 +953,10 @@ export function useSoloState() {
     // 早已本地化，两边对不上。
     const label = t('solo:pose.jointLabel', { n: i + 1 })
     const DOT = {
-      ok: { c: 'var(--ok)', r: 'rgba(18,161,80,0)', t: `${label} · ${t('solo:jointSpace.dotOk')}` },
-      move: { c: '#3b82f6', r: 'rgba(59,130,246,.22)', t: `${label} · ${t('solo:jointSpace.dotMoving')}` },
-      warn: { c: '#f5a524', r: 'rgba(245,165,36,.25)', t: `${label} · ${t('solo:jointSpace.dotFault')}` },
-      off: { c: 'var(--line-strong)', r: 'rgba(0,0,0,0)', t: `${label} · ${t('solo:jointSpace.dotOff')}` },
+      ok: { c: 'var(--ok)', t: `${label} · ${t('solo:jointSpace.dotOk')}` },
+      move: { c: '#3b82f6', t: `${label} · ${t('solo:jointSpace.dotMoving')}` },
+      warn: { c: '#f5a524', t: `${label} · ${t('solo:jointSpace.dotFault')}` },
+      off: { c: 'var(--line-strong)', t: `${label} · ${t('solo:jointSpace.dotOff')}` },
     }[st]
     return {
       key: i,
@@ -964,7 +964,6 @@ export function useSoloState() {
       val: toRad(pct, i).toFixed(3),
       pct,
       dot: DOT.c,
-      dotRing: `0 0 0 0.1875rem ${DOT.r}`,
       dotTitle: DOT.t,
     }
   })
