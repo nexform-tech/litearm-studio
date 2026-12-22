@@ -14,7 +14,7 @@ type BadgeVariant = 'success' | 'outline' | 'destructive'
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="flex flex-col gap-1">
-      <span className="text-[0.6875rem] font-medium text-muted-foreground">{label}</span>
+      <span className="text-[0.75rem] font-medium text-muted-foreground">{label}</span>
       {children}
     </div>
   )
@@ -22,7 +22,7 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 
 function Notice({ children }: { children: ReactNode }) {
   return (
-    <p className="rounded-lg border border-line bg-muted/40 px-3 py-2 text-[0.71875rem] leading-relaxed text-muted-foreground">
+    <p className="rounded-lg border border-line bg-muted/40 px-3 py-2 text-[0.78125rem] leading-relaxed text-muted-foreground">
       {children}
     </p>
   )
@@ -99,7 +99,7 @@ export function ActivationSection() {
           <Badge
             data-testid="activation-status"
             variant={badge.variant}
-            className="h-auto rounded-full px-2.5 py-0.5 text-[0.71875rem] font-semibold"
+            className="h-auto rounded-full px-2.5 py-0.5 text-[0.78125rem] font-semibold"
           >
             {badge.label}
           </Badge>
@@ -136,7 +136,7 @@ export function ActivationSection() {
               {vm.stale ? (
                 <p
                   data-testid="activation-stale"
-                  className="text-[0.6875rem] leading-relaxed text-muted-foreground"
+                  className="text-[0.75rem] leading-relaxed text-muted-foreground"
                 >
                   {t('settings:activation.staleRecord')}
                 </p>
@@ -148,7 +148,7 @@ export function ActivationSection() {
               )}
 
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[0.6875rem] font-medium text-muted-foreground">
+            <span className="text-[0.75rem] font-medium text-muted-foreground">
               {t('settings:activation.uid')}
             </span>
             <code
@@ -163,7 +163,7 @@ export function ActivationSection() {
             </Button>
           </div>
           {!record.activated ? (
-            <p className="text-[0.6875rem] leading-relaxed text-muted-foreground">
+            <p className="text-[0.75rem] leading-relaxed text-muted-foreground">
               {t('settings:activation.uidHint')}
             </p>
           ) : null}
@@ -178,7 +178,7 @@ export function ActivationSection() {
               </span>
             </Field>
             <Field label={t('settings:activation.flags')}>
-              <span className="font-mono text-xs text-foreground">
+              <span className={record.factoryMode ? 'text-xs text-foreground' : 'font-mono text-xs text-foreground'}>
                 {record.factoryMode
                   ? t('settings:activation.flagsFactory')
                   : record.flags

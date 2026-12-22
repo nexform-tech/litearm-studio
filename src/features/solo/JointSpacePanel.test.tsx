@@ -30,7 +30,6 @@ function joints(count: number) {
     val: '0.000',
     pct: 50,
     dot: 'var(--ok)',
-    dotRing: 'none',
     dotTitle: `关节 ${i + 1} · 正常`,
   }))
 }
@@ -63,14 +62,6 @@ describe('JointSpacePanel axis range', () => {
     expect(screen.getByText(i18n.t('solo:jointSpace.title'))).toBeDefined()
     expect(screen.getAllByRole('slider')).toHaveLength(7)
     expect(screen.queryByText('J1–J7')).toBeNull()
-  })
-
-  it('shows the active jog speed cap in the header', () => {
-    renderPanel(7)
-
-    expect(screen.getByTestId('joint-jog-cap').textContent).toBe(
-      i18n.t('solo:jointSpace.jogCap', { pct: 10 }),
-    )
   })
 })
 

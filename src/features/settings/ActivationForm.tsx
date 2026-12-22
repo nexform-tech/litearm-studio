@@ -35,7 +35,7 @@ function Field({
 }) {
   return (
     <label className="flex flex-col gap-1">
-      <span className="text-[0.6875rem] font-medium text-muted-foreground">
+      <span className="text-[0.75rem] font-medium text-muted-foreground">
         {label}
         {required ? ' *' : ''}
       </span>
@@ -154,17 +154,17 @@ export function ActivationForm({ vm, uid, firmware, disarmed }: Props) {
           </Field>
         </div>
       </div>
-      <p className="text-[0.6875rem] text-muted-foreground">
+      <p className="text-[0.75rem] text-muted-foreground">
         {t('settings:activation.contactRequired')}
       </p>
       {problem ? (
-        <p data-testid="activation-invalid" className="text-[0.6875rem] text-danger">
+        <p data-testid="activation-invalid" className="text-[0.75rem] text-danger">
           {t(`settings:activation.${problem.key}`)}
         </p>
       ) : null}
 
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <label htmlFor="activation-consent" className="flex items-start gap-2 text-[0.71875rem] leading-relaxed">
+        <label htmlFor="activation-consent" className="flex items-start gap-2 text-[0.78125rem] leading-relaxed">
           <input
             id="activation-consent"
             data-testid="activation-consent"
@@ -179,7 +179,7 @@ export function ActivationForm({ vm, uid, firmware, disarmed }: Props) {
           type="button"
           data-testid="activation-consent-open"
           onClick={() => setConsentOpen(true)}
-          className="text-[0.71875rem] font-medium text-primary underline-offset-4 hover:underline"
+          className="text-[0.78125rem] font-medium text-primary underline-offset-4 hover:underline"
         >
           {t('settings:activation.consentDocName')}
         </button>
@@ -195,7 +195,7 @@ export function ActivationForm({ vm, uid, firmware, disarmed }: Props) {
       />
 
       {!disarmed ? (
-        <p className="rounded-lg border border-danger-line bg-danger-soft px-3 py-2 text-[0.71875rem] text-danger">
+        <p className="rounded-lg border border-danger-line bg-danger-soft px-3 py-2 text-[0.78125rem] text-danger">
           {t('settings:activation.mustDisable')}
         </p>
       ) : null}

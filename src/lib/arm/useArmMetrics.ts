@@ -73,11 +73,15 @@ const DECIMALS: Record<MetricType, number> = { temp: 0, dq: 2, tau: 1 }
 export type UseArmMetricsOptions = {
   /** 仿真模式传 false，实机模式传 true（默认 true） */
   real?: boolean
+  /** 实时曲线面板展开时传 true（默认）；收起时传 false，停止采样定时器不再写入 series。 */
+  enabled?: boolean
 }
+
+const NO_LIVE: Record<MetricType, string[] | null> = { temp: null, dq: null, tau: null }
 
 export function useArmMetrics(options: UseArmMetricsOptions = {}) {
   const { t } = useTranslation(['common'])
-  const { real = true } = options
+  const { real = true, enabled = true } = options
   const { status: connStatus } = useArmConnection()
   const armState = useArmState()
   const connected = connStatus === 'connected'
@@ -99,6 +103,8 @@ export function useArmMetrics(options: UseArmMetricsOptions = {}) {
   // 故意不依赖 armState：广播每帧都会换新引用，若把它放进依赖，定时器会被
   // 反复重建；interval 内部通过 armStateRef 读取最新状态，无需重跑 effect。
   useEffect(() => {
+    // 面板收起或手动暂停时连定时器都不起：收起后不再采样、复制数组或触发重渲染。
+    if (!enabled || paused) return
     // 实机未连接时清空历史数据，不推送虚假数据
     if (real && (!connected || !armStateRef.current)) {
       if (wasLiveRef.current || seriesRef.current.length > 0) {
@@ -110,7 +116,6 @@ export function useArmMetrics(options: UseArmMetricsOptions = {}) {
     }
 
     const id = setInterval(() => {
-      if (paused) return
       const arm = armStateRef.current
       if (real && !arm) return
 
@@ -138,13 +143,14 @@ export function useArmMetrics(options: UseArmMetricsOptions = {}) {
       setSeries(buf)
     }, SERIES_INTERVAL_MS)
     return () => clearInterval(id)
-  }, [paused, real, connected, jointCount])
+  }, [enabled, paused, real, connected, jointCount])
 
   /** 逐指标的逐关节读数。实机取自当前广播帧，仿真取自最新一个采样点。 */
   const liveByMetric = useMemo((): Record<MetricType, string[] | null> => {
-    const none: Record<MetricType, string[] | null> = { temp: null, dq: null, tau: null }
+    // 面板收起时不再每帧格式化读数，也不制造新的数组让调用方跟着重算。
+    if (!enabled) return NO_LIVE
     if (real) {
-      if (!connected || !armState) return none
+      if (!connected || !armState) return NO_LIVE
       const fmt = (m: MetricType, values: unknown[]) =>
         values.slice(0, jointCount).map((v) => num(v).toFixed(DECIMALS[m]))
       return {
@@ -155,13 +161,13 @@ export function useArmMetrics(options: UseArmMetricsOptions = {}) {
       }
     }
     const last = series[series.length - 1]
-    if (!last) return none
+    if (!last) return NO_LIVE
     return {
       temp: (last.temp ?? []).map((v) => num(v).toFixed(DECIMALS.temp)),
       dq: (last.dq ?? []).map((v) => num(v).toFixed(DECIMALS.dq)),
       tau: (last.tau ?? []).map((v) => num(v).toFixed(DECIMALS.tau)),
     }
-  }, [real, connected, armState, series, jointCount])
+  }, [enabled, real, connected, armState, series, jointCount])
 
   const metricSeries: MetricSeries[] = useMemo(
     () =>

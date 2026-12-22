@@ -81,8 +81,9 @@ describe('PosePanel', () => {
       />,
     )
 
-    // 旧读数仍然显示（运动期间不清空），但旁边明确说它已过期。
+    // 旧读数仍然显示（运动期间不清空），但右上角明确说它已过期。
     expect(screen.getByText('0.3241')).toBeTruthy()
-    expect(screen.getByText(i18n.t('solo:cartesian.poseStale'))).toBeTruthy()
+    const notice = screen.getByText(i18n.t('solo:cartesian.poseStale'))
+    expect(notice.previousElementSibling?.textContent).toContain(i18n.t('solo:pose.title'))
   })
 })

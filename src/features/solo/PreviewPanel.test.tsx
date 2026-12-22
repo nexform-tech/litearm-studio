@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
+import { PREVIEW_AXES_STORAGE_KEY } from '@/lib/arm/previewAxes'
 
 // 视口里的 three/urdf 与本地状态订阅都不是这条用例要测的；只保留"角标在不在"。
 vi.mock('@/lib/arm', () => ({
@@ -34,6 +35,7 @@ afterEach(cleanup)
 
 beforeEach(async () => {
   viewportProps.current = {}
+  window.localStorage.clear()
   await i18n.changeLanguage('en')
 })
 
@@ -88,5 +90,23 @@ describe('PreviewPanel toolbar', () => {
     fireEvent.click(screen.getByRole('radio', { name: i18n.t('solo:preview.baseAxes') }))
     expect(viewportProps.current.showAxes).toBe(true)
     expect(viewportProps.current.axesMode).toBe('base')
+  })
+
+  it('restores the stored axes view after a remount and persists changes', async () => {
+    window.localStorage.setItem(PREVIEW_AXES_STORAGE_KEY, 'joint')
+    const first = render(<PreviewPanel {...vm(false)} />)
+    await screen.findByTestId('robot-viewport')
+    expect(viewportProps.current.showAxes).toBe(true)
+    expect(viewportProps.current.axesMode).toBe('joint')
+
+    fireEvent.click(screen.getByRole('radio', { name: i18n.t('solo:preview.axesOff') }))
+    expect(viewportProps.current.showAxes).toBe(false)
+    expect(window.localStorage.getItem(PREVIEW_AXES_STORAGE_KEY)).toBe('off')
+    first.unmount()
+
+    viewportProps.current = {}
+    render(<PreviewPanel {...vm(false)} />)
+    await screen.findByTestId('robot-viewport')
+    expect(viewportProps.current.showAxes).toBe(false)
   })
 })

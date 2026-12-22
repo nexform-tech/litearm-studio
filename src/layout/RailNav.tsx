@@ -15,7 +15,10 @@ const RAIL_ITEMS: {
   { to: '/settings', navKey: 'settings', icon: Settings },
 ]
 
-const railItemClass = 'flex w-[3.75rem] flex-col items-center gap-1 rounded-[0.6875rem] py-[0.5625rem] no-underline transition-colors hover:bg-[#222c3a]'
+// 侧栏宽度（w-20）不动，只把菜单项撑到 4.5rem、字放大到 0.875rem —— 英文
+// 「Settings」在原来的 3.75rem 里放不下更大的字，但 5rem 的栏宽还留得出余量。
+const railItemClass = 'flex w-[4.5rem] flex-col items-center gap-1 rounded-[0.6875rem] py-[0.5625rem] no-underline transition-colors hover:bg-[#222c3a]'
+const railLabelClass = 'text-center text-[0.875rem] leading-tight font-semibold whitespace-nowrap'
 
 export function RailNav() {
   const { t, i18n } = useTranslation('nav')
@@ -48,7 +51,7 @@ export function RailNav() {
             {({ isActive }) => (
               <>
                 <Icon size="1.25rem" color={isActive ? '#fff' : '#8b97a6'} />
-                <div className={cn('text-[0.65625rem] font-semibold text-center leading-tight', isActive ? 'text-white' : 'text-[#8b97a6]')}>
+                <div className={cn(railLabelClass, isActive ? 'text-white' : 'text-[#8b97a6]')}>
                   {t(r.navKey)}
                 </div>
               </>
@@ -69,7 +72,7 @@ export function RailNav() {
         className={cn(railItemClass, 'cursor-pointer')}
       >
         <ThemeIcon size="1.25rem" color="#8b97a6" />
-        <div className="text-[0.65625rem] font-semibold text-center leading-tight text-[#8b97a6]">
+        <div className={cn(railLabelClass, 'text-[#8b97a6]')}>
           {toDark ? t('themeDarkLabel') : t('themeLightLabel')}
         </div>
       </button>
@@ -81,7 +84,7 @@ export function RailNav() {
         className={cn(railItemClass, 'cursor-pointer')}
       >
         <Languages size="1.25rem" color="#8b97a6" />
-        <div className="text-[0.65625rem] font-semibold text-center leading-tight text-[#8b97a6]">
+        <div className={cn(railLabelClass, 'text-[#8b97a6]')}>
           {i18n.language.startsWith('en') ? 'EN' : '中文'}
         </div>
       </button>

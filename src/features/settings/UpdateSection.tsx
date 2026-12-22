@@ -14,7 +14,7 @@ import { cn } from '@/lib/utils'
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="flex flex-col gap-1">
-      <span className="text-[0.6875rem] font-medium text-muted-foreground">{label}</span>
+      <span className="text-[0.75rem] font-medium text-muted-foreground">{label}</span>
       <span className="font-mono text-xs text-foreground">{children}</span>
     </div>
   )
@@ -25,8 +25,8 @@ function Notice({ children, tone }: { children: ReactNode; tone?: 'danger' }) {
     <p
       className={
         tone === 'danger'
-          ? 'flex items-start gap-2 rounded-lg border border-line bg-muted/40 px-3 py-2 text-[0.71875rem] leading-relaxed text-destructive'
-          : 'rounded-lg border border-line bg-muted/40 px-3 py-2 text-[0.71875rem] leading-relaxed text-muted-foreground'
+          ? 'flex items-start gap-2 rounded-lg border border-line bg-muted/40 px-3 py-2 text-[0.78125rem] leading-relaxed text-destructive'
+          : 'rounded-lg border border-line bg-muted/40 px-3 py-2 text-[0.78125rem] leading-relaxed text-muted-foreground'
       }
     >
       {children}
@@ -109,7 +109,7 @@ export function UpdateSection() {
             data-testid="update-status"
             variant={badgeVariant}
             className={cn(
-              'h-auto gap-1.5 rounded-full px-2.5 py-0.5 text-[0.71875rem] font-semibold',
+              'h-auto gap-1.5 rounded-full px-2.5 py-0.5 text-[0.78125rem] font-semibold',
               badgeMuted && 'text-muted-foreground',
             )}
           >

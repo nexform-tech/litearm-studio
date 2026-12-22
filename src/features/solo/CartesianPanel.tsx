@@ -71,9 +71,9 @@ function StepPicker({
 }) {
   return (
     <div className="flex items-center gap-1">
-      <span className="text-[0.75rem] text-muted-foreground">{label}:</span>
+      <span className="text-[0.8125rem] text-muted-foreground">{label}:</span>
       <Select value={value} onValueChange={onChange} disabled={disabled}>
-        <SelectTrigger size="sm" className="h-7 font-mono text-[0.8125rem] font-semibold">
+        <SelectTrigger size="sm" className="h-7 font-mono text-[0.875rem] font-semibold">
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -146,7 +146,7 @@ function PoseField({
 
   return (
     <div className="flex min-w-0 flex-col gap-1">
-      <label htmlFor={id} className="truncate font-mono text-[0.6875rem] text-muted-foreground">
+      <label htmlFor={id} className="truncate font-mono text-[0.75rem] text-muted-foreground">
         {label}
       </label>
       <div className="flex h-8 min-w-0 items-center overflow-hidden rounded-lg border border-input bg-transparent transition-colors focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/50">
@@ -156,7 +156,7 @@ function PoseField({
           title={`${label} −`}
           disabled={disabled}
           onClick={() => nudge(-1)}
-          className="flex h-full w-6 flex-none cursor-pointer items-center justify-center text-[0.9375rem] leading-none text-muted-foreground transition-colors hover:bg-[var(--hover)] hover:text-foreground disabled:cursor-not-allowed"
+          className="flex h-full w-6 flex-none cursor-pointer items-center justify-center text-[1.03125rem] leading-none text-muted-foreground transition-colors hover:bg-[var(--hover)] hover:text-foreground disabled:cursor-not-allowed"
         >
           −
         </button>
@@ -178,7 +178,7 @@ function PoseField({
               setDraft(null)
             }
           }}
-          className="h-full w-auto min-w-0 flex-1 rounded-none border-0 bg-transparent px-1 py-0 text-center font-mono text-[0.8125rem] focus-visible:ring-0 dark:bg-transparent"
+          className="h-full w-auto min-w-0 flex-1 rounded-none border-0 bg-transparent px-1 py-0 text-center font-mono text-[0.875rem] focus-visible:ring-0 dark:bg-transparent"
         />
         <button
           type="button"
@@ -186,7 +186,7 @@ function PoseField({
           title={`${label} +`}
           disabled={disabled}
           onClick={() => nudge(1)}
-          className="flex h-full w-6 flex-none cursor-pointer items-center justify-center text-[0.9375rem] leading-none text-muted-foreground transition-colors hover:bg-[var(--hover)] hover:text-foreground disabled:cursor-not-allowed"
+          className="flex h-full w-6 flex-none cursor-pointer items-center justify-center text-[1.03125rem] leading-none text-muted-foreground transition-colors hover:bg-[var(--hover)] hover:text-foreground disabled:cursor-not-allowed"
         >
           +
         </button>
@@ -632,16 +632,16 @@ export function CartesianPanel({
       {/* 左：方向点动 */}
       <Card className="flex-[1_1_20rem] gap-3 rounded-[0.875rem] px-4 py-3.5 min-h-[23rem]">
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2 border-b pb-2.5">
-          <div className="flex items-center gap-1.5 text-[0.90625rem] font-semibold text-foreground">
+          <div className="flex items-center gap-1.5 text-[1rem] font-semibold text-foreground">
             <Compass className="size-4 text-primary" />
             {t('solo:cartesian.title')}
           </div>
           {simMode ? (
-            <span className="rounded-full bg-warn-soft px-2 py-0.5 text-[0.6875rem] font-medium text-warn">
+            <span className="rounded-full bg-warn-soft px-2 py-0.5 text-[0.75rem] font-medium text-warn">
               {t('solo:cartesian.simHint')}
             </span>
           ) : cartUnsupported ? (
-            <span className="rounded-full bg-warn-soft px-2 py-0.5 text-[0.6875rem] font-medium text-warn">
+            <span className="rounded-full bg-warn-soft px-2 py-0.5 text-[0.75rem] font-medium text-warn">
               {/* 说"固件没编"还是"没探测出来"，由 daemon 发来的成因决定 —— 两者都关掉
                   笛卡尔，但操作员的下一步一个是刷固件、一个是查链路。 */}
               {t(cartUnsupportedHintKey(cartProbeSilent))}
@@ -649,14 +649,14 @@ export function CartesianPanel({
           ) : zeroGravity ? (
             <span
               data-testid="cartesian-zero-gravity-notice"
-              className="rounded-full bg-warn-soft px-2 py-0.5 text-[0.6875rem] font-medium text-warn"
+              className="rounded-full bg-warn-soft px-2 py-0.5 text-[0.75rem] font-medium text-warn"
             >
               {t('solo:cartesian.zeroGravityHint')}
             </span>
           ) : fault ? (
             <span
               data-testid="cartesian-fault-notice"
-              className="rounded-full bg-warn-soft px-2 py-0.5 text-[0.6875rem] font-medium text-warn"
+              className="rounded-full bg-warn-soft px-2 py-0.5 text-[0.75rem] font-medium text-warn"
             >
               {t('solo:cartesian.faultHint')}
             </span>
@@ -664,7 +664,7 @@ export function CartesianPanel({
           {motionLocked ? (
             <span
               data-testid="cartesian-motion-locked"
-              className="rounded-full border border-info-line bg-info-soft px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--info)]"
+              className="rounded-full border border-info-line bg-info-soft px-2 py-0.5 text-[0.75rem] font-medium text-[var(--info)]"
             >
               {motionLockedTitle}
             </span>
@@ -716,7 +716,7 @@ export function CartesianPanel({
 
       {/* 右：目标位姿直线运动 —— 与点动盘并排时 18rem；容器窄到要折行时撑满整行。 */}
       <Card className="flex w-full flex-none flex-col gap-2.5 rounded-[0.875rem] px-3.5 py-3 @[38.75rem]:w-[18rem]">
-        <div className="flex items-center gap-1.5 text-[0.90625rem] font-semibold text-foreground">
+        <div className="flex items-center gap-1.5 text-[1rem] font-semibold text-foreground">
           <MoveRight className="size-4 text-primary" />
           {t('solo:cartesian.targetSubMode')}
         </div>
@@ -764,13 +764,13 @@ export function CartesianPanel({
         className="relative flex min-h-[10rem] w-full flex-1 flex-col gap-2 rounded-[0.875rem] px-3.5 py-3"
       >
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b pb-2">
-          <div className="flex items-center gap-1.5 text-[0.90625rem] font-semibold text-foreground">
+          <div className="flex items-center gap-1.5 text-[1rem] font-semibold text-foreground">
             <ListOrdered className="size-4 text-primary" />
             {t('solo:cartesian.waypoints.title')}
           </div>
           <span
             data-testid="waypoint-count"
-            className="rounded-full bg-muted px-1.5 py-0.5 font-mono text-[0.625rem] font-medium text-muted-foreground"
+            className="rounded-full border border-line-soft bg-muted/60 px-2 py-0.5 font-mono text-[0.75rem] font-semibold tabular-nums text-ink-soft"
           >
             {t('solo:cartesian.waypoints.count', { count: waypoints.length })}
           </span>
@@ -783,7 +783,7 @@ export function CartesianPanel({
               onClick={() => void recordCurrentPoint()}
               disabled={recordDisabled}
               title={recordTitle}
-              className="h-auto cursor-pointer gap-1 px-2 py-1 text-[0.75rem] disabled:cursor-not-allowed"
+              className="h-7 cursor-pointer gap-1 rounded-lg px-2.5 text-[0.8125rem] disabled:cursor-not-allowed"
             >
               <Plus className="size-3.5" />
               {t('solo:cartesian.waypoints.record')}
@@ -796,10 +796,12 @@ export function CartesianPanel({
               onClick={replaceSelected}
               disabled={replaceDisabled}
               title={replaceTitle}
-              className="h-auto cursor-pointer gap-1 px-2 py-1 text-[0.75rem] disabled:cursor-not-allowed"
+              className="h-7 cursor-pointer gap-1 rounded-lg px-2.5 text-[0.8125rem] disabled:cursor-not-allowed"
             >
               <Replace className="size-3.5" />
-              {t('solo:cartesian.waypoints.replace')}
+              {selected === null
+                ? t('solo:cartesian.waypoints.replace')
+                : t('solo:cartesian.waypoints.replaceTarget', { index: selected + 1 })}
             </Button>
             <Button
               type="button"
@@ -808,7 +810,7 @@ export function CartesianPanel({
               onClick={requestRun}
               disabled={runDisabled}
               title={runTitle}
-              className="h-auto cursor-pointer gap-1 px-2 py-1 text-[0.75rem] disabled:cursor-not-allowed"
+              className="h-7 cursor-pointer gap-1 rounded-lg px-2.5 text-[0.8125rem] disabled:cursor-not-allowed"
             >
               <Play className="size-3.5" />
               {movingPath ? runningText : t('solo:cartesian.waypoints.run')}
@@ -818,16 +820,18 @@ export function CartesianPanel({
 
         <div className="relative flex min-h-0 flex-1 flex-col">
         {waypoints.length === 0 ? (
-          <div className="flex flex-1 flex-col items-center justify-center gap-1 rounded-[0.5625rem] border border-dashed border-line-soft bg-muted/10 px-3 py-4 text-center">
-            <ListOrdered className="size-5 text-muted-foreground opacity-60" />
-            <div className="text-[0.75rem] leading-snug text-muted-foreground">
+          <div className="flex flex-1 flex-col items-center justify-center gap-1.5 rounded-[0.625rem] border border-dashed border-line bg-muted/10 px-3 py-4 text-center">
+            <span className="flex size-10 flex-none items-center justify-center rounded-full bg-muted/60 text-muted-foreground">
+              <ListOrdered className="size-5" />
+            </span>
+            <div className="max-w-[26rem] text-[0.875rem] leading-relaxed text-ink-soft">
               {t('solo:cartesian.waypoints.empty')}
             </div>
           </div>
         ) : (
           <div
             className={cn(
-              'flex min-h-0 flex-1 flex-col divide-y overflow-y-auto rounded-[0.5625rem] border border-line-soft',
+              'flex min-h-0 flex-1 flex-col overflow-y-auto rounded-[0.625rem] border border-line-soft bg-card',
               movingPath && 'pb-24',
             )}
             style={movingPath ? { paddingBottom: '6rem' } : undefined}
@@ -840,11 +844,17 @@ export function CartesianPanel({
                 title={formatWaypointFull(p)}
                 aria-current={selected === i ? 'true' : undefined}
                 className={cn(
-                  'flex items-center gap-1 px-1.5 py-1 transition-colors hover:bg-[var(--hover)]',
+                  'relative flex items-center gap-2 border-b border-line-soft px-3 py-1.5 transition-colors last:border-b-0',
                   movingPath ? 'cursor-not-allowed' : 'cursor-pointer',
-                  selected === i && 'bg-info-soft ring-1 ring-inset ring-[color:var(--info-line)]',
+                  selected === i ? 'bg-info-soft' : 'hover:bg-[var(--hover)]',
                 )}
               >
+                {selected === i ? (
+                  <span
+                    aria-hidden="true"
+                    className="absolute inset-y-1.5 left-0 w-[0.1875rem] rounded-full bg-[var(--info)]"
+                  />
+                ) : null}
                 <button
                   type="button"
                   onClick={(e) => {
@@ -855,19 +865,34 @@ export function CartesianPanel({
                   aria-label={`${t('solo:cartesian.waypoints.load')} #${i + 1}`}
                   aria-current={selected === i ? 'true' : undefined}
                   title={formatWaypointFull(p)}
-                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left disabled:cursor-not-allowed"
+                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left disabled:cursor-not-allowed"
                 >
-                  <span className="w-5 flex-none font-mono text-[0.6875rem] font-semibold text-ink-strong">
-                    #{i + 1}
+                  <span
+                    className={cn(
+                      'flex size-6 flex-none items-center justify-center rounded-md font-mono text-[0.75rem] font-semibold tabular-nums',
+                      selected === i
+                        ? 'border border-info-line bg-card text-[var(--info)]'
+                        : 'bg-muted/70 text-ink-soft',
+                    )}
+                  >
+                    {i + 1}
                   </span>
                   <span
                     className={cn(
-                      'truncate font-mono text-[0.625rem]',
-                      selected === i ? 'text-ink-strong' : 'text-muted-foreground',
+                      'min-w-0 flex-1 truncate font-mono text-[0.75rem] leading-snug tabular-nums',
+                      selected === i ? 'text-ink-strong' : 'text-ink-soft',
                     )}
                   >
                     {formatWaypoint(p)}
                   </span>
+                  {selected === i ? (
+                    <span
+                      data-testid={`waypoint-loaded-${i}`}
+                      className="flex-none rounded-full border border-info-line bg-card px-1.5 py-0.5 text-[0.75rem] font-semibold text-[var(--info)]"
+                    >
+                      {t('solo:cartesian.waypoints.loaded')}
+                    </span>
+                  ) : null}
                 </button>
                 <Button
                   type="button"
@@ -925,7 +950,7 @@ export function CartesianPanel({
             role="progressbar"
             aria-label={runningText}
             aria-valuetext={runningText}
-            className="absolute inset-x-2 bottom-2 z-10 flex max-h-[calc(100%_-_1rem)] flex-col gap-1.5 overflow-y-auto rounded-[0.625rem] border border-info-line bg-card px-2.5 py-2 text-[0.71875rem] text-[var(--info)] shadow-lg"
+            className="absolute inset-x-2 bottom-2 z-10 flex max-h-[calc(100%_-_1rem)] flex-col gap-1.5 overflow-y-auto rounded-[0.625rem] border border-info-line bg-card px-2.5 py-2 text-[0.78125rem] text-[var(--info)] shadow-lg"
           >
             <div className="flex items-center gap-2">
               <span className="relative flex size-2 flex-none">
@@ -955,7 +980,7 @@ export function CartesianPanel({
             onClick={requestClear}
             disabled={clearDisabled}
             title={clearTitle}
-            className="h-auto cursor-pointer px-1.5 py-0.5 text-[0.71875rem] text-muted-foreground disabled:cursor-not-allowed"
+            className="h-auto cursor-pointer rounded-md px-2 py-1 text-[0.8125rem] text-muted-foreground hover:bg-danger-soft hover:text-danger disabled:cursor-not-allowed disabled:opacity-40"
           >
             {t('solo:cartesian.waypoints.clear')}
           </Button>

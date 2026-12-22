@@ -11,7 +11,7 @@ import { JOINT_JOG_INTERVAL_MS, JOINT_JOG_SPEED } from './soloUtils'
 /** 按住超过这个时间才从“1% 单击”切到连续，避免正常单击误触发。 */
 const HOLD_DELAY_MS = 300
 
-type Joint = { key: number; name: string; val: string; pct: number; dot: string; dotRing: string; dotTitle: string }
+type Joint = { key: number; name: string; val: string; pct: number; dot: string; dotTitle: string }
 
 export function JointSpacePanel({
   joints,
@@ -85,26 +85,19 @@ export function JointSpacePanel({
   useEffect(() => () => onJogEndRef.current?.(), [])
 
   return (
-    /* 内容高度：不吃掉中列剩余高度，下面的面板（关节模式示教轨迹 / 笛卡尔模式
-       路点列表）吃掉剩余空间；关节行保持紧凑，不再被拉出大段空隙。 */
-    <Card className="flex-none gap-2.5 rounded-[0.875rem] px-4 py-3.5">
+    /* 允许多余高度仍归下面的示教轨迹，但窗口不够高时可以收缩到 10rem，让七行
+       关节在自己的列表里滚动，而不是把轨迹列表挤到只剩一两条。 */
+    <Card className="flex-[0_1_auto] min-h-[10rem] gap-2 rounded-[0.875rem] px-4 py-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-[0.5625rem]">
-          <div className="flex items-center gap-1.5 text-[0.90625rem] font-semibold text-foreground">
+          <div className="flex items-center gap-1.5 text-[1rem] font-semibold text-foreground">
             <SlidersHorizontal className="size-4 text-primary" />
             {t('jointSpace.title')}
           </div>
-          <span
-            data-testid="joint-jog-cap"
-            title={t('jointSpace.jogCapTitle', { pct: Math.round(JOINT_JOG_SPEED * 100) })}
-            className="rounded-full border border-line-soft bg-muted px-1.5 py-0.5 font-mono text-[0.6875rem] text-muted-foreground"
-          >
-            {t('jointSpace.jogCap', { pct: Math.round(JOINT_JOG_SPEED * 100) })}
-          </span>
           {motionLocked ? (
             <span
               data-testid="joint-motion-locked"
-              className="rounded-full border border-info-line bg-info-soft px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--info)]"
+              className="rounded-full border border-info-line bg-info-soft px-1.5 py-0.5 text-[0.75rem] font-medium text-[var(--info)]"
             >
               {t('trajectory.motionLocked')}
             </span>
@@ -119,7 +112,7 @@ export function JointSpacePanel({
             onClick={sendAll}
             disabled={releaseOnly || motionLocked}
             title={motionLocked ? t('trajectory.motionLocked') : t('jointSpace.sendTitle')}
-            className="h-auto gap-1 rounded-[0.4375rem] px-2.5 py-1 text-[0.78125rem]"
+            className="h-auto gap-1 rounded-[0.4375rem] px-2.5 py-1 text-[0.84375rem]"
           >
             <Send size="0.75rem" />
             {t('jointSpace.send')}
@@ -128,7 +121,7 @@ export function JointSpacePanel({
             type="button"
             onClick={toggleReleaseOnly}
             title={t('jointSpace.releaseOnlyTitle')}
-            className="flex items-center gap-[0.4375rem] text-[0.78125rem] text-ink-soft transition-opacity hover:opacity-80"
+            className="flex items-center gap-[0.4375rem] text-[0.84375rem] text-ink-soft transition-opacity hover:opacity-80"
           >
             <span
               className={cn(
@@ -142,7 +135,7 @@ export function JointSpacePanel({
           </button>
         </div>
       </div>
-      <div className="flex flex-col gap-0.5">
+            <div className="flex min-h-0 flex-[1_1_auto] flex-col gap-0.5 overflow-y-auto">
         {joints.map((j) => (
           <JointRow
             key={j.key}
@@ -204,10 +197,10 @@ function JointRow({
   }
 
   return (
-    <div className="flex items-center gap-[0.5625rem] border-b border-line-soft py-[0.3125rem]">
+    <div className="flex items-center gap-[0.5625rem] border-b border-line-soft py-[0.125rem]">
       <div title={joint.dotTitle} className="flex w-[4.125rem] flex-none items-center gap-[0.4375rem]">
-        <div className="size-[0.4375rem] flex-none rounded-full" style={{ background: joint.dot, boxShadow: joint.dotRing }} />
-        <div className="text-[0.8125rem] font-semibold text-ink-strong">{joint.name}</div>
+        <div className="size-[0.4375rem] flex-none rounded-full" style={{ background: joint.dot }} />
+        <div className="text-[0.875rem] font-semibold text-ink-strong">{joint.name}</div>
       </div>
       <Slider
         value={[shown]}
@@ -223,8 +216,14 @@ function JointRow({
         value={`${Math.round(shown)}%`}
         minusLabel={t('jointSpace.jogMinus', { joint: label })}
         plusLabel={t('jointSpace.jogPlus', { joint: label })}
-        minusTitle={t('jointSpace.jogMinus', { joint: joint.name })}
-        plusTitle={t('jointSpace.jogPlus', { joint: joint.name })}
+        minusTitle={t('jointSpace.jogMinusTitle', {
+          joint: joint.name,
+          pct: Math.round(JOINT_JOG_SPEED * 100),
+        })}
+        plusTitle={t('jointSpace.jogPlusTitle', {
+          joint: joint.name,
+          pct: Math.round(JOINT_JOG_SPEED * 100),
+        })}
         disabled={disabled}
         onStep={step}
         holdDelayMs={HOLD_DELAY_MS}
@@ -235,7 +234,7 @@ function JointRow({
         }
         onHoldEnd={releaseOnly ? onJogEnd : undefined}
       />
-      <div className="w-[4.5rem] flex-none rounded-[0.4375rem] border bg-muted/40 px-2 py-1 text-right font-mono text-[0.8125rem] text-foreground">
+      <div className="w-[4.5rem] flex-none rounded-[0.4375rem] border bg-muted/40 px-2 py-0.5 text-right font-mono text-[0.875rem] text-foreground">
         {radOfPct(shown, joint.key)}
       </div>
     </div>

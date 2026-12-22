@@ -31,25 +31,25 @@ function Slider({
       min={min}
       max={max}
       className={cn(
-        "relative flex w-full cursor-pointer touch-none items-center select-none data-disabled:pointer-events-none data-disabled:opacity-50 data-vertical:h-full data-vertical:min-h-40 data-vertical:w-auto data-vertical:flex-col",
+        "relative flex h-6 w-full cursor-pointer touch-none items-center select-none data-disabled:pointer-events-none data-disabled:opacity-45 data-vertical:h-full data-vertical:min-h-40 data-vertical:w-6 data-vertical:flex-col",
         className
       )}
       {...props}
     >
       <SliderPrimitive.Track
         data-slot="slider-track"
-        className="relative grow cursor-pointer overflow-hidden rounded-full bg-muted data-horizontal:h-1 data-horizontal:w-full data-vertical:h-full data-vertical:w-1"
+        className="relative grow cursor-pointer overflow-hidden rounded-full bg-[var(--line-strong)] data-horizontal:h-1.5 data-horizontal:w-full data-vertical:h-full data-vertical:w-1.5"
       >
         <SliderPrimitive.Range
           data-slot="slider-range"
-          className="absolute bg-primary select-none data-horizontal:h-full data-vertical:w-full"
+          className="absolute rounded-full bg-[var(--ink-strong)] select-none data-horizontal:h-full data-vertical:w-full"
         />
       </SliderPrimitive.Track>
       {Array.from({ length: _values.length }, (_, index) => (
         <SliderPrimitive.Thumb
           data-slot="slider-thumb"
           key={index}
-          className="relative block size-3 shrink-0 cursor-pointer rounded-full border border-ring bg-white ring-ring/50 transition-[color,box-shadow] select-none after:absolute after:-inset-2 hover:ring-3 focus-visible:ring-3 focus-visible:outline-hidden active:ring-3 disabled:pointer-events-none disabled:opacity-50"
+          className="relative block size-[1.125rem] shrink-0 cursor-grab touch-none rounded-full border-2 border-card bg-[var(--ink-strong)] shadow-[0_1px_2px_rgba(16,24,40,0.22)] transition-[transform,box-shadow,background-color] duration-150 select-none after:absolute after:-inset-1.5 hover:scale-110 hover:bg-[var(--ink)] hover:ring-4 hover:ring-ring/25 focus-visible:scale-110 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-hidden active:scale-[1.15] active:cursor-grabbing active:bg-[var(--ink)] active:ring-4 active:ring-ring/30 disabled:pointer-events-none"
         />
       ))}
     </SliderPrimitive.Root>

@@ -325,7 +325,7 @@ export function TrajectoryEditorDialog({
 
         <div
           data-testid="trajectory-editor-summary"
-          className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[0.6875rem] text-muted-foreground"
+          className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[0.8125rem] text-ink-soft tabular-nums"
         >
           <span>
             {t('trajectory.meta', {
@@ -337,7 +337,7 @@ export function TrajectoryEditorDialog({
           {dirty ? (
             <span
               data-testid="trajectory-editor-dirty"
-              className="rounded-full border border-warn-line bg-warn-soft px-1.5 py-0.5 font-sans text-[0.625rem] font-medium text-warn"
+              className="rounded-full border border-warn-line bg-warn-soft px-1.5 py-0.5 font-sans text-[0.75rem] font-medium text-warn"
             >
               {t('trajectory.editorDirty')}
             </span>
@@ -360,7 +360,7 @@ export function TrajectoryEditorDialog({
           </Button>
           <span
             data-testid="trajectory-editor-page"
-            className="font-mono text-[0.6875rem] text-muted-foreground"
+            className="text-[0.8125rem] text-ink-soft tabular-nums"
           >
             {t('trajectory.editorPageRange', {
               from: rangeFrom,
@@ -387,7 +387,7 @@ export function TrajectoryEditorDialog({
           <div className="flex items-center gap-1">
             <label
               htmlFor="trajectory-editor-page-input"
-              className="text-[0.6875rem] text-muted-foreground"
+              className="text-[0.75rem] text-muted-foreground"
             >
               {t('trajectory.editorPageJumpLabel')}
             </label>
@@ -402,9 +402,9 @@ export function TrajectoryEditorDialog({
               onKeyDown={(e) => {
                 if (e.key === 'Enter') jumpToPage()
               }}
-              className="h-7 w-12 font-mono text-[0.75rem]"
+              className="h-7 w-12 font-mono text-[0.8125rem]"
             />
-            <span className="font-mono text-[0.6875rem] text-muted-foreground">
+            <span className="font-mono text-[0.75rem] text-muted-foreground">
               / {pageCount}
             </span>
             <Button
@@ -414,7 +414,7 @@ export function TrajectoryEditorDialog({
               data-testid="trajectory-editor-page-jump-go"
               onClick={jumpToPage}
               disabled={busy}
-              className="h-7 cursor-pointer px-2 text-[0.75rem] disabled:cursor-not-allowed"
+              className="h-7 cursor-pointer px-2 text-[0.8125rem] disabled:cursor-not-allowed"
             >
               {t('trajectory.editorJumpGo')}
             </Button>
@@ -422,7 +422,7 @@ export function TrajectoryEditorDialog({
           <div className="flex items-center gap-1">
             <label
               htmlFor="trajectory-editor-jump-input"
-              className="text-[0.6875rem] text-muted-foreground"
+              className="text-[0.75rem] text-muted-foreground"
             >
               {t('trajectory.editorJumpLabel')}
             </label>
@@ -436,7 +436,7 @@ export function TrajectoryEditorDialog({
               onKeyDown={(e) => {
                 if (e.key === 'Enter') jumpToSample()
               }}
-              className="h-7 w-16 font-mono text-[0.75rem]"
+              className="h-7 w-16 font-mono text-[0.8125rem]"
             />
             <Button
               type="button"
@@ -445,7 +445,7 @@ export function TrajectoryEditorDialog({
               data-testid="trajectory-editor-jump-go"
               onClick={jumpToSample}
               disabled={busy}
-              className="h-7 cursor-pointer px-2 text-[0.75rem] disabled:cursor-not-allowed"
+              className="h-7 cursor-pointer px-2 text-[0.8125rem] disabled:cursor-not-allowed"
             >
               {t('trajectory.editorJumpGo')}
             </Button>
@@ -457,10 +457,10 @@ export function TrajectoryEditorDialog({
           <table
             data-testid="trajectory-editor-table"
             aria-label={t('trajectory.editorTableLabel', { name: trajectory.name })}
-            className="w-full border-collapse font-mono text-[0.6875rem]"
+            className="w-full border-collapse font-mono text-[0.75rem]"
           >
             <thead>
-              <tr className="border-b border-line-soft bg-muted/30 text-left text-muted-foreground">
+              <tr className="border-b border-line-soft bg-muted/30 text-left font-sans text-[0.8125rem] text-muted-foreground">
                 <th scope="col" className="px-2 py-1 font-medium">
                   #
                 </th>
@@ -522,7 +522,7 @@ export function TrajectoryEditorDialog({
           >
             <div
               data-testid="trajectory-editor-selected"
-              className="font-mono text-[0.6875rem] font-medium text-ink-strong"
+              className="text-[0.8125rem] font-medium text-ink-strong tabular-nums"
             >
               {t('trajectory.editorSelected', {
                 index: (selected ?? 0) + 1,
@@ -535,7 +535,7 @@ export function TrajectoryEditorDialog({
                 return (
                   <label
                     key={j}
-                    className="flex flex-col gap-0.5 text-[0.625rem] text-muted-foreground"
+                    className="flex flex-col gap-0.5 text-[0.75rem] text-muted-foreground"
                     title={`${limit.min}..${limit.max} rad`}
                   >
                     <span>{t('trajectory.editorJointLabel', { joint: j + 1 })}</span>
@@ -550,7 +550,7 @@ export function TrajectoryEditorDialog({
                           return next
                         })
                       }
-                      className="h-7 font-mono text-[0.75rem]"
+                      className="h-7 font-mono text-[0.8125rem]"
                     />
                   </label>
                 )
@@ -563,7 +563,7 @@ export function TrajectoryEditorDialog({
                 data-testid="trajectory-editor-apply"
                 onClick={applyEdit}
                 disabled={busy}
-                className="h-auto cursor-pointer gap-1 px-2 py-1 text-[0.75rem] disabled:cursor-not-allowed"
+                className="h-auto cursor-pointer gap-1 px-2 py-1 text-[0.8125rem] disabled:cursor-not-allowed"
               >
                 <Check className="size-3.5" />
                 {t('trajectory.editorApply')}
@@ -575,7 +575,7 @@ export function TrajectoryEditorDialog({
                 data-testid="trajectory-editor-delete-sample"
                 onClick={deleteSelected}
                 disabled={busy || samples.length <= 1}
-                className="h-auto cursor-pointer gap-1 px-2 py-1 text-[0.75rem] text-danger disabled:cursor-not-allowed"
+                className="h-auto cursor-pointer gap-1 px-2 py-1 text-[0.8125rem] text-danger disabled:cursor-not-allowed"
               >
                 <Trash2 className="size-3.5" />
                 {t('trajectory.editorDeleteSample')}
@@ -588,10 +588,10 @@ export function TrajectoryEditorDialog({
           data-testid="trajectory-editor-trim"
           className="flex flex-wrap items-end gap-2 rounded-[0.5625rem] border border-line-soft p-2.5"
         >
-          <div className="w-full text-[0.75rem] font-medium text-foreground">
+          <div className="w-full text-[0.8125rem] font-medium text-foreground">
             {t('trajectory.editorTrimTitle')}
           </div>
-          <label className="flex flex-col gap-0.5 text-[0.625rem] text-muted-foreground">
+          <label className="flex flex-col gap-0.5 text-[0.75rem] text-muted-foreground">
             <span>{t('trajectory.editorTrimHead')}</span>
             <Input
               data-testid="trajectory-editor-trim-head"
@@ -599,10 +599,10 @@ export function TrajectoryEditorDialog({
               inputMode="numeric"
               disabled={busy}
               onChange={(e) => setTrimHead(e.target.value)}
-              className="h-7 w-20 font-mono text-[0.75rem]"
+              className="h-7 w-20 font-mono text-[0.8125rem]"
             />
           </label>
-          <label className="flex flex-col gap-0.5 text-[0.625rem] text-muted-foreground">
+          <label className="flex flex-col gap-0.5 text-[0.75rem] text-muted-foreground">
             <span>{t('trajectory.editorTrimTail')}</span>
             <Input
               data-testid="trajectory-editor-trim-tail"
@@ -610,7 +610,7 @@ export function TrajectoryEditorDialog({
               inputMode="numeric"
               disabled={busy}
               onChange={(e) => setTrimTail(e.target.value)}
-              className="h-7 w-20 font-mono text-[0.75rem]"
+              className="h-7 w-20 font-mono text-[0.8125rem]"
             />
           </label>
           <Button
@@ -620,7 +620,7 @@ export function TrajectoryEditorDialog({
             data-testid="trajectory-editor-trim-apply"
             onClick={applyTrim}
             disabled={busy}
-            className="h-7 cursor-pointer gap-1 px-2 py-1 text-[0.75rem] disabled:cursor-not-allowed"
+            className="h-7 cursor-pointer gap-1 px-2 py-1 text-[0.8125rem] disabled:cursor-not-allowed"
           >
             <Scissors className="size-3.5" />
             {t('trajectory.editorTrimApply')}
@@ -631,7 +631,7 @@ export function TrajectoryEditorDialog({
           <div
             role="alert"
             data-testid="trajectory-editor-error"
-            className="rounded-[0.5rem] border border-danger-line bg-danger-soft px-2 py-1.5 text-[0.71875rem] leading-snug text-danger"
+            className="rounded-[0.5rem] border border-danger-line bg-danger-soft px-2 py-1.5 text-[0.78125rem] leading-snug text-danger"
           >
             {errorText}
           </div>
@@ -647,13 +647,13 @@ export function TrajectoryEditorDialog({
           >
             <div
               id="trajectory-editor-discard-title"
-              className="text-[0.75rem] font-medium text-warn"
+              className="text-[0.8125rem] font-medium text-warn"
             >
               {t('trajectory.editorDiscardTitle')}
             </div>
             <div
               id="trajectory-editor-discard-body"
-              className="text-[0.6875rem] leading-snug text-warn"
+              className="text-[0.75rem] leading-snug text-warn"
             >
               {t('trajectory.editorDiscardBody')}
             </div>

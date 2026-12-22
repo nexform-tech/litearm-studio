@@ -15,10 +15,10 @@ function Notice({ children, tone }: { children: ReactNode; tone?: 'danger' | 'wa
     <p
       className={
         tone === 'danger'
-          ? 'flex items-start gap-2 rounded-lg border border-line bg-muted/40 px-3 py-2 text-[0.71875rem] leading-relaxed text-destructive'
+          ? 'flex items-start gap-2 rounded-lg border border-line bg-muted/40 px-3 py-2 text-[0.78125rem] leading-relaxed text-destructive'
           : tone === 'warning'
-            ? 'flex items-start gap-2 rounded-lg border border-line bg-muted/40 px-3 py-2 text-[0.71875rem] leading-relaxed text-foreground'
-            : 'rounded-lg border border-line bg-muted/40 px-3 py-2 text-[0.71875rem] leading-relaxed text-muted-foreground'
+            ? 'flex items-start gap-2 rounded-lg border border-line bg-muted/40 px-3 py-2 text-[0.78125rem] leading-relaxed text-foreground'
+            : 'rounded-lg border border-line bg-muted/40 px-3 py-2 text-[0.78125rem] leading-relaxed text-muted-foreground'
       }
     >
       {icon}
@@ -74,7 +74,7 @@ export function UpdateActions({
         {t(updateErrorKey(state.applyError.reason))}
       </span>
       {state.applyError.command ? (
-        <span className="mt-1 flex items-start gap-1 font-mono text-[0.6875rem]">
+        <span className="mt-1 flex items-start gap-1 font-mono text-[0.75rem]">
           <Terminal className="mt-0.5 size-3 flex-none" aria-hidden="true" />
           <code className="break-all">{state.applyError.command}</code>
         </span>
@@ -87,7 +87,7 @@ export function UpdateActions({
       return (
         <div className="flex flex-col gap-2">
           <Notice tone="danger">{t('notWritable')}</Notice>
-          <p className="text-[0.6875rem] leading-relaxed text-muted-foreground">
+          <p className="text-[0.75rem] leading-relaxed text-muted-foreground">
             {t('notWritableHint')}
           </p>
         </div>
@@ -102,7 +102,7 @@ export function UpdateActions({
             <Download className="size-3.5" aria-hidden="true" />
             {t('downloadAndInstall')}
           </Button>
-          <span className="text-[0.6875rem] text-muted-foreground">
+          <span className="text-[0.75rem] text-muted-foreground">
             {t('availableSize', { size: formatBytes(state.latest.size) })}
           </span>
         </div>
@@ -116,7 +116,7 @@ export function UpdateActions({
       <div className="flex flex-col gap-2">
         <Progress data-testid="update-progress" value={progress} />
         <div className="flex flex-wrap items-center gap-2">
-          <span className="text-[0.6875rem] text-muted-foreground">
+          <span className="text-[0.75rem] text-muted-foreground">
             {t('downloading', {
               percent: progress.toFixed(0),
               received: formatBytes(state.download?.received ?? 0),
@@ -154,7 +154,7 @@ export function UpdateActions({
         ) : null}
 
         {needsConfirmation ? (
-          <label className="flex items-start gap-2 text-[0.71875rem] leading-relaxed text-foreground">
+          <label className="flex items-start gap-2 text-[0.78125rem] leading-relaxed text-foreground">
             <input
               data-testid="update-confirm"
               type="checkbox"
@@ -181,7 +181,7 @@ export function UpdateActions({
             <RefreshCw className="size-3.5" aria-hidden="true" />
             {t('installNow')}
           </Button>
-          <span className="text-[0.6875rem] text-muted-foreground">
+          <span className="text-[0.75rem] text-muted-foreground">
             {compact ? null : t('restartNotice')}
           </span>
         </div>
@@ -192,11 +192,11 @@ export function UpdateActions({
   if (status === 'applying') {
     return (
       <div className="flex flex-col gap-2">
-        <p className="flex items-center gap-2 text-[0.71875rem] text-foreground">
+        <p className="flex items-center gap-2 text-[0.78125rem] text-foreground">
           <RefreshCw className="size-3.5 animate-spin" aria-hidden="true" />
           {t('installing')}
         </p>
-        <p className="text-[0.6875rem] leading-relaxed text-muted-foreground">
+        <p className="text-[0.75rem] leading-relaxed text-muted-foreground">
           {t('installingHint')}
         </p>
       </div>

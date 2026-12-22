@@ -28,20 +28,27 @@ const mocks = vi.hoisted(() => ({
   // 顶栏右侧的状态读数全部来自这一帧 —— 测试要能给它换值。
   armState: { current: null as Record<string, unknown> | null },
   motionBusy: { current: false as boolean },
+  lastError: { current: null as string | null },
+  connectError: { current: null as string | null },
+  clearConnectError: vi.fn(),
   reload: vi.fn(),
   connect: vi.fn(),
   disconnect: vi.fn(),
 }))
 
-vi.mock('react-router-dom', () => ({ useLocation: () => ({ pathname: '/control' }) }))
+vi.mock('react-router-dom', () => ({
+  useLocation: () => ({ pathname: '/control' }),
+  useNavigate: () => vi.fn(),
+}))
 
 vi.mock('@/lib/arm', () => ({
   useArmConnection: () => ({
     status: mocks.status.current,
     conn: mocks.conn.current,
     motionBusy: mocks.motionBusy.current,
-    lastError: null,
-    connectError: null,
+    lastError: mocks.lastError.current,
+    connectError: mocks.connectError.current,
+    clearConnectError: mocks.clearConnectError,
     connect: mocks.connect,
     disconnect: mocks.disconnect,
     requestStop: vi.fn(),
@@ -56,6 +63,7 @@ vi.mock('@/lib/arm', () => ({
 }))
 
 const { TopBar } = await import('./TopBar')
+const { getOpError, resetConsoleStatus, setOpError } = await import('@/lib/arm/consoleStatus')
 
 const trigger = () => screen.getByTestId('topbar-port')
 const connectButton = () => screen.getByRole('button', { name: /连接|Connect/ })
@@ -73,11 +81,14 @@ function pick(option: string | RegExp) {
 
 describe('TopBar port picker', () => {
   beforeEach(() => {
+    resetConsoleStatus()
     mocks.status.current = 'disconnected'
     mocks.conn.current = null
     mocks.ports.current = ['/dev/ttyACM0', '/dev/ttyUSB0']
     mocks.armState.current = null
     mocks.motionBusy.current = false
+    mocks.lastError.current = null
+    mocks.connectError.current = null
     vi.clearAllMocks()
   })
 
@@ -140,31 +151,33 @@ describe('TopBar port picker', () => {
 
 describe('TopBar live arm state', () => {
   beforeEach(() => {
+    resetConsoleStatus()
     mocks.status.current = 'connected'
     mocks.conn.current = { port: '/dev/ttyACM0', firmware: 'Litearm1.8.0-7J' }
     mocks.ports.current = []
     mocks.armState.current = null
     mocks.motionBusy.current = false
+    mocks.lastError.current = null
+    mocks.connectError.current = null
   })
 
-  it('reads enable and run state off the broadcast state frame', () => {
+  it('summarises enabled and run state in one chip', () => {
     mocks.armState.current = { enabled: true, state: 'zero_gravity', errs: [0, 0] }
     render(<TopBar />)
 
-    expect(screen.getByText(i18n.t('common:armEnable'))).toBeDefined()
-    expect(screen.getByText(i18n.t('common:enabled'))).toBeDefined()
-    expect(screen.getByText(i18n.t('common:runState'))).toBeDefined()
-    expect(screen.getByText(i18n.t('common:zeroGravity'))).toBeDefined()
+    expect(screen.getByTestId('topbar-state').textContent).toContain(
+      i18n.t('common:alert.state.zeroGravity'),
+    )
+    // 没有任何异常时不出现报警 chip —— 「故障：无」这类默认值不再占地方。
+    expect(screen.queryByTestId('topbar-alert')).toBeNull()
   })
 
-  it('shows dashes, not a constant, before the first state frame arrives', () => {
+  it('invents no value before the first state frame arrives', () => {
     render(<TopBar />)
 
-    // 曾经的「控制频率 250 Hz」一帧状态都不需要就写在界面上 —— 那正是这次拿掉的东西:
-    // 顶栏里的每个数字都必须来自设备。
     expect(screen.queryByText('250')).toBeNull()
-    expect(screen.queryByText(i18n.t('common:enabled'))).toBeNull()
-    expect(screen.getAllByText('—').length).toBeGreaterThanOrEqual(2)
+    expect(screen.getByTestId('topbar-state').textContent).toBe('—')
+    expect(screen.queryByTestId('topbar-alert')).toBeNull()
   })
 
   it('marks a moving run state with a pulsing dot', () => {
@@ -187,6 +200,9 @@ describe('TopBar live arm state', () => {
     render(<TopBar />)
 
     expect(screen.queryByTestId('topbar-moving')).toBeNull()
+    expect(screen.getByTestId('topbar-state').textContent).toContain(
+      i18n.t('common:alert.state.enabledIdle'),
+    )
   })
 
   it('prints a state string it does not know verbatim', () => {
@@ -194,8 +210,7 @@ describe('TopBar live arm state', () => {
     mocks.armState.current = { enabled: false, state: 'calibrating_j2', errs: [] }
     render(<TopBar />)
 
-    expect(screen.getByText('calibrating_j2')).toBeDefined()
-    expect(screen.getByText(i18n.t('common:disabled'))).toBeDefined()
+    expect(screen.getByTestId('topbar-state').textContent).toContain('calibrating_j2')
   })
 
   it('shows the top-bar clock on the right', () => {
@@ -203,13 +218,99 @@ describe('TopBar live arm state', () => {
     expect(screen.getByTestId('topbar-clock')).toBeDefined()
   })
 
-  it('keeps the fault readout next to the two new ones', () => {
-    mocks.armState.current = { enabled: true, state: 'fault', errs: [8] }
+  it('lists controller and joint faults in one persistent alert, with recovery advice', () => {
+    mocks.armState.current = {
+      enabled: true, state: 'fault', faulted: true, faultDetail: '到位超时', errs: [8, 9, 0], fault: [],
+    }
     render(<TopBar />)
 
-    // 故障时运行状态与故障读数的**值**是同一个词（「故障」/“Fault”），所以这里命中两处：
-    // 一处是运行状态的值、一处是「故障」这一项的标题。
-    expect(screen.getAllByText(i18n.t('common:faultStatus')).length).toBe(2)
-    expect(screen.getByText(i18n.t('common:hasFault'))).toBeDefined()
+    // 故障时仍带电：状态 chip 说「已使能」，故障细节交给旁边的报警 chip。
+    expect(screen.getByTestId('topbar-state').textContent).toContain(
+      i18n.t('common:alert.state.enabledOnly'),
+    )
+    const chip = screen.getByTestId('topbar-alert')
+    expect(chip.dataset.tone).toBe('danger')
+    expect(chip.textContent).toContain('3')
+
+    fireEvent.click(chip)
+    expect(screen.getAllByTestId('alert-item')).toHaveLength(3)
+    const popover = screen.getByTestId('alert-popover')
+    expect(popover.textContent).toContain(
+      i18n.t('solo:fault.controllerDetail', { detail: '到位超时' }),
+    )
+    expect(popover.textContent).toContain(i18n.t('solo:fault.stateHint'))
+  })
+})
+
+describe('TopBar unified alerts', () => {
+  beforeEach(() => {
+    resetConsoleStatus()
+    mocks.status.current = 'connected'
+    mocks.conn.current = { port: '/dev/ttyACM0', firmware: 'Litearm1.8.0-7J' }
+    mocks.ports.current = []
+    mocks.armState.current = { enabled: false, state: 'disabled', errs: [] }
+    mocks.motionBusy.current = false
+    mocks.lastError.current = null
+    mocks.connectError.current = null
+    vi.clearAllMocks()
+  })
+
+  it('keeps a failed command visible until dismissed, including a shortcut to activation', () => {
+    setOpError({ opKey: 'solo:controlBar.enable', msg: '尚未激活', action: 'activate' })
+    render(<TopBar />)
+
+    const chip = screen.getByTestId('topbar-alert')
+    expect(chip.textContent).toContain(
+      i18n.t('common:alert.opFailed', { op: i18n.t('solo:controlBar.enable') }),
+    )
+    fireEvent.click(chip)
+    expect(screen.getByTestId('alert-action-activate')).toBeTruthy()
+    fireEvent.click(screen.getByTestId('alert-dismiss-op'))
+
+    expect(screen.queryByTestId('topbar-alert')).toBeNull()
+    expect(getOpError()).toBeNull()
+  })
+
+  it('surfaces link problems in the same chip, with warning tone while reconnecting', () => {
+    mocks.status.current = 'reconnecting'
+    const { rerender } = render(<TopBar />)
+
+    expect(screen.getByTestId('topbar-state').textContent).toBe(
+      i18n.t('common:alert.state.offline'),
+    )
+    expect(screen.getByTestId('topbar-alert').dataset.tone).toBe('warn')
+    expect(screen.getByTestId('topbar-alert').textContent).toContain(
+      i18n.t('common:alert.link.reconnecting'),
+    )
+
+    mocks.status.current = 'disconnected'
+    rerender(<TopBar />)
+    const chip = screen.getByTestId('topbar-alert')
+    expect(chip.dataset.tone).toBe('danger')
+    expect(chip.textContent).toContain(i18n.t('common:alert.link.down'))
+
+    fireEvent.click(chip)
+    fireEvent.click(screen.getByTestId('alert-action-reconnect'))
+    expect(mocks.connect).toHaveBeenCalled()
+
+    mocks.status.current = 'error'
+    mocks.lastError.current = '无法连接本地程序'
+    rerender(<TopBar />)
+    fireEvent.click(screen.getByTestId('topbar-alert'))
+    expect(screen.getByTestId('alert-popover').textContent).toContain('无法连接本地程序')
+  })
+
+  it('turns a rejected port change into a dismissible link alert without calling it a disconnect', () => {
+    mocks.connectError.current = '机械臂已连接在另一个串口上'
+    render(<TopBar />)
+
+    const chip = screen.getByTestId('topbar-alert')
+    expect(chip.textContent).toContain(i18n.t('common:alert.link.portRejected'))
+    expect(screen.getByTestId('topbar-state').textContent).toContain(
+      i18n.t('common:alert.state.disabled'),
+    )
+    fireEvent.click(chip)
+    fireEvent.click(screen.getByTestId('alert-dismiss-connect'))
+    expect(mocks.clearConnectError).toHaveBeenCalled()
   })
 })

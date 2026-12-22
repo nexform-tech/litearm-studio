@@ -294,6 +294,15 @@ function extractInfo(err: unknown): DaemonErrorInfo | null {
 }
 
 /**
+ * 这次失败是否就是「机械臂未激活，固件拒绝使能」（ERR{0x10,0x08}）。
+ * 顶栏报警据此给出「去激活」入口 —— 只认这一条码，不靠文案反推。
+ */
+export function isActivationRequiredError(err: unknown): boolean {
+  const info = extractInfo(err)
+  return info?.cmd === 16 && info?.code === 8
+}
+
+/**
  * 把 daemon 回传的结构化错误（`err.kind` / `err.msg` / `err.code`）转换为
  * 操作员友好的多语言提示。传入普通 Error / 字符串时原样返回其消息。
  */

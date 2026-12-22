@@ -149,10 +149,15 @@ describe('GripperPanel', () => {
     expect(screen.getByTestId('gripper-position').textContent).toContain('41.2')
     expect(screen.getByTestId('gripper-temps').textContent).toContain('MOS 31')
     expect(screen.getByTestId('gripper-source').textContent).toMatch(/Measured|实测/)
-    expect(screen.getByTestId('gripper-gate').textContent).toMatch(/Ready|就绪/)
-    // 标定卡片显示的是**具体数字**，不是一句"已标定"。
+    // 闸门正常（READY）时不显示徽标 —— 正常态保持安静。
+    expect(screen.queryByTestId('gripper-gate')).toBeNull()
+    // 标定和硬件细节默认展开，显示的是**具体数字**，不是一句"已标定"。
+    expect(screen.getByTestId('gripper-details')).toBeTruthy()
     expect(screen.getByText('1.7760')).toBeTruthy()
     expect(screen.getByText('-0.0643')).toBeTruthy()
+    // 仍然可以折叠。
+    fireEvent.click(screen.getByTestId('gripper-details-toggle'))
+    expect(screen.queryByTestId('gripper-details')).toBeNull()
   })
 
   it('offers the CAN channels and connects on the one the operator picked', () => {
@@ -195,12 +200,11 @@ describe('GripperPanel', () => {
   })
 
   it('shows the zero-gravity state the daemon reports, and clears it when the axis moves again', () => {
-    // 零重力是 daemon 报回来的 `state:"released"`, 不是界面猜的: 按钮亮起、多出一条
-    // 标识，进入时弹一条提示。daemon 内部有两个状态都报这个值（开关进的是 `ZERO_G`，
-    // `gripper.release` 进的是 `RELEASE`），界面只看线上那个值，所以两条路都点亮。
+    // 零重力是 daemon 报回来的 `state:"released"`, 不是界面猜的: 按钮亮起（不再额外
+    // 加一行流内提示，避免切换时推挤下面区块），进入时弹一条提示。daemon 内部有两个
+    // 状态都报这个值（`ZERO_G` / `RELEASE`），界面只看线上那个值。
     connected({ state: { state: 'released' } })
     const { rerender } = render(<GripperPanel />)
-    expect(screen.getByTestId('gripper-zero-gravity').textContent).toMatch(/Zero gravity|零重力/)
     expect((screen.getByTestId('gripper-release') as HTMLButtonElement).getAttribute('aria-pressed')).toBe('true')
     expect(toast.success).toHaveBeenCalled()
 
@@ -208,10 +212,9 @@ describe('GripperPanel', () => {
     fireEvent.click(screen.getByTestId('gripper-release'))
     expect(mocks.setZeroGravity).toHaveBeenCalledWith(false)
 
-    // 一次运动把它带回位置控制: 标识必须消失，按钮回到未按下态。
+    // 一次运动把它带回位置控制: 按钮回到未按下态。
     connected({ state: { state: 'moving' } })
     rerender(<GripperPanel />)
-    expect(screen.queryByTestId('gripper-zero-gravity')).toBeNull()
     expect((screen.getByTestId('gripper-release') as HTMLButtonElement).getAttribute('aria-pressed')).toBe('false')
   })
 
@@ -285,15 +288,17 @@ describe('GripperPanel', () => {
     render(<GripperPanel />)
     expect(screen.queryByTestId('gripper-gate')).toBeNull()
     expect(screen.queryByText(/No usable calibration|没有可用标定/)).toBeNull()
-    // "未连接" 仍然由禁用原因说清楚，不是把这个提示也一并吞掉。
-    expect(screen.getByTestId('gripper-disabled-reason').textContent).toMatch(/Disconnected|未连接/)
+    // 未连接时只留连接入口；「未连接」由状态徽标和连接按钮说清，不再多一条提示。
+    expect(screen.getByTestId('gripper-status').textContent).toMatch(/Disconnected|未连接/)
+    expect(screen.queryByTestId('gripper-disabled-reason')).toBeNull()
   })
 
   it('keeps the stop reachable while a move is running, and offers reset once latched', () => {
     connected({ state: { state: 'moving', positionMm: 30 } })
     const { rerender } = render(<GripperPanel />)
     expect((screen.getByTestId('gripper-stop') as HTMLButtonElement).disabled).toBe(false)
-    expect((screen.getByTestId('gripper-reset-stop') as HTMLButtonElement).disabled).toBe(true)
+    // 没有急停锁存时不显示「解除急停」，避免一颗常年灰着的按钮。
+    expect(screen.queryByTestId('gripper-reset-stop')).toBeNull()
     fireEvent.click(screen.getByTestId('gripper-stop'))
     expect(mocks.stop).toHaveBeenCalledTimes(1)
 
@@ -312,15 +317,18 @@ describe('GripperPanel', () => {
     mocks.status.current = 'disconnected'
     mocks.state.current = null
     render(<GripperPanel />)
-    expect((screen.getByTestId('gripper-connect') as HTMLButtonElement).disabled).toBe(true)
-    // 徽标说的是"仅 Linux 版"，不是误导性的"未连接/离线"。
-    expect(screen.getByTestId('gripper-status').textContent).toMatch(/Linux only|仅 Linux/)
-    expect(screen.getByTestId('gripper-status').getAttribute('title')).toMatch(/PF_CAN|SocketCAN/)
-    // 控制页的禁用原因栏把平台限制说出来，而不是把原因留给操作员猜。
-    expect(screen.getByTestId('gripper-disabled-reason').textContent).toMatch(/Linux|Linux 系统/)
-    // 夹爪参数里的两根滑条也必须禁用（否则拖了没反应，又像另一个故障）。
+    // 状态说明块已经把平台限制说清，右上角不再重复一颗徽标（也不能说成"未连接/离线"）。
+    expect(screen.queryByTestId('gripper-status')).toBeNull()
+    // 连接控件没有意义，换成一块状态说明（讲清平台限制与怎么办），而不是一颗灰按钮。
+    expect(screen.queryByTestId('gripper-connect')).toBeNull()
+    expect(screen.queryByTestId('gripper-panel-channel')).toBeNull()
+    const notice = screen.getByTestId('gripper-unsupported').textContent ?? ''
+    expect(notice).toMatch(/Linux/)
+    expect(notice).toMatch(/SocketCAN|PF_CAN/)
+    // 没有夹爪会话时控件灰掉但仍可辨认面板能做什么；不能拖了没反应、像另一个故障。
     expect(screen.getByTestId('gripper-force-value-slider').getAttribute('data-disabled')).not.toBeNull()
     expect(screen.getByTestId('gripper-speed-value-slider').getAttribute('data-disabled')).not.toBeNull()
+    expect((screen.getByTestId('gripper-open') as HTMLButtonElement).disabled).toBe(true)
   })
 
   it('shows an unknown position as unknown rather than as zero', () => {
