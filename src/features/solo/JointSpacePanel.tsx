@@ -94,13 +94,6 @@ export function JointSpacePanel({
             <SlidersHorizontal className="size-4 text-primary" />
             {t('jointSpace.title')}
           </div>
-          <span
-            data-testid="joint-jog-cap"
-            title={t('jointSpace.jogCapTitle', { pct: Math.round(JOINT_JOG_SPEED * 100) })}
-            className="rounded-full border border-line-soft bg-muted px-1.5 py-0.5 text-[0.75rem] text-ink-soft tabular-nums"
-          >
-            {t('jointSpace.jogCap', { pct: Math.round(JOINT_JOG_SPEED * 100) })}
-          </span>
           {motionLocked ? (
             <span
               data-testid="joint-motion-locked"
@@ -223,8 +216,14 @@ function JointRow({
         value={`${Math.round(shown)}%`}
         minusLabel={t('jointSpace.jogMinus', { joint: label })}
         plusLabel={t('jointSpace.jogPlus', { joint: label })}
-        minusTitle={t('jointSpace.jogMinus', { joint: joint.name })}
-        plusTitle={t('jointSpace.jogPlus', { joint: joint.name })}
+        minusTitle={t('jointSpace.jogMinusTitle', {
+          joint: joint.name,
+          pct: Math.round(JOINT_JOG_SPEED * 100),
+        })}
+        plusTitle={t('jointSpace.jogPlusTitle', {
+          joint: joint.name,
+          pct: Math.round(JOINT_JOG_SPEED * 100),
+        })}
         disabled={disabled}
         onStep={step}
         holdDelayMs={HOLD_DELAY_MS}

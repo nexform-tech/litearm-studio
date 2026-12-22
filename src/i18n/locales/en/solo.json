@@ -287,13 +287,13 @@
     "releaseOnly": "Send on Release",
     "releaseOnlyTitle": "Send the command immediately when the slider is released, without pressing Send",
     "jogPlus": "{{joint}} positive direction",
+    "jogMinusTitle": "{{joint}} negative direction: hold to jog continuously (speed capped at {{pct}}%)",
+    "jogPlusTitle": "{{joint}} positive direction: hold to jog continuously (speed capped at {{pct}}%)",
     "jogMinus": "{{joint}} negative direction",
     "dotOk": "Normal",
     "dotMoving": "Moving",
     "dotFault": "Fault",
-    "dotOff": "Not enabled",
-    "jogCap": "Jog cap {{pct}}%",
-    "jogCapTitle": "Hold-to-jog is capped at {{pct}}% of rated joint speed; the actual jog speed is the lower of the speed slider and this cap"
+    "dotOff": "Not enabled"
   },
   "preview": {
     "title": "3D Live Preview",

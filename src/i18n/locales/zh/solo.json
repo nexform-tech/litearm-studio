@@ -287,13 +287,13 @@
     "releaseOnly": "松手即下发",
     "releaseOnlyTitle": "松开滑条立即下发指令，无需再点「发送」",
     "jogPlus": "{{joint}} 正方向",
+    "jogMinusTitle": "{{joint}} 负方向：长按连续点动（速度上限 {{pct}}%）",
+    "jogPlusTitle": "{{joint}} 正方向：长按连续点动（速度上限 {{pct}}%）",
     "jogMinus": "{{joint}} 负方向",
     "dotOk": "正常",
     "dotMoving": "运动中",
     "dotFault": "故障",
-    "dotOff": "未使能",
-    "jogCap": "点动上限 {{pct}}%",
-    "jogCapTitle": "长按点动速度封顶为额定关节速度的 {{pct}}%；实际点动速度取速度滑条与该上限的较小值"
+    "dotOff": "未使能"
   },
   "preview": {
     "title": "3D 实时预览",
