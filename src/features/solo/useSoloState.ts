@@ -139,7 +139,14 @@ function pillProps<T extends string>(current: T, id: T) {
   }
 }
 
-export function useSoloState() {
+/** `useSoloState` 的展示侧开关。 */
+export type UseSoloStateOptions = {
+  /** 实时曲线面板是否展开；收起时停止曲线采样，不再占用采样与重渲染资源。 */
+  metricsVisible?: boolean
+}
+
+export function useSoloState(options: UseSoloStateOptions = {}) {
+  const metricsVisible = options.metricsVisible ?? true
   const { t } = useTranslation(['common', 'solo'])
   const [s, setS] = useState(getInitialSoloState)
   const update = (patch: Partial<SoloState>) => setS((prev) => ({ ...prev, ...patch }))
@@ -486,7 +493,7 @@ export function useSoloState() {
     return () => clearTimeout(id)
   }, [s.modeIntent, s.real, broadcastMode])
 
-  const metricsState = useArmMetrics({ real: s.real })
+  const metricsState = useArmMetrics({ real: s.real, enabled: metricsVisible })
 
   // 笛卡尔点动状态：按住时逐段生成目标位姿并用 movel 直线趋近，松开即停止续段。
   const jogHoldingRef = useRef(false)

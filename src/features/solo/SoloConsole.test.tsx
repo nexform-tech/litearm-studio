@@ -17,6 +17,7 @@ const soloState = vi.hoisted(() => ({
   saveReadyPose: vi.fn(() => null),
   restoreDefaultReadyPose: vi.fn(),
   jointLimits: null as Array<{ min: number; max: number }> | null,
+  useSoloStateOptions: null as Record<string, unknown> | null,
 }))
 const motionProps = vi.hoisted(() => ({
   controlBar: null as Record<string, unknown> | null,
@@ -33,7 +34,8 @@ const metricsProps = vi.hoisted(() => ({
 }))
 
 vi.mock('./useSoloState', () => ({
-  useSoloState: () => {
+  useSoloState: (options?: Record<string, unknown>) => {
+    soloState.useSoloStateOptions = options ?? null
     const [speed, setSpeedState] = useState(soloState.speed)
     const setSpeed = (v: number) => {
       soloState.speed = v
@@ -144,6 +146,7 @@ beforeEach(() => {
   soloState.saveReadyPose.mockClear()
   soloState.restoreDefaultReadyPose.mockClear()
   soloState.jointLimits = null
+  soloState.useSoloStateOptions = null
   trajectoryProps.jointLimits = null
   metricsProps.latest = null
   window.localStorage.clear()
@@ -214,9 +217,11 @@ describe('SoloConsole metrics visibility persistence', () => {
     window.localStorage.setItem(METRICS_VISIBLE_STORAGE_KEY, '0')
     render(<SoloConsole />)
     expect(metricsProps.latest?.collapsed).toBe(true)
+    expect(soloState.useSoloStateOptions?.metricsVisible).toBe(false)
 
     fireEvent.click(screen.getByTestId('metrics-toggle'))
     expect(metricsProps.latest?.collapsed).toBe(false)
+    expect(soloState.useSoloStateOptions?.metricsVisible).toBe(true)
     expect(window.localStorage.getItem(METRICS_VISIBLE_STORAGE_KEY)).toBe('1')
 
     cleanup()
@@ -224,13 +229,15 @@ describe('SoloConsole metrics visibility persistence', () => {
     expect(metricsProps.latest?.collapsed).toBe(false)
   })
 
-  it('persists collapsing the panel', async () => {
+  it('persists collapsing the panel and tells the state hook to stop sampling', async () => {
     await i18n.changeLanguage('zh')
     render(<SoloConsole />)
     expect(metricsProps.latest?.collapsed).toBe(false)
+    expect(soloState.useSoloStateOptions?.metricsVisible).toBe(true)
 
     fireEvent.click(screen.getByTestId('metrics-toggle'))
     expect(metricsProps.latest?.collapsed).toBe(true)
+    expect(soloState.useSoloStateOptions?.metricsVisible).toBe(false)
     expect(window.localStorage.getItem(METRICS_VISIBLE_STORAGE_KEY)).toBe('0')
   })
 })

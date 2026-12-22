@@ -92,6 +92,37 @@ describe('useArmMetrics axis count', () => {
     expect(result.current.simMode).toBe(true)
   })
 
+  it('stops sampling while the live-curve panel is collapsed and resumes on expand', () => {
+    vi.useFakeTimers()
+    const { result, rerender, unmount } = renderHook(
+      ({ enabled }: { enabled: boolean }) => useArmMetrics({ real: false, enabled }),
+      { initialProps: { enabled: false } },
+    )
+    try {
+      act(() => {
+        vi.advanceTimersByTime(250)
+      })
+      expect(result.current.series).toEqual([])
+      expect(result.current.metricSeries.every((m) => m.live === null)).toBe(true)
+
+      rerender({ enabled: true })
+      act(() => {
+        vi.advanceTimersByTime(120)
+      })
+      expect(result.current.series.length).toBeGreaterThan(0)
+
+      const count = result.current.series.length
+      rerender({ enabled: false })
+      act(() => {
+        vi.advanceTimersByTime(250)
+      })
+      expect(result.current.series.length).toBe(count)
+    } finally {
+      unmount()
+      vi.useRealTimers()
+    }
+  })
+
   it('starts on temperature and remembers the metric the operator switched to', () => {
     // 右列只画得下选中的那一张图，所以“选中哪个指标”是必须跨刷新保留的用户选择。
     const first = renderHook(() => useArmMetrics({ real: true }))

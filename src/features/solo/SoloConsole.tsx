@@ -18,12 +18,12 @@ import { ROW_OVERFLOW, SCROLL_COLUMN, SIDE_COL_WIDE } from '../../lib/responsive
 type JogMode = 'joint' | 'cartesian'
 
 export function SoloConsole() {
-  const vm = useSoloState()
+  // 指标面板的折叠选择跨刷新保留（issue #267 R-U-14）；收起时 useSoloState 停止曲线采样。
+  const [showMetrics, setShowMetrics] = useState<boolean>(() => readStoredMetricsVisible())
+  const vm = useSoloState({ metricsVisible: showMetrics })
   const { t } = useTranslation(['common', 'solo'])
   const simMode = vm.simMode
   const [jogMode, setJogMode] = useState<JogMode>('joint')
-  // 指标面板的折叠选择跨刷新保留（issue #267 R-U-14）。
-  const [showMetrics, setShowMetrics] = useState<boolean>(() => readStoredMetricsVisible())
   useEffect(() => {
     storeMetricsVisible(showMetrics)
   }, [showMetrics])
