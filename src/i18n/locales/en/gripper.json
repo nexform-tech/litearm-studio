@@ -21,6 +21,7 @@
   },
   "source": {
     "label": "Calibration",
+    "section": "Calibration & hardware",
     "measured": "Measured",
     "template": "Nominal template (never measured)",
     "factory": "Factory fallback",
