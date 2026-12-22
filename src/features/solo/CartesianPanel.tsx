@@ -770,7 +770,7 @@ export function CartesianPanel({
           </div>
           <span
             data-testid="waypoint-count"
-            className="rounded-full bg-muted px-1.5 py-0.5 font-mono text-[0.75rem] font-medium text-muted-foreground"
+            className="rounded-full border border-line-soft bg-muted/60 px-2 py-0.5 font-mono text-[0.75rem] font-semibold tabular-nums text-ink-soft"
           >
             {t('solo:cartesian.waypoints.count', { count: waypoints.length })}
           </span>
@@ -783,7 +783,7 @@ export function CartesianPanel({
               onClick={() => void recordCurrentPoint()}
               disabled={recordDisabled}
               title={recordTitle}
-              className="h-auto cursor-pointer gap-1 px-2 py-1 text-[0.8125rem] disabled:cursor-not-allowed"
+              className="h-7 cursor-pointer gap-1 rounded-lg px-2.5 text-[0.8125rem] disabled:cursor-not-allowed"
             >
               <Plus className="size-3.5" />
               {t('solo:cartesian.waypoints.record')}
@@ -796,10 +796,12 @@ export function CartesianPanel({
               onClick={replaceSelected}
               disabled={replaceDisabled}
               title={replaceTitle}
-              className="h-auto cursor-pointer gap-1 px-2 py-1 text-[0.8125rem] disabled:cursor-not-allowed"
+              className="h-7 cursor-pointer gap-1 rounded-lg px-2.5 text-[0.8125rem] disabled:cursor-not-allowed"
             >
               <Replace className="size-3.5" />
-              {t('solo:cartesian.waypoints.replace')}
+              {selected === null
+                ? t('solo:cartesian.waypoints.replace')
+                : t('solo:cartesian.waypoints.replaceTarget', { index: selected + 1 })}
             </Button>
             <Button
               type="button"
@@ -808,7 +810,7 @@ export function CartesianPanel({
               onClick={requestRun}
               disabled={runDisabled}
               title={runTitle}
-              className="h-auto cursor-pointer gap-1 px-2 py-1 text-[0.8125rem] disabled:cursor-not-allowed"
+              className="h-7 cursor-pointer gap-1 rounded-lg px-2.5 text-[0.8125rem] disabled:cursor-not-allowed"
             >
               <Play className="size-3.5" />
               {movingPath ? runningText : t('solo:cartesian.waypoints.run')}
@@ -818,16 +820,18 @@ export function CartesianPanel({
 
         <div className="relative flex min-h-0 flex-1 flex-col">
         {waypoints.length === 0 ? (
-          <div className="flex flex-1 flex-col items-center justify-center gap-1 rounded-[0.5625rem] border border-dashed border-line-soft bg-muted/10 px-3 py-4 text-center">
-            <ListOrdered className="size-5 text-muted-foreground opacity-60" />
-            <div className="text-[0.8125rem] leading-snug text-muted-foreground">
+          <div className="flex flex-1 flex-col items-center justify-center gap-1.5 rounded-[0.625rem] border border-dashed border-line bg-muted/10 px-3 py-4 text-center">
+            <span className="flex size-10 flex-none items-center justify-center rounded-full bg-muted/60 text-muted-foreground">
+              <ListOrdered className="size-5" />
+            </span>
+            <div className="max-w-[26rem] text-[0.875rem] leading-relaxed text-ink-soft">
               {t('solo:cartesian.waypoints.empty')}
             </div>
           </div>
         ) : (
           <div
             className={cn(
-              'flex min-h-0 flex-1 flex-col divide-y overflow-y-auto rounded-[0.5625rem] border border-line-soft',
+              'flex min-h-0 flex-1 flex-col overflow-y-auto rounded-[0.625rem] border border-line-soft bg-card',
               movingPath && 'pb-24',
             )}
             style={movingPath ? { paddingBottom: '6rem' } : undefined}
@@ -840,11 +844,17 @@ export function CartesianPanel({
                 title={formatWaypointFull(p)}
                 aria-current={selected === i ? 'true' : undefined}
                 className={cn(
-                  'flex items-center gap-1 px-1.5 py-1 transition-colors hover:bg-[var(--hover)]',
+                  'relative flex items-center gap-2 border-b border-line-soft px-3 py-1.5 transition-colors last:border-b-0',
                   movingPath ? 'cursor-not-allowed' : 'cursor-pointer',
-                  selected === i && 'bg-info-soft ring-1 ring-inset ring-[color:var(--info-line)]',
+                  selected === i ? 'bg-info-soft' : 'hover:bg-[var(--hover)]',
                 )}
               >
+                {selected === i ? (
+                  <span
+                    aria-hidden="true"
+                    className="absolute inset-y-1.5 left-0 w-[0.1875rem] rounded-full bg-[var(--info)]"
+                  />
+                ) : null}
                 <button
                   type="button"
                   onClick={(e) => {
@@ -855,19 +865,34 @@ export function CartesianPanel({
                   aria-label={`${t('solo:cartesian.waypoints.load')} #${i + 1}`}
                   aria-current={selected === i ? 'true' : undefined}
                   title={formatWaypointFull(p)}
-                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left disabled:cursor-not-allowed"
+                  className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left disabled:cursor-not-allowed"
                 >
-                  <span className="w-5 flex-none font-mono text-[0.75rem] font-semibold text-ink-strong">
-                    #{i + 1}
+                  <span
+                    className={cn(
+                      'flex size-6 flex-none items-center justify-center rounded-md font-mono text-[0.75rem] font-semibold tabular-nums',
+                      selected === i
+                        ? 'border border-info-line bg-card text-[var(--info)]'
+                        : 'bg-muted/70 text-ink-soft',
+                    )}
+                  >
+                    {i + 1}
                   </span>
                   <span
                     className={cn(
-                      'truncate font-mono text-[0.75rem]',
-                      selected === i ? 'text-ink-strong' : 'text-muted-foreground',
+                      'min-w-0 flex-1 truncate font-mono text-[0.75rem] leading-snug tabular-nums',
+                      selected === i ? 'text-ink-strong' : 'text-ink-soft',
                     )}
                   >
                     {formatWaypoint(p)}
                   </span>
+                  {selected === i ? (
+                    <span
+                      data-testid={`waypoint-loaded-${i}`}
+                      className="flex-none rounded-full border border-info-line bg-card px-1.5 py-0.5 text-[0.75rem] font-semibold text-[var(--info)]"
+                    >
+                      {t('solo:cartesian.waypoints.loaded')}
+                    </span>
+                  ) : null}
                 </button>
                 <Button
                   type="button"
@@ -955,7 +980,7 @@ export function CartesianPanel({
             onClick={requestClear}
             disabled={clearDisabled}
             title={clearTitle}
-            className="h-auto cursor-pointer px-1.5 py-0.5 text-[0.78125rem] text-muted-foreground disabled:cursor-not-allowed"
+            className="h-auto cursor-pointer rounded-md px-2 py-1 text-[0.8125rem] text-muted-foreground hover:bg-danger-soft hover:text-danger disabled:cursor-not-allowed disabled:opacity-40"
           >
             {t('solo:cartesian.waypoints.clear')}
           </Button>
