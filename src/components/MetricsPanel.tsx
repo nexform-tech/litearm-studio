@@ -204,7 +204,7 @@ export function MetricsPanel({
     >
       {/* 第一行：标题、指标页签与暂停 —— 关节列表搬走以后，这一行只放这三样。 */}
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1.5 border-b pb-1.5">
-        <div className="flex items-center gap-1.5 text-[0.90625rem] font-semibold text-foreground">
+        <div className="flex items-center gap-1.5 text-[1rem] font-semibold text-foreground">
           <LineChart className="size-4 text-primary" />
           {t('common:metrics.title')}
         </div>
@@ -244,7 +244,7 @@ export function MetricsPanel({
             onClick={onToggleCollapsed}
             aria-expanded={!collapsed}
             data-testid="metrics-collapse"
-            className="h-auto gap-1 px-1.5 py-0.5 text-[0.71875rem] text-muted-foreground"
+            className="h-auto gap-1 px-1.5 py-0.5 text-[0.78125rem] text-muted-foreground"
           >
             {collapsed ? <ChevronDown className="size-3.5" /> : <ChevronUp className="size-3.5" />}
             {t(collapsed ? 'common:metrics.show' : 'common:metrics.hide')}
@@ -253,7 +253,7 @@ export function MetricsPanel({
         {collapsed ? (
           <span
             data-testid="metrics-auto-paused"
-            className="ml-auto text-[0.71875rem] text-muted-foreground"
+            className="ml-auto text-[0.78125rem] text-muted-foreground"
           >
             {t('common:metrics.autoPaused')}
           </span>
@@ -263,7 +263,7 @@ export function MetricsPanel({
             variant="ghost"
             size="sm"
             onClick={togglePause}
-            className="ml-auto h-auto px-1.5 py-0.5 text-[0.71875rem] text-muted-foreground"
+            className="ml-auto h-auto px-1.5 py-0.5 text-[0.78125rem] text-muted-foreground"
           >
             {pauseLabel}
           </Button>
@@ -294,7 +294,7 @@ export function MetricsPanel({
               style={{ accentColor: c.color }}
             />
             <span
-              className="font-mono text-[0.6875rem] font-semibold"
+              className="font-mono text-[0.75rem] font-semibold"
               style={{ color: c.on ? 'var(--ink)' : 'var(--ink-ghost)' }}
             >
               {c.k}
@@ -305,7 +305,7 @@ export function MetricsPanel({
           type="button"
           variant="outline"
           onClick={selectAll}
-          className="ml-auto h-auto flex-none rounded-md px-1.5 py-0.5 text-[0.65625rem] text-ink-muted"
+          className="ml-auto h-auto flex-none rounded-md px-1.5 py-0.5 text-[0.71875rem] text-ink-muted"
         >
           {t('common:metrics.selectAll')}
         </Button>
@@ -325,9 +325,9 @@ export function MetricsPanel({
           <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
             {compact ? null : (
               <div className="flex items-baseline gap-1.5">
-                <span className="text-[0.78125rem] font-semibold text-foreground">{active.name}</span>
-                <span className="font-mono text-[0.625rem] text-muted-foreground">{active.unit}</span>
-                <span className="font-mono text-[0.5625rem] text-muted-foreground/70">
+                <span className="text-[0.84375rem] font-semibold text-foreground">{active.name}</span>
+                <span className="font-mono text-[0.75rem] text-muted-foreground">{active.unit}</span>
+                <span className="font-mono text-[0.75rem] text-muted-foreground/70">
                   {active.axis}
                 </span>
               </div>
@@ -337,7 +337,7 @@ export function MetricsPanel({
               {chips.map((c, i) => (
                 <span
                   key={c.key}
-                  className="font-mono text-[0.625rem] whitespace-nowrap"
+                  className="font-mono text-[0.75rem] whitespace-nowrap"
                   style={{ color: c.on ? 'var(--ink-muted)' : 'var(--line-strong)' }}
                 >
                   {c.k} {active.live?.[i] ?? '—'}
@@ -347,7 +347,7 @@ export function MetricsPanel({
           </div>
           <div className="relative min-h-0 flex-1">
             {!liveData && (
-              <div className="absolute inset-0 z-10 flex items-center justify-center px-2 text-center font-mono text-[0.6875rem] text-muted-foreground/80">
+              <div className="absolute inset-0 z-10 flex items-center justify-center px-2 text-center text-[0.8125rem] text-ink-soft">
                 {simMode ? t('common:metrics.simData') : t('common:metrics.noLiveData')}
               </div>
             )}
@@ -365,7 +365,7 @@ export function MetricsPanel({
         ? createPortal(
             <div
               data-testid="metric-tooltip"
-              className="pointer-events-none fixed z-50 grid gap-y-0.5 rounded-md bg-[rgba(23,33,47,0.96)] px-2 py-1.5 font-mono text-[0.6875rem] leading-[1.3] text-[#dfe6ee] shadow-lg ring-1 ring-white/10"
+              className="pointer-events-none fixed z-50 grid gap-y-0.5 rounded-md bg-[rgba(23,33,47,0.96)] px-2 py-1.5 font-mono text-[0.75rem] leading-[1.3] text-[#dfe6ee] shadow-lg ring-1 ring-white/10"
               style={{
                 left: hover.left,
                 top: hover.top,
@@ -374,7 +374,7 @@ export function MetricsPanel({
                   : `translate(0.75rem, ${hover.flipY ? 'calc(-100% - 0.75rem)' : '0.75rem'})`,
               }}
             >
-              <div className="text-[0.625rem] font-semibold text-white">
+              <div className="text-[0.75rem] font-semibold text-white">
                 {hover.title}
                 {active ? (
                   <span className="ml-1 font-normal text-[#9aa6b6]">{active.unit}</span>

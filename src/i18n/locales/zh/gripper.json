@@ -21,6 +21,7 @@
   },
   "source": {
     "label": "标定来源",
+    "section": "标定与硬件",
     "measured": "实测标定",
     "template": "标称模板（从未实测）",
     "factory": "出厂标定（回退）",

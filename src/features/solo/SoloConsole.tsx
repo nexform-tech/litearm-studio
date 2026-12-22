@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { readStoredMetricsVisible, storeMetricsVisible } from '@/lib/arm/metricsVisibility'
+import { setReplayActive, useReplayActive } from '@/lib/arm/consoleStatus'
 import { useSoloState } from './useSoloState'
 import { PreviewPanel } from './PreviewPanel'
 import { PosePanel } from './PosePanel'
@@ -28,7 +29,8 @@ export function SoloConsole() {
     storeMetricsVisible(showMetrics)
   }, [showMetrics])
   // 示教轨迹回放进行中：锁定其它运动入口（回零/就绪姿态/零重力、关节与笛卡尔点动/路点）。
-  const [replayActive, setReplayActive] = useState(false)
+  // 放共享 store：顶栏状态 chip 据此显示「已使能 · 回放中」，不放按钮下方的提示条。
+  const replayActive = useReplayActive()
   const jogTabs: SegItem[] = [
     { key: 'joint', label: t('solo:submodes.joint'), active: jogMode === 'joint', onClick: () => setJogMode('joint') },
     { key: 'cartesian', label: t('solo:submodes.cartesian'), active: jogMode === 'cartesian', onClick: () => setJogMode('cartesian') },
@@ -69,7 +71,6 @@ export function SoloConsole() {
         <ControlBar
           enabled={vm.driveEnergized}
           toggleEnable={vm.toggleEnable}
-          faultReason={vm.faultReason}
           reset={vm.resetArm}
           clearFault={vm.clearFault}
           zeroJoints={vm.zeroJoints}
@@ -186,7 +187,7 @@ export function SimModeBanner() {
   return (
     <div className="flex items-center gap-2 rounded-xl border border-warn-line bg-warn-soft px-3.5 py-2.5">
       <div className="size-2 flex-none rounded-full bg-[#f5a524]" />
-      <div className="text-[0.8125rem] font-medium text-warn">
+      <div className="text-[0.875rem] font-medium text-warn">
         {t('simBanner')}
       </div>
     </div>

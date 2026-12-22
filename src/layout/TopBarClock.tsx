@@ -46,7 +46,7 @@ export function TopBarClock() {
       <span className="font-mono text-sm font-bold text-foreground">{clock}</span>
       {/* 跟随系统时不加后缀：那就和系统时钟一致，多一段反而占地方。 */}
       {settings.timeZone !== null ? (
-        <span data-testid="topbar-clock-offset" className="font-mono text-[0.6875rem] text-muted-foreground">
+        <span data-testid="topbar-clock-offset" className="font-mono text-[0.75rem] text-muted-foreground">
           {offset}
         </span>
       ) : null}

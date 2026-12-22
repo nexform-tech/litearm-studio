@@ -28,6 +28,47 @@
   "portAuto": "Auto-detect",
   "portPickerHint": "Serial port to connect on. Auto-detect uses the port the daemon last connected on, then discovery. Locked while connected: disconnect first to change it.",
   "statusOffline": "Controller offline (displaying cached/offline data)",
+  "alert": {
+    "title": "Alerts",
+    "count": "{{count}} active",
+    "hint": "What to do",
+    "viewLogs": "View logs",
+    "justNow": "Just now",
+    "dismiss": "Dismiss this item",
+    "source": {
+      "link": "Link",
+      "device": "Device",
+      "op": "Command"
+    },
+    "state": {
+      "offline": "Device offline",
+      "disabled": "Not enabled",
+      "enabledIdle": "Enabled · Idle",
+      "enabledMoving": "Enabled · Moving",
+      "enabledReplay": "Enabled · Replaying",
+      "enabledOnly": "Enabled",
+      "zeroGravity": "Enabled · Zero gravity",
+      "zeroGravityOnly": "Zero gravity",
+      "stopped": "Stopped"
+    },
+    "link": {
+      "down": "Link disconnected",
+      "downBody": "The connection to the arm was lost. Check the USB cable and device power, then reconnect.",
+      "reconnecting": "Reconnecting",
+      "reconnectingBody": "The connection dropped and the local daemon is trying to reconnect. If it stays here, check the USB cable, device power and the local daemon.",
+      "reconnectingFootnote": "Device state is unknown while reconnecting; this clears once connected or turns into Connection Failed.",
+      "connectFailedBody": "Communication with the arm failed. Check the USB connection, device power and the local daemon.",
+      "portRejected": "Port change rejected"
+    },
+    "actions": {
+      "reconnect": "Reconnect",
+      "retryConnect": "Retry",
+      "disconnect": "Disconnect",
+      "activate": "Activate"
+    },
+    "opFailed": "{{op}} failed",
+    "operationFootnote": "Command failures stay until the next successful command or until you dismiss them with ×."
+  },
   "enabled": "Enabled",
   "disabled": "Disabled",
   "enable": "Enable",
@@ -168,7 +209,7 @@
     "licenseUnsupportedFormat": "The license file is newer than this host application: upgrade it, or use a license that matches",
     "licenseUidMismatch": "This license belongs to a different machine: use the one issued for this arm's UID",
     "gripperNotConnected": "Gripper is not connected: connect it on the gripper page first",
-    "gripperNotEnabled": "Gripper is not enabled — press Enable on the gripper panel first",
+    "gripperNotEnabled": "Gripper is not enabled — enable it first",
     "gripperLinkError": "The gripper's CAN interface is unavailable: {{message}}",
     "gripperFaultActive": "The gripper drive reports a fault: {{message}} — clear it once the cause is gone",
     "gripperCalibration": "The gripper's calibration does not allow this: {{message}}",

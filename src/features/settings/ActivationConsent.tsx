@@ -60,14 +60,14 @@ export function ActivationConsentDialog({
               <span className="text-xs font-semibold text-foreground">
                 {t(`settings:activation.${item.what}`)}
               </span>
-              <span className="text-[0.71875rem] leading-relaxed text-muted-foreground">
+              <span className="text-[0.78125rem] leading-relaxed text-muted-foreground">
                 {t(`settings:activation.${item.why}`)}
               </span>
             </li>
           ))}
         </ul>
 
-        <p className="text-[0.71875rem] leading-relaxed text-muted-foreground">
+        <p className="text-[0.78125rem] leading-relaxed text-muted-foreground">
           {t('settings:activation.consentFooter')}{' '}
           <a
             href={PRIVACY_URL}

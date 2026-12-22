@@ -43,12 +43,12 @@ export function PosePanel({
   return (
     <Card className="flex-none gap-2 rounded-[0.875rem] px-3.5 py-3">
       <div className="flex items-start justify-between gap-2">
-        <div className="flex items-center gap-1.5 text-[0.90625rem] font-semibold text-foreground">
+        <div className="flex items-center gap-1.5 text-[1rem] font-semibold text-foreground">
           <Gauge className="size-4 text-primary" />
           {t('solo:pose.title')}
         </div>
         {cartPose && cartPoseNotice ? (
-          <div className="text-right text-[0.6875rem] leading-tight text-warn">
+          <div className="text-right text-[0.75rem] leading-tight text-warn">
             {t(cartPoseNotice)}
           </div>
         ) : null}
@@ -58,7 +58,7 @@ export function PosePanel({
         {cartPose ? (
           <PoseColumn items={cartPose} labelOf={(row) => `${row.k}:`} />
         ) : (
-          <div className="flex items-center px-2 text-center text-[0.71875rem] leading-relaxed text-muted-foreground">
+          <div className="flex items-center px-2 text-center text-[0.78125rem] leading-relaxed text-muted-foreground">
             {t(cartPoseHintKey ?? cartHintKey ?? 'solo:cartesian.poseUnavailable')}
           </div>
         )}
@@ -80,11 +80,11 @@ function PoseColumn({
         <div key={p.k} className="flex min-h-0 items-center justify-between border-b border-dashed py-[0.1875rem]">
           <div className="flex items-center gap-1.5">
             <div className="size-1.5 rounded-full bg-muted-foreground" />
-            <div className="font-mono text-[0.78125rem] text-muted-foreground">{labelOf(p, i)}</div>
+            <div className="font-mono text-[0.84375rem] text-muted-foreground">{labelOf(p, i)}</div>
           </div>
-          <div className="font-mono text-[0.8125rem] font-semibold text-foreground">
+          <div className="font-mono text-[0.875rem] font-semibold text-foreground">
             {p.v}
-            <span className="ml-[0.1875rem] text-[0.65625rem] text-muted-foreground">{p.u}</span>
+            <span className="ml-[0.1875rem] text-[0.71875rem] text-muted-foreground">{p.u}</span>
           </div>
         </div>
       ))}

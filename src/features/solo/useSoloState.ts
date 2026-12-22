@@ -4,6 +4,8 @@ import { toast } from 'sonner'
 import type { PadCell } from '../../components/DirectionPad'
 import type { SegItem } from '../../components/SegmentedControl'
 import { armClient, formatArmError, isMotionSuperseded, useArmConnection, useArmState, useArmMetrics, type Pose6, type SeriesSample } from '@/lib/arm'
+import { setOpError, useOpError } from '@/lib/arm/consoleStatus'
+import { isActivationRequiredError } from '@/lib/arm/errors'
 import { DEFAULT_JOINT_COUNT, resolveJointCount } from '@/lib/arm/axes'
 import { jogPose, rpyToMat3, mat3ToRpy, type Mat3 } from '@/lib/arm/geometry'
 import {
@@ -326,16 +328,20 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
 
   // 最近一次失败的机械臂指令。此前这些错误只进 console，界面上只剩一个说不清缘由的故障灯。
   // 存的是**词条名**（`solo:ops.*` / `solo:controlBar.*`），不是翻好的那一句：这条记录会
-  // 一直挂在故障灯旁边，存句子就等于把出错那一刻的语言冻在里面。
-  const [lastError, setLastError] = useState<
-    { opKey: string; opVars?: Record<string, unknown>; msg: string } | null
-  >(null)
+  // 一直挂在顶栏报警区里，存句子就等于把出错那一刻的语言冻在里面。
+  // 放模块级 store（而不是 useState）：顶栏不一定和控制页同时挂载，切页后报警要还在。
+  const lastError = useOpError()
   const reportError = useCallback((opKey: string, err: unknown, vars?: Record<string, unknown>) => {
     // 被更新目标接管的旧运动不是失败：它晚到的超时/拒绝不该弹红框。
     if (isMotionSuperseded(err)) return
     console.error(`${opKey} failed`, err)
     const msg = formatArmError(err)
-    setLastError({ opKey, opVars: vars, msg })
+    setOpError({
+      opKey,
+      opVars: vars,
+      msg,
+      action: isActivationRequiredError(err) ? 'activate' : undefined,
+    })
     toast.error(t('common:errors.opFailed', { op: t(opKey, vars), message: msg }), {
       id: `solo-error-${opKey}`,
     })
@@ -360,7 +366,7 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
       }
       return job.send(next)
         .then(() => {
-          setLastError(null)
+          setOpError(null)
           // RPC 落地可能早于下一帧 20 Hz 广播。先把实测数组钉到目标上，再撤保持，
           // 否则这一帧会显示广播里还没跟上的旧角度，滑块闪一下再回去。
           setS((p) => ({ ...p, jointPct: next }))
@@ -580,7 +586,7 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
           // 点动也是运动指令：这一段走完就说明规划链路是通的，上一次失败（例如固件多发了
           // 一条 0x4E，已按脱同步报过错）的红框必须跟着消失 —— 否则操作员会一直以为它还没好。
           // 只认**当前这一代**：新一次点动已经接管时，上一代迟到的成功不能抹掉新一代的失败。
-          if (gen === jogGenRef.current) setLastError(null)
+          if (gen === jogGenRef.current) setOpError(null)
           if (!jogHoldingRef.current || gen !== jogGenRef.current) break
         }
       } catch (err) {
@@ -844,7 +850,7 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
     const action = target === '零重力' ? armClient.zeroGStart() : armClient.zeroGStop()
     return action.then(
       () => {
-        setLastError(null)
+        setOpError(null)
         return true
       },
       (err) => {
@@ -954,10 +960,10 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
     // 早已本地化，两边对不上。
     const label = t('solo:pose.jointLabel', { n: i + 1 })
     const DOT = {
-      ok: { c: 'var(--ok)', r: 'rgba(18,161,80,0)', t: `${label} · ${t('solo:jointSpace.dotOk')}` },
-      move: { c: '#3b82f6', r: 'rgba(59,130,246,.22)', t: `${label} · ${t('solo:jointSpace.dotMoving')}` },
-      warn: { c: '#f5a524', r: 'rgba(245,165,36,.25)', t: `${label} · ${t('solo:jointSpace.dotFault')}` },
-      off: { c: 'var(--line-strong)', r: 'rgba(0,0,0,0)', t: `${label} · ${t('solo:jointSpace.dotOff')}` },
+      ok: { c: 'var(--ok)', t: `${label} · ${t('solo:jointSpace.dotOk')}` },
+      move: { c: '#3b82f6', t: `${label} · ${t('solo:jointSpace.dotMoving')}` },
+      warn: { c: '#f5a524', t: `${label} · ${t('solo:jointSpace.dotFault')}` },
+      off: { c: 'var(--line-strong)', t: `${label} · ${t('solo:jointSpace.dotOff')}` },
     }[st]
     return {
       key: i,
@@ -965,7 +971,6 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
       val: toRad(pct, i).toFixed(3),
       pct,
       dot: DOT.c,
-      dotRing: `0 0 0 0.1875rem ${DOT.r}`,
       dotTitle: DOT.t,
     }
   })
@@ -1174,7 +1179,7 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
         if (!connected) return
         armClient
           .disable()
-          .then(() => setLastError(null))
+          .then(() => setOpError(null))
           .catch((err) => reportError('solo:controlBar.disable', err))
         return
       }
@@ -1183,7 +1188,7 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
       armClient
         .clearFaults()
         .then(() => armClient.enable())
-        .then(() => setLastError(null))
+        .then(() => setOpError(null))
         .catch((err) => reportError('solo:controlBar.enable', err))
     },
     fault: s.real ? realJointFault || realStateFault : s.fault,
@@ -1208,7 +1213,7 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
     clearFault: () => {
       if (!ensureRealConnected()) return
       update({ fault: false })
-      setLastError(null)
+      setOpError(null)
       armClient.clearFaults().catch((err) => reportError('solo:controlBar.clearFault', err))
     },
     /** 复位：复位控制器（`reset` 0x14）。SDK 的措辞是 "clear faults + re-anchor"
@@ -1216,7 +1221,7 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
     resetArm: () => {
       if (!ensureRealConnected()) return
       update({ fault: false })
-      setLastError(null)
+      setOpError(null)
       // reset 会把轨迹参考重新锚定到当前位姿；在途的滑条目标已经失效，不能留到
       // 下一次拖动时再被当成其余轴的基准（那会把整条臂带回重置前的目标）。
       clearJointTarget()
@@ -1266,7 +1271,7 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
         armClient
           .movejSync(target, HOME_SYNC_SPEED)
           .then(() => {
-            setLastError(null)
+            setOpError(null)
             // 界面以为还在途，但这条 `movej_sync` 恰好被接受了：臂已经回零，
             // 排队中的滑条目标和在途目标都已失效，不能等它们回来再覆盖回零。
             // 被拒（绝大多数情况）时上面那个目标保留不动。
@@ -1369,7 +1374,7 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
       }
       try {
         await armClient.movel(target as Pose6, s.speed / 100)
-        setLastError(null)
+        setOpError(null)
       } catch (err) {
         reportError('solo:ops.cartesianMovel', err)
       }
@@ -1416,10 +1421,10 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
         if (unsettled) {
           const msg = t('solo:cartesian.waypoints.notSettled')
           toast.warning(msg, { id: 'solo-path-not-settled' })
-          setLastError({ opKey: 'solo:ops.cartesianPath', msg })
+          setOpError({ opKey: 'solo:ops.cartesianPath', msg })
           return { ok: true, settled: false }
         }
-        setLastError(null)
+        setOpError(null)
         return { ok: true, settled: true }
       } catch (err) {
         reportError('solo:ops.cartesianPath', err)
@@ -1450,7 +1455,7 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
         // 同一类错误的成功必须把它清掉：否则「读取位姿失败」会一直挂在故障灯旁边，
         // 哪怕紧接着这次读取已经成功。只清这条读操作自己的错误 —— 读通了不代表运动
         // 链路恢复，一次成功的读取不能抹掉「运动失败」那个更重的结论。
-        setLastError((prev) => (prev?.opKey === 'solo:ops.readTcpPose' ? null : prev))
+        setOpError((prev) => (prev?.opKey === 'solo:ops.readTcpPose' ? null : prev))
         return {
           pos: [pose[0], pose[1], pose[2]] as [number, number, number],
           rpy: [pose[3], pose[4], pose[5]] as [number, number, number],

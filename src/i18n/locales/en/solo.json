@@ -227,6 +227,7 @@
       "title": "Waypoint list",
       "record": "Record current",
       "replace": "Replace selected",
+      "replaceTarget": "Replace #{{index}}",
       "replaceHint": "Overwrite the selected waypoint with the target pose above",
       "run": "Run waypoints",
       "runBusy": "Running...",
@@ -236,6 +237,7 @@
       "up": "Move up",
       "down": "Move down",
       "load": "Load",
+      "loaded": "Loaded",
       "count": "{{count}}/32",
       "emptyWarning": "Record at least one waypoint first",
       "limitWarning": "A path can contain at most 32 waypoints",
@@ -285,13 +287,13 @@
     "releaseOnly": "Send on Release",
     "releaseOnlyTitle": "Send the command immediately when the slider is released, without pressing Send",
     "jogPlus": "{{joint}} positive direction",
+    "jogMinusTitle": "{{joint}} negative direction: hold to jog continuously (speed capped at {{pct}}%)",
+    "jogPlusTitle": "{{joint}} positive direction: hold to jog continuously (speed capped at {{pct}}%)",
     "jogMinus": "{{joint}} negative direction",
     "dotOk": "Normal",
     "dotMoving": "Moving",
     "dotFault": "Fault",
-    "dotOff": "Not enabled",
-    "jogCap": "Jog cap {{pct}}%",
-    "jogCapTitle": "Hold-to-jog is capped at {{pct}}% of rated joint speed; the actual jog speed is the lower of the speed slider and this cap"
+    "dotOff": "Not enabled"
   },
   "preview": {
     "title": "3D Live Preview",

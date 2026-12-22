@@ -22,7 +22,7 @@ import { Toggle } from '@/components/ui/toggle'
  *  ⚠ 宽度是这一行最容易翻车的地方，加了图标之后更紧：中间列最窄只有 23rem（368px），
  *  扣掉卡片内边距与列间距后 3 列每颗只剩约 110px，而「就绪姿态」那颗现在是分段按钮
  *  （主按钮 + 1.5rem 下拉箭头），英文 "Ready Pose" 加图标和箭头要 ~122px，3 列放不下。
- *  所以列数分三档：卡片窄于 36rem 走 2 列（每颗约 168px），`@[36rem]` 起 3 列两行，
+ *  所以列数分三档：卡片窄于 34rem 走 2 列（每颗约 168px），`@[34rem]` 起 3 列两行，
  *  `@[52rem]` 起才摊平成一整行 6 列。判据挂在**卡片自己的宽度**上
  *  （容器查询 `@container`，见下面 Card），不是视口断点：中间列宽随左右两列的 clamp 变，
  *  视口宽推不出这一行到底有多少地方。
@@ -37,11 +37,10 @@ import { Toggle } from '@/components/ui/toggle'
  *  改字号、改横排为竖排或改按钮文案之前，先把两种语言都在中间列最窄的窗口下量一遍 ——
  *  门槛按英文最宽那颗算，不是按中文估的。 */
 const BIG_BUTTON =
-  'h-11! w-full min-w-0 cursor-pointer gap-1.5! rounded-[0.6875rem]! px-1! text-[0.8125rem]! font-semibold!'
+  'h-11! w-full min-w-0 cursor-pointer gap-1.5! rounded-[0.6875rem]! px-1! text-[1rem]! font-semibold!'
 
-/** 按钮图标统一尺寸：base 的 `[&_svg:not([class*='size-'])]:size-4`（1rem）对这颗 11px 的
- *  标签偏大，带上 `size-3.5` 这个类正好让那条规则让位（选择器靠 `class*=size-` 判断）。 */
-const ICON = 'size-3.5 flex-none'
+/** 按钮图标统一尺寸：与标签同高（1rem），按钮外框尺寸不变，只放大图标和字。 */
+const ICON = 'size-4 flex-none'
 
 /** 使能开关：按下 = 机械臂已使能，这时它才是这一行**唯一**的实心按钮 —— `--ok-solid` 实心绿、
  *  文字与图标反白，一眼看出"这台臂现在带电、在持位"。其余五颗（含「复位」）都走 outline 变体，
@@ -70,7 +69,6 @@ const ZERO_G_BUTTON = cn(
 export function ControlBar({
   enabled,
   toggleEnable,
-  faultReason,
   reset,
   clearFault,
   zeroJoints,
@@ -86,7 +84,6 @@ export function ControlBar({
 }: {
   enabled: boolean
   toggleEnable: () => void
-  faultReason: string | null
   /** 复位控制器（`reset`）：清锁存故障并把轨迹参考重新锚定到当前位姿。 */
   reset: () => void
   /** 清除故障（`clear_faults`）：只清驱动器 RAM 里的锁存故障位。 */
@@ -186,11 +183,11 @@ export function ControlBar({
           故障恢复的挨着故障恢复的，靠顺序分组，不加分隔线。
           零重力不再和「位置」配对成预览卡片下方的模式页签：它是一颗可以反复开关的按钮，
           再按一下就是退出，页签里的「位置」项因此没有存在的必要。
-          列数分三档（见 BIG_BUTTON 上的宽度账）：卡片窄时 2 列，`@[36rem]` 起 3 列两行，
+          列数分三档（见 BIG_BUTTON 上的宽度账）：卡片窄时 2 列，`@[34rem]` 起 3 列两行，
           够宽（`@[52rem]`）起 6 列一行。 */}
       <div
         data-testid="control-bar-actions"
-        className="grid grid-cols-2 gap-1.5 @[36rem]:grid-cols-3 @[52rem]:grid-cols-6"
+        className="grid grid-cols-2 gap-1.5 @[34rem]:grid-cols-3 @[52rem]:grid-cols-6"
       >
         <Toggle
           variant="outline"
@@ -323,7 +320,7 @@ export function ControlBar({
           {saveDisabled && saveDisabledTitle ? (
             <p
               data-testid="ready-pose-blocked-reason"
-              className="rounded-[0.5rem] bg-info-soft px-2.5 py-1.5 text-[0.78125rem] leading-[1.4] text-[var(--info)]"
+              className="rounded-[0.5rem] bg-info-soft px-2.5 py-1.5 text-[0.84375rem] leading-[1.4] text-[var(--info)]"
             >
               {saveDisabledTitle}
             </p>
@@ -332,7 +329,7 @@ export function ControlBar({
             <p
               role="alert"
               data-testid="ready-pose-error"
-              className="rounded-[0.5rem] bg-danger-soft px-2.5 py-1.5 text-[0.78125rem] leading-[1.4] text-danger"
+              className="rounded-[0.5rem] bg-danger-soft px-2.5 py-1.5 text-[0.84375rem] leading-[1.4] text-danger"
             >
               {saveError}
             </p>
@@ -422,21 +419,6 @@ export function ControlBar({
         </DialogContent>
       </Dialog>
 
-      {motionLocked ? (
-        <div
-          data-testid="control-bar-motion-locked"
-          className="flex items-start gap-1.5 rounded-[0.5rem] bg-info-soft px-2.5 py-1.5 text-[0.75rem] leading-[1.4] text-[var(--info)]"
-        >
-          <span>{lockedTitle}</span>
-        </div>
-      ) : null}
-
-      {faultReason ? (
-        <div className="flex items-start gap-1.5 rounded-[0.5rem] bg-danger-soft px-2.5 py-1.5 text-[0.78125rem] leading-[1.4] text-danger">
-          <TriangleAlert size="0.875rem" className="mt-px shrink-0" />
-          <span>{faultReason}</span>
-        </div>
-      ) : null}
     </Card>
   )
 }

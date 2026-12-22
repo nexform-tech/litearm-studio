@@ -17,7 +17,6 @@ function renderBar(overrides: Partial<Parameters<typeof ControlBar>[0]> = {}) {
   const props: Parameters<typeof ControlBar>[0] = {
     enabled: false,
     toggleEnable: vi.fn(),
-    faultReason: null,
     reset: vi.fn(),
     clearFault: vi.fn(),
     zeroJoints: vi.fn(),
@@ -126,7 +125,8 @@ describe('ControlBar action row', () => {
     expect(zeroG.title).toBe(locked)
     expect(home.title).toBe(locked)
     expect(ready.title).toBe(locked)
-    expect(screen.getByTestId('control-bar-motion-locked').textContent).toContain(locked)
+    // 回放锁定改由顶栏状态 chip 显示，按钮下方不再出现会撑高的提示条（见 TopBarStatus）。
+    expect(screen.queryByTestId('control-bar-motion-locked')).toBeNull()
 
     fireEvent.click(zeroG)
     fireEvent.click(home)
