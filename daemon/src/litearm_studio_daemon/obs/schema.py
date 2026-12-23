@@ -153,6 +153,7 @@ def is_severity_at_least(severity: str, minimum: str) -> bool:
 KIND_SESSION: Final[str] = "session"
 KIND_COMMAND: Final[str] = "command"
 KIND_GRIPPER: Final[str] = "gripper"
+KIND_TELEOP: Final[str] = "teleop"
 KIND_FIRMWARE: Final[str] = "firmware"
 KIND_SYSTEM: Final[str] = "system"
 #: 状态采样 —— 与事件同一套字段的**数值**记录 (`state.sample`)。放进来是为了让采样
@@ -160,7 +161,8 @@ KIND_SYSTEM: Final[str] = "system"
 KIND_SAMPLE: Final[str] = "sample"
 
 KINDS: Final[Tuple[str, ...]] = (
-    KIND_SESSION, KIND_COMMAND, KIND_GRIPPER, KIND_FIRMWARE, KIND_SYSTEM, KIND_SAMPLE,
+    KIND_SESSION, KIND_COMMAND, KIND_GRIPPER, KIND_TELEOP, KIND_FIRMWARE,
+    KIND_SYSTEM, KIND_SAMPLE,
 )
 
 #: Every event the daemon can emit, as (name, kind, default severity, summary).
@@ -250,6 +252,20 @@ EVENTS: Final[Tuple[Tuple[str, str, str, str], ...]] = (
      "夹爪驱动故障"),
     ("gripper.busy", KIND_GRIPPER, "DEBUG",
      "夹爪忙碌状态变化"),
+
+    # -- isomorphic teleoperation (#294)
+    ("teleop.log", KIND_TELEOP, "INFO",
+     "同构遥操 worker 日志"),
+    ("teleop.started", KIND_TELEOP, "INFO",
+     "同构遥操已启动"),
+    ("teleop.stopped", KIND_TELEOP, "INFO",
+     "同构遥操已停止"),
+    ("teleop.failed", KIND_TELEOP, "ERROR",
+     "同构遥操启动失败"),
+    ("teleop.estop", KIND_TELEOP, "INFO",
+     "同构遥操急停"),
+    ("teleop.crashed", KIND_TELEOP, "ERROR",
+     "同构遥操 worker 意外退出"),
 
     # -- daemon/transport
     ("daemon.ws.connected", KIND_SYSTEM, "DEBUG",
@@ -362,6 +378,13 @@ GRIPPER_LOG: Final[str] = "gripper.log"
 GRIPPER_ALERT: Final[str] = "gripper.alert"
 GRIPPER_FAULT: Final[str] = "gripper.fault"
 GRIPPER_BUSY: Final[str] = "gripper.busy"
+
+TELEOP_LOG: Final[str] = "teleop.log"
+TELEOP_STARTED: Final[str] = "teleop.started"
+TELEOP_STOPPED: Final[str] = "teleop.stopped"
+TELEOP_FAILED: Final[str] = "teleop.failed"
+TELEOP_ESTOP: Final[str] = "teleop.estop"
+TELEOP_CRASHED: Final[str] = "teleop.crashed"
 
 WS_CONNECTED: Final[str] = "daemon.ws.connected"
 WS_REJECTED: Final[str] = "daemon.ws.rejected"

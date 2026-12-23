@@ -28,6 +28,7 @@
   "kind.session": "Connection",
   "kind.command": "Commands",
   "kind.gripper": "Gripper",
+  "kind.teleop": "Teleoperation",
   "kind.firmware": "Firmware",
   "kind.system": "Daemon",
   "kind.sample": "Samples",

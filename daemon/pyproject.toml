@@ -90,5 +90,15 @@ where = ["src"]
 # must ship inside the wheel too, not only in the PyInstaller/deb artifacts, or a
 # plain `pip install` would silently fall back to litegrip's own copy — whose
 # numbers track the pinned SDK version rather than this console's choice.
-litearm_studio_daemon = ["py.typed", "gripper/factory_calibration.json",
-                         "tuning/catalog_data.json"]
+litearm_studio_daemon = [
+    "py.typed",
+    "gripper/factory_calibration.json",
+    "tuning/catalog_data.json",
+    "teleop/VENDORED.md",
+]
+"litearm_studio_daemon.teleop.litegrip" = [
+    "*.json", "py.typed", "LICENSE", "VENDORED.md",
+]
+"litearm_studio_daemon.teleop.ref._vendor.litearm" = [
+    "py.typed", "LICENSE", "VENDORED.md",
+]

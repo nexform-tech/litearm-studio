@@ -289,6 +289,17 @@ The VR page mirrors the VR control chain (headset → `litearm-vr-bridge` → IK
 - **Link configuration**: the bridge's editable settings (machine, mounting, following, bridge service, safety) with source and when each change takes effect;
 - **Device ownership**: while the bridge is available the arm serial and the gripper CAN port reported by the bridge belong to VR (the daemon holds the lease on the bridge's behalf; the gripper port is claimed as soon as a bridge snapshot reports it). Manual **Connect** is refused with the current holder and needs an explicit **Take over**; taking over stops VR teleoperation, releases the bridge processes and hands the device to manual control. Starting VR teleoperation while manual control holds the arm or the gripper likewise needs **Take over & start**. If the bridge is unavailable the daemon falls back to normal USB auto-discovery; `--no-vr` disables the VR channel and bridge management.
 
+### 3.10 Isomorphic teleoperation (`/teleop`)
+
+The Teleop page runs the leader/follower (isomorphic) teleoperation stack inside Studio. The daemon supervises the reference workers as child processes and keeps exclusive device leases, so no other page or standalone process can open the same CDC port or CAN bus.
+
+- **Leader–Follower Link**: shows the leader/follower endpoints, publish/receive rate, frames sent/received, subscriber matching, frame age and watchdog trips;
+- **Leader / Follower Arm**: connection, firmware, mode and a per-joint table (q, dq, torque, MOS/coil temperature, err). `err != 1` is highlighted;
+- **Arm Teleoperation**: choose the leader CDC port and follower CDC port (by serial number; leave one side empty for a split-machine setup, or leave both empty in `--fake`), leader IP (used by the follower, default loopback), arm ID, and tick the safety confirmation. **Start arm teleop** starts the selected side(s); **Stop teleop** stops forwarding and holds the follower in place with `movej` (never disables). **E-STOP** (top bar, also Studio's global STOP while teleop owns the arm) disables all axes;
+- **Gripper Teleoperation**: independent from the arm link — choose the leader/follower gripper CAN channels (separate buses), leader IP, gripper ID, optional align and follower torque limit (0 = off; non-zero = hold at the bounded torque). Start/stop independently;
+- **Session Events**: worker log lines (watchdog trips, link state, faults) are shown here and written to the daemon's JSONL log;
+- **Device ownership**: if manual control or another owner holds a selected device, starting is refused with the current holder; use **Take over & start** to release it safely first. Workers are stopped and their leases released when teleop stops or Studio exits.
+
 ---
 
 ## 4. Logs

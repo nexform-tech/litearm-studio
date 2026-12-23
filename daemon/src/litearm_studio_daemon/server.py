@@ -47,11 +47,13 @@ from starlette.types import Scope
 from . import (__version__, display_settings_store, logread, netports, obs,
                ownership, ports, ready_pose_store, trajectory_store, ui_language,
                updates, waypoint_store, window)
-from .errors import (UpdateInProgressError, UpdateRequiredError,
-                     VrBridgeUnreachableError, error_to_dict)
+from .errors import (UnknownCommandError, UpdateInProgressError,
+                     UpdateRequiredError, VrBridgeUnreachableError,
+                     error_to_dict)
 from .statemap import jsonable
 from .session import (ENERGY_DOWN_COMMANDS, READ_COMMANDS, TAKEOVER_COMMANDS,
                       Session, is_gripper_command, joint_move_timeout_s)
+from .teleop.session import TeleopError, TeleopSession
 from .trajectory_replay import (TRAJECTORY_MAX_SPEED, TRAJECTORY_MIN_SPEED,
                                 TRAJECTORY_RECORD_TIMEOUT_S,
                                 TRAJECTORY_TIMEOUT_HEADROOM_S)
@@ -344,6 +346,19 @@ def _vr_refusal_message(value: Any) -> str:
             return f"桥拒绝了这次动作（{value['code']}）"
     return "桥没有接受这次动作"
 
+def _teleop_list_arms() -> List[Dict[str, str]]:
+    """候选 CDC 臂口 (带 USB 序列号 —— 同型号两条臂必须按序列号区分)。"""
+    out: List[Dict[str, str]] = []
+    seen = set()
+    for device in ports.list_serial_ports():
+        serial = ports.serial_for_port(device) or ""
+        label = f"{device} · S/N {serial}" if serial else device
+        if device in seen:
+            continue
+        seen.add(device)
+        out.append({"device": device, "serial": serial, "label": label})
+    return out
+
 
 def _is_gripper_frame(raw: str) -> bool:
     """这条上行帧是不是夹爪命令 —— 走夹爪自己的有序队列，不等臂运动。
@@ -476,6 +491,9 @@ class Daemon:
         self._manual_gripper_device: Optional[ownership.Device] = None
         self._manual_gripper_lease: Optional[ownership.Lease] = None
         self._gripper_connect_pending = False
+        #: 事件循环引用 —— 必须在任何监听器注册之前赋好：所有权 / 会话事件的
+        #: 监听器可能在本对象构造期间就出发，`broadcast_threadsafe` 要读它。
+        self.loop: Optional[asyncio.AbstractEventLoop] = None
         #: VR 通道 —— 桥是**另一台进程**, 这条会话只订它的快照、发它的动作。
         #: `None` = 本进程不带 VR（`--no-vr`, 或没有 zenoh）。
         self.vr = vr
@@ -510,6 +528,11 @@ class Daemon:
             vr.add_listener(self._on_vr_event)
             if self._vr_reserved and not bool(getattr(session, "fake", False)):
                 self._preclaim_vr_devices()
+        #: 同构主从遥操 (#294) —— 受管子进程 + 租约 + 状态帧。
+        self.teleop = TeleopSession(
+            registry=self.ownership, net_ports=self.net_ports,
+            fake=bool(getattr(session, "fake", False)),
+            on_event=self._on_teleop_event, on_obs=self._on_teleop_obs)
         #: 桌面自己的语言列表 (`ui_language.desktop_languages`), 由
         #: `/api/ui-language.js` 交给页面, 也在 `/api/health` 里如实显示。
         #: 空 = 认不出来 (非 Linux, 或环境里没有可用的 locale), 页面退回 navigator。
@@ -526,7 +549,6 @@ class Daemon:
         #: `origin_allowed` 自己认, 不在这里重复。
         self.allow_origins = frozenset(allow_origins)
         self.clients: List[_Client] = []
-        self.loop: Optional[asyncio.AbstractEventLoop] = None
         #: 已广播的结构化记录条数 (单调递增, 也是 `log` 帧的 `seq`)。
         self._log_seq = 0
         #: 因某个客户端队列满而丢掉的 log 帧数 (全局累计)。
@@ -902,6 +924,14 @@ class Daemon:
                     or snap.get("owner") == "vr"):
                 self._sync_vr_devices_from_snapshot()
         self.broadcast_threadsafe(event)
+
+    # ------------------------------------------------------------ 同构遥操 (#294)
+    def _on_teleop_event(self, frame: dict) -> None:
+        self.broadcast_threadsafe(frame)
+
+    def _on_teleop_obs(self, event: str, body: str, level: Optional[str],
+                       worker: Optional[str], fields: dict) -> None:
+        obs.log(level or "INFO", event, body=body, fields=fields)
 
     # ------------------------------------------------------------ 会话事件 → WS
     def _on_session_event(self, event: dict) -> None:
@@ -1370,6 +1400,8 @@ class Daemon:
                     await self._send_direct(ws, client, {
                         "t": "vr_state", "stamp": 0.0, "arm": arm_id, "state": snap,
                     })
+            # 同构遥操快照 (含当前 worker 状态与最近事件) —— 新接入的页面立刻有得看。
+            await self._send_direct(ws, client, self.teleop.status())
             # 所有权快照 (issue #334): 页面据此决定自动连接能不能发、哪些动作要禁用。
             await self._send_direct(ws, client, ownership_frame(self.ownership.snapshot()))
             self.clients.append(client)
@@ -1690,6 +1722,28 @@ class Daemon:
             })
             return
 
+        # 同构遥操 (#294): `teleop.` 前缀落在 daemon 监督的 worker 子进程。
+        if method.startswith("teleop."):
+            await self._run_teleop_command(ws, client, mid, method, params, trace_id)
+            return
+
+        # 同构遥操占着机械臂时, 全局 STOP/estop 走遥操的急停旁路 (全失能) ——
+        # 它和手动会话不是同一个进程, 不能落到「未连接」上。
+        if method == "estop" and self.teleop.arm_running():
+            value = await asyncio.to_thread(self.teleop.emergency_stop)
+            if isinstance(value, dict) and value.get("ok") is False:
+                await self._send_direct(ws, client, {
+                    "t": "res", "id": mid, "ok": False,
+                    "err": {"kind": "TeleopEstopFailed",
+                            "msg": f"急停失败: {value.get('error') or value.get('errors')}",
+                            "method": method},
+                })
+                return
+            await self._send_direct(ws, client, {
+                "t": "res", "id": mid, "ok": True, "v": jsonable(value),
+            })
+            return
+
         # 夹爪与臂共用同一个命令 id 空间, 但**不共用**命令表 (§4.2): `gripper.`
         # 前缀是唯一的分流判据, 于是臂的白名单一个字节没变。
         if is_gripper_command(method):
@@ -1832,6 +1886,77 @@ class Daemon:
         await self._send_direct(ws, client, {
             "t": "res", "id": mid, "ok": True,
             "v": {"receipt": value, "handover": handover},
+        })
+
+    async def _run_teleop_command(self, ws: WebSocket, client: _Client, mid: Any,
+                                  method: str, params: dict,
+                                  trace_id: Optional[str] = None) -> None:
+        """`teleop.*` → `TeleopSession` → `res` 帧。"""
+        async def run(fn: Callable[..., Any], *args: Any, timeout: float = 90.0) -> Any:
+            try:
+                return await asyncio.wait_for(asyncio.to_thread(fn, *args), timeout=timeout)
+            except asyncio.TimeoutError:
+                obs.error(obs.COMMAND_TIMEOUT,
+                          body=f"{method} 超过 {timeout:.0f}s 未返回",
+                          fields={"method": method, "timeout_s": timeout,
+                                  "scope": "teleop"},
+                          trace_id=trace_id)
+                raise
+
+        try:
+            if method == "teleop.start_arm":
+                value = await run(self.teleop.start_arm, dict(params))
+            elif method == "teleop.stop_arm":
+                value = await run(self.teleop.stop_arm, timeout=90.0)
+            elif method == "teleop.start_gripper":
+                value = await run(self.teleop.start_gripper, dict(params))
+            elif method == "teleop.stop_gripper":
+                value = await run(self.teleop.stop_gripper, timeout=60.0)
+            elif method == "teleop.estop":
+                value = await run(self.teleop.emergency_stop, timeout=10.0)
+                if isinstance(value, dict) and value.get("ok") is False:
+                    await self._send_direct(ws, client, {
+                        "t": "res", "id": mid, "ok": False,
+                        "err": {"kind": "TeleopEstopFailed",
+                                "msg": f"急停失败: {value.get('error') or value.get('errors')}",
+                                "method": method},
+                    })
+                    return
+            elif method == "teleop.arm_action":
+                action = str(params.get("action") or "")
+                if action not in ("enable", "clear_faults", "reset_arm", "go_home"):
+                    raise TeleopError(f"未知的臂维护动作 {action!r}")
+                side = str(params.get("side") or "both")
+                value = await run(self.teleop.arm_action, action, side, timeout=15.0)
+            elif method == "teleop.set_payload":
+                value = await run(
+                    self.teleop.set_payload, float(params.get("mass", 0.0)),
+                    list(params.get("com") or [0.0, 0.0, 0.0]),
+                    str(params.get("side") or "master"), timeout=15.0)
+            elif method == "teleop.list_arms":
+                value = await run(_teleop_list_arms, timeout=10.0)
+            else:
+                raise UnknownCommandError(method, [
+                    "teleop.start_arm", "teleop.stop_arm",
+                    "teleop.start_gripper", "teleop.stop_gripper",
+                    "teleop.estop", "teleop.arm_action", "teleop.set_payload",
+                    "teleop.list_arms",
+                ])
+        except asyncio.TimeoutError:
+            await self._send_direct(ws, client, {
+                "t": "res", "id": mid, "ok": False,
+                "err": {"kind": "CommandTimeoutError",
+                        "msg": f"{method} 超时未返回", "method": method},
+            })
+            return
+        except Exception as e:  # noqa: BLE001 - 任何失败都回一条结构化 err
+            await self._send_direct(ws, client, {
+                "t": "res", "id": mid, "ok": False,
+                "err": error_to_dict(e, method=method),
+            })
+            return
+        await self._send_direct(ws, client, {
+            "t": "res", "id": mid, "ok": True, "v": jsonable(value),
         })
 
     async def _run_gripper_command(self, ws: WebSocket, client: _Client, mid: Any,
@@ -2160,6 +2285,10 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
                 if task is not None:
                     task.cancel()
                     setattr(daemon, name, None)
+            try:
+                await asyncio.to_thread(daemon.teleop.close)
+            except Exception:  # noqa: BLE001 - 收尾失败不该盖住真正的退出原因
+                log.warning("关闭同构遥操会话时出错 (已忽略)", exc_info=True)
 
     app = FastAPI(title="LiteArm Studio Daemon", version=version, docs_url=None,
                   redoc_url=None, openapi_url=None, lifespan=_lifespan)

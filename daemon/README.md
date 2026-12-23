@@ -193,7 +193,7 @@ $ litearm-studio-daemon
 - **所有权帧**：WebSocket 握手时与每次变化推送 `{"t":"ownership","devices":[...],"revision":n}`；
   `/api/health` 同样带 `ownership` 与 `ports`。前端据此禁用冲突动作并只给显式「接管」。
   手动控制、固件升级与 VR（`VrOwner`，issue #293）的适配器已默认注册；同构遥操
-  （`TeleopOwner`）由 #294 接线后注册。
+  （`TeleopOwner`，issue #294）由 `TeleopSession` 在启动/刷新 worker 时注册。
 - **VR 遥操**（`vr/`、`bridge.py`）：`--fake` 下走 `FakeVrSession`；真机走 zenoh
   （`--vr-endpoint`，默认 `tcp/127.0.0.1:7447`）。桥可用时 daemon 启动即把本机枚举到的
   机械臂登记为 `vr` 持有（`--no-bridge` / `--port` / 远端桥除外），桥快照到达后把
@@ -209,6 +209,22 @@ $ litearm-studio-daemon
   端口（默认 `8765`）；`--teleop-arm-port` / `--teleop-gripper-port` 登记遥操 zenoh 端口
   （默认 `17447` / `17448`）。同一端口不许登记给两个角色，`PortRegistry.check(role)`
   在真正使用前检查是否被外部进程占用。
+
+- **同构主从遥操**（`teleop/`，issue #294）：参考实现 `litearm-teleop-isomorphic` 的
+  core 模块与它私有的 `litearm` / `litegrip` 副本 vendored 在 `teleop/ref/` 与
+  `teleop/litegrip/`（来源与 re-vendor 步骤见 `teleop/VENDORED.md`）。daemon **不**在
+  主进程 import 它们：每个主/从臂、主/从夹爪各由一个受管子进程（同一份可执行文件的
+  `--teleop-worker` 入口）运行参考 `ArmWorker` / `GripWorker`，经 stdin/stdout JSON 行
+  受控；SDK 副本只在该子进程的 `sys.path` 上。WebSocket 命令为
+  `teleop.start_arm` / `teleop.stop_arm` / `teleop.start_gripper` /
+  `teleop.stop_gripper` / `teleop.estop`（另支持 `teleop.arm_action` 与
+  `teleop.set_payload`）；握手与状态变化推送 `teleop_state`，worker 日志走
+  `teleop_log` 并写入结构化日志（事件 `teleop.*`，类别 `teleop`）。
+  启动前 `net_ports.check()` 确认登记的 zenoh 端口（默认 17447 / 17448）空闲；按
+  序列号（夹爪按 `通道 + 0x08`）申请 `teleop` 租约，`takeover: true` 才从手动/升级
+  有序交棒（`TeleopOwner` 按 停遥操 → `movej` 持位 → 关 zenoh → 关设备 → 等进程退出）。
+  显式停止会走同一顺序后释放租约；worker 意外退出时终止同组进程并以异常释放上报。
+  `--fake` 下主/从 worker 用假臂传输与假夹爪，经真实回环 zenoh 端口跑通完整会话。
 
 ### 退出行为
 
