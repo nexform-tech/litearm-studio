@@ -195,10 +195,10 @@
   },
   "info": {
     "open": "Show details for {{name}}",
-    "role": "Role",
-    "hint": "Hint",
+    "role": "Purpose",
+    "hint": "Tuning tip",
     "detail": "Details",
     "range": "Range",
-    "write": "Write port"
+    "write": "Write"
   }
 }

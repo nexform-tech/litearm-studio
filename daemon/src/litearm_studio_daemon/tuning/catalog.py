@@ -62,8 +62,8 @@ MOTION_PARAMS: List[Dict[str, Any]] = [
         "decimals": 3, "hiByJoint": list(SPEED_HW_MAX),
         "label": {"zh": "命令速度上限", "en": "Command speed cap"},
         "hint": {
-            "zh": "命令速度上限，须 ≤ vel_max。",
-            "en": "Command speed cap; must be ≤ vel_max.",
+            "zh": "运动命令的速度上限，不能超过 vel_max。",
+            "en": "Maximum commanded speed; must not exceed vel_max.",
         },
     },
     {
@@ -71,23 +71,21 @@ MOTION_PARAMS: List[Dict[str, Any]] = [
         "decimals": 3, "hiByJoint": list(SPEED_HW_MAX),
         "label": {"zh": "安全速度包络", "en": "Safety speed envelope"},
         "hint": {
-            "zh": "安全速度包络（超速判据 1.5× 的包络）；上限按关节硬件："
-                  "J1/J2 6.283、J3/J4 5.864、J5~J7 20.944 rad/s。",
-            "en": "Safety speed envelope (the 1.5× overspeed check uses it); per-joint "
-                  "hardware caps: J1/J2 6.283, J3/J4 5.864, J5~J7 20.944 rad/s.",
+            "zh": "速度包络和超速判据的基准，上限由关节硬件决定。",
+            "en": "Reference for the speed envelope and overspeed check; upper bound is set by the joint hardware.",
         },
     },
     {
         "key": "acc_max", "unit": "rad/s²", "lo": 0.10, "hi": 1000.0,
         "decimals": 2, "hiByJoint": None,
         "label": {"zh": "加速度上限", "en": "Acceleration cap"},
-        "hint": {"zh": "加速度上限，≤ 1000 rad/s²。", "en": "Acceleration cap, ≤ 1000 rad/s²."},
+        "hint": {"zh": "运动加速度上限，单位 rad/s²。", "en": "Maximum motion acceleration in rad/s²."},
     },
     {
         "key": "jerk", "unit": "rad/s³", "lo": 0.10, "hi": 10000.0,
         "decimals": 1, "hiByJoint": None,
         "label": {"zh": "加加速度上限", "en": "Jerk cap"},
-        "hint": {"zh": "加加速度上限，≤ 10000 rad/s³。", "en": "Jerk cap, ≤ 10000 rad/s³."},
+        "hint": {"zh": "运动加加速度上限，单位 rad/s³。", "en": "Maximum motion jerk in rad/s³."},
     },
 ]
 MOTION_KEYS = tuple(p["key"] for p in MOTION_PARAMS)

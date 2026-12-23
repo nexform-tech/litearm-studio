@@ -196,9 +196,9 @@
   "info": {
     "open": "查看 {{name}} 详情",
     "role": "作用",
-    "hint": "提示",
+    "hint": "调整建议",
     "detail": "说明",
     "range": "范围",
-    "write": "写口"
+    "write": "写入"
   }
 }
