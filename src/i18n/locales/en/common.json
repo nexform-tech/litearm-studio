@@ -267,7 +267,8 @@
     "unsupportedByFirmware": "The current firmware does not support this command: update the controller firmware",
     "updateRequired": "A required update must be installed before the arm can move. Open Settings → About & updates and install it.",
     "updateInProgress": "An update is being installed and the application will restart shortly. Wait for the new version to open before moving the arm.",
-    "trajectoryReplayFailed": "Trajectory replay failed: {{message}}"
+    "trajectoryReplayFailed": "Trajectory replay failed: {{message}}",
+    "mustDisableFirst": "This operation requires a disabled arm: press Disable first, then retry"
   },
   "currentTime": "Current time",
   "zero_gravity": "Zero-gravity"

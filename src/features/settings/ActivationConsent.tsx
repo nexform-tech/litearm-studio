@@ -2,6 +2,7 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -48,38 +49,43 @@ export function ActivationConsentDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[85vh] max-w-lg overflow-y-auto" data-testid="activation-consent-dialog">
-        <DialogHeader>
+      <DialogContent
+        className="flex max-h-[85vh] max-w-lg flex-col gap-0 overflow-hidden p-0"
+        data-testid="activation-consent-dialog"
+      >
+        <DialogHeader className="border-b px-4 py-3 pr-10">
           <DialogTitle>{t('settings:activation.consentTitle')}</DialogTitle>
           <DialogDescription>{t('settings:activation.consentIntro')}</DialogDescription>
         </DialogHeader>
 
-        <ul className="flex flex-col gap-3" data-testid="activation-consent-items">
-          {CONSENT_ITEMS.map((item) => (
-            <li key={item.id} className="flex flex-col gap-0.5">
-              <span className="text-xs font-semibold text-foreground">
-                {t(`settings:activation.${item.what}`)}
-              </span>
-              <span className="text-[0.78125rem] leading-relaxed text-muted-foreground">
-                {t(`settings:activation.${item.why}`)}
-              </span>
-            </li>
-          ))}
-        </ul>
+        <DialogBody className="flex flex-col gap-4 px-4 py-4">
+          <ul className="flex flex-col gap-3" data-testid="activation-consent-items">
+            {CONSENT_ITEMS.map((item) => (
+              <li key={item.id} className="flex flex-col gap-0.5">
+                <span className="text-xs font-semibold text-foreground">
+                  {t(`settings:activation.${item.what}`)}
+                </span>
+                <span className="text-[0.78125rem] leading-relaxed text-muted-foreground">
+                  {t(`settings:activation.${item.why}`)}
+                </span>
+              </li>
+            ))}
+          </ul>
 
-        <p className="text-[0.78125rem] leading-relaxed text-muted-foreground">
-          {t('settings:activation.consentFooter')}{' '}
-          <a
-            href={PRIVACY_URL}
-            target="_blank"
-            rel="noreferrer"
-            className="text-primary underline-offset-4 hover:underline"
-          >
-            {t('settings:activation.privacy')}
-          </a>
-        </p>
+          <p className="text-[0.78125rem] leading-relaxed text-muted-foreground">
+            {t('settings:activation.consentFooter')}{' '}
+            <a
+              href={PRIVACY_URL}
+              target="_blank"
+              rel="noreferrer"
+              className="text-primary underline-offset-4 hover:underline"
+            >
+              {t('settings:activation.privacy')}
+            </a>
+          </p>
+        </DialogBody>
 
-        <DialogFooter>
+        <DialogFooter className="mx-0 mb-0">
           <Button variant="outline" onClick={() => onOpenChange(false)}>
             {t('settings:activation.consentClose')}
           </Button>

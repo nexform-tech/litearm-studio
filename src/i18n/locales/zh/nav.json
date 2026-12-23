@@ -11,5 +11,7 @@
   "themeDarkLabel": "深色",
   "themeLightLabel": "浅色",
   "gripper": "夹爪",
-  "gripperTitle": "LiteGrip 夹爪"
+  "gripperTitle": "LiteGrip 夹爪",
+  "tuning": "调参",
+  "tuningTitle": "参数调参"
 }

@@ -18,18 +18,90 @@ export type PickOutcome =
   | { kind: 'picked'; path: string }
   | { kind: 'cancelled' }
   | { kind: 'unavailable' }
+  | { kind: 'failed'; detail: string }
+
+/** 原生对话框的文件过滤器: 夹爪标定 `json` / HYY 辨识 `yaml` / 调参预设 `data`。 */
+export type PickKind = 'json' | 'yaml' | 'data'
+
+/** 调参页一次导入选中的文件: 本地窗口给的路径, 或浏览器读出的文件文本。 */
+export type TuningPickOutcome =
+  | { kind: 'path'; path: string }
+  | { kind: 'content'; name: string; content: string }
+  | { kind: 'cancelled' }
+  | { kind: 'unavailable' }
+  | { kind: 'failed'; detail: string }
+
+const TUNING_ACCEPT: Record<'data' | 'yaml', string> = {
+  data: '.yaml,.yml,.json',
+  yaml: '.yaml,.yml',
+}
+
+/** 浏览器自己的文件选择器 —— 没有本地窗口时的退路。 */
+function chooseFileInBrowser(accept: string): Promise<File | null> {
+  return new Promise((resolve) => {
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.accept = accept
+    input.style.display = 'none'
+    let settled = false
+    let focusTimer: number | undefined
+    const finish = (file: File | null) => {
+      if (settled) return
+      settled = true
+      if (focusTimer !== undefined) window.clearTimeout(focusTimer)
+      window.removeEventListener('focus', onFocus)
+      input.remove()
+      resolve(file)
+    }
+    // 个别浏览器取消时不发 `cancel`; 焦点回到页面且仍没有文件就按取消处理。
+    const onFocus = () => {
+      focusTimer = window.setTimeout(() => finish(input.files?.[0] ?? null), 500)
+    }
+    input.addEventListener('change', () => finish(input.files?.[0] ?? null))
+    input.addEventListener('cancel', () => finish(null))
+    window.addEventListener('focus', onFocus, { once: true })
+    document.body.appendChild(input)
+    input.click()
+  })
+}
+
+/**
+ * 调参页选一份预设或 HYY 配置。
+ *
+ * 有本地窗口时走原生打开对话框、拿主机路径; 没有本地窗口 (纯浏览器 / `--no-open`)
+ * 时退到浏览器自己的文件选择器, 读出文本交给 daemon 解析 —— 与导出在没有本地窗口时
+ * 回退到浏览器下载同一条思路。
+ */
+export async function pickTuningFile(kind: 'data' | 'yaml'): Promise<TuningPickOutcome> {
+  const outcome = await pickFileThroughDaemon(undefined, kind)
+  if (outcome.kind === 'picked') return { kind: 'path', path: outcome.path }
+  if (outcome.kind === 'cancelled') return { kind: 'cancelled' }
+  if (outcome.kind === 'failed') return { kind: 'failed', detail: outcome.detail }
+  const file = await chooseFileInBrowser(TUNING_ACCEPT[kind])
+  if (!file) return { kind: 'cancelled' }
+  try {
+    return { kind: 'content', name: file.name, content: await file.text() }
+  } catch {
+    return { kind: 'unavailable' }
+  }
+}
 
 /**
  * 请本地程序弹原生打开对话框, 返回操作员挑中的路径。
  *
  * `initialDir` 是对话框从哪开始 (通常是当前所填路径的上级目录); 缺省由本地程序决定。
+ * `kind` 决定对话框的文件过滤器 (缺省 `json`, 即夹爪标定文件)。
  */
-export async function pickFileThroughDaemon(initialDir?: string): Promise<PickOutcome> {
+export async function pickFileThroughDaemon(
+  initialDir?: string,
+  kind: PickKind = 'json',
+): Promise<PickOutcome> {
   let response: Response
   try {
-    response = await fetch(`/api/pick-file?dir=${encodeURIComponent(initialDir ?? '')}`, {
-      method: 'POST',
-    })
+    response = await fetch(
+      `/api/pick-file?dir=${encodeURIComponent(initialDir ?? '')}&kind=${kind}`,
+      { method: 'POST' },
+    )
   } catch {
     // 连不上本地程序 —— 纯浏览器运行, 不是错误。
     return { kind: 'unavailable' }
@@ -37,7 +109,16 @@ export async function pickFileThroughDaemon(initialDir?: string): Promise<PickOu
   // 不是本地程序在答话 (开发服务器/静态站返回了 HTML) 时 `json()` 会抛, 同样按"没有
   // 本地程序"处理。
   const payload = (await response.json().catch(() => null)) as Record<string, unknown> | null
-  if (!payload || payload.ok !== true) return { kind: 'unavailable' }
+  if (!payload) {
+    // 非 JSON 的 4xx/5xx 是本地程序出错（例如对话框过滤器抛异常），不能当成"没有
+    // 本地程序"静默回退 —— 嵌入式窗口里浏览器文件选择器根本不会弹出来。
+    return response.ok ? { kind: 'unavailable' } : { kind: 'failed', detail: `HTTP ${response.status}` }
+  }
+  if (payload.ok === false && typeof payload.error === 'string') {
+    const detail = typeof payload.detail === 'string' && payload.detail ? payload.detail : payload.error
+    return { kind: 'failed', detail }
+  }
+  if (payload.ok !== true) return { kind: 'unavailable' }
   if (payload.picked === true && typeof payload.path === 'string') {
     return { kind: 'picked', path: payload.path }
   }

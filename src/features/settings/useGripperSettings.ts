@@ -126,7 +126,7 @@ export function useGripperSettings() {
     const outcome = await pickFileThroughDaemon(dirOf(importPath))
     if (outcome.kind === 'picked') {
       setImportPath(outcome.path)
-    } else if (outcome.kind === 'unavailable') {
+    } else if (outcome.kind === 'unavailable' || outcome.kind === 'failed') {
       toast.error(t('gripper:settings.browseUnavailable'), { id: 'gripper-settings-error' })
     }
   }, [importPath, t])

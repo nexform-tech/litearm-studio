@@ -936,6 +936,19 @@ def _arm_renderer_crash_guard(window: Any, url: str, *,
     return guard
 
 
+#: `/api/pick-file` 的 `kind` ⇒ 原生打开对话框的文件过滤器。
+#:
+#: * ``json`` —— 夹爪标定文件 (设置页的"浏览…")，也是缺省值，保持原有行为；
+#: * ``yaml`` —— HYY ``DeviceConfig.yaml`` 辨识结果；
+#: * ``data`` —— 调参预设 (YAML 或 JSON)。
+PICK_FILTERS = {
+    "json": ("JSON (*.json)",),
+    "yaml": ("YAML (*.yaml;*.yml)",),
+    # pywebview 的 parse_file_type 只允许描述部分含 [\w ]，不能写 "YAML/JSON"。
+    "data": ("YAML JSON (*.yaml;*.yml;*.json)",),
+}
+
+
 class WindowHandle:
     """窗口把手 —— 抬窗口 (第二次启动的落点)、"导出存到哪"与"选哪份标定"都由它做。
 
@@ -994,12 +1007,14 @@ class WindowHandle:
         path = _on_ui_thread(self._window, _ask)
         return path or None
 
-    def ask_open_path(self, initial_dir: Optional[str] = None) -> Optional[str]:
+    def ask_open_path(self, initial_dir: Optional[str] = None,
+                      kind: str = "json") -> Optional[str]:
         """弹原生"打开文件"对话框, 返回操作员选定的路径; 取消 (或开不出来) 返回 `None`。
 
-        与 `ask_save_path` 同一套路, 只是换成 `FileDialog.OPEN` 并加一个 `*.json` 过滤。
-        标定文件是**控制机上已经存在**的一份 `*.json`(设置页的"浏览…"): 页面跑在 webview
-        里, 既给不出一个真实路径, 也铺不开一个稳当的目录浏览器, 所以由持有窗口的这一侧去问。
+        与 `ask_save_path` 同一套路, 只是换成 `FileDialog.OPEN` 并按 `kind` 给文件过滤器
+        (见 :data:`PICK_FILTERS`; 缺省 `json` 即既有的标定文件 `*.json`)。
+        要选的文件是**控制机上已经存在**的一份文件: 页面跑在 webview 里, 既给不出一个
+        真实路径, 也铺不开一个稳当的目录浏览器, 所以由持有窗口的这一侧去问。
 
         `initial_dir` 是对话框从哪开始; 取不到、或它并不是一个存在的目录, 就从平台默认目录
         开始 —— 与 `ask_save_path` 同一条防线: 把不存在的目录交给 GTK 会让对话框弹不出来。
@@ -1007,11 +1022,12 @@ class WindowHandle:
         start = Path(initial_dir).expanduser() if initial_dir else None
         if start is None or not start.is_dir():
             start = default_export_dir()
+        file_types = PICK_FILTERS.get(kind, PICK_FILTERS["json"])
 
         def _ask() -> Optional[str]:
             chosen = self._window.create_file_dialog(
                 self._open_dialog, str(start),
-                False, "", ("JSON (*.json)",))
+                False, "", file_types)
             if not chosen:
                 return None
             # 与 `ask_save_path` 同一道防线: pywebview 在"确认了但没有文件名"时回

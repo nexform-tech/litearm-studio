@@ -1,0 +1,204 @@
+{
+  "header": {
+    "title": "Parameter tuning",
+    "subtitle": "Read, edit and persist the controller's runtime parameters. Entering the page reads automatically and clears unsaved edits."
+  },
+  "actions": {
+    "refresh": "Read from controller",
+    "importPreset": "Import preset",
+    "export": "Export",
+    "importHyy": "Import identification result",
+    "saveFlash": "Save to flash",
+    "restoreFactory": "Restore factory",
+    "apply": "Apply changes",
+    "discard": "Discard",
+    "applyConfirm": "Apply",
+    "cancel": "Cancel",
+    "close": "Close"
+  },
+  "status": {
+    "disconnected": "Connect the arm to read and edit parameters.",
+    "unsaved": "{{count}} unsaved change(s)",
+    "loading": "Reading…",
+    "saving": "Writing…",
+    "readCount": "Read {{joints}} joint(s) · ff_mask {{mask}} (0x{{maskHex}})",
+    "enabledWarning": "Arm is enabled — writes change the control law immediately.",
+    "flashNeedsDisabled": "Disable the arm before saving to flash or restoring factory.",
+    "stateUnknown": "Waiting for a state frame before flash operations.",
+    "catalogLoading": "Loading catalog…",
+    "catalogFailed": "Could not load the tuning catalog: {{message}}"
+  },
+  "toast": {
+    "readFailed": "Read failed: {{message}}",
+    "fixErrors": "Fix the invalid values before applying.",
+    "noChanges": "No changes to apply.",
+    "applied": "Applied {{count}} write(s).",
+    "applyPartial": "Applied {{ok}}, {{fail}} failed (marked red).",
+    "savedFlash": "Saved to flash.",
+    "saveFailed": "Flash save failed: {{message}}",
+    "factoryDone": "Factory defaults restored.",
+    "factoryFailed": "Factory reset failed: {{message}}",
+    "exportSaved": "Exported to {{path}}",
+    "exportFailed": "Export failed: {{message}}",
+    "exportBrowser": "Export downloaded.",
+    "previewFailed": "Import failed: {{message}}",
+    "presetApplied": "Preset applied.",
+    "applyFailed": "Apply failed: {{message}}",
+    "pickUnavailable": "The local window is unavailable, so a file cannot be picked.",
+    "importCancelled": "Import cancelled.",
+    "presetPartial": "Applied {{ok}}, {{fail}} failed: {{items}}",
+    "pickFailed": "Could not pick a file: {{message}}"
+  },
+  "gate": {
+    "armEnabled": "The arm is enabled — disable it first.",
+    "mustDisable": "This operation requires a disabled arm."
+  },
+  "firmwareCode": "Firmware error code {{code}}",
+  "firmwareCodes": {
+    "0": "Firmware has no such command (update the firmware)",
+    "1": "Payload rejected",
+    "2": "Invalid value rejected by the firmware",
+    "3": "Not ready / not enabled",
+    "4": "Arm must be disabled",
+    "5": "Busy",
+    "6": "Fault latched — reset first",
+    "7": "Model mask mismatch",
+    "timeout": "Timeout / no reply",
+    "code": "Code 0x{{hex}}"
+  },
+  "validation": {
+    "notNumber": "Must be a number",
+    "nan": "NaN is not allowed",
+    "inf": "Must be finite",
+    "range": "Range [{{lo}}, {{hi}}]",
+    "integer": "Must be an integer",
+    "choices": "Allowed: {{choices}}",
+    "model": "Allowed: 0 / 1 / 2",
+    "motionRelation": "Must be ≤ vel_max ({{vel}})",
+    "limitsRelation": "q_min must be < q_max",
+    "limitsExcludeQ": "Current q={{q}} is outside [{{qmin}}, {{qmax}}]",
+    "writeFailed": "Write failed: {{message}}"
+  },
+  "table": {
+    "param": "Parameter",
+    "write": {
+      "ctrl": "0x22 (kp/kd/tau_max per joint)",
+      "limits": "0x23 (q_min/q_max per joint)",
+      "vec": "0x26 item {{item}} (7-joint vector)"
+    },
+    "range": "[{{lo}}, {{hi}}] {{unit}}",
+    "rangeByJoint": "[{{lo}}, per-joint max {{values}}] {{unit}}",
+    "jointHint": "kp/kd/tau_max and q_min/q_max are written as groups. (v2) friction applies when friction_model=1.",
+    "readOnlyJoint": "Not present on this bench",
+    "unsupportedReadback": "This firmware does not support parameter readback (0x2B/0x2C) — update the firmware.",
+    "unsupportedReadbackHint": "Firmware readback (0x2B/0x2C) is unavailable.",
+    "jointName": "J{{n}}"
+  },
+  "global": {
+    "title": "Global parameters",
+    "desc": "Written via 0x28; read back via 0x2C.",
+    "frictionModel": {
+      "0": "v1 — error direction tanh",
+      "1": "v2 — velocity direction",
+      "2": "v2 drag — zero-gravity drag"
+    }
+  },
+  "ff": {
+    "title": "Feed-forward mask (0x27)",
+    "current": "Current: {{mask}} (0x{{hex}})",
+    "short": {
+      "MASTER": "M",
+      "G": "G",
+      "INERTIA": "I",
+      "CORIOLIS": "C",
+      "FRICTION": "F",
+      "INTEGRAL": "Intg",
+      "WALL": "Wall",
+      "QUANT": "Q",
+      "VELREF": "V"
+    },
+    "writeFailed": "ff_mask write failed: {{message}}"
+  },
+  "motion": {
+    "title": "Motion limits (0x0D/0x0E)",
+    "ramOnly": "RAM only — resets on reboot and is not saved to flash.",
+    "unsupported": "This firmware does not support motion limits (0x0D/0x0E)."
+  },
+  "model": {
+    "unsupported": "This firmware does not support online model import (0x34)."
+  },
+  "diff": {
+    "applyTitle": "Apply parameter changes",
+    "presetTitle": "Import preset — diff preview",
+    "hyyTitle": "Import identification result — diff preview",
+    "old": "Current",
+    "new": "New",
+    "note": "Note",
+    "modified": "Modified",
+    "added": "Added",
+    "safety": "Safety field",
+    "sectionJoints": "Joint parameters",
+    "sectionGlobals": "Global parameters",
+    "sectionMask": "Feed-forward mask",
+    "sectionMotion": "Motion limits (RAM only)",
+    "sectionFriction": "Joint friction triplets",
+    "sectionGlobalUnchanged": "Global parameters — unchanged",
+    "sectionModel": "Dynamics model ({{count}})",
+    "saveFlash": "Save to flash after applying (arm must be disabled)",
+    "enabledWarning": "The arm is enabled. These writes change the control law immediately.",
+    "unmappedTitle": "Unmapped fields ({{count}}) — not imported",
+    "unmappedReasons": {
+      "no_port": "No CDC write port (compile-time constant)",
+      "kinematic": "Link geometry, fixed per model",
+      "non_runtime": "Not a runtime parameter",
+      "axis_fixed": "Axis configuration (direction/encoder/gear), compile-time constant",
+      "hyy_ctrl_cfg": "Identification rig configuration, not an identification result (the arm keeps its own limits)",
+      "unregistered": "Unregistered — needs review"
+    },
+    "hyyInfo": "{{name}} · sha {{sha}} · v{{version}} · unmapped {{unmapped}}",
+    "asymmetryConfirmed": "Friction asymmetry confirmed by operator: {{items}}",
+    "noChanges": "No differences — nothing to apply."
+  },
+  "confirm": {
+    "saveFlashTitle": "Save parameters to flash?",
+    "saveFlashBody": "The current RAM parameters are written to flash and persist after power-off. Flash erase stalls the controller for about a second and requires a disabled arm.",
+    "factoryTitle": "Restore factory defaults?",
+    "factoryBody": "All runtime parameters return to firmware defaults and the saved flash parameters are invalidated. This cannot be undone.",
+    "asymmetryTitle": "Arm hardware may be faulty",
+    "asymmetryHead": "{{count}} joint(s) have strongly asymmetric forward/reverse Coulomb friction.",
+    "asymmetryCriterion": "Flagged when ratio > 2.0 and difference ≥ 0.05 Nm.",
+    "asymmetryJoint": "J{{joint}}: |fc0| = {{a}} Nm, |fc1| = {{b}} Nm · ratio {{ratio}} · difference {{delta}} Nm",
+    "asymmetryBody": "Forward and reverse friction should be roughly symmetric. A large mismatch usually points to a mechanical problem (binding bearing, worn reducer, foreign object, wrong preload) or an external force during identification. Importing will not fix the mechanics; check the joints first.",
+    "asymmetryContinue": "I understand, continue",
+    "asymmetryCancel": "Cancel (check first)",
+    "modelUnsupportedTitle": "Firmware does not support model import",
+    "modelUnsupportedBody": "This firmware's dynamics model is compiled in and has no online import (0x34 unavailable). Update the firmware first."
+  },
+  "hyy": {
+    "resultTitle": "Import result",
+    "friction": "Friction triplets",
+    "frictionSummary": "{{ok}} written, {{fail}} failed",
+    "model": "Dynamics model",
+    "frames": "{{ok}}/{{total}} frames acknowledged",
+    "commit": "Commit",
+    "commitOk": "Committed",
+    "commitFailed": "Commit failed: {{message}}",
+    "aborted": "Aborted at {{stage}} — not committed",
+    "readback": "Read-back check",
+    "readbackOk": "Model matches what was written",
+    "readbackFailed": "Read-back mismatch: {{items}}",
+    "flash": "Flash",
+    "flashSaved": "Saved to flash",
+    "flashFailed": "Flash save failed: {{message}}",
+    "flashSkipped": "Not saved to flash (writes or read-back failed)",
+    "flashNotRequested": "Not saved to flash — changes are RAM only"
+  },
+  "info": {
+    "open": "Show details for {{name}}",
+    "role": "Purpose",
+    "hint": "Tuning tip",
+    "detail": "Details",
+    "range": "Range",
+    "write": "Write"
+  }
+}

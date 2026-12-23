@@ -55,6 +55,26 @@ export { useArmMetrics } from './useArmMetrics'
 export type { SeriesSample, MetricSeries, MetricChip, MetricType, ArmMetricsReturn, UseArmMetricsOptions } from './useArmMetrics'
 export { GripperClient, gripperClient, normalizeGripperState } from './gripperClient'
 export type {
+  LocalizedText,
+  TuningApplyResult,
+  TuningAsymmetry,
+  TuningCatalog,
+  TuningDiff,
+  TuningFfBit,
+  TuningFileSource,
+  TuningGlobalParam,
+  TuningHyyApplyResult,
+  TuningHyyPreview,
+  TuningJointParam,
+  TuningModel,
+  TuningModelCatalog,
+  TuningModelStatus,
+  TuningMotionParam,
+  TuningMotionRow,
+  TuningPresetPreview,
+  TuningSnapshot,
+} from './tuning'
+export type {
   CalibrationSource,
   GripperAlert,
   GripperBusy,

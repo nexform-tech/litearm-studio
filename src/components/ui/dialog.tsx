@@ -101,7 +101,24 @@ function DialogHeader({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="dialog-header"
-      className={cn("flex flex-col gap-2", className)}
+      className={cn("flex min-w-0 flex-none flex-col gap-2", className)}
+      {...props}
+    />
+  )
+}
+
+/**
+ * Scrollable body for dialogs whose content can outgrow the viewport.
+ *
+ * Pair it with `DialogContent className="flex max-h-[85vh] flex-col gap-0
+ * overflow-hidden p-0"` so the header and footer stay fixed while only this
+ * region scrolls.
+ */
+function DialogBody({ className, ...props }: React.ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="dialog-body"
+      className={cn("min-h-0 min-w-0 flex-1 overflow-y-auto", className)}
       {...props}
     />
   )
@@ -120,7 +137,7 @@ function DialogFooter({
     <div
       data-slot="dialog-footer"
       className={cn(
-        "-mx-4 -mb-4 flex flex-col-reverse gap-2 rounded-b-xl border-t bg-muted/50 p-4 sm:flex-row sm:justify-end",
+        "-mx-4 -mb-4 flex min-w-0 flex-none flex-col-reverse gap-2 rounded-b-xl border-t bg-muted/50 p-4 sm:flex-row sm:justify-end",
         className
       )}
       {...props}
@@ -169,6 +186,7 @@ function DialogDescription({
 
 export {
   Dialog,
+  DialogBody,
   DialogClose,
   DialogContent,
   DialogDescription,

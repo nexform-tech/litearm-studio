@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
-import { armClient, formatArmError, useArmConnection, useArmState, type JointParams } from '@/lib/arm'
+import { armClient, formatArmError, useArmConnection, useArmState } from '@/lib/arm'
 import { gravityMagnitude, isStandardMagnitude } from './installationPose'
 
 /** 生效的末端载荷（固件钳幅后的**读回值**，不是下发值）。 */
@@ -119,7 +119,6 @@ export function useSettingsState() {
   const [gravitySynced, setGravitySynced] = useState(false)
   /** 最近一次「下发安装方向」的自检结果（没有下发过时为 `null`）。 */
   const [installationCheck, setInstallationCheck] = useState<InstallationCheck | null>(null)
-  const [joints, setJoints] = useState<JointParams[]>([])
   const [kinBench, setKinBench] = useState<KinBench | null>(null)
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -130,21 +129,19 @@ export function useSettingsState() {
     else toast.info(text)
   }, [])
 
-  /** 一次把三类参数都读回来（它们各自是独立 RPC，串行会很慢）。 */
+  /** 一次把两类参数都读回来（它们各自是独立 RPC，串行会很慢）。 */
   const refresh = useCallback(async () => {
     if (!connected) return
     setLoading(true)
     try {
-      const [p, g, jointParams] = await Promise.all([
+      const [p, g] = await Promise.all([
         armClient.readPayload(),
         armClient.readGravityVector(),
-        armClient.getJointParams(),
       ])
       setPayload(p)
       setGravityVector(g)
       // 这一读是"手里的装向来自设备"的凭据之一 —— 挂载时的那次自动读同样算数。
       setGravitySynced(true)
-      setJoints(jointParams)
     } catch (err) {
       showAlert('error', t('settings:toast.readFailed', { message: formatArmError(err) }))
     } finally {
@@ -157,7 +154,6 @@ export function useSettingsState() {
       void refresh()
     } else {
       // 未连接时不展示上一次会话的残留值。
-      setJoints([])
       setKinBench(null)
       // ⚠ 重力向量也要一起作废，不能只清"显示"：留着它，断开前的读回值仍会满足
       //   下发前置，重连到**另一台**臂时等于拿上一台的装向当基线。
@@ -293,39 +289,12 @@ export function useSettingsState() {
     }
   }, [connected, showAlert, t])
 
-  const saveJointParam = useCallback(
-    (idx: number, kp: number, kd: number, tauMax: number) =>
-      run('jointParamSaved', async () => {
-        await armClient.setJointParam(idx, kp, kd, tauMax)
-        setJoints(await armClient.getJointParams())
-      }),
-    [run],
-  )
-
-  const saveJointLimits = useCallback(
-    (idx: number, qMin: number, qMax: number) =>
-      run('jointLimitsSaved', async () => {
-        await armClient.setJointLimits(idx, qMin, qMax)
-        setJoints(await armClient.getJointParams())
-      }),
-    [run],
-  )
-
   const saveParams = useCallback(
     () =>
       run('paramsPersisted', async () => {
         await armClient.saveParams()
       }),
     [run],
-  )
-
-  const resetFactoryParams = useCallback(
-    () =>
-      run('factoryReset', async () => {
-        await armClient.resetFactoryParams()
-        await refresh()
-      }),
-    [run, refresh],
   )
 
   const runSelfTest = useCallback(async () => {
@@ -369,11 +338,7 @@ export function useSettingsState() {
     installationCheck,
     readGravity,
     applyGravityVector,
-    joints,
-    saveJointParam,
-    saveJointLimits,
     saveParams,
-    resetFactoryParams,
     kinBench,
     runSelfTest,
   }

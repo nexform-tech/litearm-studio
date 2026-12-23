@@ -1,13 +1,12 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useSearchParams } from 'react-router-dom'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { NumberField } from '@/components/ui/number-field'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { SegmentedControl } from '@/components/SegmentedControl'
-import { Check, Clock, Compass, Download, HardDriveDownload, Info, RefreshCw, Save, Scale, ShieldCheck, TriangleAlert, Upload, Activity, Grip, KeyRound } from 'lucide-react'
+import { Check, Clock, Compass, Download, HardDriveDownload, Info, RefreshCw, Save, Scale, TriangleAlert, Upload, Activity, Grip, KeyRound } from 'lucide-react'
 import { useSettingsState, type SettingsState } from './useSettingsState'
 import {
   gravityFromRpy,
@@ -449,106 +448,6 @@ function InstallationSection({ vm }: { vm: SettingsState }) {
   )
 }
 
-function JointsSection({ vm }: { vm: SettingsState }) {
-  const { t } = useTranslation(['settings'])
-  // 行数 = `get_joint_params` 真正返回的条数（daemon 侧是 `range(arm.n)`）。
-  // 以前写死 7：`{1J}` 台架上 J2…J7 全是 `undefined`，渲染成一排 0、保存按钮被禁用，
-  // 看起来像"参数只加载了一半"（issue #42）。
-  const rows = vm.joints
-  const [draft, setDraft] = useState<Record<number, Partial<Record<'kp' | 'kd' | 'tau_max' | 'q_min' | 'q_max', number>>>>({})
-
-  useEffect(() => setDraft({}), [vm.joints])
-
-  const valueOf = (i: number, key: 'kp' | 'kd' | 'tau_max' | 'q_min' | 'q_max', fallback: number) =>
-    draft[i]?.[key] ?? fallback
-
-  const setField = (i: number, key: 'kp' | 'kd' | 'tau_max' | 'q_min' | 'q_max', v: number) =>
-    setDraft((prev) => ({ ...prev, [i]: { ...prev[i], [key]: v } }))
-
-  return (
-    <Section title={t('settings:joints.title')} desc={t('settings:joints.desc')}>
-      {rows.length === 0 ? (
-        <p className="text-xs text-muted-foreground">{t('settings:joints.empty')}</p>
-      ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full text-xs">
-            <thead className="text-[0.75rem] text-muted-foreground">
-              <tr>
-                <th className="py-1 text-left">{t('settings:joints.joint')}</th>
-                <th className="py-1 text-left">Kp</th>
-                <th className="py-1 text-left">Kd</th>
-                <th className="py-1 text-left">tau_max</th>
-                <th className="py-1 text-left">{t('settings:joints.qMin')}</th>
-                <th className="py-1 text-left">{t('settings:joints.qMax')}</th>
-                <th className="py-1 text-right">{t('settings:actions.save')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((jp, i) => (
-                <tr key={i} className="border-t">
-                  <td className="py-1.5 pr-2 font-mono font-semibold">J{i + 1}</td>
-                  {(['kp', 'kd', 'tau_max'] as const).map((key) => (
-                    <td key={key} className="py-1.5 pr-2">
-                      <NumberField value={valueOf(i, key, jp[key])} min={0} max={500} step={0.1}
-                        disabled={!vm.connected}
-                        onCommit={(v) => setField(i, key, v)}
-                        className="w-20" />
-                    </td>
-                  ))}
-                  {(['q_min', 'q_max'] as const).map((key) => (
-                    <td key={key} className="py-1.5 pr-2">
-                      <NumberField value={valueOf(i, key, jp[key])} min={-Math.PI * 2} max={Math.PI * 2} step={0.001}
-                        disabled={!vm.connected}
-                        onCommit={(v) => setField(i, key, v)}
-                        className="w-24" />
-                    </td>
-                  ))}
-                  <td className="py-1.5 text-right">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={!vm.connected || vm.saving}
-                      onClick={() => {
-                        const d = draft[i]
-                        if (d?.kp != null || d?.kd != null || d?.tau_max != null) {
-                          void vm.saveJointParam(i, valueOf(i, 'kp', jp.kp), valueOf(i, 'kd', jp.kd), valueOf(i, 'tau_max', jp.tau_max))
-                        }
-                        if (d?.q_min != null || d?.q_max != null) {
-                          void vm.saveJointLimits(i, valueOf(i, 'q_min', jp.q_min), valueOf(i, 'q_max', jp.q_max))
-                        }
-                      }}
-                    >
-                      <Save className="size-3" />
-                    </Button>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-      <div className="flex flex-wrap items-center gap-3">
-        <Button size="sm" variant="outline" disabled={!vm.connected || vm.saving} onClick={() => void vm.saveParams()}>
-          <Download className="size-3.5" />
-          {t('settings:joints.persist')}
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={!vm.connected || vm.saving}
-          onClick={() => {
-            if (window.confirm(t('settings:joints.factoryConfirm'))) void vm.resetFactoryParams()
-          }}
-        >
-          <Upload className="size-3.5" />
-          {t('settings:joints.factory')}
-        </Button>
-        <span className="text-[0.75rem] text-muted-foreground">{t('settings:joints.persistHint')}</span>
-      </div>
-    </Section>
-  )
-}
-
 function DiagnosticsSection({ vm }: { vm: SettingsState }) {
   const { t } = useTranslation(['settings'])
   const entries = vm.kinBench
@@ -583,7 +482,7 @@ function DiagnosticsSection({ vm }: { vm: SettingsState }) {
 }
 
 /** 页签 id —— 与下面每个 `TabsTrigger value` 一一对应。 */
-const TAB_IDS = ['payload', 'installation', 'joints', 'diagnostics', 'gripper', 'activation', 'firmware', 'display', 'about'] as const
+const TAB_IDS = ['payload', 'installation', 'diagnostics', 'gripper', 'activation', 'firmware', 'display', 'about'] as const
 const DEFAULT_TAB = 'payload'
 
 /**
@@ -646,17 +545,6 @@ export function SettingsPage() {
             <p className="mt-0.5 text-xs text-muted-foreground">{t('settings:header.description')}</p>
           </div>
           <div className="flex items-center gap-2">
-            {vm.connected ? (
-              <Badge variant="success" className="gap-1.5 py-1 text-xs">
-                <span className="size-2 rounded-full bg-success" />
-                {t('common:connected')}
-              </Badge>
-            ) : (
-              <Badge variant="outline" className="gap-1.5 py-1 text-xs text-muted-foreground">
-                <ShieldCheck className="size-3" />
-                {t('common:statusOffline')}
-              </Badge>
-            )}
             <Button size="sm" variant="outline" disabled={!vm.connected || vm.loading} onClick={() => void vm.refresh()}>
               <RefreshCw className={vm.loading ? 'size-3.5 animate-spin' : 'size-3.5'} />
               {t('settings:actions.read')}
@@ -665,7 +553,7 @@ export function SettingsPage() {
         </div>
 
         <Tabs value={tab} onValueChange={selectTab} className="w-full space-y-4">
-          <TabsList className="grid h-auto w-full grid-cols-2 gap-1 rounded-xl bg-muted/60 p-1 sm:grid-cols-3 xl:grid-cols-9">
+          <TabsList className="grid h-auto w-full grid-cols-2 gap-1 rounded-xl bg-muted/60 p-1 sm:grid-cols-3 xl:grid-cols-8">
             <TabsTrigger value="payload" className="h-8 gap-1.5 rounded-lg text-xs font-semibold">
               <Scale className="size-3.5" />
               {t('settings:tabs.payload')}
@@ -673,10 +561,6 @@ export function SettingsPage() {
             <TabsTrigger value="installation" className="h-8 gap-1.5 rounded-lg text-xs font-semibold">
               <Compass className="size-3.5" />
               {t('settings:tabs.installation')}
-            </TabsTrigger>
-            <TabsTrigger value="joints" className="h-8 gap-1.5 rounded-lg text-xs font-semibold">
-              <ShieldCheck className="size-3.5" />
-              {t('settings:tabs.joints')}
             </TabsTrigger>
             <TabsTrigger value="diagnostics" className="h-8 gap-1.5 rounded-lg text-xs font-semibold">
               <Activity className="size-3.5" />
@@ -709,9 +593,6 @@ export function SettingsPage() {
           </TabsContent>
           <TabsContent value="installation" className="focus-visible:outline-none">
             <InstallationSection vm={vm} />
-          </TabsContent>
-          <TabsContent value="joints" className="focus-visible:outline-none">
-            <JointsSection vm={vm} />
           </TabsContent>
           <TabsContent value="diagnostics" className="focus-visible:outline-none">
             <DiagnosticsSection vm={vm} />

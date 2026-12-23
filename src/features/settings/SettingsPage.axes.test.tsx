@@ -12,11 +12,7 @@ const mocks = vi.hoisted(() => ({
   setPayload: vi.fn(),
   readGravityVector: vi.fn(),
   setGravityVector: vi.fn(),
-  getJointParams: vi.fn(),
-  setJointParam: vi.fn(),
-  setJointLimits: vi.fn(),
   saveParams: vi.fn(),
-  resetFactoryParams: vi.fn(),
   kinBench: vi.fn(),
   connectionStatus: 'connected',
 }))
@@ -31,11 +27,7 @@ vi.mock('@/lib/arm', () => ({
     setPayload: mocks.setPayload,
     readGravityVector: mocks.readGravityVector,
     setGravityVector: mocks.setGravityVector,
-    getJointParams: mocks.getJointParams,
-    setJointParam: mocks.setJointParam,
-    setJointLimits: mocks.setJointLimits,
     saveParams: mocks.saveParams,
-    resetFactoryParams: mocks.resetFactoryParams,
     kinBench: mocks.kinBench,
   },
   formatArmError: (e: unknown) => (e instanceof Error ? e.message : String(e)),
@@ -54,27 +46,10 @@ vi.mock('./FirmwareSection', () => ({
   FirmwareSection: () => <div data-testid="firmware-section" />,
 }))
 
-/**
- * 轴数只由 `get_joint_params` 的返回条数体现（daemon 侧是 `range(arm.n)`）：
- * `{1J}` 台架返回 1 条，`{7J}` 返回 7 条。
- */
-function primeArm(axes: number) {
+function primeArm() {
   mocks.readPayload.mockResolvedValue({ mass: 1, com: [0, 0, 0] })
   // ⚠ 量级按 m/s² 给 (9.81), 不是单位向量 —— 见 `installationPose.ts`。
   mocks.readGravityVector.mockResolvedValue([0, 0, -9.81])
-  mocks.getJointParams.mockResolvedValue(
-    Array.from({ length: axes }, (_, i) => ({ idx: i, kp: 50, kd: 2, tau_max: 10, q_min: -1.5, q_max: 1.5 })),
-  )
-}
-
-/** 渲染并等到首次读取落地（负载读回值渲染出来就说明 joints 也进 state 了）。 */
-async function renderPage(entry = '/settings') {
-  render(
-    <MemoryRouter initialEntries={[entry]}>
-      <SettingsPage />
-    </MemoryRouter>,
-  )
-  await screen.findByDisplayValue('1')
 }
 
 /** 同步渲染（不等读回）—— 深链用例不一定会落在负载页。 */
@@ -106,36 +81,11 @@ function openTab(name: RegExp) {
   fireEvent.mouseDown(screen.getByRole('tab', { name }), { button: 0 })
 }
 
-describe('SettingsPage axis scaling', () => {
+describe('SettingsPage tabs', () => {
   beforeEach(async () => {
     await i18n.changeLanguage('zh')
     mocks.connectionStatus = 'connected'
     vi.clearAllMocks()
-  })
-
-  it('renders one joint row, with a usable save button, on a one-axis arm', async () => {
-    primeArm(1)
-    await renderPage()
-    openTab(/增益与限位/)
-
-    // 表头 + 1 行：J2…J7 那些全 0 的占位行不再存在（issue #42）。
-    expect(screen.getAllByRole('row')).toHaveLength(2)
-    expect(screen.getAllByText('J1')).toHaveLength(1)
-    expect(screen.queryByText('J2')).toBeNull()
-
-    // 这一行的保存按钮是可用的 —— 以前 `jp` 为 undefined，行内保存被 `!jp` 禁掉。
-    const row = screen.getAllByRole('row')[1]
-    const save = screen.getAllByRole('button').find((b) => row.contains(b)) as HTMLButtonElement
-    expect(save.disabled).toBe(false)
-  })
-
-  it('still renders every joint row and field on a seven-axis arm', async () => {
-    primeArm(7)
-    await renderPage()
-
-    openTab(/增益与限位/)
-    expect(screen.getAllByRole('row')).toHaveLength(8)
-    expect(screen.getAllByText('J7')).toHaveLength(1)
   })
 
   it('says nothing has been read yet while disconnected', async () => {
@@ -146,8 +96,6 @@ describe('SettingsPage axis scaling', () => {
       </MemoryRouter>,
     )
 
-    openTab(/增益与限位/)
-    expect(screen.getByText('尚未读取到关节参数。')).toBeDefined()
     openTab(/安装方向/)
     // 没连上就没读回值, 装向只能如实说"还没读", 而不是显示一个像模像样的默认装法。
     expect(screen.getByText(/尚未从固件读取重力向量/)).toBeDefined()
@@ -156,7 +104,7 @@ describe('SettingsPage axis scaling', () => {
   it('opens the renamed installation tab from a legacy ?tab=gravity link', () => {
     // ⚠ 页签从「重力与惯量」改成「安装方向」之后, 说明书、书签和聊天记录里那条
     //   `?tab=gravity` 必须还落在同一个页签上 —— 掉回「末端负载」等于说这个功能没了。
-    primeArm(7)
+    primeArm()
     renderAt('/settings?tab=gravity')
     expect(screen.getByRole('tab', { name: /安装方向/ }).getAttribute('aria-selected')).toBe('true')
   })
@@ -189,7 +137,7 @@ describe('SettingsPage axis scaling', () => {
   it('writes the selected tab back into ?tab=, so a refresh keeps it', async () => {
     // ⚠ 只"读"不"写"是不够的：那样 `?tab=` 只是首次挂载的初值（`defaultValue`），
     //   操作员切到「固件升级」再刷新会掉回默认页签 —— 看上去像那次切换没生效。
-    primeArm(7)
+    primeArm()
     renderWithUrl('/settings')
     await screen.findByDisplayValue('1')
     expect(screen.getByTestId('location-search').textContent).toBe('')

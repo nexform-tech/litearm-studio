@@ -44,6 +44,8 @@ dependencies = [
     #   按绝对路径加载；`dfu/engine.py` 的 `_load_backend()` **优先**用它。
     "pyusb",
     "libusb-package",
+    # Parameter presets (YAML/JSON) and HYY DeviceConfig.yaml import.
+    "pyyaml",
 ]
 
 [project.optional-dependencies]
@@ -84,4 +86,5 @@ where = ["src"]
 # must ship inside the wheel too, not only in the PyInstaller/deb artifacts, or a
 # plain `pip install` would silently fall back to litegrip's own copy — whose
 # numbers track the pinned SDK version rather than this console's choice.
-litearm_studio_daemon = ["py.typed", "gripper/factory_calibration.json"]
+litearm_studio_daemon = ["py.typed", "gripper/factory_calibration.json",
+                         "tuning/catalog_data.json"]

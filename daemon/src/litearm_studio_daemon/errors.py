@@ -72,6 +72,14 @@ def error_to_dict(exc: BaseException, method: Optional[str] = None) -> dict:
             if isinstance(val, bool) or not isinstance(val, int):
                 continue
             out[key] = int(val)
+    # Tuning errors carry a bilingual message and structured detail so the
+    # page can explain the refusal in the operator's language.
+    msg_en = getattr(exc, "message_en", None)
+    if isinstance(msg_en, str) and msg_en:
+        out["msgEn"] = msg_en
+    detail = getattr(exc, "detail", None)
+    if isinstance(detail, dict) and detail:
+        out["detail"] = detail
     # 设备所有权冲突 (`OwnershipConflict`): 界面要显示「现在是谁在用」并据此给出
     # 「接管」按钮, 所以设备与当前持有者的结构化信息必须随错误一起上线上。
     for attr in ("device", "holder"):
@@ -116,6 +124,23 @@ class TrajectoryReplayError(DaemonError):
 
 class TrajectoryRecordError(DaemonError):
     """示教轨迹录制失败 (`kind` = `TrajectoryRecordError`)。"""
+
+
+class TuningError(DaemonError):
+    """Parameter tuning failure (`kind` = `TuningError`).
+
+    ``reason`` is a stable short code (``parse_error``, ``bench_baseline``,
+    ``asymmetry_unacknowledged`` …).  ``message`` is Chinese and
+    ``message_en`` is the English copy; ``detail`` carries structured fields
+    (joint numbers, offending values) for the page.
+    """
+
+    def __init__(self, reason: str, message: str, *, message_en: Optional[str] = None,
+                 detail: Optional[dict] = None):
+        super().__init__(message)
+        self.reason = reason
+        self.message_en = message_en or message
+        self.detail = dict(detail or {})
 
 
 class UnknownCommandError(DaemonError):
