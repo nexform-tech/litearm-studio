@@ -8,7 +8,6 @@ import {
   RefreshCw,
   RotateCcw,
 } from 'lucide-react'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import {
@@ -473,16 +472,6 @@ export function TuningPage() {
             <p className="mt-0.5 text-xs text-muted-foreground">{t('tuning:header.subtitle')}</p>
           </div>
           <div className="flex items-center gap-2">
-            {vm.connected ? (
-              <Badge variant="success" className="gap-1.5 py-1 text-xs">
-                <span className="size-2 rounded-full bg-success" />
-                {t('common:connected')}
-              </Badge>
-            ) : (
-              <Badge variant="outline" className="gap-1.5 py-1 text-xs text-muted-foreground">
-                {t('common:disconnected')}
-              </Badge>
-            )}
             <Button
               size="sm"
               variant="outline"
