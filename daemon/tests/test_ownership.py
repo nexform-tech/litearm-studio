@@ -171,6 +171,39 @@ def test_manual_release_disables_then_disconnects_then_waits_for_closure() -> No
     assert events == ["execute:disable", "disconnect", "wait_link_closed"]
 
 
+def test_handover_is_refused_when_closure_is_not_confirmed() -> None:
+    class _StubSession:
+        connected = True
+
+        def execute(self, method, params=None, **kwargs):
+            return None
+
+        def state(self):
+            return {"enabled": False}
+
+        def disconnect(self):
+            self.connected = False
+            return True
+
+        def wait_link_closed(self, timeout_s=3.0):
+            return False
+
+        def arm_info(self):
+            return {"status": "connected"}
+
+        def firmware_running(self):
+            return False
+
+    reg = ownership.DeviceRegistry()
+    reg.register_adapter(ownership.ManualOwner(_StubSession()))
+    old = reg.claim("manual", ownership.EXCLUSIVE, [ARM])
+    with pytest.raises(RuntimeError, match="串口未在"):
+        reg.claim("vr", ownership.EXCLUSIVE, [ARM], takeover=True)
+    # 设备没确认关闭 ⇒ 新持有者拿不到租约, 旧租约保持。
+    assert reg.owner_of(ARM.id) == "manual"
+    assert reg.lease_for(ARM.id) == old
+
+
 # ------------------------------------------------------------------ 异常释放
 
 def test_abnormal_release_blocks_until_an_explicit_takeover() -> None:

@@ -1356,7 +1356,9 @@ class Session:
             if thread.is_alive():
                 raise RuntimeError("固件升级仍在进行, 无法把设备交给下一个持有者")
         self.disconnect()
-        self.wait_link_closed(ownership.CLOSE_TIMEOUT_S)
+        if not self.wait_link_closed(ownership.CLOSE_TIMEOUT_S):
+            raise RuntimeError(
+                f"交棒失败: 升级会话未在 {ownership.CLOSE_TIMEOUT_S:.0f}s 内关闭串口")
 
     def _claim_upgrade_lease(self) -> None:
         """升级接管设备时申请 `upgrade` 租约 (既有安全路径已完成失能/进 DFU)。"""

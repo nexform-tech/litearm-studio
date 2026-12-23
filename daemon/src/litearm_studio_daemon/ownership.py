@@ -201,7 +201,9 @@ class ManualOwner(OwnerAdapter):
         self.session.disconnect()
         wait = getattr(self.session, "wait_link_closed", None)
         if wait is not None and not wait(CLOSE_TIMEOUT_S):
-            log.warning("交棒时串口未在 %.0fs 内关闭", CLOSE_TIMEOUT_S)
+            # 没确认关闭就不能把设备交给下一个持有者 (新的打开者会撞上 flock)。
+            raise RuntimeError(
+                f"交棒失败: 机械臂串口未在 {CLOSE_TIMEOUT_S:.0f}s 内关闭")
 
     def release_gripper(self) -> None:
         """交棒前让夹爪失能并断开 (worker 的 disconnect 自带失能)。"""
@@ -214,7 +216,8 @@ class ManualOwner(OwnerAdapter):
             log.warning("交棒前断开夹爪失败 (仍继续)", exc_info=True)
         wait = getattr(self.gripper, "wait_disconnected", None)
         if wait is not None and not wait(CLOSE_TIMEOUT_S):
-            log.warning("交棒时夹爪未在 %.0fs 内断开", CLOSE_TIMEOUT_S)
+            raise RuntimeError(
+                f"交棒失败: 夹爪未在 {CLOSE_TIMEOUT_S:.0f}s 内断开")
 
 
 class UpgradeOwner(OwnerAdapter):
@@ -238,8 +241,9 @@ class UpgradeOwner(OwnerAdapter):
             return
         self.session.disconnect()
         wait = getattr(self.session, "wait_link_closed", None)
-        if wait is not None:
-            wait(CLOSE_TIMEOUT_S)
+        if wait is not None and not wait(CLOSE_TIMEOUT_S):
+            raise RuntimeError(
+                f"交棒失败: 升级会话未在 {CLOSE_TIMEOUT_S:.0f}s 内关闭串口")
 
 
 class VrOwner(OwnerAdapter):
@@ -261,7 +265,7 @@ class VrOwner(OwnerAdapter):
 
     def __init__(self, *,
                  stop_teleop: Callable[[], Any],
-                 release_devices: Optional[Callable[[Sequence[str]], None]] = None,
+                 release_devices: Optional[Callable[[Sequence[str]], Any]] = None,
                  status: Optional[Callable[[], dict]] = None) -> None:
         self._stop_teleop = stop_teleop
         self._release_devices = release_devices
@@ -274,7 +278,9 @@ class VrOwner(OwnerAdapter):
         # 收回前先 vr.teleop_stop：桥停止转发并让 follow 就地持位。
         self._stop_teleop()
         if self._release_devices is not None:
-            self._release_devices(list(devices))
+            closed = self._release_devices(list(devices))
+            if closed is False:
+                raise RuntimeError("交棒失败: VR 桥未确认释放设备")
 
 
 class TeleopOwner(OwnerAdapter):
