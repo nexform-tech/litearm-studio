@@ -1,3 +1,4 @@
+import { StrictMode } from 'react'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
@@ -141,6 +142,18 @@ describe('TuningPage', () => {
 
   afterEach(() => {
     cleanup()
+  })
+
+  it('reads parameters from the controller automatically when entering the page', async () => {
+    mocks.tuningSnapshot.mockResolvedValue(makeSnapshot())
+    render(
+      <StrictMode>
+        <TuningPage />
+      </StrictMode>,
+    )
+    await screen.findByLabelText('J1.kp')
+    expect(mocks.tuningSnapshot).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText(/No parameters read yet/)).toBeNull()
   })
 
   it('reads the snapshot, hides unsupported rows and marks missing bench joints read-only', async () => {

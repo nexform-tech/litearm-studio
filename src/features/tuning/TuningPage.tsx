@@ -465,8 +465,7 @@ export function TuningPage() {
   const statusLine = (() => {
     if (!vm.connected) return t('tuning:status.disconnected')
     if (vm.readError) return vm.readError
-    if (vm.loading && !vm.snapshot) return t('tuning:status.loading')
-    if (!vm.snapshot) return t('tuning:status.notRead')
+    if (!vm.snapshot) return t('tuning:status.loading')
     return t('tuning:status.readCount', {
       joints: vm.readableJoints,
       mask: vm.baselineMask,
@@ -575,17 +574,22 @@ export function TuningPage() {
           ) : !vm.snapshot ? (
             <Card className="rounded-[0.875rem] p-5 text-sm text-muted-foreground">
               {vm.readError ? (
-                <span className="text-destructive">{vm.readError}</span>
-              ) : vm.connected && !vm.loading ? (
                 <div className="flex flex-col items-start gap-3">
-                  <span>{t('tuning:status.notRead')}</span>
-                  <Button size="sm" variant="outline" onClick={() => void vm.refresh()}>
+                  <span className="text-destructive">{vm.readError}</span>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!vm.connected || busy}
+                    onClick={() => void vm.refresh()}
+                  >
                     <RefreshCw className="size-3.5" />
                     {t('tuning:actions.refresh')}
                   </Button>
                 </div>
-              ) : (
+              ) : vm.connected ? (
                 t('tuning:status.loading')
+              ) : (
+                t('tuning:status.disconnected')
               )}
             </Card>
           ) : (

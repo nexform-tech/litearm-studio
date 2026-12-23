@@ -18,7 +18,6 @@
   },
   "status": {
     "disconnected": "连接机械臂后可读取和修改参数。",
-    "notRead": "尚未读取参数 — 请点击「从控制器读取」。",
     "unsaved": "{{count}} 项未下发",
     "loading": "读取中…",
     "saving": "下发中…",

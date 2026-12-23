@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import i18n from '@/i18n'
@@ -132,18 +132,24 @@ export function useTuningState() {
     await loadSnapshot()
   }, [loadSnapshot])
 
+  // Auto-read once per entry / connection; the ref also keeps StrictMode's
+  // double effect from issuing two full parameter reads.
+  const autoReadRef = useRef(false)
   useEffect(() => {
-    if (connected && catalog) {
-      void loadSnapshot()
-    } else if (!connected) {
+    if (!connected) {
+      autoReadRef.current = false
       setSnapshot(null)
       setReadError(null)
       setEdits({})
       setMaskEdit(null)
       setFailures({})
       setMaskFailure(null)
+      return
     }
-  }, [connected, catalog, loadSnapshot])
+    if (autoReadRef.current) return
+    autoReadRef.current = true
+    void loadSnapshot()
+  }, [connected, loadSnapshot])
 
   const readableJoints = useMemo(() => {
     if (!catalog || !snapshot) return 0

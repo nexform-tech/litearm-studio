@@ -18,7 +18,6 @@
   },
   "status": {
     "disconnected": "Connect the arm to read and edit parameters.",
-    "notRead": "No parameters read yet — press Read from controller.",
     "unsaved": "{{count}} unsaved change(s)",
     "loading": "Reading…",
     "saving": "Writing…",
