@@ -34,7 +34,7 @@ STM32 firmware ──USB CDC (1d50:606f)──> CAN ──> motors
 | :--- | :--- |
 | Control | 3D pose monitoring & simulation, joint angle control, Cartesian jog & linear interpolation, mode switching, one-click homing |
 | Logs | The daemon's event log, plus joint telemetry sampling & recording, session details, CSV export |
-| Settings | End-effector payload, mounting direction, gains & limits, diagnostics, gripper & bus, activation |
+| Settings | End-effector payload, mounting direction, diagnostics, gripper & bus, activation |
 | Activation | Fill in a registration form once, before first use, to unlock the arm |
 
 ### 1.2 Install and run
@@ -103,7 +103,7 @@ When the page says **Activated**, you can enable the arm.
 | Cannot reach the activation service | Check that the computer is online, then try again |
 | Too many requests | Wait a few minutes and try again |
 | Cannot read the device's license record | Check the USB cable and the arm's power, press **Refresh**, and try again |
-| Firmware has no license feature | The arm's firmware is too old; upgrade it first (see §5.7) |
+| Firmware has no license feature | The arm's firmware is too old; upgrade it first (see §5.6) |
 | Anything else | Press **Refresh** and see whether it now says **Activated**; if not, contact your supplier |
 
 **Good to know:**
@@ -251,7 +251,7 @@ Supports spatial pose adjustments referenced to the end-effector tool:
 
 ### 3.7 LiteGrip Gripper
 
-The LiteGrip two-finger parallel gripper shares the arm's CAN bus and fills the control page's right column below the E-stop. It is available in the Linux build only: its SDK needs Linux SocketCAN (`PF_CAN`), which the Windows build cannot load. On Windows the panel stays in place, disabled and labelled **Linux only**; the rest of the page is unchanged. It has its own connection, enable and stop controls; the CAN channel, mounting, calibration and travel are configured in **Settings → Gripper & bus** (§5.4), and the panel repeats the channel and CAN ID as one line of monospace text at the bottom.
+The LiteGrip two-finger parallel gripper shares the arm's CAN bus and fills the control page's right column below the E-stop. It is available in the Linux build only: its SDK needs Linux SocketCAN (`PF_CAN`), which the Windows build cannot load. On Windows the panel stays in place, disabled and labelled **Linux only**; the rest of the page is unchanged. It has its own connection, enable and stop controls; the CAN channel, mounting, calibration and travel are configured in **Settings → Gripper & bus** (§5.3), and the panel repeats the channel and CAN ID as one line of monospace text at the bottom.
 
 - Connect / Disconnect: open or close the gripper session. **Connect** is available only when the daemon runs a gripper session. The Windows build never has one; on Linux, start without `--no-gripper` and with the `litegrip` SDK installed;
 - Enable / Disable: energise or release the gripper drive. Opening, closing and calibration need the drive enabled;
@@ -299,7 +299,7 @@ The Samples tab keeps two different records, and they are worth telling apart:
 
 ### 4.3 CSV Data Export
 
-Click "Export CSV" to download the selected session's time-series data as a `.csv` file for analysis in MATLAB, Python (Pandas), or Excel. A save dialog opens with `telemetry-session-<id>.csv` as the suggested name, starting in your Downloads folder; pick any location. After it is written, a message states the full path. **Export JSONL** on the Log Records tab works the same way. Timestamps in both exports follow **Settings → Display** (§5.8): the CSV `ts` column and the JSONL `ts` field are written in the chosen time zone with their UTC offset, while the stored values stay UTC/epoch.
+Click "Export CSV" to download the selected session's time-series data as a `.csv` file for analysis in MATLAB, Python (Pandas), or Excel. A save dialog opens with `telemetry-session-<id>.csv` as the suggested name, starting in your Downloads folder; pick any location. After it is written, a message states the full path. **Export JSONL** on the Log Records tab works the same way. Timestamps in both exports follow **Settings → Display** (§5.7): the CSV `ts` column and the JSONL `ts` field are written in the chosen time zone with their UTC offset, while the stored values stay UTC/epoch.
 
 ### 4.4 Link Diagnostics
 
@@ -309,7 +309,7 @@ For link health, use **Settings → Diagnostics → Firmware self-test**: it run
 
 ## 5. System & Algorithm Settings
 
-The Settings page is organised into nine tabs: **Payload / Mounting / Gains & Limits / Diagnostics / Gripper & Bus / Activation / Firmware update / Display / About & updates** (activation is covered in §1.4, the firmware update in §5.7, the display settings in §5.8).
+The Settings page is organised into eight tabs: **Payload / Mounting / Diagnostics / Gripper & Bus / Activation / Firmware update / Display / About & updates** (activation is covered in §1.4, the firmware update in §5.6, the display settings in §5.7).
 
 ### 5.1 Payload
 
@@ -336,15 +336,7 @@ How the base is mounted (upright / inverted / side ±x / ±y). The firmware has 
 
 ---
 
-### 5.3 Gains & Limits
-
-- **Per-joint gains and soft limits**: MIT stiffness / damping / torque clamp for each joint, plus the soft limits `q_min` / `q_max` (rad) that set the slider range on the control page;
-- **Persist to flash**: the firmware only allows flash writes while the arm is **disarmed**; it refuses while enabled;
-- **Restore factory**: resets every parameter to the factory default. This cannot be undone.
-
----
-
-### 5.4 Gripper & Bus
+### 5.3 Gripper & Bus
 
 Configure the LiteGrip gripper on this CAN channel: **channel, CAN ID, mounting orientation, calibration file and measured travel**. On a build without a gripper session (Windows, or Linux started with `--no-gripper`), the section stays in place but is disabled and states the reason.
 
@@ -355,20 +347,20 @@ Configure the LiteGrip gripper on this CAN channel: **channel, CAN ID, mounting 
 
 ---
 
-### 5.5 Diagnostics
+### 5.4 Diagnostics
 
 - **Firmware self-test**: runs a kinematics self-test and reports the **link diagnostic counters** (CRC errors, dropped FIFO frames) — the first numbers to move when the USB link misbehaves;
 - Overall runtime metrics live in the **top bar**: enable, run state and fault state.
 
 ---
 
-### 5.6 Activation
+### 5.5 Activation
 
 See §1.4 for the activation steps.
 
 ---
 
-### 5.7 Firmware update
+### 5.6 Firmware update
 
 > [!IMPORTANT]
 > The arm is disabled during an upgrade and the emergency stop is unavailable. Before you start, make sure the arm is supported and nobody is within reach.
@@ -425,7 +417,7 @@ application area is incomplete it stays in the bootloader, and then the steps ab
 
 ---
 
-### 5.8 Display
+### 5.7 Display
 
 - **Current time and time zone**: the top of the page shows the live date and time in the selected zone, together with the zone name and its UTC offset; the same clock is shown on the right of the top bar on every page (with the `UTC±HH:MM` suffix when a custom zone is selected; hover for the full date and zone name);
 - **Time zone**: defaults to **Follow system**; choose **Custom time zone**, type an IANA zone name (e.g. `Asia/Shanghai`; the field offers common zones as suggestions) and press **Apply**. The choice takes effect immediately and is saved by the local daemon in `display-settings.json` under its config directory, independent of the webview port/origin, so it survives a restart or a fallback daemon port (49321 busy → 49322/49323); browser local storage is kept as a first-paint cache and offline fallback, and an existing local-storage choice is migrated on first load;
