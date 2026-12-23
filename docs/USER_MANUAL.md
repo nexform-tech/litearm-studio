@@ -276,6 +276,18 @@ The **Taught trajectories** card at the bottom of the control area, below the jo
 - Rename / delete: the pencil opens a rename dialog; the trash button asks for confirmation before deleting;
 - ⚠ Recording and replay need opposite zero-gravity states: clicking **Start recording** enters zero gravity automatically when needed and leaving zero gravity discards the current take; replay asks for confirmation and exits zero gravity first, and the next recording re-enters it automatically. Confirm the path is clear and keep STOP reachable before replaying.
 
+### 3.9 VR teleoperation (`/vr`)
+
+The VR page mirrors the VR control chain (headset → `litearm-vr-bridge` → IK teleop → follow service → arm). The daemon talks to the bridge over zenoh (`--vr-endpoint`, default `tcp/127.0.0.1:7447`), starts the installed bridge (`litearm-vr-bridge` user unit, or `--bridge-cmd`) on launch, and stops only the bridge it started (unless `--keep-bridge`).
+
+- **Teleop Control**: **Start Teleop**, **Stop Teleop** and a high-priority **E-STOP** (sends `stop` to the follow service and stops forwarding). The **In Control** readout shows whether the VR headset or the console is driving the arm; the two links are mutually exclusive;
+- **Arm Mapping**: which serial port belongs to which arm and which CAN bus to its gripper, saved on the bridge and editable only while teleoperation is not running;
+- **VR Link / Motor Load / Arm Preview**: pose rate, latency, frames and per-hop diagnostics; per-motor load with MOS/coil temperatures; live 3D view (single-arm model, or the two-arm rig when two arms are reported);
+- **Link configuration**: the bridge's editable settings (machine, mounting, following, bridge service, safety) with source and when each change takes effect;
+- **Device ownership**: while the bridge is available the arm serial belongs to VR (the daemon holds the lease on the bridge's behalf). Manual **Connect** is refused with the current holder and needs an explicit **Take over**; taking over stops VR teleoperation, releases the bridge processes and hands the arm to manual control. Starting VR teleoperation while manual control holds the arm likewise needs **Take over & start**. If the bridge is unavailable the daemon falls back to normal USB auto-discovery; `--no-vr` disables the VR channel and bridge management.
+
+---
+
 ## 4. Logs
 
 The Logs page carries two kinds of record, one tab each: **Log Records** (the daemon's structured event log) and **Samples** (motion telemetry).

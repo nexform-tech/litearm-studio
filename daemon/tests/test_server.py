@@ -1280,6 +1280,9 @@ def test_cli_defaults() -> None:
     assert args.ui_dir is None
     assert args.no_open is False
     assert args.no_reconnect is False       # 默认断线后自愈 (#48)
+    # VR 通道与桥默认启用 (#293); 显式关掉时回到合并前的行为。
+    assert args.no_vr is False and args.no_bridge is False
+    assert args.keep_bridge is False and args.vr_endpoint is None
 
 
 def test_cli_no_reconnect_flag() -> None:

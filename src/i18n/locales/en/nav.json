@@ -11,5 +11,7 @@
   "themeDarkLabel": "Dark",
   "themeLightLabel": "Light",
   "gripper": "Gripper",
-  "gripperTitle": "LiteGrip Gripper"
+  "gripperTitle": "LiteGrip Gripper",
+  "vr": "VR",
+  "vrTitle": "VR Teleop Console"
 }

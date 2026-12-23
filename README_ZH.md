@@ -39,6 +39,7 @@ litearm-python  ──USB CDC (1d50:606f)──>  STM32  ──CAN──>  电�
 - **遥测**
   - 20 Hz 全轴采样（角度、角速度、力矩、驱动温度、驱动错误码），记录在浏览器侧，保留上限可配并支持导出 CSV；
   - 守护进程侧同时按 1 Hz 把状态写成 `kind: "sample"` 记录，于是某次会话的数值与它的事件在同一份文件里。
+- **VR 遥操**（`/vr` 页）—— 镜像整条 VR 链路（头显 → `litearm-vr-bridge` → IK 遥操 → 跟随服务 → 机械臂），提供开始 / 停止 / 急停、当前控制方、臂映射、VR 链路诊断、电机负载与 3D 预览。守护进程经 zenoh 与桥通信，启动时拉起已安装的桥、退出时只停本次自己拉起的那一份；`--no-vr` 关掉 VR 通道，`--no-bridge` 不管桥，`--keep-bridge` 退出时保留桥。桥可用时机械臂串口归桥：手动「连接」会被拒并显示当前持有者，需要操作员显式点「接管」（先停止 VR 遥操并释放桥的进程）；桥不可用时回退到普通 USB 自动发现。
 - **LiteGrip 夹爪**（仅 Linux）—— 使能、张开、闭合、夹取与释放，实时显示位置、夹持力、力矩与温度，并在「夹爪」页提供标定检查。Windows 版的该面板保持原位并置灰标注；其 SDK 依赖 Linux SocketCAN。
 - **设置与激活** —— 末端负载、安装方向（正装 / 倒装 / 侧装 ±x / ±y，落成基座系重力向量下发固件）、逐关节增益与软限位、固件自检、USB DFU 固件升级，以及一次性的机械臂激活。
 - **国际化** —— 简体中文 / English。
@@ -95,7 +96,11 @@ litearm-studio-daemon --fake       # 离线：用 SDK 的假传输跑完整会�
 #                                                   # 「设置 → 授权激活」会显示注册表单
 # litearm-studio-daemon            # 真机：自动发现 USB CDC 设备
 # litearm-studio-daemon --port /dev/ttyACM1 --http-port 9000 --no-open
+# litearm-studio-daemon --no-vr    # 不起 VR 通道、不管 VR 桥（合并前的行为）
 ```
+
+VR 遥操需要本机已安装 `litearm-vr-bridge`（systemd 用户级单元 `litearm-vr-bridge`，
+也可用 `--bridge-cmd` 指定启动命令）。
 
 假设备默认是**已激活**的，所以授权面板只显示状态、不出表单。加上 `--fake-unactivated`
 就能把未激活那条路整条走一遍：注册表单、激活注册信息同意书，以及按

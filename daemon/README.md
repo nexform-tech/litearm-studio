@@ -171,7 +171,8 @@ $ litearm-studio-daemon
 `--fake-unactivated`、`--port`、`--ui-dir`、`--no-reconnect`、
 `--no-gripper`、`--can-channel`、`--no-can-setup`、`--activation-url`、`--allow-origin`、
 `--update-base-url`、`--no-update-check`、`--update-allow-insecure`、
-`--bridge-port`、`--teleop-arm-port`、`--teleop-gripper-port`。
+`--bridge-port`、`--teleop-arm-port`、`--teleop-gripper-port`、
+`--no-vr`、`--vr-endpoint`、`--no-bridge`、`--keep-bridge`、`--bridge-cmd`。
 它们描述的是"这次要一个什么样的会话"，而复用一个已经在跑的实例等于把它们静默丢掉 ——
 与「显式指定的口不做退让」（见「串口怎么选」）是同一条纪律。桌面条目不带参数，走的就是
 复用那条路。
@@ -191,8 +192,13 @@ $ litearm-studio-daemon
   下一位持有者，必须显式接管才清除。
 - **所有权帧**：WebSocket 握手时与每次变化推送 `{"t":"ownership","devices":[...],"revision":n}`；
   `/api/health` 同样带 `ownership` 与 `ports`。前端据此禁用冲突动作并只给显式「接管」。
-  手动控制与固件升级的适配器已默认注册；VR（`VrOwner`）与同构遥操（`TeleopOwner`）
-  由 #293 / #294 接线后注册。
+  手动控制、固件升级与 VR（`VrOwner`，issue #293）的适配器已默认注册；同构遥操
+  （`TeleopOwner`）由 #294 接线后注册。
+- **VR 遥操**（`vr/`、`bridge.py`）：`--fake` 下走 `FakeVrSession`；真机走 zenoh
+  （`--vr-endpoint`，默认 `tcp/127.0.0.1:7447`）。桥可用时 daemon 启动即把机械臂登记为
+  `vr` 持有（`--no-bridge` / `--port` / 远端桥除外），手动连接需显式接管；接管时
+  `VrOwner.release` 先 `vr.teleop_stop` 再 `process.stop` 停掉桥托管进程并等串口可开。
+  桥连接中断时租约按异常释放上报。`--no-vr` 不建 VR 通道与 `VrOwner`，行为回到合并前。
 - **网络端口**（`netports.py`）：HTTP/WS 默认 `49321`；`--bridge-port` 显式登记 VR bridge
   端口（默认 `8765`）；`--teleop-arm-port` / `--teleop-gripper-port` 登记遥操 zenoh 端口
   （默认 `17447` / `17448`）。同一端口不许登记给两个角色，`PortRegistry.check(role)`

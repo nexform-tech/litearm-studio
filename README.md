@@ -48,6 +48,7 @@ litearm-python  ──USB CDC (1d50:606f)──>  STM32  ──CAN──>  motor
     recorded in the browser with a configurable retention cap and CSV export;
   - 1 Hz state records in the daemon's log file as `kind: "sample"`, so a session's
     numbers sit next to its events.
+- **VR teleoperation** (the `/vr` page) — mirrors the VR chain (headset → `litearm-vr-bridge` → IK teleop → follow service → arm) and gives the operator Start / Stop / E-STOP, in-control ownership, arm mapping, VR link diagnostics, motor load and a 3D preview. The daemon talks to the bridge over zenoh, starts the installed bridge on launch and stops only the one it started; `--no-vr` disables the VR channel, `--no-bridge` leaves the bridge alone, `--keep-bridge` keeps it running on exit. When the bridge is available the arm serial belongs to the bridge: manual Connect is refused with the current holder and needs an explicit **Take over** (which stops VR teleop and releases the bridge processes first). When the bridge is unavailable the daemon falls back to normal USB auto-discovery.
 - **LiteGrip gripper** (Linux only) — enable, open, close, grasp and release, with live position, force, torque and temperature readings and a calibration check on the Gripper page. The Windows build shows the panel disabled and labelled; its SDK needs Linux SocketCAN.
 - **Settings and activation** — payload, mounting direction (upright / inverted / side ±x / ±y, sent to the firmware as the base-frame gravity vector), per-joint gains and soft limits, the firmware self-test, USB DFU firmware update, and the one-time arm activation.
 - **Internationalization** — English / 简体中文.
@@ -107,7 +108,11 @@ litearm-studio-daemon --fake       # offline: full session on the SDK's fake tra
 #                                                   # the activation panel and its signup form show up
 # litearm-studio-daemon            # real arm: auto-discovers the USB CDC device
 # litearm-studio-daemon --port /dev/ttyACM1 --http-port 9000 --no-open
+# litearm-studio-daemon --no-vr    # no VR channel / bridge management (pre-merge behaviour)
 ```
+
+VR teleoperation requires `litearm-vr-bridge` installed on the same machine (systemd user unit
+`litearm-vr-bridge`, or start it with `--bridge-cmd`).
 
 The fake device is licensed by default, so the activation panel shows a state and no form.
 Add `--fake-unactivated` to walk the whole unlicensed path: the signup form, the activation

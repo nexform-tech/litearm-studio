@@ -5,3 +5,4 @@ import { lazy } from 'react'
 export const SoloConsole = lazy(() => import('./features/solo/SoloConsole').then((m) => ({ default: m.SoloConsole })))
 export const LogsPage = lazy(() => import('./features/telemetry/LogsPage').then((m) => ({ default: m.LogsPage })))
 export const SettingsPage = lazy(() => import('./features/settings/SettingsPage').then((m) => ({ default: m.SettingsPage })))
+export const VrConsole = lazy(() => import('./features/vr/VrConsole').then((m) => ({ default: m.VrConsole })))
