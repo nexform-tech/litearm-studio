@@ -377,6 +377,10 @@ UPGRADE_DISARM_TIMEOUT_S = 3.0
 #: 超限要**回一条可读的错误**, 不能让 WS 层直接掐断 —— 掐断的话界面只会看到断连。
 MAX_IMAGE_B64 = 4 * 1024 * 1024
 
+#: 调参预设 / HYY 配置文件的内联文本上限 (字节)。没有本地窗口时页面用浏览器选文件、
+#: 把文本发给 daemon 解析; 这类文件只有几 KB, 1MB 已是余量。
+MAX_TUNING_SOURCE_BYTES = 1024 * 1024
+
 #: 记住的已校验镜像份数 (按上传顺序淘汰)。升级只用最后一次上传, 但留几份便于
 #: 操作员在"选错了"之后退回去重试, 不必重新上传 (一个大文件 base64 要几 MB)。
 KEEP_INSPECTED_IMAGES = 3
@@ -2718,16 +2722,15 @@ class Session:
         }
 
     def _tuning_preset_preview(self, arm: Arm, p: dict) -> Dict[str, Any]:
-        path = p.get("path")
-        if not isinstance(path, str) or not path.strip():
-            raise ValueError("path 需为非空字符串")
-        overlay = tuning_io.load_preset(path)
+        content, name, path = _tuning_file_source(p)
+        overlay = (tuning_io.load_preset_text(content) if content is not None
+                   else tuning_io.load_preset(path))
         base = tuning_io.read_snapshot(arm)
         merged = self._restrict_supported(
             tuning_catalog.merge_snapshot(base, overlay), base)
         diffs = [{"label": lab, "old": old, "new": new}
                  for lab, old, new in tuning_catalog.diff_snapshots(base, merged)]
-        return {"path": path, "name": Path(path).name,
+        return {"path": path, "name": name,
                 "snapshot": merged, "diffs": diffs}
 
     def _tuning_apply_snapshot(self, arm: Arm, p: dict) -> Dict[str, Any]:
@@ -2876,10 +2879,9 @@ class Session:
         return {"yaml": tuning_io.dump_snapshot(snap),
                 "filename": "litearm_params.yaml"}
 
-    def _hyy_prepare(self, arm: Arm, p: dict) -> Tuple[Any, dict, dict, dict, Optional[dict], List[str]]:
-        path = p.get("path")
-        if not isinstance(path, str) or not path.strip():
-            raise ValueError("path 需为非空字符串")
+    def _hyy_prepare(self, arm: Arm, p: dict
+                     ) -> Tuple[Any, dict, dict, dict, Optional[dict], List[str], str, str]:
+        content, name, path = _tuning_file_source(p)
         if not tuning_model.probe(arm):
             raise TuningError(
                 "model_unsupported",
@@ -2888,7 +2890,8 @@ class Session:
                            "no online import (0x34 unavailable) — update the firmware",
             )
         try:
-            cfg = tuning_hyy.parse_hyy_config(path)
+            cfg = (tuning_hyy.parse_hyy_text(content) if content is not None
+                   else tuning_hyy.parse_hyy_config(path))
         except tuning_hyy.HyyConfigError as e:
             raise TuningError(e.code, str(e), message_en=e.message_en,
                               detail=e.params) from e
@@ -2909,10 +2912,10 @@ class Session:
                 message_en=f"Invalid model values: {en}",
                 detail={"errors": errs},
             )
-        return cfg, snap, model, base, model_base, notes
+        return cfg, snap, model, base, model_base, notes, path, name
 
     def _tuning_hyy_preview(self, arm: Arm, p: dict) -> Dict[str, Any]:
-        cfg, snap, model, base, model_base, notes = self._hyy_prepare(arm, p)
+        cfg, snap, model, base, model_base, notes, path, name = self._hyy_prepare(arm, p)
         friction_diffs = [
             {"label": lab, "old": old, "new": new}
             for lab, old, new in tuning_catalog.diff_snapshots(base, snap)
@@ -2923,8 +2926,8 @@ class Session:
         unmapped = [{"path": k, "reason": r}
                     for k, r in tuning_hyy.unmapped_report(cfg)]
         return {
-            "path": p.get("path"),
-            "name": Path(str(p.get("path"))).name,
+            "path": path,
+            "name": name,
             "sha256_16": cfg.sha256_16,
             "version": cfg.version,
             "serial": cfg.serial,
@@ -2940,7 +2943,7 @@ class Session:
         }
 
     def _tuning_hyy_apply(self, arm: Arm, p: dict) -> Dict[str, Any]:
-        cfg, snap, model, base, model_base, notes = self._hyy_prepare(arm, p)
+        cfg, snap, model, base, model_base, notes, _path, _name = self._hyy_prepare(arm, p)
         suspicious = [x.wire() for x in tuning_hyy.suspicious_joints(cfg)]
         if suspicious and p.get("confirmAsymmetry") is not True:
             raise TuningError(
@@ -4001,6 +4004,32 @@ class _DfuHooks:
 # 三条"立刻拒"的本地预检 (长度/类型/范围) 与 SDK 侧重复 —— 这是**故意的**: SDK 那层
 # 的报错要等命令真被执行器取起来才发生 (慢), 而长度不对这类错根本没有下发价值。
 # 但值域判据以 SDK 为准 (这里只做 O(1) 能判的), 避免两处漂移出两套语义。
+
+
+def _tuning_file_source(p: dict) -> Tuple[Optional[str], str, str]:
+    """Return ``(content, name, path)`` for a tuning preset / HYY import request.
+
+    The desktop window picks a host path (``path``); a browser without a local
+    window sends the chosen file's text instead (``content`` + ``name``).
+    """
+    content = p.get("content")
+    if content is not None:
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("content 需为非空字符串")
+        if len(content.encode("utf-8")) > MAX_TUNING_SOURCE_BYTES:
+            raise TuningError(
+                "file_too_large",
+                f"文件过大 (上限 {MAX_TUNING_SOURCE_BYTES // 1024} KB)",
+                message_en=f"File is too large (limit {MAX_TUNING_SOURCE_BYTES // 1024} KB)",
+            )
+        name = p.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("name 需为非空字符串")
+        return content, name, ""
+    path = p.get("path")
+    if not isinstance(path, str) or not path.strip():
+        raise ValueError("path 需为非空字符串")
+    return None, Path(path).name, path
 
 
 def _q(p: dict) -> List[float]:

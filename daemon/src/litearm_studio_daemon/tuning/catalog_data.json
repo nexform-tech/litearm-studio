@@ -131,6 +131,34 @@
  ],
  "joints": [
   {
+   "key": "drag_gain",
+   "unit": "",
+   "lo": 0.0,
+   "hi": 5.0,
+   "decimals": 3,
+   "kind": "vec",
+   "item": 16,
+   "safety": false,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "拖动补偿比例",
+    "en": "Drag compensation gain"
+   },
+   "role": {
+    "zh": "零重力拖动模式下的摩擦补偿比例。",
+    "en": "Fraction of friction compensated in zero-gravity drag mode."
+   },
+   "hint": {
+    "zh": "拖动发涩就调大，拖动发飘或漂移就调小；只影响拖动模式。",
+    "en": "Increase if dragging feels sticky; decrease if it feels loose or drifts. Affects drag mode only."
+   },
+   "detail": {
+    "zh": "按该关节的摩擦参数计算拖动补偿力矩的比例，无量纲，范围 0–5，出厂 0.6。该关节的摩擦参数来自辨识值，本项只是补偿强度；明显大于 1 会过补偿并可能单向漂移。",
+    "en": "Scales friction compensation in zero-gravity drag mode, dimensionless, range 0–5, factory 0.6. The joint's friction values come from identification; this sets only how much of it is compensated. Well above 1 overcompensates and can cause drift in one direction."
+   }
+  },
+  {
    "key": "kp",
    "unit": "Nm/rad",
    "lo": 0.0,
@@ -604,34 +632,6 @@
    "detail": {
     "zh": "按速度误差额外输出阻尼力矩，单位 Nm·s/rad，范围 0–50，出厂 [6,6,6,6,0,0,0]。J7 惯量很小，非零值可能引发反向振荡，因此腕部必须为 0。",
     "en": "Adds damping torque from velocity error, in Nm·s/rad, range 0–50, factory [6,6,6,6,0,0,0]. J7 has very low inertia and can oscillate with nonzero values, so keep the wrist joints at 0."
-   }
-  },
-  {
-   "key": "drag_gain",
-   "unit": "",
-   "lo": 0.0,
-   "hi": 5.0,
-   "decimals": 3,
-   "kind": "vec",
-   "item": 16,
-   "safety": false,
-   "integer": false,
-   "hiByJoint": null,
-   "label": {
-    "zh": "拖动补偿比例",
-    "en": "Drag compensation gain"
-   },
-   "role": {
-    "zh": "零重力拖动模式下的摩擦补偿比例。",
-    "en": "Fraction of friction compensated in zero-gravity drag mode."
-   },
-   "hint": {
-    "zh": "拖动发涩就调大，拖动发飘或漂移就调小；只影响拖动模式。",
-    "en": "Increase if dragging feels sticky; decrease if it feels loose or drifts. Affects drag mode only."
-   },
-   "detail": {
-    "zh": "按该关节的摩擦参数计算拖动补偿力矩的比例，无量纲，范围 0–5，出厂 0.6。该关节的摩擦参数来自辨识值，本项只是补偿强度；明显大于 1 会过补偿并可能单向漂移。",
-    "en": "Scales friction compensation in zero-gravity drag mode, dimensionless, range 0–5, factory 0.6. The joint's friction values come from identification; this sets only how much of it is compensated. Well above 1 overcompensates and can cause drift in one direction."
    }
   },
   {

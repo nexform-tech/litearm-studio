@@ -113,6 +113,14 @@ export type TuningSnapshot = {
 
 export type TuningDiff = { label: string; old: number | null; new: number | null }
 
+/**
+ * Where a preset / HYY config comes from: a host path picked by the desktop
+ * window, or the file's text read by the browser when no local window exists.
+ */
+export type TuningFileSource =
+  | { path: string }
+  | { name: string; content: string }
+
 export type TuningPresetPreview = {
   path: string
   name: string

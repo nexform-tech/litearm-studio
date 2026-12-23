@@ -18,6 +18,7 @@ import type {
 import type {
   TuningApplyResult,
   TuningCatalog,
+  TuningFileSource,
   TuningHyyApplyResult,
   TuningHyyPreview,
   TuningMotionRow,
@@ -1385,8 +1386,8 @@ export class ArmClient {
     return (await this._sendCmd('get_joint_motion', { idx })) as TuningMotionRow
   }
 
-  async tuningPresetPreview(path: string): Promise<TuningPresetPreview> {
-    return (await this._sendCmd('tuning_preset_preview', { path })) as TuningPresetPreview
+  async tuningPresetPreview(source: string | TuningFileSource): Promise<TuningPresetPreview> {
+    return (await this._sendCmd('tuning_preset_preview', fileSourceParams(source))) as TuningPresetPreview
   }
 
   async tuningApplySnapshot(
@@ -1403,17 +1404,17 @@ export class ArmClient {
     return (await this._sendCmd('tuning_export')) as { yaml: string; filename: string }
   }
 
-  async tuningHyyPreview(path: string): Promise<TuningHyyPreview> {
-    return (await this._sendCmd('tuning_hyy_preview', { path })) as TuningHyyPreview
+  async tuningHyyPreview(source: string | TuningFileSource): Promise<TuningHyyPreview> {
+    return (await this._sendCmd('tuning_hyy_preview', fileSourceParams(source))) as TuningHyyPreview
   }
 
   async tuningHyyApply(
-    path: string,
+    source: string | TuningFileSource,
     flashSave: boolean,
     confirmAsymmetry = false,
   ): Promise<TuningHyyApplyResult> {
     return (await this._sendCmd('tuning_hyy_apply', {
-      path,
+      ...fileSourceParams(source),
       flashSave,
       confirmAsymmetry,
     })) as TuningHyyApplyResult
@@ -1611,6 +1612,11 @@ export class ArmClient {
     this._motionPending = v
     for (const l of this.motionListeners) l()
   }
+}
+
+/** Normalize a tuning file source for the daemon RPC payload. */
+function fileSourceParams(source: string | TuningFileSource): Record<string, unknown> {
+  return typeof source === 'string' ? { path: source } : { ...source }
 }
 
 /** 全应用唯一连接。 */

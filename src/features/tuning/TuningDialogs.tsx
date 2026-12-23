@@ -4,6 +4,7 @@ import { AlertTriangle, CheckCircle2, XCircle } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -53,7 +54,7 @@ export function ConfirmDialog({
   return (
     <Dialog open={open} onOpenChange={(next) => (!next ? onCancel() : undefined)}>
       <DialogContent
-        className="sm:max-w-lg"
+        className="flex max-h-[85vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-lg"
         onOpenAutoFocus={(e) => {
           if (defaultCancel) {
             e.preventDefault()
@@ -61,11 +62,13 @@ export function ConfirmDialog({
           }
         }}
       >
-        <DialogHeader>
+        <DialogHeader className="border-b px-4 py-3 pr-10">
           <DialogTitle>{title}</DialogTitle>
         </DialogHeader>
-        <div className="flex flex-col gap-2 text-sm text-muted-foreground">{children}</div>
-        <DialogFooter>
+        <DialogBody className="flex flex-col gap-2 px-4 py-4 text-sm text-muted-foreground">
+          {children}
+        </DialogBody>
+        <DialogFooter className="mx-0 mb-0">
           <Button ref={cancelRef} variant="outline" size="sm" disabled={busy} onClick={onCancel}>
             {cancelLabel}
           </Button>
@@ -120,96 +123,98 @@ export function DiffDialog({
   const totalRows = sections.reduce((n, s) => n + s.rows.length, 0)
   return (
     <Dialog open={open} onOpenChange={(next) => (!next ? onCancel() : undefined)}>
-      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-3xl">
-        <DialogHeader>
+      <DialogContent className="flex max-h-[85vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-3xl">
+        <DialogHeader className="border-b px-4 py-3 pr-10">
           <DialogTitle>{title}</DialogTitle>
           {info ? <DialogDescription className="font-mono text-xs">{info}</DialogDescription> : null}
         </DialogHeader>
 
-        {enabledWarning ? (
-          <p className="rounded-lg border border-amber-400 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-300">
-            {t('tuning:diff.enabledWarning')}
-          </p>
-        ) : null}
+        <DialogBody className="flex flex-col gap-4 px-4 py-4">
+          {enabledWarning ? (
+            <p className="rounded-lg border border-amber-400 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-300">
+              {t('tuning:diff.enabledWarning')}
+            </p>
+          ) : null}
 
-        {totalRows === 0 ? (
-          <p className="text-sm text-muted-foreground">{t('tuning:diff.noChanges')}</p>
-        ) : (
-          <div className="flex flex-col gap-4">
-            {sections.map((section) => (
-              <div key={section.title} className="flex flex-col gap-1.5">
-                <h3 className="text-xs font-semibold text-foreground">{section.title}</h3>
-                {section.rows.length === 0 ? (
-                  <p className="text-xs text-muted-foreground">{section.emptyText ?? '—'}</p>
-                ) : (
-                  <div className="overflow-x-auto rounded-lg border">
-                    <table className="w-full text-xs">
-                      <thead className="bg-muted/50 text-muted-foreground">
-                        <tr>
-                          <th className="px-2 py-1.5 text-left font-medium">{t('tuning:table.param')}</th>
-                          <th className="px-2 py-1.5 text-right font-medium">{t('tuning:diff.old')}</th>
-                          <th className="px-2 py-1.5 text-right font-medium">{t('tuning:diff.new')}</th>
-                          <th className="px-2 py-1.5 text-left font-medium">{t('tuning:diff.note')}</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {section.rows.map((row) => (
-                          <tr key={row.label} className="border-t">
-                            <td className="px-2 py-1 font-mono">{row.label}</td>
-                            <td className="px-2 py-1 text-right font-mono tabular-nums">{row.oldText}</td>
-                            <td
-                              className={
-                                row.safety
-                                  ? 'px-2 py-1 text-right font-mono tabular-nums text-destructive'
-                                  : 'px-2 py-1 text-right font-mono tabular-nums'
-                              }
-                            >
-                              {row.newText}
-                            </td>
-                            <td className="px-2 py-1 text-muted-foreground">
-                              {row.oldText === '—' ? t('tuning:diff.added') : t('tuning:diff.modified')}
-                              {row.safety ? ` · ⚠ ${t('tuning:diff.safety')}` : ''}
-                            </td>
+          {totalRows === 0 ? (
+            <p className="text-sm text-muted-foreground">{t('tuning:diff.noChanges')}</p>
+          ) : (
+            <div className="flex flex-col gap-4">
+              {sections.map((section) => (
+                <div key={section.title} className="flex flex-col gap-1.5">
+                  <h3 className="text-xs font-semibold text-foreground">{section.title}</h3>
+                  {section.rows.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">{section.emptyText ?? '—'}</p>
+                  ) : (
+                    <div className="overflow-x-auto rounded-lg border">
+                      <table className="w-full text-xs">
+                        <thead className="bg-muted/50 text-muted-foreground">
+                          <tr>
+                            <th className="px-2 py-1.5 text-left font-medium">{t('tuning:table.param')}</th>
+                            <th className="px-2 py-1.5 text-right font-medium">{t('tuning:diff.old')}</th>
+                            <th className="px-2 py-1.5 text-right font-medium">{t('tuning:diff.new')}</th>
+                            <th className="px-2 py-1.5 text-left font-medium">{t('tuning:diff.note')}</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-
-        {notes && notes.length > 0 ? (
-          <ul className="list-disc space-y-1 pl-5 text-xs text-muted-foreground">
-            {notes.map((n, i) => (
-              <li key={i}>{n}</li>
-            ))}
-          </ul>
-        ) : null}
-
-        {unmapped && unmapped.length > 0 ? (
-          <div className="flex flex-col gap-1.5">
-            <h3 className="text-xs font-semibold text-foreground">
-              {t('tuning:diff.unmappedTitle', { count: unmapped.length })}
-            </h3>
-            <div className="max-h-36 overflow-y-auto rounded-lg border bg-muted/20 p-2 text-xs">
-              <ul className="space-y-0.5">
-                {unmapped.map((u) => (
-                  <li key={u.path} className="flex flex-wrap gap-x-2 font-mono">
-                    <span className="text-foreground">{u.path}</span>
-                    <span className="font-sans text-muted-foreground">
-                      → {unmappedReasonText(t, u.reason)}
-                    </span>
-                  </li>
-                ))}
-              </ul>
+                        </thead>
+                        <tbody>
+                          {section.rows.map((row) => (
+                            <tr key={row.label} className="border-t">
+                              <td className="px-2 py-1 font-mono">{row.label}</td>
+                              <td className="px-2 py-1 text-right font-mono tabular-nums">{row.oldText}</td>
+                              <td
+                                className={
+                                  row.safety
+                                    ? 'px-2 py-1 text-right font-mono tabular-nums text-destructive'
+                                    : 'px-2 py-1 text-right font-mono tabular-nums'
+                                }
+                              >
+                                {row.newText}
+                              </td>
+                              <td className="px-2 py-1 text-muted-foreground">
+                                {row.oldText === '—' ? t('tuning:diff.added') : t('tuning:diff.modified')}
+                                {row.safety ? ` · ⚠ ${t('tuning:diff.safety')}` : ''}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              ))}
             </div>
-          </div>
-        ) : null}
+          )}
 
-        <DialogFooter className="flex-wrap gap-3">
+          {notes && notes.length > 0 ? (
+            <ul className="list-disc space-y-1 pl-5 text-xs text-muted-foreground">
+              {notes.map((n, i) => (
+                <li key={i}>{n}</li>
+              ))}
+            </ul>
+          ) : null}
+
+          {unmapped && unmapped.length > 0 ? (
+            <div className="flex flex-col gap-1.5">
+              <h3 className="text-xs font-semibold text-foreground">
+                {t('tuning:diff.unmappedTitle', { count: unmapped.length })}
+              </h3>
+              <div className="max-h-36 overflow-y-auto rounded-lg border bg-muted/20 p-2 text-xs">
+                <ul className="space-y-0.5">
+                  {unmapped.map((u) => (
+                    <li key={u.path} className="flex flex-wrap gap-x-2 font-mono">
+                      <span className="text-foreground">{u.path}</span>
+                      <span className="font-sans text-muted-foreground">
+                        → {unmappedReasonText(t, u.reason)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          ) : null}
+        </DialogBody>
+
+        <DialogFooter className="mx-0 mb-0 flex-wrap gap-3">
           {saveFlash ? (
             <label className="mr-auto flex items-center gap-2 text-xs text-foreground">
               <input
@@ -273,8 +278,8 @@ export function HyyResultDialog({
   const flashOk = result.save?.ok === true
   return (
     <Dialog open={open} onOpenChange={(next) => (!next ? onClose() : undefined)}>
-      <DialogContent className="sm:max-w-lg">
-        <DialogHeader>
+      <DialogContent className="flex max-h-[85vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-lg">
+        <DialogHeader className="border-b px-4 py-3 pr-10">
           <DialogTitle className="flex items-center gap-2">
             {commitOk && readbackOk ? (
               <CheckCircle2 className="size-4 text-emerald-600" />
@@ -284,7 +289,7 @@ export function HyyResultDialog({
             {t('tuning:hyy.resultTitle')}
           </DialogTitle>
         </DialogHeader>
-        <div className="flex flex-col gap-3">
+        <DialogBody className="flex flex-col gap-3 px-4 py-4">
           <div>
             <h3 className="mb-1 text-xs font-semibold">{t('tuning:hyy.friction')}</h3>
             <StatusLine ok={frictionOk}>
@@ -359,8 +364,8 @@ export function HyyResultDialog({
               <StatusLine ok={false}>{t('tuning:hyy.flashSkipped')}</StatusLine>
             )}
           </div>
-        </div>
-        <DialogFooter>
+        </DialogBody>
+        <DialogFooter className="mx-0 mb-0">
           <Button size="sm" onClick={onClose}>
             {t('tuning:actions.close')}
           </Button>
@@ -399,8 +404,8 @@ export function ParamInfoDialog({
   ]
   return (
     <Dialog open={info !== null} onOpenChange={(next) => (!next ? onClose() : undefined)}>
-      <DialogContent className="sm:max-w-lg">
-        <DialogHeader>
+      <DialogContent className="flex max-h-[85vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-lg">
+        <DialogHeader className="border-b px-4 py-3 pr-10">
           <DialogTitle className="flex flex-wrap items-baseline gap-2">
             <span>{info?.title}</span>
             {info?.code ? (
@@ -408,15 +413,15 @@ export function ParamInfoDialog({
             ) : null}
           </DialogTitle>
         </DialogHeader>
-        <div className="flex flex-col gap-3">
+        <DialogBody className="flex flex-col gap-3 px-4 py-4">
           {fields.filter(([, value]) => value).map(([label, value]) => (
             <div key={label} className="flex flex-col gap-0.5">
               <span className="text-xs font-medium text-muted-foreground">{label}</span>
               <span className="whitespace-pre-wrap text-sm leading-relaxed text-foreground">{value}</span>
             </div>
           ))}
-        </div>
-        <DialogFooter>
+        </DialogBody>
+        <DialogFooter className="mx-0 mb-0">
           <Button size="sm" onClick={onClose}>
             {t('tuning:actions.close')}
           </Button>

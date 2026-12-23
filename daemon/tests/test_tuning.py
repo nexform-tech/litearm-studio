@@ -48,8 +48,8 @@ def test_catalog_is_bilingual_and_matches_reference_rows():
     assert len(wire["globals"]) == 11
     assert len(wire["motion"]) == 4
     assert len(wire["ffBits"]) == 9
-    assert [p["key"] for p in wire["joints"]][:5] == [
-        "kp", "kd", "tau_max", "q_min", "q_max"]
+    assert [p["key"] for p in wire["joints"]][:6] == [
+        "drag_gain", "kp", "kd", "tau_max", "q_min", "q_max"]
     for p in wire["joints"] + wire["globals"] + wire["motion"]:
         for lang in ("zh", "en"):
             assert p["label"][lang]
@@ -444,6 +444,26 @@ def test_preset_preview_apply_and_export_roundtrip(fake_session: Session, tmp_pa
     ok = fake_session.execute("tuning_apply_snapshot",
                               {"snapshot": readback, "flashSave": True})
     assert ok["save"] == {"ok": True, "code": None}
+
+
+def test_preset_and_hyy_import_accept_inline_content(fake_session: Session):
+    exported = fake_session.execute("tuning_export", {})
+    preset = fake_session.execute(
+        "tuning_preset_preview", {"name": "params.yaml", "content": exported["yaml"]})
+    assert preset["name"] == "params.yaml"
+    assert preset["path"] == ""
+    assert preset["diffs"] == []
+
+    text = HYY_FIXTURE.read_text("utf-8")
+    preview = fake_session.execute(
+        "tuning_hyy_preview", {"name": "DeviceConfig.yaml", "content": text})
+    assert preview["name"] == "DeviceConfig.yaml"
+    assert preview["sha256_16"] == "b423bf1ff35db041"
+    res = fake_session.execute("tuning_hyy_apply", {
+        "name": "DeviceConfig.yaml", "content": text, "flashSave": False})
+    assert res["friction"]["fail"] == []
+    assert res["model"]["commit"] == {"ok": True, "code": None}
+    assert res["readbackDiffs"] == []
 
 
 def test_hyy_preview_and_apply_on_fake_session(fake_session: Session):

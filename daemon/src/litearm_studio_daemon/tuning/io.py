@@ -321,11 +321,10 @@ def send_global(arm: Any, g: Dict[str, Any]) -> Dict[str, Any]:
     return {"ok": ok, "fail": fail, "mask": mask_result}
 
 
-def load_preset(path: str) -> Dict[str, Any]:
-    """Parse and normalize a YAML/JSON preset file."""
+def load_preset_text(text: str) -> Dict[str, Any]:
+    """Parse and normalize a YAML/JSON preset from text."""
     try:
-        with open(path, "r", encoding="utf-8") as f:
-            raw = yaml.safe_load(f)
+        raw = yaml.safe_load(text)
     except Exception as e:  # noqa: BLE001
         raise TuningError(
             "parse_error",
@@ -341,6 +340,20 @@ def load_preset(path: str) -> Dict[str, Any]:
             message_en=C.snapshot_error_message(e, "en"),
             detail={"error": e.code},
         ) from e
+
+
+def load_preset(path: str) -> Dict[str, Any]:
+    """Parse and normalize a YAML/JSON preset file."""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            text = f.read()
+    except Exception as e:  # noqa: BLE001
+        raise TuningError(
+            "parse_error",
+            f"读取/解析参数文件失败: {e}",
+            message_en=f"Failed to read/parse the parameter file: {e}",
+        ) from e
+    return load_preset_text(text)
 
 
 def dump_snapshot(snap: Dict[str, Any]) -> str:

@@ -115,10 +115,9 @@ def _walk_keys(obj: Any, prefix: str, out: List[str]) -> None:
         out.append(prefix)
 
 
-def parse_hyy_config(path: str) -> HyyConfig:
+def parse_hyy_text(text: str, path: str = "") -> HyyConfig:
     try:
-        with open(path, "r", encoding="utf-8") as f:
-            raw = yaml.safe_load(f)
+        raw = yaml.safe_load(text)
     except HyyConfigError:
         raise
     except Exception as e:  # noqa: BLE001
@@ -129,8 +128,7 @@ def parse_hyy_config(path: str) -> HyyConfig:
     if not isinstance(raw, dict):
         raise _fail("top_not_object", "yaml 顶层须为对象", "The YAML top level must be an object")
 
-    with open(path, "rb") as f:
-        sha = hashlib.sha256(f.read()).hexdigest()[:16]
+    sha = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
     ver = raw.get("version") or {}
     version = (".".join(str(ver.get(k, 0)) for k in ("major", "minor", "build"))
@@ -203,6 +201,20 @@ def parse_hyy_config(path: str) -> HyyConfig:
                      description=str(raw.get("description", "")),
                      joints=list(joints), gravity=grav,  # type: ignore[arg-type]
                      raw_keys=tuple(sorted(set(keys))))
+
+
+def parse_hyy_config(path: str) -> HyyConfig:
+    try:
+        # `newline=""` keeps the bytes as-is so the content hash matches the file.
+        with open(path, "r", encoding="utf-8", newline="") as f:
+            text = f.read()
+    except HyyConfigError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise _fail("parse_error",
+                    f"读取/解析 yaml 失败: {e}",
+                    f"Failed to read/parse YAML: {e}", error=str(e)) from e
+    return parse_hyy_text(text, path=path)
 
 
 # ---------------------------------------------------------------------------

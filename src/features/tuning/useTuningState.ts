@@ -9,6 +9,7 @@ import {
   useArmState,
   type TuningApplyResult,
   type TuningCatalog,
+  type TuningFileSource,
   type TuningHyyApplyResult,
   type TuningHyyPreview,
   type TuningPresetPreview,
@@ -695,10 +696,10 @@ export function useTuningState() {
   }, [connected, showAlert, t])
 
   const previewPreset = useCallback(
-    async (path: string): Promise<TuningPresetPreview | null> => {
+    async (source: TuningFileSource): Promise<TuningPresetPreview | null> => {
       setSaving(true)
       try {
-        return await armClient.tuningPresetPreview(path)
+        return await armClient.tuningPresetPreview(source)
       } catch (err) {
         showAlert('error', t('tuning:toast.previewFailed', { message: formatArmError(err) }))
         return null
@@ -749,10 +750,10 @@ export function useTuningState() {
   )
 
   const previewHyy = useCallback(
-    async (path: string): Promise<TuningHyyPreview | null> => {
+    async (source: TuningFileSource): Promise<TuningHyyPreview | null> => {
       setSaving(true)
       try {
-        return await armClient.tuningHyyPreview(path)
+        return await armClient.tuningHyyPreview(source)
       } catch (err) {
         showAlert('error', t('tuning:toast.previewFailed', { message: formatArmError(err) }))
         return null
@@ -765,13 +766,13 @@ export function useTuningState() {
 
   const applyHyy = useCallback(
     async (
-      preview: TuningHyyPreview,
+      source: TuningFileSource,
       flashSave: boolean,
       confirmAsymmetry: boolean,
     ): Promise<TuningHyyApplyResult | null> => {
       setSaving(true)
       try {
-        const res = await armClient.tuningHyyApply(preview.path, flashSave, confirmAsymmetry)
+        const res = await armClient.tuningHyyApply(source, flashSave, confirmAsymmetry)
         await loadSnapshot()
         return res
       } catch (err) {

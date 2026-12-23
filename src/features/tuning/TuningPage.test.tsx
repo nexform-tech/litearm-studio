@@ -63,7 +63,7 @@ vi.mock('@/lib/arm', () => ({
   useArmState: () => mocks.robot,
 }))
 
-vi.mock('@/lib/pickFile', () => ({ pickFileThroughDaemon: mocks.pickFile }))
+vi.mock('@/lib/pickFile', () => ({ pickTuningFile: mocks.pickFile }))
 vi.mock('@/lib/export', () => ({ exportFile: mocks.exportFile }))
 
 const { TuningPage } = await import('./TuningPage')
@@ -242,7 +242,7 @@ describe('TuningPage', () => {
       snapshot: { joints: snap.joints, global: snap.global },
       diffs: [{ label: 'J1.kp', old: 50, new: 60 }],
     }
-    mocks.pickFile.mockResolvedValueOnce({ kind: 'picked', path: '/tmp/preset.yaml' })
+    mocks.pickFile.mockResolvedValueOnce({ kind: 'path', path: '/tmp/preset.yaml' })
     mocks.tuningPresetPreview.mockResolvedValueOnce(preview)
     mocks.tuningApplySnapshot.mockResolvedValueOnce({
       joints: { ok: [{ key: 'kp', joint: 0, value: 60 }], fail: [] },
@@ -252,10 +252,17 @@ describe('TuningPage', () => {
     })
 
     fireEvent.click(screen.getByRole('button', { name: 'Import preset' }))
-    await waitFor(() => expect(mocks.pickFile).toHaveBeenCalledWith(undefined, 'data'))
+    await waitFor(() => expect(mocks.pickFile).toHaveBeenCalledWith('data'))
+    await waitFor(() =>
+      expect(mocks.tuningPresetPreview).toHaveBeenCalledWith({ path: '/tmp/preset.yaml' }),
+    )
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByText('Import preset — diff preview')).toBeTruthy()
     expect(within(dialog).getByText('J1.kp')).toBeTruthy()
+    const body = dialog.querySelector('[data-slot="dialog-body"]')
+    expect(body?.className).toContain('overflow-y-auto')
+    expect(body?.textContent).not.toContain('Import preset — diff preview')
+    expect(body?.textContent).not.toContain('Apply')
     const flash = within(dialog).getByRole('checkbox') as HTMLInputElement
     expect(flash.checked).toBe(true)
     fireEvent.click(within(dialog).getByRole('button', { name: 'Apply' }))
@@ -265,13 +272,32 @@ describe('TuningPage', () => {
     )
   })
 
+  it('imports a preset from browser-read text when there is no local window', async () => {
+    await renderPage()
+    const snap = makeSnapshot()
+    const preview: TuningPresetPreview = {
+      path: '',
+      name: 'preset.yaml',
+      snapshot: { joints: snap.joints, global: snap.global },
+      diffs: [{ label: 'J1.kp', old: 50, new: 60 }],
+    }
+    const source = { name: 'preset.yaml', content: 'joints: []' }
+    mocks.pickFile.mockResolvedValueOnce({ kind: 'content', ...source })
+    mocks.tuningPresetPreview.mockResolvedValueOnce(preview)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Import preset' }))
+    await waitFor(() => expect(mocks.tuningPresetPreview).toHaveBeenCalledWith(source))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('preset.yaml')).toBeTruthy()
+  })
+
   it('imports HYY config: asymmetry warning defaults to cancel; continue previews and applies', async () => {
     await renderPage()
-    mocks.pickFile.mockResolvedValue({ kind: 'picked', path: '/tmp/DeviceConfig.yaml' })
+    mocks.pickFile.mockResolvedValue({ kind: 'path', path: '/tmp/DeviceConfig.yaml' })
     mocks.tuningHyyPreview.mockResolvedValue(hyyPreview(true))
 
     fireEvent.click(screen.getByRole('button', { name: 'Import identification result' }))
-    await waitFor(() => expect(mocks.pickFile).toHaveBeenCalledWith(undefined, 'yaml'))
+    await waitFor(() => expect(mocks.pickFile).toHaveBeenCalledWith('yaml'))
     let dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByText('Arm hardware may be faulty')).toBeTruthy()
     const cancel = within(dialog).getByRole('button', { name: 'Cancel (check first)' })
@@ -293,7 +319,11 @@ describe('TuningPage', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Apply' }))
 
     await waitFor(() =>
-      expect(mocks.tuningHyyApply).toHaveBeenCalledWith('/tmp/DeviceConfig.yaml', true, true),
+      expect(mocks.tuningHyyApply).toHaveBeenCalledWith(
+        { path: '/tmp/DeviceConfig.yaml' },
+        true,
+        true,
+      ),
     )
     const result = await screen.findByRole('dialog')
     expect(within(result).getByText('Import result')).toBeTruthy()

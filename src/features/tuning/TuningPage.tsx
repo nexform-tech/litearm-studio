@@ -18,10 +18,11 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
-import { pickFileThroughDaemon } from '@/lib/pickFile'
+import { pickTuningFile } from '@/lib/pickFile'
 import type {
   TuningCatalog,
   TuningDiff,
+  TuningFileSource,
   TuningGlobalParam,
   TuningHyyApplyResult,
   TuningHyyPreview,
@@ -333,6 +334,7 @@ export function TuningPage() {
   const [presetPreview, setPresetPreview] = useState<TuningPresetPreview | null>(null)
   const [presetFlashSave, setPresetFlashSave] = useState(true)
   const [hyyPreview, setHyyPreview] = useState<TuningHyyPreview | null>(null)
+  const [hyySource, setHyySource] = useState<TuningFileSource | null>(null)
   const [hyyStage, setHyyStage] = useState<'asymmetry' | 'diff' | null>(null)
   const [hyyFlashSave, setHyyFlashSave] = useState(true)
   const [hyyResult, setHyyResult] = useState<TuningHyyApplyResult | null>(null)
@@ -343,18 +345,19 @@ export function TuningPage() {
   const busy = vm.saving || vm.loading
   const canEdit = vm.canEdit && !busy
 
-  const pickPath = async (kind: 'data' | 'yaml'): Promise<string | null> => {
-    const outcome = await pickFileThroughDaemon(undefined, kind)
-    if (outcome.kind === 'picked') return outcome.path
+  const pickSource = async (kind: 'data' | 'yaml'): Promise<TuningFileSource | null> => {
+    const outcome = await pickTuningFile(kind)
+    if (outcome.kind === 'path') return { path: outcome.path }
+    if (outcome.kind === 'content') return { name: outcome.name, content: outcome.content }
     if (outcome.kind === 'unavailable') vm.showAlert('error', t('tuning:toast.pickUnavailable'))
     return null
   }
 
   const onImportPreset = async () => {
     if (!vm.snapshot || busy) return
-    const path = await pickPath('data')
-    if (!path) return
-    const preview = await vm.previewPreset(path)
+    const source = await pickSource('data')
+    if (!source) return
+    const preview = await vm.previewPreset(source)
     if (!preview) return
     setPresetPreview(preview)
     setPresetFlashSave(armDisabled)
@@ -370,11 +373,12 @@ export function TuningPage() {
       vm.showAlert('error', t('tuning:gate.mustDisable'))
       return
     }
-    const path = await pickPath('yaml')
-    if (!path) return
-    const preview = await vm.previewHyy(path)
+    const source = await pickSource('yaml')
+    if (!source) return
+    const preview = await vm.previewHyy(source)
     if (!preview) return
     setHyyPreview(preview)
+    setHyySource(source)
     setHyyFlashSave(armDisabled)
     if (preview.suspicious.length > 0) {
       setHyyStage('asymmetry')
@@ -387,6 +391,7 @@ export function TuningPage() {
     console.info('[tuning] friction asymmetry warning: operator chose cancel')
     setHyyStage(null)
     setHyyPreview(null)
+    setHyySource(null)
     vm.showAlert('info', t('tuning:toast.importCancelled'))
   }
 
@@ -396,11 +401,13 @@ export function TuningPage() {
   }
 
   const onConfirmHyy = async () => {
-    if (!hyyPreview) return
+    if (!hyyPreview || !hyySource) return
     const preview = hyyPreview
+    const source = hyySource
     setHyyStage(null)
     setHyyPreview(null)
-    const res = await vm.applyHyy(preview, armDisabled && hyyFlashSave, preview.suspicious.length > 0)
+    setHyySource(null)
+    const res = await vm.applyHyy(source, armDisabled && hyyFlashSave, preview.suspicious.length > 0)
     if (res) setHyyResult(res)
   }
 
@@ -963,6 +970,7 @@ export function TuningPage() {
         onCancel={() => {
           setHyyStage(null)
           setHyyPreview(null)
+          setHyySource(null)
         }}
         onConfirm={() => void onConfirmHyy()}
       />

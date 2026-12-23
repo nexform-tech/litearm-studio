@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { pickFileThroughDaemon } from './pickFile'
+import { pickFileThroughDaemon, pickTuningFile } from './pickFile'
 
 /**
  * 这一份钉的是**"浏览…"的三种结局各自落到哪条路**, 不是排版。
@@ -84,5 +84,43 @@ describe('选文件交给本地程序弹对话框', () => {
     } as unknown as Response
     vi.stubGlobal('fetch', vi.fn(async () => response))
     expect(await pickFileThroughDaemon()).toEqual({ kind: 'unavailable' })
+  })
+})
+
+describe('调参导入选文件', () => {
+  it('本地窗口给了路径时直接返回路径', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () =>
+      okJson({ ok: true, picked: true, path: '/tmp/preset.yaml' })))
+    expect(await pickTuningFile('data')).toEqual({ kind: 'path', path: '/tmp/preset.yaml' })
+  })
+
+  it('没有本地窗口时用浏览器文件选择器读回文本', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () =>
+      okJson({ ok: true, picked: false, reason: 'no-window' })))
+    const pending = pickTuningFile('data')
+    const input = await vi.waitFor(() => {
+      const el = document.querySelector('input[type="file"]') as HTMLInputElement | null
+      expect(el).not.toBeNull()
+      return el!
+    })
+    expect(input.accept).toBe('.yaml,.yml,.json')
+    Object.defineProperty(input, 'files', {
+      value: [new File(['joints: []'], 'preset.yaml')],
+    })
+    input.dispatchEvent(new Event('change'))
+    expect(await pending).toEqual({ kind: 'content', name: 'preset.yaml', content: 'joints: []' })
+  })
+
+  it('浏览器文件选择取消时按取消处理', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () =>
+      okJson({ ok: true, picked: false, reason: 'no-window' })))
+    const pending = pickTuningFile('yaml')
+    const input = await vi.waitFor(() => {
+      const el = document.querySelector('input[type="file"]') as HTMLInputElement | null
+      expect(el).not.toBeNull()
+      return el!
+    })
+    input.dispatchEvent(new Event('cancel'))
+    expect(await pending).toEqual({ kind: 'cancelled' })
   })
 })
