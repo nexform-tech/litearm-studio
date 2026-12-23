@@ -700,26 +700,39 @@ export function TuningPage() {
                   {catalog.ffBits.map((bit) => {
                     const on = (vm.maskValue & (1 << bit.bit)) !== 0
                     const short = t(`tuning:ff.short.${bit.name}`)
+                    const bitLabel = localized(bit.label, lang)
+                    const info: ParamInfo = {
+                      title: bitLabel,
+                      code: bit.name,
+                      detail: localized(bit.detail, lang),
+                    }
                     return (
-                      <label
+                      <div
                         key={bit.bit}
-                        title={localized(bit.detail, lang)}
                         className={cn(
-                          'flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-xs transition-colors',
+                          'flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-sm transition-colors',
                           on ? 'border-primary/50 bg-muted/60' : 'border-input',
-                          !canEdit && 'cursor-not-allowed opacity-60',
+                          !canEdit && 'opacity-60',
                         )}
                       >
-                        <input
-                          type="checkbox"
-                          checked={on}
-                          disabled={!canEdit}
-                          onChange={() => vm.toggleFfBit(bit.bit)}
-                          className="size-3.5 accent-primary"
-                        />
-                        <span className="font-mono font-semibold">{short}</span>
-                        <span>{localized(bit.label, lang)}</span>
-                      </label>
+                        <ParamInfoButton label={bitLabel} onClick={() => setParamInfo(info)} />
+                        <label
+                          className={cn(
+                            'flex items-center gap-2',
+                            canEdit ? 'cursor-pointer' : 'cursor-not-allowed',
+                          )}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={on}
+                            disabled={!canEdit}
+                            onChange={() => vm.toggleFfBit(bit.bit)}
+                            className="size-4 accent-primary"
+                          />
+                          <span className="font-medium text-foreground">{bitLabel}</span>
+                          <span className="font-mono text-xs text-muted-foreground">{short}</span>
+                        </label>
+                      </div>
                     )
                   })}
                 </div>
