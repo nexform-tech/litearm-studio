@@ -173,7 +173,7 @@ function CellInput({
         aria-invalid={invalid || undefined}
         title={tooltip}
         className={cn(
-          'h-7 w-full min-w-[4.5rem] rounded border bg-transparent px-1.5 text-right font-mono text-sm tabular-nums outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-60',
+          'h-7 w-full min-w-[4.5rem] rounded border bg-transparent px-1.5 text-left font-mono text-sm tabular-nums outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-60',
           changed && 'border-amber-400 bg-amber-50 dark:bg-amber-950/30',
           invalid && 'border-red-400 bg-red-50 text-red-700 dark:bg-red-950/30 dark:text-red-300',
           !changed && !invalid && 'border-input',
