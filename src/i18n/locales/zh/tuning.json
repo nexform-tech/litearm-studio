@@ -98,7 +98,8 @@
     "jointHint": "kp/kd/tau_max 与 q_min/q_max 成组下发；标 (v2) 的摩擦参数在 friction_model=1 时生效。",
     "readOnlyJoint": "本机没有这个关节",
     "unsupportedReadback": "当前固件不支持参数读回 (0x2B/0x2C) — 请升级固件。",
-    "unsupportedReadbackHint": "固件参数读回 (0x2B/0x2C) 不可用。"
+    "unsupportedReadbackHint": "固件参数读回 (0x2B/0x2C) 不可用。",
+    "jointName": "关节 {{n}}"
   },
   "global": {
     "title": "全局参数",

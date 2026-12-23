@@ -564,8 +564,8 @@ export function TuningPage() {
                             {t('tuning:table.param')}
                           </th>
                           {Array.from({ length: catalog.numJoints }, (_, j) => (
-                            <th key={j} className="py-1 px-0.5 text-center font-mono font-medium">
-                              J{j + 1}
+                            <th key={j} className="py-1 px-0.5 text-center font-medium whitespace-nowrap">
+                              {t('tuning:table.jointName', { n: j + 1 })}
                             </th>
                           ))}
                         </tr>
@@ -738,8 +738,8 @@ export function TuningPage() {
                               {t('tuning:table.param')}
                             </th>
                             {Array.from({ length: catalog.numJoints }, (_, j) => (
-                              <th key={j} className="py-1 px-0.5 text-center font-mono font-medium">
-                                J{j + 1}
+                              <th key={j} className="py-1 px-0.5 text-center font-medium whitespace-nowrap">
+                                {t('tuning:table.jointName', { n: j + 1 })}
                               </th>
                             ))}
                           </tr>
