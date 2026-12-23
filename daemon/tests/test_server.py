@@ -1274,6 +1274,9 @@ def test_cli_defaults() -> None:
     assert args.host == "127.0.0.1"
     # issue #334: HTTP 默认端口挪离 8765 (原值, 留给 VR bridge)。
     assert args.http_port == 49321
+    assert args.bridge_port == 8765
+    assert args.teleop_arm_port == 17447
+    assert args.teleop_gripper_port == 17448
     assert args.ui_dir is None
     assert args.no_open is False
     assert args.no_reconnect is False       # 默认断线后自愈 (#48)

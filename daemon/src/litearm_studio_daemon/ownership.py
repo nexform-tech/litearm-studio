@@ -242,6 +242,94 @@ class UpgradeOwner(OwnerAdapter):
             wait(CLOSE_TIMEOUT_S)
 
 
+class VrOwner(OwnerAdapter):
+    """VR 遥操作 —— daemon 代表 `litearm-vr-bridge` 持有租约。
+
+    交棒进 VR 的方向（手动 → VR）由 `ManualOwner.release_arm` 完成：失能并等确认 →
+    断开 → 等串口关闭，等价于 VR Studio 的 `_hand_arm_to_vr`。
+    把设备从 VR 收回来时按设计文档的次序：**先 `vr.teleop_stop`**（桥关转发并
+    latch 持位），再让桥 / follow 释放它占用的串口与 CAN（`release_devices`，由 #293
+    注入桥的停止与"等串口关闭"动作）。顺序不能反：先放串口的话，桥还在往同一条
+    链路写帧。
+
+    `stop_teleop` / `release_devices` 注入是为了在 VR 栈移植前就能用替身测试，也
+    便于 #293 把桥的 RPC 适配进来。
+    """
+
+    owner = VR
+    label = "VR 遥操作"
+
+    def __init__(self, *,
+                 stop_teleop: Callable[[], Any],
+                 release_devices: Optional[Callable[[Sequence[str]], None]] = None,
+                 status: Optional[Callable[[], dict]] = None) -> None:
+        self._stop_teleop = stop_teleop
+        self._release_devices = release_devices
+        self._status = status
+
+    def status(self) -> dict:
+        return dict(self._status()) if self._status is not None else {}
+
+    def release(self, devices: Sequence[str]) -> None:
+        # 收回前先 vr.teleop_stop：桥停止转发并让 follow 就地持位。
+        self._stop_teleop()
+        if self._release_devices is not None:
+            self._release_devices(list(devices))
+
+
+class TeleopOwner(OwnerAdapter):
+    """同构遥操 —— daemon 监督主/从 worker 子进程持有租约 (#294)。
+
+    释放顺序 (设计文档 §3): **停遥操并 `movej` 持位 → 关 zenoh → 关串口 → 等进程退出**。
+    每一步对主/从臂 worker 与夹爪 worker 分别做, 且必须整步完成再进入下一步:
+
+    * `stop_teleop()` —— 停止发布/跟随;
+    * `hold_position()` (仅臂 worker) —— `movej` 回到当前位姿持住; 只停、`park()`
+      或等 watchdog 都会让从臂下垂, 所以**绝不**改成 disable;
+    * `close_link()` —— 关 zenoh 链路 (不关会让进程退出时挂住);
+    * `close_serial()` —— 关 CDC / CAN;
+    * `wait_exit(timeout_s)` —— 等 worker 进程真正退出; 超时则拒绝交棒 (抛错, 原租约
+      保留) —— 不能让下一个持有者去抢一个还没退出的进程握着的设备。
+    """
+
+    owner = TELEOP
+    label = "同构遥操作"
+
+    def __init__(self, arm_workers: Sequence[Any] = (),
+                 gripper_workers: Sequence[Any] = (),
+                 *, wait_timeout_s: float = CLOSE_TIMEOUT_S) -> None:
+        self._arms = list(arm_workers)
+        self._grips = list(gripper_workers)
+        self._wait_timeout_s = float(wait_timeout_s)
+
+    def status(self) -> dict:
+        return {"armWorkers": len(self._arms), "gripperWorkers": len(self._grips)}
+
+    def release(self, devices: Sequence[str]) -> None:
+        del devices
+        for worker in self._arms:
+            worker.stop_teleop()
+        for worker in self._grips:
+            worker.stop_teleop()
+        for worker in self._arms:
+            worker.hold_position()
+        for worker in self._arms:
+            worker.close_link()
+        for worker in self._grips:
+            worker.close_link()
+        for worker in self._arms:
+            worker.close_serial()
+        for worker in self._grips:
+            worker.close_serial()
+        alive: List[str] = []
+        for worker in [*self._arms, *self._grips]:
+            if not worker.wait_exit(self._wait_timeout_s):
+                alive.append(str(getattr(worker, "name", type(worker).__name__)))
+        if alive:
+            raise RuntimeError(
+                f"遥操 worker 未在 {self._wait_timeout_s:.0f}s 内退出: {', '.join(alive)}")
+
+
 class DeviceRegistry:
     """设备注册表 —— 设备身份、独占租约与交棒都在这一把锁里定序。"""
 

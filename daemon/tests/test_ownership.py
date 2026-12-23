@@ -193,6 +193,111 @@ def test_abnormal_release_blocks_until_an_explicit_takeover() -> None:
     assert reg.snapshot()["devices"][0]["abnormal"] is None
 
 
+# ------------------------------------------------------------------ VR / 遥操适配器
+
+def test_vr_owner_stops_teleop_before_releasing_devices() -> None:
+    events: List[str] = []
+    owner = ownership.VrOwner(
+        stop_teleop=lambda: events.append("vr.teleop_stop"),
+        release_devices=lambda devices: events.append(
+            f"release:{','.join(devices)}"),
+        status=lambda: {"bridge": "connected"})
+    reg = ownership.DeviceRegistry()
+    reg.register_adapter(owner)
+    reg.claim("vr", ownership.EXCLUSIVE, [ARM])
+    lease = reg.claim("manual", ownership.EXCLUSIVE, [ARM], takeover=True)
+    assert lease.owner == "manual"
+    assert events == ["vr.teleop_stop", f"release:{ARM.id}"]
+    assert owner.status() == {"bridge": "connected"}
+
+
+def test_teleop_owner_releases_in_the_required_order() -> None:
+    events: List[str] = []
+
+    class _ArmWorker:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def stop_teleop(self) -> None:
+            events.append(f"{self.name}:stop_teleop")
+
+        def hold_position(self) -> None:
+            events.append(f"{self.name}:hold_position")
+
+        def close_link(self) -> None:
+            events.append(f"{self.name}:close_link")
+
+        def close_serial(self) -> None:
+            events.append(f"{self.name}:close_serial")
+
+        def wait_exit(self, timeout_s: float) -> bool:
+            events.append(f"{self.name}:wait_exit")
+            return True
+
+    class _GripWorker:
+        name = "grip"
+
+        def stop_teleop(self) -> None:
+            events.append("grip:stop_teleop")
+
+        def close_link(self) -> None:
+            events.append("grip:close_link")
+
+        def close_serial(self) -> None:
+            events.append("grip:close_serial")
+
+        def wait_exit(self, timeout_s: float) -> bool:
+            events.append("grip:wait_exit")
+            return True
+
+    reg = ownership.DeviceRegistry()
+    reg.register_adapter(ownership.TeleopOwner([_ArmWorker("master"), _ArmWorker("slave")],
+                                               [_GripWorker()]))
+    reg.claim("teleop", ownership.EXCLUSIVE, [ARM, GRIPPER])
+    reg.claim("manual", ownership.EXCLUSIVE, [ARM, GRIPPER], takeover=True)
+
+    def first(prefix: str) -> int:
+        return next(i for i, e in enumerate(events) if e.startswith(prefix))
+
+    # 停遥操 → movej 持位 → 关 zenoh → 关串口 → 等进程退出; 整步完成后才进下一步。
+    assert first("master:stop_teleop") < first("slave:stop_teleop") < first("grip:stop_teleop")
+    assert first("grip:stop_teleop") < first("master:hold_position")
+    assert first("slave:hold_position") < first("master:close_link")
+    assert first("slave:close_link") < first("grip:close_link")
+    assert first("grip:close_link") < first("master:close_serial")
+    assert first("grip:close_serial") < first("master:wait_exit")
+    assert first("master:wait_exit") < first("grip:wait_exit")
+    assert not any("disable" in e for e in events), "遥操结束必须 movej 持位, 不能失能"
+
+
+def test_teleop_owner_refuses_handover_while_a_worker_is_still_alive() -> None:
+    class _StuckWorker:
+        name = "slave"
+
+        def stop_teleop(self) -> None:
+            pass
+
+        def hold_position(self) -> None:
+            pass
+
+        def close_link(self) -> None:
+            pass
+
+        def close_serial(self) -> None:
+            pass
+
+        def wait_exit(self, timeout_s: float) -> bool:
+            return False
+
+    reg = ownership.DeviceRegistry()
+    reg.register_adapter(ownership.TeleopOwner([_StuckWorker()]))
+    old = reg.claim("teleop", ownership.EXCLUSIVE, [ARM])
+    with pytest.raises(RuntimeError, match="slave"):
+        reg.claim("manual", ownership.EXCLUSIVE, [ARM], takeover=True)
+    assert reg.owner_of(ARM.id) == "teleop"
+    assert reg.lease_for(ARM.id) == old
+
+
 # ------------------------------------------------------------------ 端口分配
 
 def test_port_defaults_do_not_collide_and_http_moved_off_8765() -> None:
@@ -221,6 +326,39 @@ def test_registry_check_detects_an_occupied_port() -> None:
         with pytest.raises(netports.PortUnavailable):
             reg.check("probe")
     assert reg.available("probe") is True
+
+
+def test_bridge_and_teleop_ports_can_be_explicit_and_are_checked() -> None:
+    import socket
+
+    reg = netports.PortRegistry.default(
+        bridge_port=9001, teleop_arm_port=9002, teleop_gripper_port=9003)
+    assert reg.snapshot() == {
+        netports.ROLE_BRIDGE: 9001,
+        netports.ROLE_TELEOP_ARM: 9002,
+        netports.ROLE_TELEOP_GRIPPER: 9003,
+    }
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as holder:
+        holder.bind(("127.0.0.1", 0))
+        holder.listen(1)
+        busy = holder.getsockname()[1]
+        occupied = netports.PortRegistry.default(teleop_arm_port=busy)
+        with pytest.raises(netports.PortUnavailable):
+            occupied.check(netports.ROLE_TELEOP_ARM)
+
+
+def test_health_reports_the_explicit_port_registry() -> None:
+    session = Session(fake=True, reconnect=False)
+    app = create_app(session, version=VERSION, repo_dist=Path("/nonexistent-ui"),
+                     bridge_port=9001, teleop_arm_port=9002,
+                     teleop_gripper_port=9003)
+    try:
+        with TestClient(app) as client:
+            ports = client.get("/api/health").json()["ports"]
+        assert ports == {"bridge": 9001, "teleop.arm": 9002,
+                         "teleop.gripper": 9003, "http": netports.DEFAULT_HTTP_PORT}
+    finally:
+        session.close()
 
 
 # ------------------------------------------------------------------ ownership 帧

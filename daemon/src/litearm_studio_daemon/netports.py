@@ -131,10 +131,21 @@ class PortRegistry:
             return dict(self._ports)
 
     @classmethod
-    def default(cls, host: str = "127.0.0.1") -> "PortRegistry":
-        """带桥与遥操默认端口的登记表 (HTTP 端口由启动路径登记)。"""
+    def default(cls, host: str = "127.0.0.1", *,
+                bridge_port: Optional[int] = None,
+                teleop_arm_port: Optional[int] = None,
+                teleop_gripper_port: Optional[int] = None) -> "PortRegistry":
+        """带桥与遥操端口的登记表 (HTTP 端口由启动路径登记)。
+
+        三个端口都可以由启动参数**显式**给出 (`--bridge-port` 等); 缺省才落到
+        这里的默认值 —— 桥的端口不再依赖"碰巧没人用 8765"。
+        """
         registry = cls(host)
-        registry.register(ROLE_BRIDGE, BRIDGE_DEFAULT_PORT)
-        registry.register(ROLE_TELEOP_ARM, TELEOP_ARM_PORT)
-        registry.register(ROLE_TELEOP_GRIPPER, TELEOP_GRIPPER_PORT)
+        registry.register(ROLE_BRIDGE,
+                          BRIDGE_DEFAULT_PORT if bridge_port is None else int(bridge_port))
+        registry.register(ROLE_TELEOP_ARM,
+                          TELEOP_ARM_PORT if teleop_arm_port is None else int(teleop_arm_port))
+        registry.register(ROLE_TELEOP_GRIPPER,
+                          TELEOP_GRIPPER_PORT if teleop_gripper_port is None
+                          else int(teleop_gripper_port))
         return registry

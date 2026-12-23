@@ -398,11 +398,16 @@ class Daemon:
                  allow_origins: Iterable[str] = (),
                  ui_languages: Iterable[str] = (),
                  updater: Optional[Any] = None,
-                 http_port: Optional[int] = None) -> None:
+                 http_port: Optional[int] = None,
+                 bridge_port: Optional[int] = None,
+                 teleop_arm_port: Optional[int] = None,
+                 teleop_gripper_port: Optional[int] = None) -> None:
         self.session = session
         #: 网络端口登记表 (issue #334): HTTP 在这里登记, bridge 8765 与遥操
-        #: zenoh 17447/17448 在 `PortRegistry.default()` 里预留。
-        self.net_ports = netports.PortRegistry.default()
+        #: zenoh 17447/17448 在 `PortRegistry.default()` 里登记 (可显式覆盖)。
+        self.net_ports = netports.PortRegistry.default(
+            bridge_port=bridge_port, teleop_arm_port=teleop_arm_port,
+            teleop_gripper_port=teleop_gripper_port)
         self.net_ports.register(
             netports.ROLE_HTTP,
             netports.DEFAULT_HTTP_PORT if http_port is None else int(http_port))
@@ -1481,7 +1486,10 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
                trajectories: Optional[trajectory_store.TrajectoryStore] = None,
                waypoints: Optional[waypoint_store.WaypointStore] = None,
                ready_pose: Optional[ready_pose_store.ReadyPoseStore] = None,
-               http_port: Optional[int] = None) -> FastAPI:
+               http_port: Optional[int] = None,
+               bridge_port: Optional[int] = None,
+               teleop_arm_port: Optional[int] = None,
+               teleop_gripper_port: Optional[int] = None) -> FastAPI:
     """建 FastAPI 应用 (不含绑定/启动 —— 那是 `run()` 的事)。
 
     `/api/health` 返回版本与连接状态; 给了静态目录就把它挂在 `/` 上
@@ -1522,7 +1530,9 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
         updater = updates.disabled_updater(version=version)
     daemon = Daemon(session, gripper=gripper, version=version, ui_dir=resolved,
                     allow_origins=allow_origins, ui_languages=system_languages,
-                    updater=updater, http_port=http_port)
+                    updater=updater, http_port=http_port, bridge_port=bridge_port,
+                    teleop_arm_port=teleop_arm_port,
+                    teleop_gripper_port=teleop_gripper_port)
 
     @asynccontextmanager
     async def _lifespan(_app: FastAPI):     # pragma: no cover - 由 TestClient 覆盖
@@ -2089,6 +2099,9 @@ async def serve(session: Session, *, gripper: Optional[Any] = None,
                 update_base_url: Optional[str] = None,
                 no_update_check: bool = False,
                 update_allow_insecure: bool = False,
+                bridge_port: Optional[int] = None,
+                teleop_arm_port: Optional[int] = None,
+                teleop_gripper_port: Optional[int] = None,
                 window_runner: Optional[Callable[..., None]] = None) -> None:
     """起 uvicorn, 并在需要时**拥有**应用窗口 (前台阻塞到该退出为止)。
 
@@ -2118,7 +2131,10 @@ async def serve(session: Session, *, gripper: Optional[Any] = None,
     if http_port:
         # 显式指到别的角色预留的端口 (最常见: 又写回 8765) 时响亮拒绝, 而不是
         # 悄悄起不来或抢走 VR bridge 的端口。
-        for role, reserved in netports.PortRegistry.default().snapshot().items():
+        reserved_registry = netports.PortRegistry.default(
+            host, bridge_port=bridge_port, teleop_arm_port=teleop_arm_port,
+            teleop_gripper_port=teleop_gripper_port)
+        for role, reserved in reserved_registry.snapshot().items():
             if reserved == int(http_port):
                 raise ValueError(
                     f"拒绝监听 {host}:{http_port}: 该端口保留给 {role} "
@@ -2165,7 +2181,10 @@ async def serve(session: Session, *, gripper: Optional[Any] = None,
                          version=version, base_url=update_base_url,
                          disabled=no_update_check,
                          allow_insecure=update_allow_insecure),
-                     request_exit=_request_exit, http_port=port)
+                     request_exit=_request_exit, http_port=port,
+                     bridge_port=bridge_port,
+                     teleop_arm_port=teleop_arm_port,
+                     teleop_gripper_port=teleop_gripper_port)
     config = uvicorn.Config(app, host=host, port=port, log_level="info",
                             ws_ping_interval=20.0, ws_ping_timeout=20.0)
     server = uvicorn.Server(config)
