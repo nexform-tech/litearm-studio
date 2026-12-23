@@ -388,15 +388,14 @@ def slimming_args() -> list[str]:
         "--exclude-module", "uvloop",
         # 解包 1.2 MB，只有 `--reload`（开发期热重载）才 import 它 —— 冻结产物从不 reload。
         "--exclude-module", "watchfiles",
-        # 解包 2.7 MB。整个依赖图里只有两处 `import yaml`，都在**函数体内**且我们永不执行：
-        # `uvicorn.config.Config.load()`（本程序的 Config 由关键字参数构造，从不读配置文件）
-        # 与 `starlette.schemas` 的 module-level `try`（本来就容错）。
-        "--exclude-module", "yaml",
         # 解包 2.5 MB。依赖图里没有任何第三方包 import 它（`click/decorators.py` 提到
         # `pkg_resources` 只是一句注释），进包的是 PyInstaller 给 `pkg_resources` 准备的
         # 运行时钩子连带收进来的 setuptools 全家。
         "--exclude-module", "setuptools",
         "--exclude-module", "pkg_resources",
+        # ⚠ `yaml` 不在这张表里：调参页的预设导入/导出与 HYY `DeviceConfig.yaml` 导入在
+        # `litearm_studio_daemon.tuning` 里 module-level `import yaml`，排掉后冻结产物
+        # 起不来（`launcher` → `__main__` → `session` → `tuning` 在启动路径上）。
     ]
 
 

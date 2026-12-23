@@ -195,18 +195,20 @@ def test_the_optional_implementations_we_never_use_are_excluded() -> None:
     实测：它是整包里解包体积最大的单项（16.0 MB / 69 MB）。
     """
     excluded = _values_after(build.slimming_args(), "--exclude-module")
-    for name in ("uvloop", "watchfiles", "yaml", "setuptools", "pkg_resources"):
+    for name in ("uvloop", "watchfiles", "setuptools", "pkg_resources"):
         assert name in excluded, f"{name} 不再被排除 —— 包会白白变大"
 
 
 def test_a_real_runtime_capability_is_not_sacrificed_for_size() -> None:
-    """`httptools` 同样是"可选实现"，但它**必须留着**。
+    """`httptools` 与 `yaml` 都是真实的运行时能力，**必须留着**。
 
-    排掉它 uvicorn 会退回纯 Python 的 h11（能跑），省下的只有 1.1 MB —— 拿一个真实的
-    运行时能力去换 1.1 MB 是笔坏买卖。这条把那次取舍钉住，免得下一次"瘦身"顺手砍掉它。
+    `httptools` 被排掉时 uvicorn 会退回纯 Python 的 h11（能跑），省下的只有 1.1 MB ——
+    拿一个真实的运行时能力去换 1.1 MB 是笔坏买卖。`yaml` 由调参页的预设/HYY 导入在
+    module-level import，排掉后冻结产物在启动路径上就 ImportError。
     """
     excluded = _values_after(build.slimming_args(), "--exclude-module")
     assert "httptools" not in excluded
+    assert "yaml" not in excluded
 
 
 def test_the_dynamically_chosen_uvicorn_implementations_are_still_imported() -> None:
