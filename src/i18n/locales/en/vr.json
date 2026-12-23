@@ -238,5 +238,27 @@
       "arms.A": "Left arm",
       "arms.B": "Right arm"
     }
+  },
+  "processes": {
+    "title": "Bridge processes",
+    "empty": "Bridge has not reported any process",
+    "status": {
+      "running": "running",
+      "stopped": "stopped",
+      "crashed": "crashed",
+      "error": "error",
+      "starting": "starting",
+      "unknown": "unknown"
+    }
+  },
+  "events": {
+    "title": "Recent events",
+    "empty": "No events yet"
+  },
+  "pose": {
+    "title": "Joint angles",
+    "unit": "degrees (°)",
+    "empty": "Waiting for arm pose",
+    "noPose": "No pose yet"
   }
 }

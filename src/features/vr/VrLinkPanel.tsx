@@ -8,7 +8,7 @@ import type { VrLinkView } from './useVrLink'
 import { bridgeCompat, SUPPORTED_BRIDGE_VERSION } from './bridgeCompat'
 import { BRIDGE_LOG_DIR, bridgeHintOf } from './bridgeHint'
 import { formatArmFault, type VrArmView } from './vrLink'
-import type { VrLinkState } from './vrTypes'
+import type { VrLinkState, VrProcessInfo } from './vrTypes'
 
 const OK = '#137a44'
 const WARN = '#b0740f'
@@ -146,7 +146,7 @@ export function VrLinkPanel({ vm }: { vm: VrLinkView }) {
     // 吃掉右列余下的高度，并把内容**铺开**（`justify-between`）—— 只给 `flex-1`
     // 的话，多出来的高度会整块堆在最后一行下面，看上去像少画了什么。
     // `min-h` 是下限：窗口矮到装不下时让这一列自己滚，而不是把内容压扁。
-    <Card className="flex min-h-[24rem] flex-1 flex-col justify-between gap-3 overflow-y-auto rounded-[0.875rem] px-3.5 py-3.5">
+    <Card className="flex flex-col gap-2.5 rounded-[0.875rem] px-3.5 py-3.5">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2 text-[0.90625rem] font-semibold text-foreground">
           <Glasses size="0.9375rem" /> {t('link.title')}
@@ -363,7 +363,85 @@ export function VrLinkPanel({ vm }: { vm: VrLinkView }) {
         ) : null}
       </div>
 
+      {/* 桥托管的进程：teleop / follow_server 起没起、崩没崩 */}
+      <div className="flex flex-col gap-1.5 border-t border-line-soft pt-2">
+        <div className="text-[0.6875rem] font-semibold text-muted-foreground">
+          {t('processes.title')}
+        </div>
+        {vm.processes.length === 0 ? (
+          <div className="text-[0.6875rem] text-muted-foreground">{t('processes.empty')}</div>
+        ) : (
+          vm.processes.map((proc) => <ProcessRow key={proc.name} proc={proc} />)
+        )}
+      </div>
+
     </Card>
+  )
+}
+
+const PROCESS_STATUS_KEY: Record<string, string> = {
+  running: 'processes.status.running',
+  stopped: 'processes.status.stopped',
+  crashed: 'processes.status.crashed',
+  error: 'processes.status.error',
+  starting: 'processes.status.starting',
+}
+
+/** 一条桥托管进程：状态点 + 名字 + 状态 + pid/运行时长（或退出码）+ 最后的错误。 */
+function ProcessRow({ proc }: { proc: VrProcessInfo }) {
+  const { t } = useTranslation('vr')
+  const dot =
+    proc.status === 'running'
+      ? OK
+      : proc.status === 'crashed' || proc.status === 'error'
+        ? DANGER
+        : proc.status === 'starting'
+          ? WARN
+          : IDLE
+  const label = PROCESS_STATUS_KEY[proc.status]
+    ? t(PROCESS_STATUS_KEY[proc.status])
+    : proc.status || t('processes.status.unknown')
+  const detail =
+    proc.status === 'running'
+      ? [
+          proc.pid !== null ? `pid ${proc.pid}` : null,
+          proc.uptimeS !== null ? formatUptime(proc.uptimeS) : null,
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      : proc.exitCode !== null
+        ? `exit ${proc.exitCode}`
+        : ''
+  return (
+    <div className="flex flex-col gap-0.5 rounded-[0.4375rem] border border-line-soft px-2 py-1">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className="size-1.5 flex-none rounded-full" style={{ background: dot }} />
+          <span className="truncate font-mono text-xs font-semibold text-foreground">
+            {proc.name}
+          </span>
+          <span
+            className="flex-none text-xs"
+            style={{
+              color:
+                proc.status === 'running'
+                  ? 'var(--ok)'
+                  : proc.status === 'crashed' || proc.status === 'error'
+                    ? 'var(--danger)'
+                    : 'var(--ink-subtle)',
+            }}
+          >
+            {label}
+          </span>
+        </div>
+        {detail ? (
+          <span className="flex-none font-mono text-xs text-ink-muted">{detail}</span>
+        ) : null}
+      </div>
+      {proc.lastError ? (
+        <div className="font-mono text-xs break-words text-danger">{proc.lastError}</div>
+      ) : null}
+    </div>
   )
 }
 

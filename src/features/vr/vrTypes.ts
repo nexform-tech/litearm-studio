@@ -39,7 +39,7 @@ export type VrBridgeEventLevel = 'debug' | 'info' | 'warn' | 'danger'
 
 /**
  * 桥推来的一次性事件：告警 + 动作回执（DESIGN 4.1 的 events）。
- * 页面不再展示，保留在载荷类型里是因为桥仍在推。
+ * 页面在「最近事件」里显示最近几条，方便回看刚才发生了什么。
  */
 export type VrBridgeEvent = {
   id: number
@@ -171,6 +171,22 @@ export type VrLinkSnapshot = {
   // ── 归属 ──
   /** 谁在控臂：vr / console / none（DESIGN 6.5） */
   owner: string
+
+  /** 桥推来的最近事件（新的在后）；页面只展示最近几条 */
+  events: VrBridgeEvent[]
+
+  /** 桥托管的遥操进程（teleop / follow_server*）状态，来自快照的 processes 段 */
+  processes: VrProcessInfo[]
+}
+
+/** 一条由桥托管的进程状态（`processes` 与 `processes_detail` 合起来的一条）。 */
+export type VrProcessInfo = {
+  name: string
+  status: string
+  pid: number | null
+  uptimeS: number | null
+  exitCode: number | null
+  lastError: string | null
 }
 
 /**

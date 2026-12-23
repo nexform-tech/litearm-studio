@@ -238,5 +238,27 @@
       "arms.A": "左臂",
       "arms.B": "右臂"
     }
+  },
+  "processes": {
+    "title": "桥托管进程",
+    "empty": "桥未上报进程状态",
+    "status": {
+      "running": "运行中",
+      "stopped": "已停止",
+      "crashed": "已崩溃",
+      "error": "异常",
+      "starting": "启动中",
+      "unknown": "未知"
+    }
+  },
+  "events": {
+    "title": "最近事件",
+    "empty": "暂无事件"
+  },
+  "pose": {
+    "title": "关节角",
+    "unit": "单位 · °",
+    "empty": "等待机械臂姿态",
+    "noPose": "未收到姿态"
   }
 }

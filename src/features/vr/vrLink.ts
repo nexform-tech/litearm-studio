@@ -1,5 +1,5 @@
 import { vrBridge } from './vrDaemonClient'
-import type { VrBridgeSnapshot, VrLinkSnapshot, VrLinkState } from './vrTypes'
+import type { VrBridgeEvent, VrBridgeSnapshot, VrLinkSnapshot, VrLinkState, VrProcessInfo } from './vrTypes'
 
 /**
  * VR 页的数据编排层：**唯一**对外暴露的取数口。
@@ -191,6 +191,8 @@ export function emptyBridgeFields(): VrBridgeFields {
     armError: null,
     armFault: null,
     owner: 'none',
+    events: [],
+    processes: [],
   }
 }
 
@@ -259,7 +261,46 @@ export function mapBridgeSnapshot(snapshot: VrBridgeSnapshot): VrBridgeFields {
     // 一个字节都没收到过时，页面就该显示"未连接 / —"，而不是拿编造的值顶上。
     ...armFieldsOf(null),
     owner: asString(snapshot.owner, 'none'),
+    events: eventsOf(snapshot.events),
+    processes: processesOf(snapshot),
   }
+}
+
+/** 桥的事件载荷按"有 id / ts / code / message 的才要"过滤，最多留最近 20 条。 */
+function eventsOf(raw: unknown): VrBridgeEvent[] {
+  if (!Array.isArray(raw)) return []
+  return raw
+    .filter(
+      (e): e is VrBridgeEvent =>
+        typeof e === 'object' &&
+        e !== null &&
+        typeof (e as VrBridgeEvent).id === 'number' &&
+        typeof (e as VrBridgeEvent).ts === 'number' &&
+        typeof (e as VrBridgeEvent).code === 'string' &&
+        typeof (e as VrBridgeEvent).message === 'string',
+    )
+    .slice(-20)
+}
+
+/** 桥托管的进程：状态取 `processes`，pid/uptime/退出码等细项取 `processes_detail`。 */
+function processesOf(snapshot: VrBridgeSnapshot): VrProcessInfo[] {
+  const names = new Set([
+    ...Object.keys(snapshot.processes ?? {}),
+    ...Object.keys(snapshot.processes_detail ?? {}),
+  ])
+  return [...names].sort().map((name) => {
+    const detail = snapshot.processes_detail?.[name]
+    const detailStatus = typeof detail?.status === 'string' ? detail.status : ''
+    return {
+      name,
+      status: asString(snapshot.processes?.[name], detailStatus),
+      pid: typeof detail?.pid === 'number' ? detail.pid : null,
+      uptimeS: typeof detail?.uptime_s === 'number' ? detail.uptime_s : null,
+      exitCode: typeof detail?.exit_code === 'number' ? detail.exit_code : null,
+      lastError:
+        typeof detail?.last_error === 'string' && detail.last_error ? detail.last_error : null,
+    }
+  })
 }
 
 /**

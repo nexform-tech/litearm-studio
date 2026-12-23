@@ -4,6 +4,8 @@ import { useVrLink } from './useVrLink'
 import { useArmLoads } from './useArmLoads'
 import { useArmManifest } from './useArmManifest'
 import { VrArmManifestPanel } from './VrArmManifestPanel'
+import { VrEventsPanel } from './VrEventsPanel'
+import { VrPosePanel } from './VrPosePanel'
 import { VrLinkPanel } from './VrLinkPanel'
 import { VrMotorLoadPanel } from './VrMotorLoadPanel'
 import { VrPreviewPanel } from './VrPreviewPanel'
@@ -24,7 +26,7 @@ import { VrControlPanel } from './VrControlPanel'
 const GRID: CSSProperties = {
   flex: 1,
   display: 'grid',
-  gridTemplateColumns: 'repeat(3, minmax(20rem, 1fr))',
+  gridTemplateColumns: 'minmax(19rem, 0.78fr) minmax(24rem, 1.43fr) minmax(20rem, 0.9fr)',
   gridTemplateRows: 'repeat(2, minmax(0, 1fr))',
   gap: '0.875rem',
   padding: '0.875rem',
@@ -81,6 +83,8 @@ export function VrConsole() {
         <VrControlPanel vm={vm} />
         <VrLinkPanel vm={vm} />
         <VrArmManifestPanel v={manifest} />
+        <VrEventsPanel events={vm.events} />
+        <VrPosePanel arms={vm.arms} />
       </div>
     </div>
   )
