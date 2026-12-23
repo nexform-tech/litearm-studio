@@ -16,6 +16,8 @@ import gripperZh from './locales/zh/gripper.json'
 import gripperEn from './locales/en/gripper.json'
 import updateZh from './locales/zh/update.json'
 import updateEn from './locales/en/update.json'
+import tuningZh from './locales/zh/tuning.json'
+import tuningEn from './locales/en/tuning.json'
 
 declare global {
   interface Window {
@@ -50,6 +52,7 @@ export const resources = {
     logs: logsZh,
     gripper: gripperZh,
     update: updateZh,
+    tuning: tuningZh,
   },
   en: {
     common: commonEn,
@@ -59,6 +62,7 @@ export const resources = {
     logs: logsEn,
     gripper: gripperEn,
     update: updateEn,
+    tuning: tuningEn,
   },
 } as const
 
@@ -70,7 +74,7 @@ export const i18nReady = i18n
     resources,
     fallbackLng: 'zh',
     defaultNS,
-    ns: ['common', 'nav', 'solo', 'settings', 'logs', 'gripper', 'update'],
+    ns: ['common', 'nav', 'solo', 'settings', 'logs', 'gripper', 'update', 'tuning'],
     interpolation: {
       escapeValue: false,
     },

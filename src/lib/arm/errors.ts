@@ -4,6 +4,8 @@ import i18n from '@/i18n'
 export type DaemonErrorInfo = {
   kind?: string
   msg?: string
+  /** English copy for daemon TuningError messages (when present). */
+  msgEn?: string
   method?: string
   cmd?: number
   code?: number
@@ -169,6 +171,12 @@ const REJECTED_KEYS: Record<string, string> = {
   // 回读过 `0x2F`，只有设备确实 `state == 0` 才会走到这里。所以文案只说"没写进去"这个
   // 事实，并把操作员推去回读状态、核对 UID —— 不替他断言凭据是假的。
   '63:2': 'activationWriteRejected',
+  // Tuning: flash save (0x25), model commit (0x32), factory reset (0x36),
+  // model revert (0x37) all require a disabled arm (ERR{cmd,0x04}).
+  '37:4': 'mustDisableFirst',
+  '50:4': 'mustDisableFirst',
+  '54:4': 'mustDisableFirst',
+  '55:4': 'mustDisableFirst',
 }
 
 /** i18n 缺失时的内置中文兜底（不依赖 i18n 初始化）。 */
@@ -206,6 +214,7 @@ const FALLBACK_ZH: Record<string, string> = {
   enableFaultLatched: '急停或关节故障锁存，请按「复位」清除后重新使能',
   enableControlModeFailed: '部分驱动器的控制模式切换失败，请检查驱动器供电与通信，仍失败请联系供应商',
   activationMustDisable: '固件只在失能状态下接受写入授权记录：请先按「失能」，再重新提交',
+  mustDisableFirst: '该操作要求机械臂处于失能状态：请先按「失能」，再重试',
   activationWriteRejected:
     '固件拒绝了这次写入（已激活过 / 凭据与本机不符 / 写入失败共用一个错误码，无法从码上区分）：请点「刷新」看授权状态；仍未激活就核对设备 UID 后重新申请凭据',
   activationFailed: '激活失败：请稍后重试',
@@ -312,7 +321,11 @@ export function formatArmError(err: unknown): string {
   const rawMsg =
     info?.msg ??
     (typeof err === 'string' ? err : err instanceof Error ? err.message : String(err))
-  const msg = (rawMsg ?? '').trim()
+  const rawMsgTrimmed = (rawMsg ?? '').trim()
+  const msg =
+    i18n && typeof i18n.language === 'string' && i18n.language.startsWith('en') && info?.msgEn
+      ? info.msgEn.trim()
+      : rawMsgTrimmed
 
   const t = (key: string, options?: Record<string, unknown>) => {
     if (i18n && typeof i18n.t === 'function') {

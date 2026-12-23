@@ -14,6 +14,16 @@ import type {
   FirmwareResult,
   FirmwareStatus,
 } from './firmware'
+import type {
+  TuningApplyResult,
+  TuningCatalog,
+  TuningHyyApplyResult,
+  TuningHyyPreview,
+  TuningModel,
+  TuningMotionRow,
+  TuningPresetPreview,
+  TuningSnapshot,
+} from './tuning'
 
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'reconnecting' | 'error' | 'upgrading'
 
@@ -1159,6 +1169,99 @@ export class ArmClient {
   /** 恢复出厂参数。⚠ 同上，固件要求失能态。 */
   async resetFactoryParams(): Promise<unknown> {
     return this._sendCmd('reset_factory_params')
+  }
+
+  // ───────────────── 参数调参（Tuning 页） ─────────────────
+  /** 参数目录 + 调参指南（双语；会话无关，未连接也能取）。 */
+  async tuningCatalog(): Promise<TuningCatalog> {
+    return (await this._sendCmd('tuning_catalog')) as TuningCatalog
+  }
+
+  /** 读回板子支持的整套参数 + 运动限制 + 动力学模型。 */
+  async tuningSnapshot(): Promise<TuningSnapshot> {
+    return (await this._sendCmd('tuning_snapshot')) as TuningSnapshot
+  }
+
+  async setFfVec(item: number, values: number[]): Promise<unknown> {
+    return this._sendCmd('set_ff_vec', { item, values })
+  }
+
+  async setFfScalar(item: number, sub: number, value: number): Promise<unknown> {
+    return this._sendCmd('set_ff_scalar', { item, sub, value })
+  }
+
+  async setFfMask(mask: number): Promise<unknown> {
+    return this._sendCmd('set_ff_mask', { mask })
+  }
+
+  async getFfMask(): Promise<number> {
+    const v = await this._sendCmd('get_ff_mask')
+    return typeof v === 'number' ? v : Number(v) || 0
+  }
+
+  async setJointMotion(
+    idx: number,
+    speedLimit: number,
+    velMax: number,
+    accMax: number,
+    jerk: number,
+  ): Promise<unknown> {
+    return this._sendCmd('set_joint_motion', {
+      idx,
+      speed_limit: speedLimit,
+      vel_max: velMax,
+      acc_max: accMax,
+      jerk,
+    })
+  }
+
+  async getJointMotion(idx: number): Promise<TuningMotionRow> {
+    return (await this._sendCmd('get_joint_motion', { idx })) as TuningMotionRow
+  }
+
+  async tuningPresetPreview(path: string): Promise<TuningPresetPreview> {
+    return (await this._sendCmd('tuning_preset_preview', { path })) as TuningPresetPreview
+  }
+
+  async tuningApplySnapshot(
+    snapshot: TuningPresetPreview['snapshot'],
+    flashSave: boolean,
+  ): Promise<TuningApplyResult> {
+    return (await this._sendCmd('tuning_apply_snapshot', {
+      snapshot,
+      flashSave,
+    })) as TuningApplyResult
+  }
+
+  async tuningExport(): Promise<{ yaml: string; filename: string }> {
+    return (await this._sendCmd('tuning_export')) as { yaml: string; filename: string }
+  }
+
+  async tuningHyyPreview(path: string): Promise<TuningHyyPreview> {
+    return (await this._sendCmd('tuning_hyy_preview', { path })) as TuningHyyPreview
+  }
+
+  async tuningHyyApply(
+    path: string,
+    flashSave: boolean,
+    confirmAsymmetry = false,
+  ): Promise<TuningHyyApplyResult> {
+    return (await this._sendCmd('tuning_hyy_apply', {
+      path,
+      flashSave,
+      confirmAsymmetry,
+    })) as TuningHyyApplyResult
+  }
+
+  async modelGet(): Promise<{ supported: boolean; model: TuningModel | null }> {
+    return (await this._sendCmd('model_get')) as {
+      supported: boolean
+      model: TuningModel | null
+    }
+  }
+
+  async modelRevert(): Promise<unknown> {
+    return this._sendCmd('model_revert')
   }
 
   /** 固件运动学自检 + 链路诊断计数（CRC 错、FIFO 丢帧）。 */
