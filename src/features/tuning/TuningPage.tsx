@@ -163,6 +163,12 @@ function CellInput({
         value={cell.raw}
         disabled={disabled}
         onChange={(e) => onChange(e.target.value)}
+        onFocus={(e) => {
+          const input = e.currentTarget
+          requestAnimationFrame(() => {
+            if (document.activeElement === input) input.select()
+          })
+        }}
         aria-label={ariaLabel}
         aria-invalid={invalid || undefined}
         title={tooltip}
