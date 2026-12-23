@@ -28,6 +28,24 @@
   "portAuto": "自动发现",
   "portPickerHint": "要连接的串口。自动发现 = 先试守护进程上次连上的口，再自动搜索。已连接时锁定：换口请先断开。",
   "statusOffline": "控制器未连接（展示离线/缓存数据）",
+  "ownership": {
+    "heldBy": "{{holder}}占用中",
+    "heldByAbnormal": "设备异常释放：{{reason}}",
+    "takeover": "接管",
+    "conflictTitle": "设备被占用",
+    "abnormalTitle": "设备需要处理",
+    "needsTakeover": "接管会先让当前持有者安全停下并释放设备。",
+    "holders": {
+      "manual": "手动控制",
+      "vr": "VR 遥操作",
+      "teleop": "同构遥操作",
+      "upgrade": "固件升级"
+    },
+    "abnormalReasons": {
+      "crash": "上一次持有者进程异常退出",
+      "upgrade_failed": "固件升级失败，设备状态未知"
+    }
+  },
   "alert": {
     "title": "报警详情",
     "count": "{{count}} 项",
@@ -178,6 +196,7 @@
     "motionTimeout": "运动超时：控制器未在预期时间内完成动作，请检查机械臂状态",
     "badMessage": "与本地程序的通信协议错误：{{message}}",
     "portChangeWhileConnected": "机械臂已连接在另一个串口上：换口请先按「断开」，再选新口连接",
+    "ownershipConflict": "设备当前不可用：{{message}}",
     "stopFailed": "急停指令未能送达：{{message}}",
     "jogFailed": "点动未执行：{{message}}",
     "disconnectFailed": "断开未确认：{{message}}。机械臂可能仍然连着，请重试",

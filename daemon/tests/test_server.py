@@ -1272,7 +1272,11 @@ def test_cli_defaults() -> None:
     assert args.fake is False
     assert args.port is None
     assert args.host == "127.0.0.1"
-    assert args.http_port == 8765
+    # issue #334: HTTP 默认端口挪离 8765 (原值, 留给 VR bridge)。
+    assert args.http_port == 49321
+    assert args.bridge_port == 8765
+    assert args.teleop_arm_port == 17447
+    assert args.teleop_gripper_port == 17448
     assert args.ui_dir is None
     assert args.no_open is False
     assert args.no_reconnect is False       # 默认断线后自愈 (#48)
@@ -1414,7 +1418,7 @@ def test_main_probes_for_this_build_on_the_ports_the_picker_would_use(monkeypatc
     monkeypatch.setattr(cli, "build_gripper_session", lambda args: None)
 
     assert cli.main(["--no-open"]) == 0
-    assert seen == {"host": "127.0.0.1", "start": 8765, "tries": HTTP_PORT_TRIES,
+    assert seen == {"host": "127.0.0.1", "start": 49321, "tries": HTTP_PORT_TRIES,
                     "version": __version__, "fake": False}
 
 

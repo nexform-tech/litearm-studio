@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 from typing import List, Optional
 
-from . import __version__, activation, fatal, obs, updates
+from . import __version__, activation, fatal, netports, obs, updates
 from .instance import find_running, focus as focus_running
 from .obs import handlers as obs_handlers
 from .obs import schema as obs_schema
@@ -49,8 +49,20 @@ def build_parser() -> argparse.ArgumentParser:
                         " --fake 下无意义)")
     p.add_argument("--host", default="127.0.0.1",
                    help="监听地址 (只允许本机; 默认 127.0.0.1)")
-    p.add_argument("--http-port", type=int, default=8765, metavar="N",
-                   help="HTTP/WS 端口 (默认 8765; 被占用会自动换一个并打印实际端口)")
+    p.add_argument("--http-port", type=int, default=netports.DEFAULT_HTTP_PORT,
+                   metavar="N",
+                   help="HTTP/WS 端口 (默认 %(default)s; 8765 留给 VR bridge; "
+                        "被占用会自动换一个并打印实际端口)")
+    p.add_argument("--bridge-port", type=int, default=netports.BRIDGE_DEFAULT_PORT,
+                   metavar="N",
+                   help="VR bridge 头显 WebSocket 端口 (默认 %(default)s; 显式登记并"
+                        "避开 HTTP 端口 —— 不再依赖桥的默认值)")
+    p.add_argument("--teleop-arm-port", type=int, default=netports.TELEOP_ARM_PORT,
+                   metavar="N",
+                   help="同构遥操机械臂 zenoh 端口 (默认 %(default)s; 登记并在启动前检查)")
+    p.add_argument("--teleop-gripper-port", type=int, default=netports.TELEOP_GRIPPER_PORT,
+                   metavar="N",
+                   help="同构遥操夹爪 zenoh 端口 (默认 %(default)s; 登记并在启动前检查)")
     p.add_argument("--ui-dir", metavar="DIR", default=None,
                    help="前端静态目录 (默认找仓库的 dist/; 不存在就只提供健康检查与 /ws)")
     p.add_argument("--no-open", action="store_true",
@@ -128,6 +140,7 @@ _SESSION_SHAPING = (
     "fake", "fake_activated", "port", "ui_dir", "no_reconnect",
     "no_gripper", "can_channel", "no_can_setup", "activation_url", "allow_origin",
     "update_base_url", "no_update_check", "update_allow_insecure",
+    "bridge_port", "teleop_arm_port", "teleop_gripper_port",
 )
 
 
@@ -268,7 +281,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                           allow_origins=args.allow_origin,
                           update_base_url=args.update_base_url,
                           no_update_check=args.no_update_check,
-                          update_allow_insecure=args.update_allow_insecure))
+                          update_allow_insecure=args.update_allow_insecure,
+                          bridge_port=args.bridge_port,
+                          teleop_arm_port=args.teleop_arm_port,
+                          teleop_gripper_port=args.teleop_gripper_port))
     except WindowUnavailable as exc:
         # ⚠ **不静默退回无界面**: 那正是"操作员以为程序关了、进程还握着串口"这个缺陷的
         # 形状。没有界面就说清楚为什么, 并且告诉他怎么显式地无界面运行。

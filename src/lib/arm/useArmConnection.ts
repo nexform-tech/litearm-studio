@@ -12,9 +12,13 @@ export function useArmConnection() {
   // ⚠ 被拒绝的 connect **不是**连接失败（`status` 不变），所以它要自己的快照：
   //   `lastError` 那种"渲染时现读"的读法在 status 不变时不会触发重渲染。
   const connectError = useSyncExternalStore(armClient.subscribeStatus, () => armClient.connectError)
+  const connectConflict = useSyncExternalStore(armClient.subscribeStatus, () => armClient.connectConflict)
 
   /** 连接。`port` = 顶栏下拉里选的那个串口（不传 = 交给 daemon 自己解析）。 */
-  const connect = useCallback((port?: string) => armClient.connect(port), [])
+  const connect = useCallback(
+    (port?: string, opts?: { takeover?: boolean }) => armClient.connect(port, opts),
+    [],
+  )
 
   const clearConnectError = useCallback(() => armClient.clearConnectError(), [])
 
@@ -43,6 +47,7 @@ export function useArmConnection() {
     motionBusy,
     lastError: armClient.lastError,
     connectError,
+    connectConflict,
     clearConnectError,
     connect,
     disconnect,

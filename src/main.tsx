@@ -19,7 +19,7 @@ initTheme()
 // 上位机一打开就连本机 daemon，并启动两条**与所在页面无关**的记录通道：
 // - 遥测记录器：跟随机械臂连接把采样写进 IndexedDB；
 // - 日志流：把 daemon 的 `log` 帧收进内存 + 缓存（权威历史是 daemon 的 JSONL 文件）。
-armClient.connect()
+armClient.connectAuto()
 telemetryRecorder.start()
 logStore.start()
 

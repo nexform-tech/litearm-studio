@@ -1,11 +1,22 @@
-export { armClient, isMotionSuperseded, MotionSupersededError, normalizeLicense } from './client'
+export {
+  armClient,
+  conflictingArmDevice,
+  isMotionSuperseded,
+  manualMayOwnArm,
+  MotionSupersededError,
+  normalizeLicense,
+  OWNERSHIP_HANDSHAKE_WAIT_MS,
+} from './client'
 export type {
   ActivationContact,
   ActivationRequest,
   ArmCommandError,
+  ConnectConflict,
   ConnInfo,
   ConnectionStatus,
   HelloInfo,
+  OwnershipDevice,
+  OwnershipSnapshot,
   JointParams,
   LicenseRecord,
   LicenseSnapshot,
@@ -39,6 +50,7 @@ export { useArmConnection } from './useArmConnection'
 export { useArmPorts } from './useArmPorts'
 export type { ArmPortsState } from './useArmPorts'
 export { useArmState } from './useArmState'
+export { useArmConflict, useGripperConflict, useManualMayOwnArm, useOwnership } from './useOwnership'
 export { useArmMetrics } from './useArmMetrics'
 export type { SeriesSample, MetricSeries, MetricChip, MetricType, ArmMetricsReturn, UseArmMetricsOptions } from './useArmMetrics'
 export { GripperClient, gripperClient, normalizeGripperState } from './gripperClient'

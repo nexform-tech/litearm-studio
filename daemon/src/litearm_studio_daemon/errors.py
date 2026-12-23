@@ -80,6 +80,12 @@ def error_to_dict(exc: BaseException, method: Optional[str] = None) -> dict:
     detail = getattr(exc, "detail", None)
     if isinstance(detail, dict) and detail:
         out["detail"] = detail
+    # 设备所有权冲突 (`OwnershipConflict`): 界面要显示「现在是谁在用」并据此给出
+    # 「接管」按钮, 所以设备与当前持有者的结构化信息必须随错误一起上线上。
+    for attr in ("device", "holder"):
+        val = getattr(exc, attr, None)
+        if isinstance(val, dict):
+            out[attr] = val
     return out
 
 
@@ -204,6 +210,26 @@ class UpgradeBusyError(DaemonError):
             f"固件升级进行中, 拒绝 {method} —— 设备已交给 ROM bootloader, "
             f"升级期间只有固件操作与降能量动作可用")
         self.method = method
+
+
+class OwnershipConflict(DaemonError):
+    """设备所有权冲突 (`kind` = `OwnershipConflict`)。
+
+    每台设备同一时刻只有一个持有者; 默认**拒绝**并告诉界面现在是谁在用。只有操作员
+    显式点「接管」(`takeover: true`) 才会走交棒 (`DeviceRegistry.claim`)。
+
+    `device` / `holder` 是给界面读的结构化字段 (`error_to_dict` 原样带出): `holder`
+    里 `owner` 是持有者标识 (`manual` / `vr` / `teleop` / `upgrade`), `label` 是人读
+    的名字; 异常释放 (`abnormal`) 时 `owner` 为 `None`, 原因在 `abnormal` 里。
+    """
+
+    def __init__(self, reason: str, message: str, *,
+                 device: Optional[dict] = None,
+                 holder: Optional[dict] = None):
+        super().__init__(message)
+        self.reason = reason
+        self.device = device or {}
+        self.holder = holder or {}
 
 
 class FirmwareUpgradeError(DaemonError):
