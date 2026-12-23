@@ -142,8 +142,8 @@
    "integer": false,
    "hiByJoint": null,
    "label": {
-    "zh": "kp 刚度",
-    "en": "kp stiffness"
+    "zh": "关节刚度",
+    "en": "Joint stiffness"
    },
    "role": {
     "zh": "MIT 位置刚度 (PD 的 P 项)",
@@ -170,8 +170,8 @@
    "integer": false,
    "hiByJoint": null,
    "label": {
-    "zh": "kd 阻尼",
-    "en": "kd damping"
+    "zh": "关节阻尼",
+    "en": "Joint damping"
    },
    "role": {
     "zh": "MIT 阻尼 (PD 的 D 项)",
@@ -198,8 +198,8 @@
    "integer": false,
    "hiByJoint": null,
    "label": {
-    "zh": "tau_max 力矩钳幅",
-    "en": "tau_max torque clamp"
+    "zh": "力矩上限",
+    "en": "Torque limit"
    },
    "role": {
     "zh": "单轴力矩钳幅 (安全天花板)",
@@ -226,8 +226,8 @@
    "integer": false,
    "hiByJoint": null,
    "label": {
-    "zh": "q_min 软限位下界",
-    "en": "q_min soft-limit lower bound"
+    "zh": "软限位下界",
+    "en": "Soft lower limit"
    },
    "role": {
     "zh": "软限位下界 (rad)",
@@ -254,8 +254,8 @@
    "integer": false,
    "hiByJoint": null,
    "label": {
-    "zh": "q_max 软限位上界",
-    "en": "q_max soft-limit upper bound"
+    "zh": "软限位上界",
+    "en": "Soft upper limit"
    },
    "role": {
     "zh": "软限位上界 (rad)",
@@ -282,8 +282,8 @@
    "integer": false,
    "hiByJoint": null,
    "label": {
-    "zh": "friction 库仑摩擦(v1)",
-    "en": "friction Coulomb friction (v1)"
+    "zh": "库仑摩擦 (v1)",
+    "en": "Coulomb friction (v1)"
    },
    "role": {
     "zh": "库仑摩擦前馈 v1 (误差方向)",
@@ -310,8 +310,8 @@
    "integer": false,
    "hiByJoint": null,
    "label": {
-    "zh": "ki 积分增益",
-    "en": "ki integral gain"
+    "zh": "积分增益",
+    "en": "Integral gain"
    },
    "role": {
     "zh": "积分增益 (消静态残差)",
@@ -338,8 +338,8 @@
    "integer": false,
    "hiByJoint": null,
    "label": {
-    "zh": "i_max 积分钳幅",
-    "en": "i_max integral clamp"
+    "zh": "积分输出上限",
+    "en": "Integral output limit"
    },
    "role": {
     "zh": "积分钳幅 (anti-windup)",
@@ -366,8 +366,8 @@
    "integer": false,
    "hiByJoint": null,
    "label": {
-    "zh": "wall_stiff 限位墙刚度",
-    "en": "wall_stiff limit-wall stiffness"
+    "zh": "虚拟墙刚度",
+    "en": "Virtual wall stiffness"
    },
    "role": {
     "zh": "限位虚拟墙刚度 (默认 FF_WALL 关)",
@@ -394,8 +394,8 @@
    "integer": false,
    "hiByJoint": null,
    "label": {
-    "zh": "wall_damp 限位墙阻尼",
-    "en": "wall_damp limit-wall damping"
+    "zh": "虚拟墙阻尼",
+    "en": "Virtual wall damping"
    },
    "role": {
     "zh": "限位墙阻尼",
@@ -422,8 +422,8 @@
    "integer": false,
    "hiByJoint": null,
    "label": {
-    "zh": "wall_tau_max 墙力钳幅",
-    "en": "wall_tau_max wall-force clamp"
+    "zh": "虚拟墙力矩上限",
+    "en": "Virtual wall torque limit"
    },
    "role": {
     "zh": "限位墙力钳幅",
@@ -450,8 +450,8 @@
    "integer": false,
    "hiByJoint": null,
    "label": {
-    "zh": "gs 重力缩放",
-    "en": "gs gravity scale"
+    "zh": "重力前馈缩放",
+    "en": "Gravity feedforward scale"
    },
    "role": {
     "zh": "逐关节重力补偿缩放 gs",
@@ -478,8 +478,8 @@
    "integer": false,
    "hiByJoint": null,
    "label": {
-    "zh": "is 惯量缩放",
-    "en": "is inertia scale"
+    "zh": "惯量前馈缩放",
+    "en": "Inertia feedforward scale"
    },
    "role": {
     "zh": "逐关节惯量缩放 is",
@@ -506,8 +506,8 @@
    "integer": false,
    "hiByJoint": null,
    "label": {
-    "zh": "friction_v 粘滞(v2)",
-    "en": "friction_v viscous (v2)"
+    "zh": "粘滞摩擦 (v2)",
+    "en": "Viscous friction (v2)"
    },
    "role": {
     "zh": "v2 粘滞摩擦 fv (速度方向)",
@@ -534,8 +534,8 @@
    "integer": false,
    "hiByJoint": null,
    "label": {
-    "zh": "friction_fc0 正库仑(v2)",
-    "en": "friction_fc0 positive Coulomb (v2)"
+    "zh": "正向库仑摩擦 (v2)",
+    "en": "Positive Coulomb friction (v2)"
    },
    "role": {
     "zh": "v2 正库仑 fc0 (≥0)",
@@ -562,8 +562,8 @@
    "integer": false,
    "hiByJoint": null,
    "label": {
-    "zh": "friction_fc1 负库仑(v2)",
-    "en": "friction_fc1 negative Coulomb (v2)"
+    "zh": "反向库仑摩擦 (v2)",
+    "en": "Negative Coulomb friction (v2)"
    },
    "role": {
     "zh": "v2 负库仑 fc1 (≤0, 存负)",
@@ -590,8 +590,8 @@
    "integer": false,
    "hiByJoint": null,
    "label": {
-    "zh": "kd_extra τ域软件阻尼",
-    "en": "kd_extra τ-domain software damping"
+    "zh": "力矩域附加阻尼",
+    "en": "Extra torque-domain damping"
    },
    "role": {
     "zh": "τ 域软件微分阻尼 (治 movej 起步振铃)",
@@ -618,8 +618,8 @@
    "integer": false,
    "hiByJoint": null,
    "label": {
-    "zh": "drag_gain 拖动补偿比例",
-    "en": "drag_gain drag-compensation ratio"
+    "zh": "拖动补偿比例",
+    "en": "Drag compensation gain"
    },
    "role": {
     "zh": "拖动摩擦补偿比例 (逐关节)",
@@ -646,8 +646,8 @@
    "integer": false,
    "hiByJoint": null,
    "label": {
-    "zh": "temp_warning_c 温度告警",
-    "en": "temp_warning_c temperature warning"
+    "zh": "温度告警阈值",
+    "en": "Temperature warning threshold"
    },
    "role": {
     "zh": "温度告警阈值 (°C)",
@@ -674,8 +674,8 @@
    "integer": true,
    "hiByJoint": null,
    "label": {
-    "zh": "temp_warning_cycles 温度去抖",
-    "en": "temp_warning_cycles temperature debounce"
+    "zh": "温度告警去抖",
+    "en": "Temperature warning debounce"
    },
    "role": {
     "zh": "温度告警去抖 (拍)",
@@ -702,8 +702,8 @@
    "integer": true,
    "hiByJoint": null,
    "label": {
-    "zh": "fb_stable_frames 免判帧数",
-    "en": "fb_stable_frames feedback settle frames"
+    "zh": "反馈稳定帧数",
+    "en": "Feedback settle frames"
    },
    "role": {
     "zh": "反馈稳定免判帧数",
@@ -730,8 +730,8 @@
    "integer": false,
    "hiByJoint": null,
    "label": {
-    "zh": "pos_margin_rad 位置余量",
-    "en": "pos_margin_rad position envelope margin"
+    "zh": "位置包络余量",
+    "en": "Position envelope margin"
    },
    "role": {
     "zh": "位置包络余量 (rad)",
@@ -758,8 +758,8 @@
    "integer": false,
    "hiByJoint": null,
    "label": {
-    "zh": "pos_recover_band_rad 可回程带",
-    "en": "pos_recover_band_rad unpowered recovery band"
+    "zh": "可回程带",
+    "en": "Recovery band"
    },
    "role": {
     "zh": "未使能可回程带 (rad)",
@@ -786,8 +786,8 @@
    "integer": false,
    "hiByJoint": null,
    "label": {
-    "zh": "overspeed_factor 超速系数",
-    "en": "overspeed_factor overspeed ratio"
+    "zh": "超速判据倍率",
+    "en": "Overspeed ratio"
    },
    "role": {
     "zh": "超速系数 (×vel_max)",
@@ -814,8 +814,8 @@
    "integer": true,
    "hiByJoint": null,
    "label": {
-    "zh": "pos_debounce_cycles 位置去抖",
-    "en": "pos_debounce_cycles position debounce"
+    "zh": "位置越界去抖",
+    "en": "Position debounce"
    },
    "role": {
     "zh": "位置越限去抖 (拍)",
@@ -842,8 +842,8 @@
    "integer": true,
    "hiByJoint": null,
    "label": {
-    "zh": "overspeed_debounce_cycles 超速去抖",
-    "en": "overspeed_debounce_cycles overspeed debounce"
+    "zh": "超速去抖",
+    "en": "Overspeed debounce"
    },
    "role": {
     "zh": "超速去抖 (拍)",
@@ -870,8 +870,8 @@
    "integer": true,
    "hiByJoint": null,
    "label": {
-    "zh": "follow_debounce_cycles 跟随去抖",
-    "en": "follow_debounce_cycles tracking-error debounce"
+    "zh": "跟随误差去抖",
+    "en": "Tracking-error debounce"
    },
    "role": {
     "zh": "跟随误差去抖 (拍)",
@@ -898,8 +898,8 @@
    "integer": true,
    "hiByJoint": null,
    "label": {
-    "zh": "motor_err_debounce_cycles 电机err去抖",
-    "en": "motor_err_debounce_cycles motor error debounce"
+    "zh": "电机错误去抖",
+    "en": "Motor-error debounce"
    },
    "role": {
     "zh": "电机 err 去抖 (拍)",
@@ -926,8 +926,8 @@
    "integer": false,
    "hiByJoint": null,
    "label": {
-    "zh": "hold_kp_scale fail-soft 持位 kp",
-    "en": "hold_kp_scale fail-soft hold kp scale"
+    "zh": "失能持位刚度倍率",
+    "en": "Fail-soft hold stiffness scale"
    },
    "role": {
     "zh": "fail-soft 持位 kp 倍率",
@@ -954,8 +954,8 @@
    "integer": false,
    "hiByJoint": null,
    "label": {
-    "zh": "hold_kd_scale fail-soft 持位 kd",
-    "en": "hold_kd_scale fail-soft hold kd scale"
+    "zh": "失能持位阻尼倍率",
+    "en": "Fail-soft hold damping scale"
    },
    "role": {
     "zh": "fail-soft 持位 kd 倍率",
@@ -982,8 +982,8 @@
    "integer": false,
    "hiByJoint": null,
    "label": {
-    "zh": "zg_drag_kd 零重力拖动 kd",
-    "en": "zg_drag_kd zero-g drag kd"
+    "zh": "零重力拖动阻尼",
+    "en": "Zero-g drag damping"
    },
    "role": {
     "zh": "零重力拖动 kd",
@@ -1010,8 +1010,8 @@
    "integer": false,
    "hiByJoint": null,
    "label": {
-    "zh": "following_error 跟随误差上限",
-    "en": "following_error tracking-error limit"
+    "zh": "跟随误差上限",
+    "en": "Tracking-error limit"
    },
    "role": {
     "zh": "跟随误差上限 (rad)",
@@ -1046,8 +1046,8 @@
     20.944
    ],
    "label": {
-    "zh": "jf_vel_max joint_follow 速度上限",
-    "en": "jf_vel_max joint-follow speed cap"
+    "zh": "关节跟随速度上限",
+    "en": "Joint-follow speed limit"
    },
    "role": {
     "zh": "joint_follow 速度上限 (rad/s)",
@@ -1079,8 +1079,8 @@
    "choices": null,
    "safety": false,
    "label": {
-    "zh": "摩擦死区 fric_db",
-    "en": "Friction deadband fric_db"
+    "zh": "摩擦死区",
+    "en": "Friction deadband"
    },
    "role": {
     "zh": "v1 摩擦 tanh 死区带宽",
@@ -1110,8 +1110,8 @@
    "choices": null,
    "safety": false,
    "label": {
-    "zh": "限位墙提前角",
-    "en": "Limit wall lead angle"
+    "zh": "虚拟墙提前角",
+    "en": "Virtual wall lead angle"
    },
    "role": {
     "zh": "限位墙提前角",
@@ -1203,8 +1203,8 @@
    "choices": null,
    "safety": false,
    "label": {
-    "zh": "v2 tanh 平滑带宽",
-    "en": "v2 tanh smoothing bandwidth"
+    "zh": "v2 平滑带宽",
+    "en": "v2 smoothing bandwidth"
    },
    "role": {
     "zh": "v2 tanh 平滑带宽 (rad/s)",
@@ -1234,8 +1234,8 @@
    "choices": null,
    "safety": false,
    "label": {
-    "zh": "拖动库仑死区带宽",
-    "en": "Drag Coulomb deadband bandwidth"
+    "zh": "拖动库仑死区",
+    "en": "Drag Coulomb deadband"
    },
    "role": {
     "zh": "拖动库仑死区带宽",
@@ -1265,8 +1265,8 @@
    "choices": null,
    "safety": false,
    "label": {
-    "zh": "墙区叠加固件 kd",
-    "en": "Firmware kd added in wall zone"
+    "zh": "墙区附加固件阻尼",
+    "en": "Firmware kd in wall zone"
    },
    "role": {
     "zh": "墙区叠加固件速度阻尼",
@@ -1296,7 +1296,7 @@
    "choices": null,
    "safety": false,
    "label": {
-    "zh": "到位增刚倍数",
+    "zh": "到位增刚倍率",
     "en": "On-target stiffness multiplier"
    },
    "role": {

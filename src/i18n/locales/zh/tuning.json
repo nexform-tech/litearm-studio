@@ -20,7 +20,6 @@
     "disconnected": "连接机械臂后可读取和修改参数。",
     "notRead": "尚未读取参数 — 请点击「读取当前」。",
     "unsaved": "{{count}} 项未下发",
-    "legend": "黄=已改未下发 · 红=越界或下发失败",
     "loading": "读取中…",
     "saving": "下发中…",
     "readCount": "已读取 {{joints}} 个关节 · ff_mask {{mask}} (0x{{maskHex}})",
@@ -87,7 +86,6 @@
       "limits": "0x23 (q_min/q_max 按关节成组)",
       "vec": "0x26 item {{item}} (7 关节整组)"
     },
-    "tooltip": "{{role}}\n{{hint}}\n\n{{detail}}\n\n范围 {{range}} · {{write}}",
     "range": "[{{lo}}, {{hi}}] {{unit}}",
     "rangeByJoint": "[{{lo}}, 逐关节 {{values}}] {{unit}}",
     "jointHint": "kp/kd/tau_max 与 q_min/q_max 成组下发；标 (v2) 的摩擦参数在 friction_model=1 时生效。",
@@ -194,5 +192,13 @@
     "flashFailed": "固化失败：{{message}}",
     "flashSkipped": "未固化到 Flash（写入或读回校验失败）",
     "flashNotRequested": "未固化到 Flash — 改动仅在 RAM"
+  },
+  "info": {
+    "open": "查看 {{name}} 详情",
+    "role": "作用",
+    "hint": "提示",
+    "detail": "说明",
+    "range": "范围",
+    "write": "写口"
   }
 }

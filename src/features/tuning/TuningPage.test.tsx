@@ -148,7 +148,8 @@ describe('TuningPage', () => {
     snap.supported = { vec: snap.supported.vec.filter((i) => i !== 9), scalar: snap.supported.scalar }
     await renderPage(snap)
 
-    expect(screen.getByText('kp stiffness')).toBeTruthy()
+    expect(screen.getByText('Joint stiffness')).toBeTruthy()
+    expect(screen.getByText('kp')).toBeTruthy()
     expect(screen.queryByLabelText('J1.friction_v')).toBeNull()
     expect(screen.queryByLabelText('J2.kp')).toBeNull()
     expect(screen.getByText(/RAM only — resets on reboot/)).toBeTruthy()
@@ -324,10 +325,21 @@ describe('TuningPage', () => {
     expect(screen.queryByLabelText('motion.J1.speed_limit')).toBeNull()
   })
 
+  it('shows catalog parameter details in the info dialog', async () => {
+    await renderPage()
+    const kp = catalog.joints.find((p) => p.key === 'kp')!
+    fireEvent.click(screen.getByRole('button', { name: 'Show details for Joint stiffness' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText(kp.role.en)).toBeTruthy()
+    expect(within(dialog).getByText(kp.hint.en)).toBeTruthy()
+    expect(within(dialog).getByText(kp.detail.en)).toBeTruthy()
+    expect(within(dialog).getByText('kp')).toBeTruthy()
+  })
+
   it('uses Simplified Chinese copy when the language is zh', async () => {
     await i18n.changeLanguage('zh')
     await renderPage()
     expect(screen.getByText('参数调参')).toBeTruthy()
-    expect(screen.getByText('kp 刚度')).toBeTruthy()
+    expect(screen.getByText('关节刚度')).toBeTruthy()
   })
 })

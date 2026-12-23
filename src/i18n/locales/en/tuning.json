@@ -20,7 +20,6 @@
     "disconnected": "Connect the arm to read and edit parameters.",
     "notRead": "No parameters read yet — press Read from controller.",
     "unsaved": "{{count}} unsaved change(s)",
-    "legend": "Yellow: changed, not sent · Red: invalid or write failed",
     "loading": "Reading…",
     "saving": "Writing…",
     "readCount": "Read {{joints}} joint(s) · ff_mask {{mask}} (0x{{maskHex}})",
@@ -87,7 +86,6 @@
       "limits": "0x23 (q_min/q_max per joint)",
       "vec": "0x26 item {{item}} (7-joint vector)"
     },
-    "tooltip": "{{role}}\n{{hint}}\n\n{{detail}}\n\nRange {{range}} · {{write}}",
     "range": "[{{lo}}, {{hi}}] {{unit}}",
     "rangeByJoint": "[{{lo}}, per-joint {{values}}] {{unit}}",
     "jointHint": "kp/kd/tau_max and q_min/q_max are written as groups. (v2) friction applies when friction_model=1.",
@@ -194,5 +192,13 @@
     "flashFailed": "Flash save failed: {{message}}",
     "flashSkipped": "Not saved to flash (writes or read-back failed)",
     "flashNotRequested": "Not saved to flash — changes are RAM only"
+  },
+  "info": {
+    "open": "Show details for {{name}}",
+    "role": "Role",
+    "hint": "Hint",
+    "detail": "Details",
+    "range": "Range",
+    "write": "Write port"
   }
 }

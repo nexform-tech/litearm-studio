@@ -1,10 +1,10 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
-  AlertTriangle,
   Download,
   FileDown,
   FileUp,
+  Info,
   RefreshCw,
   RotateCcw,
 } from 'lucide-react'
@@ -29,11 +29,18 @@ import type {
   TuningJointParam,
   TuningPresetPreview,
 } from '@/lib/arm'
-import { ConfirmDialog, DiffDialog, HyyResultDialog, type DiffRowView, type DiffSectionView } from './TuningDialogs'
-import { firmwareCodeText, motionRangeText, validationErrorText, writePortText } from './format'
+import {
+  ConfirmDialog,
+  DiffDialog,
+  HyyResultDialog,
+  ParamInfoDialog,
+  type DiffRowView,
+  type DiffSectionView,
+  type ParamInfo,
+} from './TuningDialogs'
+import { firmwareCodeText, validationErrorText, writePortText } from './format'
 import { useTuningState, type CellView } from './useTuningState'
 import {
-  effectiveJointHi,
   formatLeafValue,
   isSafetyLeaf,
   localized,
@@ -78,6 +85,40 @@ function globalRange(t: (k: string, o?: Record<string, unknown>) => string, gp: 
   return t('tuning:table.range', { lo: num(gp.lo), hi: num(gp.hi), unit: gp.unit })
 }
 
+/** 参数名前的 ⓘ 按钮 —— 点击弹出详情 (原先是悬浮提示)；安全类字段显示为黄色。 */
+function ParamInfoButton({
+  label,
+  highlight,
+  onClick,
+}: {
+  label: string
+  highlight?: boolean
+  onClick: () => void
+}) {
+  const { t } = useTranslation(['tuning'])
+  const text = t('tuning:info.open', { name: label })
+  return (
+    <button
+      type="button"
+      aria-label={text}
+      title={text}
+      onClick={(e) => {
+        e.preventDefault()
+        e.stopPropagation()
+        onClick()
+      }}
+      className={cn(
+        'inline-flex size-5 flex-none items-center justify-center rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
+        highlight
+          ? 'text-amber-600 hover:bg-amber-50 hover:text-amber-700 dark:text-amber-400 dark:hover:bg-amber-950/30'
+          : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+      )}
+    >
+      <Info className="size-3.5" />
+    </button>
+  )
+}
+
 function CellInput({
   cell,
   disabled,
@@ -114,14 +155,14 @@ function CellInput({
         aria-invalid={invalid || undefined}
         title={tooltip}
         className={cn(
-          'h-6 w-full min-w-[4.25rem] rounded border bg-transparent px-1.5 text-right font-mono text-[11px] tabular-nums outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-60',
+          'h-7 w-full min-w-[4.5rem] rounded border bg-transparent px-1.5 text-right font-mono text-sm tabular-nums outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring/50 disabled:opacity-60',
           changed && 'border-amber-400 bg-amber-50 dark:bg-amber-950/30',
           invalid && 'border-red-400 bg-red-50 text-red-700 dark:bg-red-950/30 dark:text-red-300',
           !changed && !invalid && 'border-input',
         )}
       />
       {errorText ? (
-        <span className="mt-0.5 text-[10px] leading-tight text-destructive">{errorText}</span>
+        <span className="mt-0.5 text-xs leading-tight text-destructive">{errorText}</span>
       ) : null}
     </div>
   )
@@ -132,33 +173,37 @@ function GlobalField({
   cells,
   disabled,
   onEdit,
+  onInfo,
 }: {
   gp: TuningGlobalParam
   cells: Record<string, CellView>
   disabled: boolean
   onEdit: (label: string, raw: string) => void
+  onInfo: (info: ParamInfo) => void
 }) {
   const { t, i18n } = useTranslation(['common', 'tuning'])
   const lang = i18n.language
   const label = localized(gp.label, lang)
   const range = globalRange(t, gp)
-  const tooltip = t('tuning:table.tooltip', {
+  const info: ParamInfo = {
+    title: label,
+    code: gp.key,
     role: localized(gp.role, lang),
     hint: localized(gp.hint, lang),
     detail: localized(gp.detail, lang),
     range,
     write: `0x28 item ${gp.item}`,
-  })
+  }
   const isSelect = gp.model || (gp.choices != null && gp.choices.length > 0)
   return (
     <div className="flex flex-col gap-1">
       <div className="flex items-baseline justify-between gap-2">
-        <span className="text-[0.75rem] font-medium text-foreground" title={tooltip}>
-          {label}
+        <span className="flex min-w-0 items-center gap-1">
+          <ParamInfoButton label={label} highlight={gp.safety} onClick={() => onInfo(info)} />
+          <span className="text-sm font-medium text-foreground">{label}</span>
+          <span className="font-mono text-xs text-muted-foreground">{gp.key}</span>
         </span>
-        <span className="font-mono text-[10px] text-muted-foreground" title={range}>
-          {range}
-        </span>
+        <span className="font-mono text-xs text-muted-foreground">{range}</span>
       </div>
       {isSelect ? (
         (() => {
@@ -176,9 +221,8 @@ function GlobalField({
               >
                 <SelectTrigger
                   aria-label={label}
-                  title={tooltip}
                   className={cn(
-                    'h-7 w-full text-xs',
+                    'h-8 w-full text-sm',
                     changed && 'border-amber-400 bg-amber-50 dark:bg-amber-950/30',
                     failed && 'border-red-400 bg-red-50 dark:bg-red-950/30',
                   )}
@@ -196,7 +240,7 @@ function GlobalField({
                 </SelectContent>
               </Select>
               {failed ? (
-                <span className="mt-0.5 text-[10px] text-destructive">
+                <span className="mt-0.5 text-xs text-destructive">
                   {t('tuning:validation.writeFailed', {
                     message: firmwareCodeText(t, cell.failureCode),
                   })}
@@ -214,12 +258,11 @@ function GlobalField({
             const axis = ['x', 'y', 'z'][sub] ?? String(sub)
             return (
               <div key={sub} className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span className="text-[10px] text-muted-foreground">{axis}</span>
+                <span className="text-xs text-muted-foreground">{axis}</span>
                 <CellInput
                   cell={cell}
                   disabled={disabled}
                   onChange={(raw) => onEdit(leaf, raw)}
-                  tooltip={tooltip}
                   ariaLabel={`${label} ${axis}`}
                   className="min-w-0"
                 />
@@ -237,7 +280,6 @@ function GlobalField({
               cell={cell}
               disabled={disabled}
               onChange={(raw) => onEdit(leaf, raw)}
-              tooltip={tooltip}
               ariaLabel={label}
             />
           )
@@ -276,6 +318,7 @@ export function TuningPage() {
   const [hyyStage, setHyyStage] = useState<'asymmetry' | 'diff' | null>(null)
   const [hyyFlashSave, setHyyFlashSave] = useState(true)
   const [hyyResult, setHyyResult] = useState<TuningHyyApplyResult | null>(null)
+  const [paramInfo, setParamInfo] = useState<ParamInfo | null>(null)
 
   const catalog = vm.catalog
   const armDisabled = vm.stateKnown && !vm.enabled
@@ -534,17 +577,12 @@ export function TuningPage() {
             <>
               {/* ---------------- Joint parameters ---------------- */}
               <Card className="flex flex-col gap-3 rounded-[0.875rem] p-5">
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <h2 className="text-sm font-bold text-foreground">
-                    {t('tuning:diff.sectionJoints')}
-                  </h2>
-                  <span className="text-[11px] text-muted-foreground">
-                    {t('tuning:status.legend')}
-                  </span>
-                </div>
+                <h2 className="text-sm font-bold text-foreground">
+                  {t('tuning:diff.sectionJoints')}
+                </h2>
                 <div className="overflow-x-auto">
-                  <table className="w-full min-w-[900px] text-xs">
-                    <thead className="text-[0.75rem] text-muted-foreground">
+                  <table className="w-full min-w-[900px] text-sm">
+                    <thead className="text-xs text-muted-foreground">
                       <tr>
                         <th className="w-64 py-1 pr-2 text-left font-medium">
                           {t('tuning:table.param')}
@@ -559,26 +597,28 @@ export function TuningPage() {
                     <tbody>
                       {vm.visibleJointParams.map((p) => {
                         const rowRange = jointRowRange(t, catalog, p)
-                        const rowTooltip = t('tuning:table.tooltip', {
+                        const labelText = localized(p.label, lang)
+                        const info: ParamInfo = {
+                          title: labelText,
+                          code: p.key,
                           role: localized(p.role, lang),
                           hint: localized(p.hint, lang),
                           detail: localized(p.detail, lang),
                           range: rowRange,
                           write: writePortText(t, p),
-                        })
+                        }
                         return (
                           <tr key={p.key} className="border-t align-top">
                             <td className="py-1 pr-2">
-                              <div className="flex items-center gap-1" title={rowTooltip}>
-                                <span className="text-[0.75rem] font-medium text-foreground">
-                                  {localized(p.label, lang)}
+                              <div className="flex items-center gap-1">
+                                <ParamInfoButton label={labelText} highlight={p.safety} onClick={() => setParamInfo(info)} />
+                                <span className="text-sm font-medium text-foreground">
+                                  {labelText}
                                 </span>
-                                {p.safety ? (
-                                  <AlertTriangle className="size-3 flex-none text-amber-600" />
-                                ) : null}
                               </div>
-                              <div className="text-[10px] text-muted-foreground">
-                                {rowRange}
+                              <div className="flex flex-wrap items-baseline gap-x-1.5 text-xs text-muted-foreground">
+                                <span className="font-mono">{p.key}</span>
+                                <span>{rowRange}</span>
                               </div>
                             </td>
                             {Array.from({ length: catalog.numJoints }, (_, j) => {
@@ -596,24 +636,12 @@ export function TuningPage() {
                               const label = `J${j + 1}.${p.key}`
                               const cell = vm.jointCells[label]
                               if (!cell) return <td key={j} />
-                              const cellTooltip = t('tuning:table.tooltip', {
-                                role: localized(p.role, lang),
-                                hint: localized(p.hint, lang),
-                                detail: localized(p.detail, lang),
-                                range: t('tuning:table.range', {
-                                  lo: num(p.lo),
-                                  hi: num(effectiveJointHi(catalog, p, j)),
-                                  unit: p.unit,
-                                }),
-                                write: writePortText(t, p),
-                              })
                               return (
                                 <td key={j} className="py-1 px-0.5 align-top">
                                   <CellInput
                                     cell={cell}
                                     disabled={!canEdit}
                                     onChange={(raw) => vm.setEdit(label, raw)}
-                                    tooltip={cellTooltip}
                                     ariaLabel={label}
                                   />
                                 </td>
@@ -625,7 +653,7 @@ export function TuningPage() {
                     </tbody>
                   </table>
                 </div>
-                <p className="text-[11px] text-muted-foreground">{t('tuning:table.jointHint')}</p>
+                <p className="text-xs text-muted-foreground">{t('tuning:table.jointHint')}</p>
               </Card>
 
               {/* ---------------- Global parameters ---------------- */}
@@ -646,6 +674,7 @@ export function TuningPage() {
                       cells={vm.globalCells}
                       disabled={!canEdit}
                       onEdit={vm.setEdit}
+                      onInfo={setParamInfo}
                     />
                   ))}
                 </div>
@@ -717,8 +746,8 @@ export function TuningPage() {
                   <p className="text-xs text-muted-foreground">{t('tuning:motion.unsupported')}</p>
                 ) : (
                   <div className="overflow-x-auto">
-                    <table className="w-full min-w-[900px] text-xs">
-                      <thead className="text-[0.75rem] text-muted-foreground">
+                    <table className="w-full min-w-[900px] text-sm">
+                      <thead className="text-xs text-muted-foreground">
                         <tr>
                           <th className="w-64 py-1 pr-2 text-left font-medium">
                             {t('tuning:table.param')}
@@ -731,17 +760,26 @@ export function TuningPage() {
                         </tr>
                       </thead>
                       <tbody>
-                        {catalog.motion.map((mp) => (
+                        {catalog.motion.map((mp) => {
+                          const labelText = localized(mp.label, lang)
+                          const range = motionRowRange(t, mp)
+                          const info: ParamInfo = {
+                            title: labelText,
+                            code: mp.key,
+                            hint: localized(mp.hint, lang),
+                            range,
+                            write: '0x0D / 0x0E',
+                          }
+                          return (
                           <tr key={mp.key} className="border-t align-top">
                             <td className="py-1 pr-2">
-                              <div
-                                className="text-[0.75rem] font-medium text-foreground"
-                                title={localized(mp.hint, lang)}
-                              >
-                                {localized(mp.label, lang)}
+                              <div className="flex items-center gap-1">
+                                <ParamInfoButton label={labelText} onClick={() => setParamInfo(info)} />
+                                <span className="text-sm font-medium text-foreground">{labelText}</span>
                               </div>
-                              <div className="text-[10px] text-muted-foreground">
-                                {motionRowRange(t, mp)}
+                              <div className="flex flex-wrap items-baseline gap-x-1.5 text-xs text-muted-foreground">
+                                <span className="font-mono">{mp.key}</span>
+                                <span>{range}</span>
                               </div>
                             </td>
                             {Array.from({ length: catalog.numJoints }, (_, j) => {
@@ -765,14 +803,14 @@ export function TuningPage() {
                                     cell={cell}
                                     disabled={!canEdit}
                                     onChange={(raw) => vm.setEdit(label, raw)}
-                                    tooltip={`${localized(mp.hint, lang)} · ${motionRangeText(t, mp, j)}`}
                                     ariaLabel={label}
                                   />
                                 </td>
                               )
                             })}
                           </tr>
-                        ))}
+                          )
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -858,7 +896,7 @@ export function TuningPage() {
           {t('tuning:confirm.asymmetryHead', { count: hyyPreview?.suspicious.length ?? 0 })}
         </p>
         <p className="text-xs">{t('tuning:confirm.asymmetryCriterion')}</p>
-        <ul className="space-y-1 rounded-lg border bg-muted/30 p-2 font-mono text-[11px] text-foreground">
+        <ul className="space-y-1 rounded-lg border bg-muted/30 p-2 font-mono text-xs text-foreground">
           {(hyyPreview?.suspicious ?? []).map((x) => (
             <li key={x.joint}>
               {t('tuning:confirm.asymmetryJoint', {
@@ -937,6 +975,8 @@ export function TuningPage() {
       >
         <p>{t('tuning:confirm.factoryBody')}</p>
       </ConfirmDialog>
+
+      <ParamInfoDialog info={paramInfo} onClose={() => setParamInfo(null)} />
 
       <HyyResultDialog
         open={hyyResult !== null}

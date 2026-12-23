@@ -194,7 +194,7 @@ export function DiffDialog({
             <h3 className="text-xs font-semibold text-foreground">
               {t('tuning:diff.unmappedTitle', { count: unmapped.length })}
             </h3>
-            <div className="max-h-36 overflow-y-auto rounded-lg border bg-muted/20 p-2 text-[11px]">
+            <div className="max-h-36 overflow-y-auto rounded-lg border bg-muted/20 p-2 text-xs">
               <ul className="space-y-0.5">
                 {unmapped.map((u) => (
                   <li key={u.path} className="flex flex-wrap gap-x-2 font-mono">
@@ -293,7 +293,7 @@ export function HyyResultDialog({
                 fail: frictionFail.length,
               })}
               {frictionFail.length > 0 ? (
-                <ul className="mt-1 space-y-0.5 font-mono text-[11px]">
+                <ul className="mt-1 space-y-0.5 font-mono text-xs">
                   {frictionFail.map((f) => (
                     <li key={`${f.key}-${f.joint}`}>
                       J{f.joint + 1}.{f.key}: {firmwareCodeText(t, f.code)}
@@ -359,6 +359,62 @@ export function HyyResultDialog({
               <StatusLine ok={false}>{t('tuning:hyy.flashSkipped')}</StatusLine>
             )}
           </div>
+        </div>
+        <DialogFooter>
+          <Button size="sm" onClick={onClose}>
+            {t('tuning:actions.close')}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+/** 参数详情弹窗的内容 —— 与参数目录里的 role/hint/detail/范围/写口一致。 */
+export type ParamInfo = {
+  title: string
+  code?: string
+  role?: string
+  hint?: string
+  detail?: string
+  range?: string
+  write?: string
+}
+
+/** 点参数名前的 ⓘ 打开的详情弹窗。 */
+export function ParamInfoDialog({
+  info,
+  onClose,
+}: {
+  info: ParamInfo | null
+  onClose: () => void
+}) {
+  const { t } = useTranslation(['common', 'tuning'])
+  const fields: Array<[string, string | undefined]> = [
+    [t('tuning:info.role'), info?.role],
+    [t('tuning:info.hint'), info?.hint],
+    [t('tuning:info.detail'), info?.detail],
+    [t('tuning:info.range'), info?.range],
+    [t('tuning:info.write'), info?.write],
+  ]
+  return (
+    <Dialog open={info !== null} onOpenChange={(next) => (!next ? onClose() : undefined)}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle className="flex flex-wrap items-baseline gap-2">
+            <span>{info?.title}</span>
+            {info?.code ? (
+              <span className="font-mono text-xs font-normal text-muted-foreground">{info.code}</span>
+            ) : null}
+          </DialogTitle>
+        </DialogHeader>
+        <div className="flex flex-col gap-3">
+          {fields.filter(([, value]) => value).map(([label, value]) => (
+            <div key={label} className="flex flex-col gap-0.5">
+              <span className="text-xs font-medium text-muted-foreground">{label}</span>
+              <span className="whitespace-pre-wrap text-sm leading-relaxed text-foreground">{value}</span>
+            </div>
+          ))}
         </div>
         <DialogFooter>
           <Button size="sm" onClick={onClose}>
