@@ -18,6 +18,15 @@ export type DaemonErrorInfo = {
   causeMsg?: string
   causeCmd?: number
   causeCode?: number
+  /** 设备所有权冲突（`OwnershipConflict`）：设备与当前持有者的结构化信息。 */
+  device?: { id?: string; kind?: string; label?: string; address?: string }
+  holder?: {
+    owner?: string | null
+    label?: string | null
+    mode?: string | null
+    since?: number | null
+    abnormal?: { reason?: string; message?: string; at?: number } | null
+  }
 }
 
 /** daemon 回传的 `err.kind` → i18n key（common:errors.*）。 */
@@ -37,6 +46,8 @@ const KIND_KEYS: Record<string, string> = {
   BadMessage: 'badMessage',
   // 设备选择：已连着时指了另一个口，daemon 拒了这次 connect 的 `res`（不是 `conn` 帧）。
   PortChangeWhileConnectedError: 'portChangeWhileConnected',
+  // 设备所有权冲突（issue #334）：设备正被其它操作占用或上次异常释放。
+  OwnershipConflict: 'ownershipConflict',
   // 夹爪 (§4.3)。daemon 的类名与这里的键一一对应。
   GripperNotConnectedError: 'gripperNotConnected',
   GripperLinkError: 'gripperLinkError',
@@ -193,6 +204,7 @@ const FALLBACK_ZH: Record<string, string> = {
   badMessage: '与本地程序的通信协议错误：{{message}}',
   portChangeWhileConnected:
     '机械臂已连接在另一个串口上：换口请先按「断开」，再选新口连接',
+  ownershipConflict: '设备当前不可用：{{message}}',
   gripperNotConnected: '夹爪未连接：请先在夹爪页连接',
   gripperLinkError: '夹爪的 CAN 接口不可用：{{message}}',
   gripperFaultActive: '夹爪驱动报故障：{{message}}，请排除原因后清除故障',

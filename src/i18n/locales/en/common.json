@@ -28,6 +28,24 @@
   "portAuto": "Auto-detect",
   "portPickerHint": "Serial port to connect on. Auto-detect uses the port the daemon last connected on, then discovery. Locked while connected: disconnect first to change it.",
   "statusOffline": "Controller offline (displaying cached/offline data)",
+  "ownership": {
+    "heldBy": "In use by {{holder}}",
+    "heldByAbnormal": "Released abnormally: {{reason}}",
+    "takeover": "Take over",
+    "conflictTitle": "Device in use",
+    "abnormalTitle": "Device needs attention",
+    "needsTakeover": "Taking over first stops and releases the current owner safely.",
+    "holders": {
+      "manual": "Manual control",
+      "vr": "VR teleoperation",
+      "teleop": "Isomorphic teleoperation",
+      "upgrade": "Firmware upgrade"
+    },
+    "abnormalReasons": {
+      "crash": "the previous owner exited unexpectedly",
+      "upgrade_failed": "the firmware upgrade failed and the device state is unknown"
+    }
+  },
   "alert": {
     "title": "Alerts",
     "count": "{{count}} active",
@@ -178,6 +196,7 @@
     "motionTimeout": "Motion timed out: the controller did not finish within the expected time, please check robot status",
     "badMessage": "Protocol error talking to the local daemon: {{message}}",
     "portChangeWhileConnected": "The arm is already connected on another serial port: press Disconnect, then connect the new port",
+    "ownershipConflict": "Device unavailable: {{message}}",
     "stopFailed": "Emergency stop was not delivered: {{message}}",
     "jogFailed": "Jog did not run: {{message}}",
     "disconnectFailed": "Disconnect was not confirmed: {{message}}. The arm may still be connected — please retry",

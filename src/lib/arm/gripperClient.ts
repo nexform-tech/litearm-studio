@@ -242,8 +242,17 @@ export class GripperClient {
 
   // ─────────────────────────── 命令方法 ───────────────────────────
 
-  /** 连接夹爪。可选覆盖通道/ID/装配方向（都会持久化到该通道的记录里）。 */
-  connect(params: { channel?: string; canId?: number; mstId?: number; mount?: 'normal' | 'reverse' } = {}) {
+  /**
+   * 连接夹爪。可选覆盖通道/ID/装配方向（都会持久化到该通道的记录里）。
+   * `takeover` = 操作员显式接管被其它持有者占用的夹爪（issue #334）。
+   */
+  connect(params: {
+    channel?: string
+    canId?: number
+    mstId?: number
+    mount?: 'normal' | 'reverse'
+    takeover?: boolean
+  } = {}) {
     return this._cmd('gripper.connect', params)
   }
 

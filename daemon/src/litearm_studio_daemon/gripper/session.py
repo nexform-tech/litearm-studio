@@ -456,6 +456,15 @@ class GripperSession:
     def connected(self) -> bool:
         return self.status == "connected"
 
+    def wait_disconnected(self, timeout_s: float = 3.0) -> bool:
+        """等断开真正完成 (worker 关掉 CAN 总线后的 `disconnected` 状态)。
+
+        交棒时下一个持有者要打开同一个 CAN 通道; CAN raw socket 没有系统级独占,
+        不等这一下就会和旧持有者同时在总线上。超时如实回 `False`。
+        """
+        return self._wait_until(
+            lambda: self.status in ("disconnected", "error"), timeout_s)
+
     def conn_info(self) -> dict:
         """The ``gripper_conn`` frame's payload (without ``t``).
 

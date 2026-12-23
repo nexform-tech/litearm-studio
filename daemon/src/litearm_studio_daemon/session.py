@@ -46,6 +46,7 @@ from . import statemap
 from . import activation
 from . import dfu
 from . import obs
+from . import ownership
 from . import ports
 from . import trajectory_replay
 from .sdk_motion import call_with_move_timeout as _call_with_move_timeout
@@ -817,6 +818,15 @@ class Session:
         self._upgrade_pending = False
         #: 升级线程 —— 收尾时要知道它还在不在。
         self._upgrade_thread: Optional[threading.Thread] = None
+        #: 设备所有权 (issue #334) —— 由守护进程注入 (`set_ownership`)。升级要把设备
+        #: 从手动控制交给 bootloader、再交回来, 这两笔租约变更在这里落。
+        self._ownership: Optional[ownership.DeviceRegistry] = None
+        self._upgrade_device: Optional[ownership.Device] = None
+        self._upgrade_lease: Optional[ownership.Lease] = None
+        #: 最近一次连上时读到/记下的机械臂 USB 序列号 —— 跨端口重枚举稳定的身份。
+        self._arm_serial: Optional[str] = None
+        #: 最近一次断开时丢给执行器的 `arm.close()` Future (`wait_link_closed` 等它)。
+        self._last_close: Optional[Any] = None
         #: 当前(或最近一次)升级的标识与相位快照, 供 `firmware_status` 恢复界面。
         self._upgrade_job: Optional[str] = None
         self._upgrade_progress: Optional[dict] = None
@@ -1274,6 +1284,120 @@ class Session:
             arm = self._dial(target)
             return arm if self._commit_link(arm, target, gen, trace) else None
 
+    def set_ownership(self, registry: Optional["ownership.DeviceRegistry"]) -> None:
+        """注入设备注册表 (`Daemon` 构造时调用)。`None` = 不参与所有权 (单测)。"""
+        self._ownership = registry
+
+    def connect_target(self, port: Optional[str] = None) -> Optional[str]:
+        """这次 `connect` 会先试哪个口 —— 只读, 不消耗界面选的口, 不做发现副作用。
+
+        设备身份要在**连上之前**定下来 (申请租约按序列号), 而 `_connect_candidates`
+        会消费 `_pending_port`; 所以把第一候选的解析单独放在这里, 顺序与它一致。
+        """
+        chosen = (port or "").strip() or None
+        with self._lock:
+            fixed = self._port
+        if self._fake:
+            return chosen or fixed or "fake"
+        if chosen or fixed:
+            return chosen or fixed
+        hint = self._port_store.last_port()
+        if hint:
+            return hint
+        try:
+            return self._port_finder()
+        except Exception:  # noqa: BLE001 - 发现失败交给真正的 connect 报错
+            return None
+
+    def _arm_identity(self, port: Optional[str]) -> "ownership.Device":
+        """`(序列号, 端口)` → 稳定的设备身份; 假会话固定是 `arm:fake`。"""
+        serial = "fake" if self._fake else ports.serial_for_port(port or "")
+        return ownership.arm_device(serial, port)
+
+    def current_arm_device(self) -> Optional["ownership.Device"]:
+        """当前实际连着的那台机械臂的身份 (序列号 + 端口); 未连接返回 `None`。"""
+        with self._lock:
+            if self._arm is None:
+                return None
+            port = self._resolved_port
+            serial = self._arm_serial
+        if self._fake:
+            return ownership.arm_device(serial or "fake", port or "fake")
+        return ownership.arm_device(serial, port)
+
+    def wait_link_closed(self, timeout_s: float = 3.0) -> bool:
+        """等最近一次 `disconnect()` 的串口关闭真正完成, 返回是否等到。
+
+        `disconnect()` 把 `arm.close()` 丢给执行器就返回; 交棒时下一个持有者紧接着
+        要打开同一个口, 不等这一下会撞在「fd 还没关、flock 还握着」的窗口上
+        (见 `ownership.ManualOwner.release_arm`)。超时不抛 —— 尽力而为的收尾。
+        """
+        with self._lock:
+            future = self._last_close
+        if future is None:
+            return True
+        try:
+            future.result(timeout=timeout_s)
+            return True
+        except Exception:  # noqa: BLE001 - 超时/关链路自身出错: 如实回 False
+            log.warning("等串口关闭超时 (%.1fs)", timeout_s, exc_info=True)
+            return False
+
+    def abort_upgrade_and_disconnect(self, timeout_s: float = 10.0) -> None:
+        """交棒时中止升级并断开 —— 先取消, 等升级线程收尾, 再关链路。"""
+        try:
+            self._cancel_upgrade()
+        except Exception:  # noqa: BLE001 - 取消失败仍继续尝试断开
+            log.warning("交棒时取消固件升级失败", exc_info=True)
+        with self._lock:
+            thread = self._upgrade_thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout_s)
+            if thread.is_alive():
+                raise RuntimeError("固件升级仍在进行, 无法把设备交给下一个持有者")
+        self.disconnect()
+        if not self.wait_link_closed(ownership.CLOSE_TIMEOUT_S):
+            raise RuntimeError(
+                f"交棒失败: 升级会话未在 {ownership.CLOSE_TIMEOUT_S:.0f}s 内关闭串口")
+
+    def _claim_upgrade_lease(self) -> None:
+        """升级接管设备时申请 `upgrade` 租约 (既有安全路径已完成失能/进 DFU)。"""
+        registry = self._ownership
+        device = self._upgrade_device
+        if registry is None or device is None:
+            return
+        try:
+            self._upgrade_lease = registry.claim(
+                ownership.UPGRADE, ownership.EXCLUSIVE, [device], takeover=True)
+        except Exception:  # noqa: BLE001 - 升级流程已经开跑; 租约失败只记录
+            log.warning("固件升级申请设备租约失败 (继续升级)", exc_info=True)
+            self._upgrade_lease = None
+
+    def _finish_upgrade_lease(self, result: Any) -> None:
+        """升级结束: 释放 upgrade 租约; 链路回来则交还手动控制。"""
+        registry = self._ownership
+        with self._lock:
+            lease, self._upgrade_lease = self._upgrade_lease, None
+        if registry is None:
+            return
+        with self._lock:
+            connected = self._arm is not None
+            port = self._resolved_port
+            serial = self._arm_serial
+        if lease is not None:
+            abnormal = None
+            if not bool(getattr(result, "ok", False)) and not connected:
+                abnormal = ("upgrade_failed",
+                            getattr(result, "message", "") or "固件升级失败, 设备状态未知")
+            registry.release(lease, abnormal=abnormal)
+        if connected:
+            current = (ownership.arm_device(serial or "fake", port or "fake")
+                       if self._fake else ownership.arm_device(serial, port))
+            try:
+                registry.claim(ownership.MANUAL, ownership.EXCLUSIVE, [current])
+            except Exception:  # noqa: BLE001 - 交还不能盖住升级结果
+                log.warning("固件升级结束后把设备交还手动控制失败", exc_info=True)
+
     def _commit_link(self, arm: Arm, target: str, gen: int,
                      trace: Optional[str] = None) -> bool:
         """把一条新建好的链路装进会话 —— 代次/收尾守卫不过就**丢弃它**。
@@ -1287,6 +1411,7 @@ class Session:
         看到 `connected`, 状态帧却永远不来, 日志里一个错都没有 —— 排障时这是最坏的一种
         失败。故这里一律转成 error 态报出来 (`test_connect_completion_failure_...`)。
         """
+        serial = "fake" if self._fake else ports.serial_for_port(target)
         with self._lock:
             if self._connect_gen != gen or self._stop.is_set():
                 stale = True
@@ -1296,6 +1421,7 @@ class Session:
                 self._status = "connected"
                 self._last_error = None
                 self._resolved_port = target
+                self._arm_serial = serial
                 self._connected_at = time.monotonic()
                 # 新链路 = 新会话账目; 上一条链路留下的"结果未知"不许带过来。
                 self._clear_motion_unknown_locked()
@@ -1373,7 +1499,9 @@ class Session:
         self._stop_polling()
         arm = self._take_arm()
         if arm is not None:
-            self._executor.submit(self._close_arm, arm)
+            close_future = self._executor.submit(self._close_arm, arm)
+            with self._lock:
+                self._last_close = close_future
         with self._lock:
             self._state = None
             self._state_dict = None
@@ -2856,6 +2984,14 @@ class Session:
         blob, summary = entry
         job = f"fw-{secrets.token_hex(4)}"
         with self._lock:
+            # 设备身份在动硬件之前定下来: 升级中途 `_resolved_port` 会被清空,
+            # 而交棒与升级结束后的回交都要按同一个身份认设备。
+            port = self._resolved_port
+            serial = self._arm_serial
+            self._upgrade_device = (
+                ownership.arm_device(serial or "fake", port or "fake")
+                if self._fake else ownership.arm_device(serial, port))
+            self._upgrade_lease = None
             self._upgrading = True
             self._upgrade_job = job
             self._upgrade_progress = {"phase": dfu.PHASE_VALIDATE, "done": 0,
@@ -2886,6 +3022,10 @@ class Session:
     def _run_upgrade(self, blob: bytes, base: int, summary: Any, job: str,
                      from_dfu: bool = False) -> None:
         """升级线程主体 —— **不许让异常逃出去** (逃出去就只剩一条 WS 断连)。"""
+        if from_dfu:
+            # 从 bootloader 起跑时没有 `_dfu_enter`, 设备从头到尾归升级所有。
+            self._claim_upgrade_lease()
+
         def emit(progress: "dfu.Progress") -> None:
             doc = progress.to_dict(job)
             with self._lock:
@@ -2916,6 +3056,7 @@ class Session:
                 # 没接回来 ⇒ 会话停在 error 态, 前端顶栏该变红并说明原因。
                 self._status = "error"
                 self._last_error = f"固件升级失败: {result.message}"
+        self._finish_upgrade_lease(result)
         log.info("固件升级结束: job=%s ok=%s reason=%s", job, result.ok, result.reason)
         (obs.info if result.ok else obs.error)(
             obs.UPGRADE_FINISHED,
@@ -2971,6 +3112,9 @@ class Session:
             self._state_dict = None
             self._state_stamp = 0.0
             self._last_emit_key = None
+        # 既有交棒路径 (失能 → 进 DFU) 已完成, CDC 会话已关; 现在把租约从
+        # 手动控制转给升级持有者。
+        self._claim_upgrade_lease()
         log.info("固件升级: 设备已交棒进 ROM bootloader")
         obs.info(obs.ENTERED_BOOTLOADER, body="固件升级: 设备已交棒进 ROM bootloader")
 

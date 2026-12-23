@@ -26,6 +26,7 @@ import { Toggle } from '@/components/ui/toggle'
 import { useGripperPanel, FORCE_MAX_N, SPEED_MAX_MM_S, SPEED_MIN_MM_S } from '@/features/gripper/useGripperPanel'
 import type { GripperPanelVm } from '@/features/gripper/useGripperPanel'
 import { useGripperChannels } from '@/lib/arm/useGripper'
+import { useGripperConflict } from '@/lib/arm/useOwnership'
 import { cn } from '@/lib/utils'
 import type { CalibrationSource } from '@/lib/arm/gripperClient'
 
@@ -94,6 +95,16 @@ function mountLabel(vm: GripperPanelVm, t: (key: string) => string): string {
 export function GripperPanel() {
   const { t } = useTranslation(['common', 'gripper', 'nav'])
   const vm = useGripperPanel()
+  const gripperConflict = useGripperConflict()
+  const gripperConflictLabel = gripperConflict
+    ? gripperConflict.abnormal
+      ? t('common:ownership.abnormalTitle')
+      : t('common:ownership.heldBy', {
+          holder: t(`common:ownership.holders.${gripperConflict.owner ?? ''}`, {
+            defaultValue: gripperConflict.ownerLabel || gripperConflict.owner || '',
+          }),
+        })
+    : ''
   const state = vm.state
   // ⚠ 通道选在这里, 是因为操作员在**这一页**驱动夹爪: 为了换一条 CAN 线跑回设置页,
   //   再回来重连, 是这一页最没必要的往返 (§6.2 的配置留在设置页, 但连接目标不在此列)。
@@ -270,17 +281,34 @@ export function GripperPanel() {
             </Toggle>
           </>
         ) : (
-          <Button
-            id="gripper-connect"
-            data-testid="gripper-connect"
-            size="sm"
-            className="h-8 w-full flex-1 cursor-pointer rounded-lg px-3 text-[0.8125rem] font-semibold"
-            disabled={!vm.present}
-            title={t('gripper:connection.connectHint')}
-            onClick={() => vm.connect(channel ? { channel } : {})}
-          >
-            {t('nav:connect')}
-          </Button>
+          <>
+            <Button
+              id="gripper-connect"
+              data-testid="gripper-connect"
+              size="sm"
+              className="h-8 flex-1 cursor-pointer rounded-lg px-3 text-[0.8125rem] font-semibold"
+              disabled={!vm.present || gripperConflict !== null}
+              title={gripperConflict ? gripperConflictLabel : t('gripper:connection.connectHint')}
+              onClick={() => vm.connect(channel ? { channel } : {})}
+            >
+              {t('nav:connect')}
+            </Button>
+            {gripperConflict ? (
+              <Button
+                id="gripper-takeover"
+                data-testid="gripper-takeover"
+                size="sm"
+                variant="outline"
+                className="h-8 flex-1 cursor-pointer rounded-lg px-3 text-[0.8125rem] font-semibold"
+                title={gripperConflictLabel}
+                onClick={() =>
+                  vm.connect({ ...(channel ? { channel } : {}), takeover: true })
+                }
+              >
+                {t('common:ownership.takeover')}
+              </Button>
+            ) : null}
+          </>
         )}
       </div>
         </>

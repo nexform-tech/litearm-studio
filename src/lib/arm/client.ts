@@ -1,6 +1,7 @@
 import type { CommandError } from './socket'
 import { DaemonSocket, REQUEST_TIMEOUT_MS } from './socket'
 import { formatArmError } from './errors'
+import type { DaemonErrorInfo } from './errors'
 import i18n from '@/i18n'
 import {
   fileToBase64,
@@ -47,6 +48,54 @@ export type HelloInfo = {
   daemon: string
   sdk: string
 }
+
+/** daemon `ownership` 帧里的一台设备（issue #334）。 */
+export type OwnershipDevice = {
+  id: string
+  kind: 'arm' | 'gripper' | string
+  label: string
+  address?: string
+  owner: string | null
+  ownerLabel?: string
+  mode: string | null
+  since: number | null
+  abnormal: { reason: string; message: string; at: number } | null
+}
+
+/** daemon `ownership` 帧 —— 设备身份、当前持有者与异常释放标记。 */
+export type OwnershipSnapshot = {
+  devices: OwnershipDevice[]
+  revision: number
+}
+
+/** 手动模式此刻能不能占有机械臂（自动连接只在这种情况下发 `connect`）。 */
+export function manualMayOwnArm(snapshot: OwnershipSnapshot | null): boolean {
+  if (!snapshot) return true
+  return snapshot.devices.every(
+    (d) =>
+      d.kind !== 'arm' ||
+      ((d.owner === null || d.owner === 'manual') && d.abnormal === null),
+  )
+}
+
+/** 当前挡着手动控制的机械臂设备（被其它持有者占用或异常释放）；没有则 `null`。 */
+export function conflictingArmDevice(
+  snapshot: OwnershipSnapshot | null,
+): OwnershipDevice | null {
+  if (!snapshot) return null
+  return (
+    snapshot.devices.find(
+      (d) =>
+        d.kind === 'arm' &&
+        ((d.owner !== null && d.owner !== 'manual') || d.abnormal !== null),
+    ) ?? null
+  )
+}
+
+export type ConnectConflict = { device: DaemonErrorInfo['device']; holder: DaemonErrorInfo['holder'] }
+
+/** 等 ownership 握手帧的上限（毫秒）—— 旧版 daemon 不发这帧时退回旧行为。 */
+export const OWNERSHIP_HANDSHAKE_WAIT_MS = 500
 
 /** daemon `state` 帧归一化后的机械臂状态（计划 3.3）。 */
 export type RobotState = {
@@ -556,6 +605,19 @@ export class ArmClient {
    */
   private _wantSession = true
 
+  /** 最近一次成功握手的设备所有权快照（`ownership` 帧）；`null` = 还没有。 */
+  private _ownership: OwnershipSnapshot | null = null
+  private ownershipListeners = new Set<Listener>()
+
+  /**
+   * 自动连接 (`connectAuto`) 是否还在等所有权快照 —— 页面加载时只允许在
+   * 手动模式持有设备或设备空闲时连接；别的持有者占着就不抢串口。
+   */
+  private _autoConnect = false
+  private _autoConnectTimer: ReturnType<typeof setTimeout> | null = null
+  /** 显式 `connect({ takeOver })` 在下一次 socket 打开时要带上的接管标记。 */
+  private _pendingTakeover = false
+
   /**
    * 最近一次被 daemon 拒绝的 `connect` 的原因 —— **不是**连接失败：会话可能仍然
    * `connected`，只是"你这次改口没生效"。
@@ -566,6 +628,10 @@ export class ArmClient {
    * 事"。它只是给操作员的一句提示，由顶栏在既有的错误槽里显示。
    */
   private _connectError: string | null = null
+  /** 被拒的 `connect` 若是所有权冲突，保留设备/持有者信息供界面给出「接管」。 */
+  private _connectConflict: ConnectConflict | null = null
+  /** 当前 `_connectError` 是否来自所有权冲突（冲突解除时一起清掉）。 */
+  private _connectErrorIsConflict = false
 
   /** 共用的 daemon socket。默认自建一条，`armClient` 用默认值；夹爪注入同一条。 */
   readonly socket: DaemonSocket
@@ -579,10 +645,19 @@ export class ArmClient {
     this.socket.onOpen(() => {
       // ⚠ 只在**还想要会话**时补发：操作员按过「断开连接」之后，链路因为别的原因重开
       //   （daemon 重启、网线抖一下）不该把臂自己连回来 —— 那是"我说了断、它自己接上了"。
-      if (this._wantSession) this._sendConnectFrame()
+      if (!this._wantSession) return
+      if (this._autoConnect) {
+        // 自动连接先等 `ownership` 快照：设备被 VR / 遥操 / 升级占着就不发 connect。
+        this._resolveAutoConnect()
+        return
+      }
+      const takeover = this._pendingTakeover
+      this._pendingTakeover = false
+      this._sendConnectFrame(takeover)
     })
     this.socket.onFrame('conn', (msg) => this._applyConn(msg))
     this.socket.onFrame('hello', (msg) => this._applyHello(msg))
+    this.socket.onFrame('ownership', (msg) => this._applyOwnership(msg))
     this.socket.onFrame('state', (msg) => this._applyState(msg.state as RobotState | null | undefined))
     this.socket.onFrame('firmware_progress', (msg) => {
       const p = normalizeFirmwareProgress(msg)
@@ -611,6 +686,12 @@ export class ArmClient {
         this._activeMotionSeq = 0
         this._setMotionBusy(false)
         this._setStatus(s)
+        this._clearAutoConnectTimer()
+        // 链路没了 ⇒ 所有权快照也作废; 重连握手会收到新的。
+        if (this._ownership !== null) {
+          this._ownership = null
+          this._emitOwnership()
+        }
       }
     })
   }
@@ -636,6 +717,23 @@ export class ArmClient {
    */
   get connectError() {
     return this._connectError
+  }
+
+  /** 所有权冲突时的设备/持有者信息；不是冲突则为 `null`。 */
+  get connectConflict() {
+    return this._connectConflict
+  }
+
+  /** 最近一次 `ownership` 快照；`null` = 还没收到。 */
+  get ownership() {
+    return this._ownership
+  }
+
+  subscribeOwnership = (cb: Listener) => {
+    this.ownershipListeners.add(cb)
+    return () => {
+      this.ownershipListeners.delete(cb)
+    }
   }
 
   /** 操作员关掉「换口被拒」提示：只清这条提示，链路与会话状态不动。 */
@@ -694,17 +792,73 @@ export class ArmClient {
    *  设备 —— 见 daemon 的 `Session._connect_candidates`）。不传 = 交给 daemon 自己决定
    *  （记住的口 → 自动发现）。
    */
-  connect(port?: string) {
+  connect(port?: string, opts?: { takeover?: boolean }) {
     this._wantSession = true
+    this._autoConnect = false
+    this._clearAutoConnectTimer()
     this._pendingPort = port?.trim() || null
+    this._pendingTakeover = opts?.takeover === true
     // 传输层已经通着，说明失败的是 daemon 那边的 connect（没找到 CDC 设备、串口被占）：
     // 原地重发一次就是重试。拆掉重开不会多试任何东西，还会顺手弄断共用这条 socket 的
     // 夹爪会话。
     if (this.socket.open) {
-      this._sendConnectFrame()
+      const takeover = this._pendingTakeover
+      this._pendingTakeover = false
+      this._sendConnectFrame(takeover)
       return
     }
     this.socket.connect()
+  }
+
+  /**
+   * 页面加载时的自动连接 —— 只当手动模式持有设备, 或设备空闲时才发 `connect`。
+   *
+   * 设备被 VR / 同构遥操 / 固件升级占着 (或上次异常释放) 时**不抢串口**: 等 `ownership`
+   * 握手帧给出结论; 旧版 daemon 不发这帧时等 `OWNERSHIP_HANDSHAKE_WAIT_MS` 后退回旧行为。
+   */
+  connectAuto() {
+    this._wantSession = true
+    this._autoConnect = true
+    this._pendingPort = null
+    this._pendingTakeover = false
+    if (this.socket.open) {
+      this._resolveAutoConnect()
+      return
+    }
+    // 链路已开但自动连接还没落定 (比如上一次跳过) ⇒ 直接再判断一次。
+    this.socket.connect()
+  }
+
+  private _resolveAutoConnect() {
+    if (!this._autoConnect || !this.socket.open) return
+    if (this._ownership === null) {
+      if (this._autoConnectTimer === null) {
+        this._autoConnectTimer = setTimeout(() => {
+          this._autoConnectTimer = null
+          if (this._autoConnect) this._finishAutoConnect(true)
+        }, OWNERSHIP_HANDSHAKE_WAIT_MS)
+      }
+      return
+    }
+    this._finishAutoConnect(manualMayOwnArm(this._ownership))
+  }
+
+  private _finishAutoConnect(allowed: boolean) {
+    this._autoConnect = false
+    this._clearAutoConnectTimer()
+    if (allowed) {
+      this._sendConnectFrame(false)
+    } else if (this._status === 'connecting') {
+      // 传输层连着, 但手动模式此刻不能占用机械臂 ⇒ 不算在连设备。
+      this._setStatus('disconnected')
+    }
+  }
+
+  private _clearAutoConnectTimer() {
+    if (this._autoConnectTimer !== null) {
+      clearTimeout(this._autoConnectTimer)
+      this._autoConnectTimer = null
+    }
   }
 
   /**
@@ -720,8 +874,11 @@ export class ArmClient {
   }
 
   /** 打开 socket 时自动发的 connect 帧 —— 带上操作员选过的口（如果有）。 */
-  private _connectFrame(): { t: 'connect'; port?: string } {
-    return this._pendingPort ? { t: 'connect', port: this._pendingPort } : { t: 'connect' }
+  private _connectFrame(takeover = false): Record<string, unknown> {
+    const frame: Record<string, unknown> = { t: 'connect' }
+    if (this._pendingPort) frame.port = this._pendingPort
+    if (takeover) frame.takeover = true
+    return frame
   }
 
   /**
@@ -737,12 +894,18 @@ export class ArmClient {
    * ⚠ socket 已经关掉时的拒绝不走这里：那条是传输层的事（`disconnect()` 会拒掉在途
    * 请求），由 `onLifecycle` 把它报成「已断开」。
    */
-  private _sendConnectFrame() {
-    void this.socket.sendRequest(this._connectFrame()).then(
+  private _sendConnectFrame(takeover = false) {
+    void this.socket.sendRequest(this._connectFrame(takeover)).then(
       // daemon 受理了这次 connect ⇒ 上一次的拒绝提示不再成立。
       () => this._clearConnectError(),
       (err: unknown) => {
         if (!this.socket.open) return
+        const info = (err as Partial<CommandError> | undefined)?.err
+        const conflict = info?.kind === 'OwnershipConflict'
+        this._connectConflict = conflict
+          ? { device: info?.device, holder: info?.holder }
+          : null
+        this._connectErrorIsConflict = conflict
         this._setConnectError(formatArmError(err) || String(err))
       },
     )
@@ -755,8 +918,10 @@ export class ArmClient {
   }
 
   private _clearConnectError() {
-    if (this._connectError === null) return
+    if (this._connectError === null && this._connectConflict === null) return
     this._connectError = null
+    this._connectConflict = null
+    this._connectErrorIsConflict = false
     this._notifyStatus()
   }
 
@@ -791,6 +956,8 @@ export class ArmClient {
       this.socket.disconnect()
     }
     this._wantSession = false
+    this._autoConnect = false
+    this._clearAutoConnectTimer()
     this._clearState()
     this._activeMotionSeq = 0
     this._setMotionBusy(false)
@@ -1183,6 +1350,49 @@ export class ArmClient {
       daemon: typeof msg.daemon === 'string' ? msg.daemon : '',
       sdk: typeof msg.sdk === 'string' ? msg.sdk : '',
     }
+  }
+
+  private _applyOwnership(msg: Record<string, unknown>) {
+    const raw = Array.isArray(msg.devices) ? msg.devices : []
+    const devices: OwnershipDevice[] = raw
+      .filter((d): d is Record<string, unknown> => !!d && typeof d === 'object')
+      .map((d) => ({
+        id: typeof d.id === 'string' ? d.id : '',
+        kind: typeof d.kind === 'string' ? d.kind : '',
+        label: typeof d.label === 'string' ? d.label : '',
+        address: typeof d.address === 'string' ? d.address : undefined,
+        owner: typeof d.owner === 'string' ? d.owner : null,
+        ownerLabel: typeof d.ownerLabel === 'string' ? d.ownerLabel : undefined,
+        mode: typeof d.mode === 'string' ? d.mode : null,
+        since: typeof d.since === 'number' ? d.since : null,
+        abnormal:
+          d.abnormal && typeof d.abnormal === 'object'
+            ? {
+                reason: String((d.abnormal as Record<string, unknown>).reason ?? ''),
+                message: String((d.abnormal as Record<string, unknown>).message ?? ''),
+                at: num((d.abnormal as Record<string, unknown>).at),
+              }
+            : null,
+      }))
+    this._ownership = { devices, revision: num(msg.revision) }
+    // 占用方释放后, 旧的「设备被占用 / 接管」告警不再成立。
+    if (
+      this._connectConflict !== null &&
+      conflictingArmDevice(this._ownership) === null
+    ) {
+      this._connectConflict = null
+      if (this._connectErrorIsConflict) {
+        this._connectError = null
+        this._connectErrorIsConflict = false
+      }
+      this._notifyStatus()
+    }
+    this._emitOwnership()
+    if (this._autoConnect) this._resolveAutoConnect()
+  }
+
+  private _emitOwnership() {
+    for (const l of [...this.ownershipListeners]) l()
   }
 
   private _applyConn(msg: Record<string, unknown>) {

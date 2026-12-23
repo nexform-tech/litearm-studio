@@ -6,7 +6,7 @@ import { CircleAlert, Feather, TriangleAlert, X } from 'lucide-react'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { describeArmFaultParts } from '@/features/solo/soloUtils'
 import { cn } from '@/lib/utils'
-import type { ConnectionStatus, RobotState } from '@/lib/arm'
+import type { ConnectConflict, ConnectionStatus, RobotState } from '@/lib/arm'
 import { setOpError, useOpError, useReplayActive, type OpError } from '@/lib/arm/consoleStatus'
 
 /**
@@ -22,7 +22,7 @@ import { setOpError, useOpError, useReplayActive, type OpError } from '@/lib/arm
  */
 
 export type AlertSource = 'link' | 'device' | 'op'
-export type AlertActionKind = 'reconnect' | 'disconnect' | 'activate'
+export type AlertActionKind = 'reconnect' | 'disconnect' | 'activate' | 'takeover'
 
 export type AlertItem = {
   id: string
@@ -46,16 +46,45 @@ function buildTopBarAlert(input: {
   armState: RobotState | null
   lastError: string | null
   connectError: string | null
+  connectConflict: ConnectConflict | null
   opError: OpError | null
   t: TFunction
 }): AlertModel | null {
-  const { status, armState, lastError, connectError, opError, t } = input
+  const { status, armState, lastError, connectError, connectConflict, opError, t } = input
   const items: AlertItem[] = []
   let danger = false
   let hint: string | undefined
   let footnote: string | undefined
 
-  if (status === 'disconnected') {
+  if (connectConflict) {
+    // 设备所有权冲突 (issue #334): 说明谁占着 / 为什么异常, 只给显式的「接管」。
+    const holder = connectConflict.holder
+    const abnormal = holder?.abnormal
+    let title = t('common:ownership.conflictTitle')
+    let body = connectError || ''
+    if (holder?.owner) {
+      const owner = holder.owner
+      const label = t(`common:ownership.holders.${owner}`, {
+        defaultValue: holder.label || owner,
+      })
+      body = `${t('common:ownership.heldBy', { holder: label })} — ${t('common:ownership.needsTakeover')}`
+    } else if (abnormal) {
+      title = t('common:ownership.abnormalTitle')
+      const reason = t(`common:ownership.abnormalReasons.${abnormal.reason ?? ''}`, {
+        defaultValue: abnormal.message || abnormal.reason || '',
+      })
+      body = t('common:ownership.heldByAbnormal', { reason })
+    }
+    danger = true
+    items.push({
+      id: 'link-owned',
+      source: 'link',
+      title,
+      body,
+      dismiss: 'connect',
+      action: { label: t('common:ownership.takeover'), kind: 'takeover' },
+    })
+  } else if (status === 'disconnected') {
     danger = true
     items.push({
       id: 'link-down',
@@ -175,9 +204,11 @@ type TopBarStatusProps = {
   motionBusy: boolean
   lastError: string | null
   connectError: string | null
+  connectConflict?: ConnectConflict | null
   onReconnect: () => void
   onDisconnect: () => void
   onDismissConnectError: () => void
+  onTakeover?: () => void
 }
 
 export function TopBarStatus({
@@ -186,9 +217,11 @@ export function TopBarStatus({
   motionBusy,
   lastError,
   connectError,
+  connectConflict = null,
   onReconnect,
   onDisconnect,
   onDismissConnectError,
+  onTakeover,
 }: TopBarStatusProps) {
   const { t } = useTranslation(['common', 'solo'])
   const navigate = useNavigate()
@@ -196,7 +229,9 @@ export function TopBarStatus({
   const replayActive = useReplayActive()
   const [alertOpen, setAlertOpen] = useState(false)
 
-  const alert = buildTopBarAlert({ status, armState, lastError, connectError, opError, t })
+  const alert = buildTopBarAlert({
+    status, armState, lastError, connectError, connectConflict, opError, t,
+  })
   const hasAlert = alert !== null
   useEffect(() => {
     if (!hasAlert) setAlertOpen(false)
@@ -214,6 +249,7 @@ export function TopBarStatus({
     if (kind === 'reconnect') onReconnect()
     else if (kind === 'disconnect') onDisconnect()
     else if (kind === 'activate') navigate('/settings?tab=activation')
+    else if (kind === 'takeover') onTakeover?.()
   }
 
   return (
