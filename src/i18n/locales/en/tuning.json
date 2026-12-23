@@ -87,7 +87,7 @@
       "vec": "0x26 item {{item}} (7-joint vector)"
     },
     "range": "[{{lo}}, {{hi}}] {{unit}}",
-    "rangeByJoint": "[{{lo}}, per-joint {{values}}] {{unit}}",
+    "rangeByJoint": "[{{lo}}, per-joint max {{values}}] {{unit}}",
     "jointHint": "kp/kd/tau_max and q_min/q_max are written as groups. (v2) friction applies when friction_model=1.",
     "readOnlyJoint": "Not present on this bench",
     "unsupportedReadback": "This firmware does not support parameter readback (0x2B/0x2C) — update the firmware.",

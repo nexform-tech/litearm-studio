@@ -87,7 +87,7 @@
       "vec": "0x26 item {{item}} (7 关节整组)"
     },
     "range": "[{{lo}}, {{hi}}] {{unit}}",
-    "rangeByJoint": "[{{lo}}, 逐关节 {{values}}] {{unit}}",
+    "rangeByJoint": "[{{lo}}, 上限按关节 {{values}}] {{unit}}",
     "jointHint": "kp/kd/tau_max 与 q_min/q_max 成组下发；标 (v2) 的摩擦参数在 friction_model=1 时生效。",
     "readOnlyJoint": "本机没有这个关节",
     "unsupportedReadback": "当前固件不支持参数读回 (0x2B/0x2C) — 请升级固件。",

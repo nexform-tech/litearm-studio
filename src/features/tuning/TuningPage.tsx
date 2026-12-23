@@ -50,18 +50,31 @@ function num(v: number): string {
   return String(Number(v.toPrecision(6)))
 }
 
+/** 逐关节上限压成易读分段，如 "J1–J2 6.283 · J3–J4 5.864 · J5–J7 20.944"。 */
+function jointCapGroups(values: number[]): string {
+  const groups: string[] = []
+  for (let i = 0; i < values.length; ) {
+    let j = i
+    while (j + 1 < values.length && values[j + 1] === values[i]) j++
+    const span = i === j ? `J${i + 1}` : `J${i + 1}–J${j + 1}`
+    groups.push(`${span} ${num(values[i])}`)
+    i = j + 1
+  }
+  return groups.join(' · ')
+}
+
 function jointRowRange(t: (k: string, o?: Record<string, unknown>) => string, catalog: TuningCatalog, p: TuningJointParam): string {
   if (p.hiByJoint && p.hiByJoint.length > 0) {
     return t('tuning:table.rangeByJoint', {
       lo: num(p.lo),
-      values: p.hiByJoint.map(num).join('/'),
+      values: jointCapGroups(p.hiByJoint),
       unit: p.unit,
     })
   }
   if (p.key === 'tau_max') {
     return t('tuning:table.rangeByJoint', {
       lo: num(p.lo),
-      values: catalog.tauHardMax.map(num).join('/'),
+      values: jointCapGroups(catalog.tauHardMax),
       unit: p.unit,
     })
   }
@@ -72,7 +85,7 @@ function motionRowRange(t: (k: string, o?: Record<string, unknown>) => string, m
   if (mp.hiByJoint && mp.hiByJoint.length > 0) {
     return t('tuning:table.rangeByJoint', {
       lo: num(mp.lo),
-      values: mp.hiByJoint.map(num).join('/'),
+      values: jointCapGroups(mp.hiByJoint),
       unit: mp.unit,
     })
   }
@@ -618,7 +631,9 @@ export function TuningPage() {
                               </div>
                               <div className="flex flex-wrap items-baseline gap-x-1.5 text-xs text-muted-foreground">
                                 <span className="font-mono">{p.key}</span>
-                                <span>{rowRange}</span>
+                                <span>
+                                  {p.hiByJoint || p.key === 'tau_max' ? p.unit : rowRange}
+                                </span>
                               </div>
                             </td>
                             {Array.from({ length: catalog.numJoints }, (_, j) => {
@@ -792,7 +807,7 @@ export function TuningPage() {
                               </div>
                               <div className="flex flex-wrap items-baseline gap-x-1.5 text-xs text-muted-foreground">
                                 <span className="font-mono">{mp.key}</span>
-                                <span>{range}</span>
+                                <span>{mp.hiByJoint ? mp.unit : range}</span>
                               </div>
                             </td>
                             {Array.from({ length: catalog.numJoints }, (_, j) => {
