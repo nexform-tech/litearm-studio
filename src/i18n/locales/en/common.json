@@ -269,6 +269,19 @@
     "updateInProgress": "An update is being installed and the application will restart shortly. Wait for the new version to open before moving the arm.",
     "trajectoryReplayFailed": "Trajectory replay failed: {{message}}"
   },
+  "preview": {
+    "axes": "Axes",
+    "baseAxes": "Base",
+    "baseAxesTitle": "Show base frame axes",
+    "jointAxes": "Joint",
+    "jointAxesTitle": "Show joint axes",
+    "axesOff": "Off",
+    "axesOffTitle": "Hide axes",
+    "focus": "Focus",
+    "topView": "Top View",
+    "expand": "Expand",
+    "loading": "Loading 3D model…"
+  },
   "currentTime": "Current time",
   "zero_gravity": "Zero-gravity"
 }

@@ -269,6 +269,19 @@
     "updateInProgress": "更新正在安装，程序即将重启；请等新版本启动完成后再操作机械臂。",
     "trajectoryReplayFailed": "轨迹回放失败：{{message}}"
   },
+  "preview": {
+    "axes": "坐标系",
+    "baseAxes": "基座",
+    "baseAxesTitle": "显示基座坐标系",
+    "jointAxes": "关节",
+    "jointAxesTitle": "显示关节坐标系",
+    "axesOff": "关",
+    "axesOffTitle": "隐藏坐标系",
+    "focus": "聚焦",
+    "topView": "俯视",
+    "expand": "放大",
+    "loading": "3D 模型加载中…"
+  },
   "currentTime": "当前时间",
   "zero_gravity": "零重力"
 }

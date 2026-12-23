@@ -297,17 +297,6 @@
   },
   "preview": {
     "title": "3D Live Preview",
-    "source": "Preview source",
-    "axes": "Axes",
-    "baseAxes": "Base",
-    "baseAxesTitle": "Show base frame axes",
-    "jointAxes": "Joint",
-    "jointAxesTitle": "Show joint axes",
-    "axesOff": "Off",
-    "axesOffTitle": "Hide axes",
-    "focus": "Focus",
-    "topView": "Top View",
-    "expand": "Expand",
-    "loading": "Loading 3D model…"
+    "source": "Preview source"
   }
 }

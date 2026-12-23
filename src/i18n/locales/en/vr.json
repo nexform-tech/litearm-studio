@@ -76,10 +76,6 @@
   },
   "preview": {
     "title": "Arm Preview",
-    "axes": "Axes",
-    "focus": "Focus",
-    "topView": "Top View",
-    "loading": "Loading 3D model…",
     "sourceLabel": "Source",
     "sourceSim": "Simulated pose",
     "sourceReal": "Real pose",

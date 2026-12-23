@@ -76,10 +76,6 @@
   },
   "preview": {
     "title": "机械臂预览",
-    "axes": "坐标系",
-    "focus": "聚焦",
-    "topView": "俯视",
-    "loading": "3D 模型加载中…",
     "sourceLabel": "数据源",
     "sourceSim": "仿真姿态",
     "sourceReal": "真机姿态",
