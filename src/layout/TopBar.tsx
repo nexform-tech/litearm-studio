@@ -1,13 +1,12 @@
 import { useLocation } from 'react-router-dom'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { cn } from '@/lib/utils'
 import { useArmConflict, useArmConnection, useArmPorts, useArmState } from '@/lib/arm'
 import { TopBarClock } from './TopBarClock'
 import { TopBarStatus } from './TopBarStatus'
+import { ArmConnectionStatus } from './ArmConnectionStatus'
 
 /**
  * 「自动发现」这一项的值。
@@ -41,18 +40,6 @@ export function TopBar() {
     takeover
       ? connect(selected === AUTO_PORT ? undefined : selected, { takeover: true })
       : connect(selected === AUTO_PORT ? undefined : selected)
-  const ownerLabel = armConflict
-    ? armConflict.abnormal
-      ? t('common:ownership.abnormalTitle')
-      : t('common:ownership.heldBy', {
-          holder: t(`common:ownership.holders.${armConflict.owner ?? ''}`, {
-            defaultValue: armConflict.ownerLabel || armConflict.owner || '',
-          }),
-        })
-    : ''
-  const port = conn?.port || '—'
-  const firmware = conn?.firmware || '—'
-
   // 下拉里的候选 + 操作员选过的那个。后者必须留着自己那一项: 它可能已经不在枚举结果
   // 里 (设备拔了), 而 Radix 在值不在列表里时会退回占位符 —— 那看着像"什么都没选",
   // 于是"再点一次连接"就变成了一件说不清会发生什么的事。
@@ -64,51 +51,18 @@ export function TopBar() {
     ),
   ).sort()
 
-  const badgeVariant = connected ? 'success' : status === 'error' ? 'destructive' : 'outline'
-  const dotClass = connected ? 'bg-success' : status === 'error' ? 'bg-destructive' : 'bg-muted-foreground'
-
-  const statusLabel =
-    status === 'connected'
-      ? t('common:connected')
-      : status === 'connecting'
-        ? t('common:connecting')
-        : status === 'reconnecting'
-          ? t('common:reconnecting')
-          : status === 'upgrading'
-            // 升级期间设备在 ROM bootloader 里 —— 那不是"掉线", 是我们自己交出去的。
-            // 并进 `disconnected` 会让操作员去点「连接」, 而那正是最不该做的事。
-            ? t('common:upgrading')
-            : status === 'error'
-              ? t('common:connectFailed')
-            : t('common:disconnected')
-
   return (
     <div className="flex h-14 flex-none basis-14 items-center justify-between border-b bg-card px-[1.125rem]">
       <div className="flex min-w-0 flex-1 items-center gap-3.5">
         <div className="flex-none text-base font-bold text-foreground">{title}</div>
 
-        {/* 连接状态徽标（只读，不可点击） */}
-        <Badge
-          id="topbar-connection-status"
-          variant={badgeVariant}
-          className="h-auto flex-none gap-[0.4375rem] rounded-full px-[0.6875rem] py-1 whitespace-nowrap"
-        >
-          <div className={cn('size-[0.4375rem] rounded-full', dotClass)} />
-          <span className="text-[0.84375rem] font-semibold">{statusLabel}</span>
-        </Badge>
-
-        {/* 设备所有权 (issue #334): 机械臂被其它持有者占用 / 异常释放时明确显示出来,
-            并拦住会抢串口的动作 —— 只有操作员显式点「接管」才交棒。 */}
-        {armConflict ? (
-          <Badge
-            id="topbar-arm-owner"
-            data-testid="topbar-arm-owner"
-            variant="outline"
-            className="h-auto flex-none gap-[0.4375rem] rounded-full px-[0.6875rem] py-1 text-xs font-semibold whitespace-nowrap"
-          >
-            {ownerLabel}
-          </Badge>
-        ) : null}
+        {/* 只读连接信息：状态徽标 + 所有权徽标 + 端口 · 固件（与 VR 页共用） */}
+        <ArmConnectionStatus
+          status={status}
+          conn={conn}
+          lastError={lastError}
+          armConflict={armConflict}
+        />
 
         {/* 选「这次连哪台」，旁边只读显示「现在连着哪台 · 固件」——两者不是一回事:
             自动发现连上的时候下拉仍停在「自动发现」。
@@ -142,15 +96,6 @@ export function TopBar() {
             ))}
           </SelectContent>
         </Select>
-
-        {/* 只读显示「端口名 · 固件版本」 */}
-        <div
-          id="topbar-port-firmware"
-          className="flex-none font-mono text-xs text-muted-foreground"
-          title={lastError || undefined}
-        >
-          {port} · {firmware}
-        </div>
 
         <div className="flex flex-none items-center gap-1.5">
           <Button

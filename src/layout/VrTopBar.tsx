@@ -1,8 +1,9 @@
 import { useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
-import { armClient, useArmConnection } from '@/lib/arm'
+import { armClient, useArmConflict, useArmConnection } from '@/lib/arm'
 import { consoleActivityLabel, consoleActivityOf } from '@/features/vr/vrOwnership'
 import { VrConfigButton } from '@/features/vr/VrConfigDialog'
+import { ArmConnectionStatus } from './ArmConnectionStatus'
 
 /**
  * VR 页的顶栏。
@@ -31,7 +32,8 @@ export function VrTopBar() {
 
   // 上位机链路：与 VR 页自己读的是同一批字段（`useVrLink.ts` 的口径），
   // 这样顶栏说的"在动"和页面里那条互斥告警永远是同一件事。
-  const { status, conn, motionBusy } = useArmConnection()
+  const { status, conn, motionBusy, lastError } = useArmConnection()
+  const armConflict = useArmConflict()
   const robotState = useSyncExternalStore(
     armClient.subscribeState,
     () => armClient.state?.state ?? null,
@@ -47,6 +49,14 @@ export function VrTopBar() {
     <div className="flex h-14 flex-none basis-14 items-center justify-between border-b bg-card px-[1.125rem]">
       <div className="flex min-w-0 flex-1 items-center gap-3.5">
         <div className="flex-none text-base font-bold text-foreground">{t('nav:vrTitle')}</div>
+
+        {/* 上位机链路的只读连接信息（与控制页共用）：VR 遥操时间只显示状态，不提供连接控制 */}
+        <ArmConnectionStatus
+          status={status}
+          conn={conn}
+          lastError={lastError ?? null}
+          armConflict={armConflict}
+        />
 
         {/* 只在真在动的时候出现：空闲是常态，写成常驻标签只会让人不再看它 */}
         {activity ? (

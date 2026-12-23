@@ -16,6 +16,8 @@ const mocks = vi.hoisted(() => ({
   status: { current: 'disconnected' as string },
   conn: { current: null as Record<string, unknown> | null },
   motionBusy: { current: false },
+  lastError: { current: null as string | null },
+  armConflict: { current: null as Record<string, unknown> | null },
   robotState: { current: null as string | null },
 }))
 
@@ -26,7 +28,9 @@ vi.mock('@/lib/arm', () => ({
     status: mocks.status.current,
     conn: mocks.conn.current,
     motionBusy: mocks.motionBusy.current,
+    lastError: mocks.lastError.current,
   }),
+  useArmConflict: () => mocks.armConflict.current,
   useArmPorts: () => ({ ports: [], loading: false, error: null, reload: vi.fn() }),
   useArmState: () => null,
   armClient: {
@@ -46,6 +50,8 @@ beforeEach(async () => {
   mocks.status.current = 'disconnected'
   mocks.conn.current = null
   mocks.motionBusy.current = false
+  mocks.lastError.current = null
+  mocks.armConflict.current = null
   mocks.robotState.current = null
   await i18n.changeLanguage('zh')
 })
@@ -77,10 +83,24 @@ describe('VR 页顶栏', () => {
   it('桥的在线状态与版本不在这里说（那是链路卡的事）', () => {
     render(<VrTopBar />)
 
-    for (const word of ['已连接', '未连接', '未设置']) {
+    // 链路卡的说法（跟随中 / 兜底持位 / 已连接 · 待机…）不在顶栏出现
+    for (const word of ['跟随中', '兜底持位', '已连接 · 待机', '已连接 · 持位']) {
       expect(screen.queryByText(word)).toBeNull()
     }
     expect(screen.queryByText(/^v\d/)).toBeNull()
+  })
+
+  it('左上角只读显示上位机链路的连接信息（与控制页共用），但没有连接控制', () => {
+    mocks.status.current = 'connected'
+    mocks.conn.current = { port: '/dev/ttyACM0', firmware: '1.2.3' }
+    render(<VrTopBar />)
+
+    expect(document.getElementById('topbar-connection-status')?.textContent).toBe('已连接')
+    expect(document.getElementById('topbar-port-firmware')?.textContent).toBe('/dev/ttyACM0 · 1.2.3')
+    // 串口选择、连接/断开仍然只在控制页
+    expect(document.getElementById('topbar-port')).toBeNull()
+    expect(document.getElementById('topbar-connect-btn')).toBeNull()
+    expect(document.getElementById('topbar-disconnect-btn')).toBeNull()
   })
 
   it('上位机闲着的时候不挂任何标签', () => {
