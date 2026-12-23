@@ -311,8 +311,9 @@ class _PlaybackArm(_ArmProxy):
     工具只看到普通 Arm 接口；本代理把 studio 的策略织进去:
 
     * 状态读取走 daemon 缓存 (`get_state`), 不额外读串口;
-    * `movej_sync` 首次调用是接近起点, 流式之后是结尾保持 (保持走 `movej`):
-      按行程设置 `arm.move_timeout`, 超时后按缓存状态容忍稳态残差;
+    * `movej_sync` 首次调用是接近起点, 流式之后是结尾保持 (两者都优先
+      `movej_sync`, 与引擎 CLI 一致): 按行程设置 `arm.move_timeout`, 超时后
+      按缓存状态容忍稳态残差;
     * 流式失败或机械臂故障时拦下结尾保持;
     * `joint_follow` 的节拍用来发 `trajectory_progress` 进度帧并记录失败位置。
     """
@@ -426,10 +427,12 @@ class _PlaybackArm(_ArmProxy):
         if self.stream_failed or _faulted(state):
             # 流式失败或机械臂故障后不许发保持 (可能掩盖故障或发不安全的目标)。
             return
-        # 保持目标取最近实测关节角 (读不到才退回工具给的末采样点): 流式结束时
-        # 臂可能还落后于最后目标, 直接保持到实测位置比再拽一下更安全。
-        measured = _q(state, len(target))
-        hold_target = measured if measured is not None else target
+        # 保持目标用工具给的末参考采样点 (与引擎 CLI 一致: 共同路径标量让
+        # 所有关节同时到位, 避免逐轴独立 S 曲线在结尾引起抖动); 读不到目标
+        # 时才退回最近实测关节角。
+        if not target:
+            target = state_q(state) or []
+        hold_target = target
         self.phase = "hold"
         self._emit("hold", self._total, self._duration_ms)
         travel = self._travel(hold_target, fallback_estimate=False)
@@ -440,7 +443,7 @@ class _PlaybackArm(_ArmProxy):
         try:
             with _sdk_motion_lock(self._arm):
                 with _exact_move_timeout(self._arm, budget):
-                    self._call_move("movej", "movej_sync", hold_target, speed)
+                    self._call_move("movej_sync", "movej", hold_target, speed)
         except litearm.MotionTimeoutError as exc:
             if self._tolerated(hold_target, self._hold_tol):
                 log.info("结尾保持超时但残差 <= %.2f rad, 视为保持完成",

@@ -54,25 +54,31 @@ class FakeArm:
         self.sync_calls: list = []
         self.follow_calls: list = []
         self.hold_calls: list = []
+        self.move_methods: list = []
         self.sync_timeout_seen: list = []
         self.hold_timeout_seen: list = []
         self.sync_hook = None
         self.follow_hook = None
         self.hold_hook = None
 
-    def movej_sync(self, q, speed=1.0):
-        self.sync_calls.append((list(q), speed))
-        self.sync_timeout_seen.append(self.move_timeout)
-        if self.sync_hook is not None:
-            return self.sync_hook(self, q, speed)
+    def _move(self, method, q, speed):
+        # 接近在流式之前, 保持在流式之后; 按是否已流式区分二者。
+        is_hold = bool(self.follow_calls)
+        self.move_methods.append(method)
+        (self.hold_calls if is_hold else self.sync_calls).append(
+            (list(q), speed))
+        (self.hold_timeout_seen if is_hold
+         else self.sync_timeout_seen).append(self.move_timeout)
+        hook = self.hold_hook if is_hold else self.sync_hook
+        if hook is not None:
+            return hook(self, q, speed)
         return None
 
+    def movej_sync(self, q, speed=1.0):
+        return self._move("movej_sync", q, speed)
+
     def movej(self, q, speed=1.0):
-        self.hold_calls.append((list(q), speed))
-        self.hold_timeout_seen.append(self.move_timeout)
-        if self.hold_hook is not None:
-            return self.hold_hook(self, q, speed)
-        return None
+        return self._move("movej", q, speed)
 
     def joint_follow(self, q, dq, kp, kd):
         self.follow_calls.append(
@@ -340,7 +346,7 @@ def test_approach_timeout_tolerates_small_steady_residual() -> None:
     assert arm.sync_timeout_seen == [pytest.approx(expected_budget)]
     assert arm.move_timeout == 15.0
     assert arm.follow_calls, "接近容忍后应继续流式回放"
-    assert arm.hold_calls, "正常结束必须发保持 movej"
+    assert arm.hold_calls, "正常结束必须发保持 movej_sync"
 
 
 def test_approach_timeout_far_from_start_aborts_without_hold() -> None:
@@ -451,19 +457,20 @@ def test_stop_before_approach_makes_no_motion_at_all() -> None:
     assert progress == []
 
 
-def test_hold_targets_latest_measured_q_with_bounded_timeout() -> None:
+def test_hold_targets_last_reference_sample_with_bounded_timeout() -> None:
     arm = FakeArm(n=2)
-    state = SimpleNamespace(q=[0.7, -0.3], enabled=True, faulted=False)
+    state = SimpleNamespace(q=[0.9, 0.9], enabled=True, faulted=False)
     plan = _plan(_samples_basic(2))
     progress: list[dict] = []
     arm.follow_hook = lambda a, i, q, dq: setattr(
-        state, "q", [0.7, -0.3]) if i == len(arm.follow_calls) else None
+        state, "q", [0.9, 0.9]) if i == len(arm.follow_calls) else None
     result = _stream(arm, plan, get_state=lambda: state,
                      on_progress=progress.append)
     assert result["frames"] == 11
+    assert arm.move_methods == ["movej_sync", "movej_sync"]
     assert len(arm.hold_calls) == 1
     q, speed = arm.hold_calls[0]
-    assert q == pytest.approx([0.7, -0.3])
+    assert q == pytest.approx([1.0, 1.0])
     assert speed == tr.TRAJECTORY_HOLD_SPEED == 0.3
     assert arm.hold_timeout_seen == [pytest.approx(2.0)]
     assert arm.move_timeout == 15.0
@@ -475,11 +482,11 @@ def test_hold_targets_latest_measured_q_with_bounded_timeout() -> None:
 
 def test_hold_timeout_tolerated_when_stationary_close() -> None:
     arm = FakeArm(n=2)
-    state = SimpleNamespace(q=[0.2, 0.1], enabled=True, faulted=False)
+    state = SimpleNamespace(q=[0.97, 0.98], enabled=True, faulted=False)
     plan = _plan(_samples_basic(2))
 
     def hold(_arm, q, speed):
-        state.q = [0.23, 0.1]      # 残差 0.03 <= 0.10
+        state.q = [0.97, 1.0]      # 距末参考点 [1, 1] 残差 0.03 <= 0.10
         raise litearm.MotionTimeoutError("未到位")
 
     arm.hold_hook = hold
@@ -650,13 +657,13 @@ def _install_session_arm(monkeypatch, s, *, on_follow=None):
     arm = s._arm
     calls = {"sync": [], "follow": [], "hold": []}
 
-    def sync(q, speed=1.0):
-        calls["sync"].append(
-            (list(q), speed, getattr(arm, "move_timeout", None)))
-
-    def hold(q, speed=1.0):
-        calls["hold"].append(
-            (list(q), speed, getattr(arm, "move_timeout", None)))
+    def move(method):
+        def fn(q, speed=1.0):
+            # 接近在流式之前, 保持在流式之后; 按是否已流式区分二者。
+            key = "hold" if calls["follow"] else "sync"
+            calls[key].append(
+                (list(q), speed, getattr(arm, "move_timeout", None), method))
+        return fn
 
     def follow(q, dq, kp, kd):
         calls["follow"].append(
@@ -664,8 +671,8 @@ def _install_session_arm(monkeypatch, s, *, on_follow=None):
         if on_follow is not None:
             on_follow(len(calls["follow"]), q, dq)
 
-    monkeypatch.setattr(arm, "movej_sync", sync)
-    monkeypatch.setattr(arm, "movej", hold)
+    monkeypatch.setattr(arm, "movej_sync", move("movej_sync"))
+    monkeypatch.setattr(arm, "movej", move("movej"))
     monkeypatch.setattr(arm, "joint_follow", follow)
     return arm, calls
 
@@ -699,8 +706,6 @@ def test_session_replay_streams_and_broadcasts_progress(
     s.add_listener(events.append)
     _, calls = _install_session_arm(monkeypatch, s)
     samples = _session_samples()
-    monkeypatch.setattr(s._arm, "movej", lambda q, speed=1.0: calls["hold"].append(
-        (list(q), speed, s._arm.move_timeout)))
 
     result = s.execute("trajectory_replay", {"samples": samples})
     assert set(result) == {"frames", "lateTicks", "elapsedMs",
@@ -713,10 +718,12 @@ def test_session_replay_streams_and_broadcasts_progress(
     assert len(calls["sync"]) == 1
     assert calls["sync"][0][0] == [0.0] * 7
     assert calls["sync"][0][1] == 0.5
+    assert calls["sync"][0][3] == "movej_sync"
     assert len(calls["hold"]) == 1
-    assert calls["hold"][0][0] == [0.0] * 7
+    assert calls["hold"][0][0] == [0.2] * 7
     assert calls["hold"][0][1] == 0.3
     assert calls["hold"][0][2] == pytest.approx(2.0)
+    assert calls["hold"][0][3] == "movej_sync"
     assert len(calls["follow"]) == 3
     for idx, expected in enumerate((0.0, 0.1, 0.2)):
         q, dq, kp, kd = calls["follow"][idx]
@@ -898,7 +905,7 @@ def test_session_rejects_other_motions_while_replay_active_and_stops(
         assert replay_errors == []
         assert len(calls["sync"]) == 1
         assert len(calls["follow"]) == 1
-        assert len(calls["hold"]) == 1, "停止后必须发保持 movej"
+        assert len(calls["hold"]) == 1, "停止后必须发保持 movej_sync"
         assert replay_result and replay_result[0]["interrupted"] is True
         assert replay_result[0]["frames"] == 1
         assert s.motion_in_flight() is False
