@@ -6,7 +6,7 @@ import type { VrLinkView } from './useVrLink'
 import { consoleActivityLabel } from './vrOwnership'
 
 /**
- * 上位机在 VR 链路里只按开关：开始 / 停止 / 急停。控制回路在 metavr，不在这里。
+ * 上位机在 VR 链路里只按开关：开始 / 停止 / 急停。控制回路在 teleop，不在这里。
  *
  * 注意：这三个按钮**真的会作用到机械臂**（急停会向跟随服务下发 stop），所以桥没连上
  * 时一律禁用 —— 按钮亮着却发不出去，比直接灰掉更危险。

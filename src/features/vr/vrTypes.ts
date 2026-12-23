@@ -53,7 +53,7 @@ export type VrBridgeEvent = {
 /**
  * VR 页消费的链路状态。
  *
- * 字段覆盖桥的整条链路：头显侧 → 桥自身 → metavr → 跟随服务 → 真机，外加兜底与归属。
+ * 字段覆盖桥的整条链路：头显侧 → 桥自身 → teleop（逆解）→ 跟随服务 → 真机，外加兜底与归属。
  *
  * ⚠ 这一页**没有**兜底数据源：桥连不上时下面这些字段就是空态（0 / false / null），
  * 页面照实显示"未连接"。遥操页上出现编造的「已连接 90Hz」和一条看起来在动的机械臂
@@ -86,9 +86,9 @@ export type VrLinkSnapshot = {
   sinceFrameMs: number | null
   /** 累计收到的帧数 */
   frames: number
-  /** 已转发给 metavr 的帧数 */
+  /** 已转发给 teleop 的帧数 */
   framesForwarded: number
-  /** 因 metavr 未连接/写超时而丢掉的帧数 */
+  /** 因 teleop 未连接/写超时而丢掉的帧数 */
   framesDropped: number
   /** 被桥拦下没转发的帧数（点了"停止遥操"之后头显仍推的那些） */
   framesBlocked: number
@@ -209,10 +209,10 @@ export type VrConfigEntry = {
   kind: string
   /** `enum` 才有：认得的取值。 */
   values: string[]
-  /** `live`（立即）| `respec`（重建命令行，链路忙时会被拒）| `restart` | `locked`。 */
+  /** `live`（立即）| `restart`（写进覆盖层，重启桥后生效）| `locked`（不从页面改）。 */
   apply: string
   value: unknown
-  /** `default`（出厂默认）| `config`（config.toml 写的）| `override`（上位机改过）。 */
+  /** `default`（出厂默认）| `config`（环境变量 / EnvironmentFile 写的）| `override`（上位机改过）。 */
   source: string
   writable: boolean
   /** 不给改时的一句话理由（`writable` 为假时才有）。 */
@@ -318,6 +318,38 @@ export type VrBridgeSnapshot = {
   }
   processes?: Record<string, string>
   processes_detail?: Record<string, VrProcessDetail>
+  /**
+   * 末端执行器（桥的独立 `effector` 进程与映射，litearm-vr-bridge #63 起）。
+   * `arm.gripper` 只在 `kind === 'gripper'` 时有值；其余设备（如灵巧手）看这一段。
+   */
+  effector?: {
+    kind?: string
+    driver?: string | null
+    remote?: string | null
+    managed?: boolean
+    status?: string
+  }
+  /** 会话关节遥测自动录制（`up.sh --record` / `teleop.start record=true`）的状态。 */
+  recording?: {
+    enabled?: boolean
+    active?: boolean
+    status?: string
+    path?: string | null
+    endpoints?: string[]
+    error?: string | null
+  }
+  /** 桥自己那条 zenoh 通道的自述（端点、订阅、错误），排障用。 */
+  zenoh?: {
+    ready?: boolean
+    arm_id?: string
+    frame_topic?: string
+    status_topic?: string
+    rpc_topic?: string
+    teleop_subscribed?: boolean
+    queue_pending?: number
+    studio?: Record<string, unknown>
+    error?: string | null
+  }
   link?: {
     state?: string
     enabled?: boolean

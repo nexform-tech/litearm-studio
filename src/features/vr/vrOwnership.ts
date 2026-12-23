@@ -3,7 +3,7 @@
  *
  * 机械臂有两条互斥的控制链路（DESIGN 1.1）：
  *
- *   VR 链路：头显 → litearm-vr-bridge → metavr 逆解 → arm_follow_server → 真机
+ *   VR 链路：头显 → litearm-vr-bridge → teleop 逆解 → arm_follow_server → 真机
  *   上位机链路：studio → litearm-server :7449 → 真机
  *
  * litearm-vr-bridge 只看得到第一条链路，它报的 `owner` 只可能是 `vr` / `none`

@@ -37,10 +37,11 @@ import type { BridgeConfigRow } from './useBridgeConfig'
  *
  * 三件事必须看得见，否则就是现场最难查的那类问题：
  *
- *   * **这个值来自哪一层** —— 出厂默认 / `config.toml` / 页面改过。页面改过的
- *     **压过**配置文件，所以"改了 config.toml 重启却什么都没变"是正常行为。
- *   * **改完怎么生效** —— 立即 / 重建受管进程的命令行（链路忙时桥会拒）/ 需重启桥。
- *     最后那一档存下去但**不当场生效**，页面上要写明，不能显示成已经生效。
+ *   * **这个值来自哪一层** —— 出厂默认 / 环境变量（systemd EnvironmentFile）/
+ *     页面改过。页面写的覆盖层**压过**环境变量，所以"改了 EnvironmentFile
+ *     重启却什么都没变"是正常行为。
+ *   * **改完怎么生效** —— 立即 / 需重启桥。后一档存下去但**不当场生效**，
+ *     页面上要写明，不能显示成已经生效。
  *   * **不给改的为什么** —— 也列出来、标只读、写明理由。操作员该知道为什么，
  *     而不是在页面上找不到它（找不到会以为是自己没看见）。
  *
@@ -113,12 +114,6 @@ function VrConfigDialog({
               </div>
             ))
           )}
-
-          {!v.canEdit && v.rows.length > 0 ? (
-            <div className="text-[0.75rem] leading-relaxed text-muted-foreground">
-              {t('config.busy')}
-            </div>
-          ) : null}
 
           {v.error ? (
             <div className="flex items-start gap-1.5 rounded-[0.625rem] border border-danger-line bg-danger-soft px-2.5 py-2 text-[0.75rem] leading-relaxed text-danger">
@@ -340,7 +335,7 @@ function Control({
         <SelectContent>
           {row.values.map((option) => (
             <SelectItem key={option} value={option}>
-              {option}
+              {t(`config.option.${row.path}.${option}`, { defaultValue: option })}
             </SelectItem>
           ))}
         </SelectContent>

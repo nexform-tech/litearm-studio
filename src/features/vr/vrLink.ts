@@ -14,7 +14,7 @@ import type { VrBridgeEvent, VrBridgeSnapshot, VrLinkSnapshot, VrLinkState, VrPr
  * 以及**逐臂**那一份（`arms`）—— 双臂时要看得出是两条臂各自的状态，而不是一份。
  *
  * 真实链路（见 litearm-vr-bridge/docs/DESIGN.md）：
- *   头显 → 桥 :8765 → metavr（pybullet 逆解）→ TCP 9001 → arm_follow_server → 真机
+ *   头显 → 桥 :8765 → teleop（逆解）→ TCP 9001 → arm_follow_server → 真机
  *
  * 桥连不上时页面显示空态，不拿任何本地编造的数据顶上 —— 这一页的每个数字都可能是
  * 操作员据以判断"机械臂现在在不在动"的依据，假数据比没有数据危险得多。唯一**留着**的

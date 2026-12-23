@@ -24,7 +24,7 @@ import type { VrArmSource } from './vrTypes'
  * 卡片外壳、坐标系与视角工具、放大对话框复用控制页那张（见 `components/PreviewPanel.tsx`），
  * 这里只提供模型、姿态来源与角标。
  *
- * ⚠ 模型与控制页那份**不同源**，这是有意的：VR 这条路报上来的关节角是 metavr 按它自己那份
+ * ⚠ 模型与控制页那份**不同源**，这是有意的：VR 这条路报上来的关节角是 teleop 按它自己那份
  *   URDF 解出来的（见 litearm-vr-bridge docs/DESIGN.md 8.3），拿 studio 那份去画双臂，关节
  *   origin/轴向/限位都对不上（实测同一组 q 末端位姿差 2~4cm、姿态差约 90°）。单臂那份仍是
  *   控制页的模型，所以单臂时那条已知偏差照旧存在 —— 画面右下角的模型标签说的是实话。

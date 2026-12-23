@@ -1,7 +1,7 @@
 """`VrSession` 的假件 —— `--fake` 下顶上那条 zenoh 通道（无桥、无头显、无真机）。
 
 为什么要有一个假件：这一页的每个数字都来自 `litearm-vr-bridge`（经 daemon 的 zenoh
-通道转出来），而现场之外要凑齐「桥 + 头显 + metavr + 跟随服务 + 真机」是不可能的。
+通道转出来），而现场之外要凑齐「桥 + 头显 + teleop + 跟随服务 + 真机」是不可能的。
 夹爪那条路早就照这条规矩办了（`gripper/backend/sim.py`，见 `docs/GRIPPER_INTEGRATION.md`
 §5.5：「`--fake` must cover the gripper too, or the page is untestable in CI」）——
 VR 是第三条设备通道，同样要能被 `--fake` 覆盖。否则**臂映射那张卡**在没有桥的机器上
@@ -85,43 +85,69 @@ FAKE_PORTS: tuple[dict[str, str], ...] = (
     {"path": "can1", "kind": "can"},
 )
 
-#: 假件的配置面。**照桥的 `configfile.CONFIG_KEYS` 抄一份小样**：每一档（立即 / 重建
-#: 命令行 / 需重启）、每一种控件（布尔 / 枚举 / 文本）、以及"不给改的键"都各留一个 ——
-#: 假件的作用是"没有桥的机器上也能把页面点一遍"，那就得把每一档都点到。
-#: 真链路上这份东西是桥下发的（`config.schema`），页面对它一无所知。
+def _config_entry(
+    path: str, kind: str, apply: str, value: Any, *,
+    values: tuple[str, ...] = (), writable: bool = True,
+    locked_why: Optional[str] = None, doc: str = "",
+    source: str = "default",
+) -> dict[str, Any]:
+    """照 litearm-vr-bridge `settings.entries()` 的一项拼一份 `config.schema` 条目。"""
+    section, key = path.split(".", 1)
+    return {
+        "path": path, "section": section, "key": key, "kind": kind,
+        "values": list(values), "apply": apply, "value": value, "source": source,
+        "writable": writable, "locked_why": locked_why, "doc": doc,
+    }
+
+
+#: 假件的配置面：**照 litearm-vr-bridge 的 `settings.SETTINGS`（可见项）抄一份** ——
+#: 键名、类型、取值、生效档位（立即 / 需重启 / 锁定）与说明都跟桥的 `config.schema`
+#: 同形。假件的作用是"没有桥的机器上也能把页面点一遍"，所以三种控件（布尔 / 枚举 /
+#: 整数 / 文本）与每一档都得点到。真链路上这份东西是桥下发的，页面对它一无所知。
 FAKE_CONFIG: tuple[dict[str, Any], ...] = (
-    {"path": "machine.real", "section": "machine", "key": "real", "kind": "bool",
-     "values": [], "apply": "respec", "value": True, "source": "config", "writable": True,
-     "locked_why": None,
-     "doc": "关闭后仅在仿真环境中运行"},
-    {"path": "machine.side", "section": "machine", "key": "side", "kind": "bool",
-     "values": [], "apply": "respec", "value": False, "source": "default", "writable": True,
-     "locked_why": None,
-     "doc": ""},
-    {"path": "machine.viewer", "section": "machine", "key": "viewer", "kind": "enum",
-     "values": ["gui", "rviz"], "apply": "respec", "value": "gui", "source": "default",
-     "writable": True, "locked_why": None, "doc": ""},
-    {"path": "follow.ctrl_mode", "section": "follow", "key": "ctrl_mode", "kind": "text",
-     "values": [], "apply": "respec", "value": "js", "source": "default", "writable": True,
-     "locked_why": None, "doc": "jf | js | j | mit，对应上游 --mode；jf 需板上固件 ≥ 1.9.0"},
-    {"path": "bridge.log_level", "section": "bridge", "key": "log_level", "kind": "enum",
-     "values": ["DEBUG", "INFO", "WARNING", "ERROR"], "apply": "live", "value": "INFO",
-     "source": "default", "writable": True, "locked_why": None,
-     "doc": "修改后立即生效"},
-    {"path": "bridge.log_format", "section": "bridge", "key": "log_format", "kind": "enum",
-     "values": ["text", "json"], "apply": "restart", "value": "text", "source": "default",
-     "writable": True, "locked_why": None, "doc": ""},
-    {"path": "safety.require_real_ack", "section": "safety", "key": "require_real_ack",
-     "kind": "bool", "values": [], "apply": "locked", "value": False, "source": "default",
-     "writable": False,
-     "locked_why": "它拦的就是这个页面。页面能自己把它关掉，等于没有。",
-     "doc": ""},
-    {"path": "bridge.zenoh_listen", "section": "bridge", "key": "zenoh_listen",
-     "kind": "text", "values": [], "apply": "locked", "value": "tcp/127.0.0.1:7447",
-     "source": "default", "writable": False,
-     "locked_why": "改了会把上位机自己踢下线：话题换一段、端点换一个，连回执都送不回来。"
-                   "现场表现是「点了一下，页面从此连不上，不知道为什么」。",
-     "doc": ""},
+    _config_entry("machine.real", "bool", "restart", True, source="config",
+                  doc="true = 接真机（teleop 带 --real）；false = 只跑仿真，不碰机械臂"),
+    _config_entry("machine.mount", "enum", "restart", "dual_side",
+                  values=("single_side", "single_upright", "dual_side", "dual_upright"),
+                  doc="整机构型：单/双臂 × 侧装/正装；保存后需重启桥"),
+    _config_entry("machine.viewer", "enum", "restart", "gui", values=("gui", "rviz"),
+                  doc="teleop 的显示窗口；rviz 需要 ROS2"),
+    _config_entry("machine.hand", "bool", "restart", False,
+                  doc="灵巧手开关（经远端 hand_server）"),
+    _config_entry("machine.gripper", "bool", "restart", True,
+                  doc="夹爪开关（经远端 gripper_server；CAN 口在臂映射卡里改）"),
+    _config_entry("follow.mode", "enum", "restart", "stm32", values=("stm32", "sdk"),
+                  doc="stm32 = 串口 + 固件控制律；sdk = CAN + 主机控制律"),
+    _config_entry("follow.ctrl_mode", "text", "restart", "jf",
+                  doc="上游 --mode：jf | js | j | mit；jf 需要板上固件 ≥ 1.9.0"),
+    _config_entry("follow.serial", "text", "restart", "/dev/ttyACM0",
+                  doc="STM32 串口；留空 = 上游自动发现。臂映射卡确认过的口**优先于**这里"),
+    _config_entry("follow.can", "text", "restart", "can0",
+                  doc="sdk 模式的 CAN 接口（can0）"),
+    _config_entry("bridge.log_level", "enum", "live", "INFO",
+                  values=("DEBUG", "INFO", "WARNING", "ERROR"), doc="修改后立即生效"),
+    _config_entry("bridge.status_hz", "int", "restart", 10,
+                  doc="状态快照推送频率（Hz）；3D 预览想更平滑可提到 20~30"),
+    _config_entry("bridge.host", "text", "locked", "0.0.0.0", writable=False,
+                  locked_why="改了头显就连不上这台桥；现场只能改 EnvironmentFile 再重启服务。"),
+    _config_entry("bridge.port", "int", "locked", 8765, writable=False,
+                  locked_why="改了头显就连不上这台桥；现场只能改 EnvironmentFile 再重启服务。"),
+    _config_entry("bridge.zenoh_arm_id", "text", "locked", "armA", writable=False,
+                  locked_why="话题中段；改了上位机就订不到快照，连回执都送不回来。"),
+    _config_entry("bridge.zenoh_listen", "text", "locked", "tcp/0.0.0.0:7447", writable=False,
+                  locked_why="改了会把上位机自己踢下线：端点换一个，连回执都送不回来。"),
+    _config_entry("bridge.zenoh_connect", "text", "locked", "", writable=False,
+                  locked_why="会话拓扑属于部署事实（谁连谁）；页面上改会在重启时换错对端。"),
+    _config_entry("safety.fallback_enabled", "bool", "restart", True,
+                  doc="关掉后无帧超时只记事件、不自动 hold（排障用，别在生产关）"),
+    _config_entry("safety.frame_warn_ms", "int", "restart", 200,
+                  doc="帧流异常告警阈值（ms）"),
+    _config_entry("safety.frame_fallback_ms", "int", "restart", 500,
+                  doc="兜底 hold 阈值（ms），不能小于告警阈值"),
+    _config_entry("upstream.teleop_repo", "text", "locked", "", writable=False,
+                  locked_why="上游位置属于部署事实（包安装 / submodule 布局）；改了会拉到另一份上游。"),
+    _config_entry("upstream.follow_repo", "text", "locked", "", writable=False,
+                  locked_why="上游位置属于部署事实（包安装 / submodule 布局）；改了会拉到另一份上游。"),
 )
 
 #: 臂清单里那份"这台机器认哪几条臂"的顺序（照身份排序，与 `conn_info().arms` 一致）。
@@ -160,6 +186,39 @@ def _receipt_error(code: str, message: str) -> dict[str, Any]:
     """失败回执。`message` 是**给操作员看的那句话**（卡片原样显示），照桥的原话抄。"""
     return {"ok": False, "code": code, "error": {"type": code, "message": message,
                                                  "details": {}}}
+
+
+#: 覆盖层里"没有这一条"的哨兵（与桥 `settings.MISSING` 同义）。
+_MISSING = object()
+
+_TRUE_TEXT = ("1", "true", "yes", "y", "on")
+_FALSE_TEXT = ("0", "false", "no", "n", "off")
+
+
+def _coerce_config(spec: dict[str, Any], value: Any) -> tuple[Any, Optional[str]]:
+    """照桥的 `settings.coerce` 把页面交回来的值归一并校验；不合规给出原话。"""
+    kind = spec["kind"]
+    if kind == "bool":
+        if isinstance(value, bool):
+            return value, None
+        text = str(value).strip().lower()
+        if text in _TRUE_TEXT:
+            return True, None
+        if text in _FALSE_TEXT:
+            return False, None
+        return None, f"{spec['path']} 得是 true / false，拿到 {value!r}"
+    if kind == "int":
+        try:
+            return int(str(value).strip()), None
+        except (TypeError, ValueError):
+            return None, f"{spec['path']} 得是整数，拿到 {value!r}"
+    if kind == "enum":
+        text = str(value).strip()
+        for option in spec["values"]:
+            if text.lower() == option.lower():
+                return option, None
+        return None, f"{spec['path']} 只认 {' / '.join(spec['values'])}，拿到 {value!r}"
+    return str(value), None
 
 
 class FakeVrSession:
@@ -323,7 +382,7 @@ class FakeVrSession:
 
     # ------------------------------------------------------------ 配置（通用面）
     def _config_entries(self) -> list[dict[str, Any]]:
-        """照桥的 `config.schema` 拼一份：覆盖层压过出厂默认，`source` 跟着变。"""
+        """照桥的 `config.schema` 拼一份：覆盖层压过出厂商值，`source` 跟着变。"""
         out = []
         for spec in FAKE_CONFIG:
             path = spec["path"]
@@ -339,10 +398,18 @@ class FakeVrSession:
             ))
         return out
 
+    def _config_value(self, path: str) -> Any:
+        """这一项**当前生效**的值（重启档的待生效覆盖还没套进去）。"""
+        spec = next(entry for entry in FAKE_CONFIG if entry["path"] == path)
+        if path in self._pending:
+            return spec["value"]
+        return self._overrides.get(path, spec["value"])
+
     def _config_schema(self) -> dict[str, Any]:
         return _receipt("config_schema", {
-            # 假件里这两个路径只是"页面上会有这么一行"，不指向真的文件
-            "config_file": "/etc/litearm-vr-bridge.toml",
+            # 桥的配置底是环境变量（systemd EnvironmentFile），没有 TOML 正本 ——
+            # 真桥在 `config_file` 报 null（见 litearm-vr-bridge settings.schema）。
+            "config_file": None,
             "overrides_file": "~/.config/litearm-vr-bridge/overrides.json",
             "pending_restart": sorted(self._pending),
             "entries": self._config_entries(),
@@ -368,34 +435,48 @@ class FakeVrSession:
                 if not spec["writable"]:
                     return _receipt_error("BadRequest",
                                           f"{path} 不从页面上改 —— {spec['locked_why']}")
-                if spec["kind"] == "bool":
-                    text = str(value).strip().lower()
-                    if text in ("1", "true", "yes", "y", "on"):
-                        coerced[path] = True
-                    elif text in ("0", "false", "no", "n", "off"):
-                        coerced[path] = False
-                    else:
-                        return _receipt_error("BadRequest",
-                                              f"{path} 得是 true / false，拿到 {value!r}")
-                else:
-                    coerced[path] = str(value)
+                coerced_value, error = _coerce_config(spec, value)
+                if error is not None:
+                    return _receipt_error("BadRequest", error)
+                coerced[path] = coerced_value
         if not coerced:
             return _receipt_error("BadRequest", "config.set 没有给任何配置项")
 
-        changed = [path for path, value in coerced.items()
-                   if self._overrides.get(path, known[path]["value"]) != value]
+        # 覆盖层要写成什么样（与桥 `_action_config_set` 同一套判据）：值等于**运行中**
+        # 的值就不留覆盖；存的是同一个覆盖就保留；不同才写进去。
+        targets: dict[str, Any] = {}
+        for path, value in coerced.items():
+            stored = self._overrides.get(path, _MISSING)
+            active = known[path]["value"]
+            if stored == value:
+                targets[path] = stored
+            elif value == active:
+                targets[path] = _MISSING
+            else:
+                targets[path] = value
+        changed = sorted(
+            path for path in coerced
+            if targets[path] != self._overrides.get(path, _MISSING)
+        )
         if not changed:
             return _receipt("config_set", {
                 "applied": [], "pending_restart": sorted(self._pending),
                 "note": "与当前一致，没有改动",
             })
-        # 「重启才生效」的键存下来但不套进当前值 —— 与桥同一条规矩
-        self._pending |= {p for p in changed if known[p]["apply"] == "restart"}
         for path in changed:
-            self._overrides[path] = coerced[path]
+            if targets[path] is _MISSING:
+                self._overrides.pop(path, None)
+            else:
+                self._overrides[path] = targets[path]
+        # 重启档：覆盖层里存着、还没套进运行值的那些键 —— 与桥的 `_pending_restart` 同义
+        self._pending = {
+            path for path in self._overrides
+            if known[path]["apply"] == "restart"
+        }
+        live = sorted(path for path in changed if known[path]["apply"] == "live")
         return _receipt("config_set", {
-            "changed": sorted(changed),
-            "applied": sorted(p for p in changed if p not in self._pending),
+            "changed": changed,
+            "applied": live,
             "pending_restart": sorted(self._pending),
             "overrides_file": "（假件：只在内存里）",
             "config": self._config_entries(),
@@ -404,18 +485,29 @@ class FakeVrSession:
     def _reset_config(self, paths: Any) -> dict[str, Any]:
         if not isinstance(paths, list) or not paths:
             return _receipt_error("BadRequest",
-                                  "config.reset 需要 paths：要退回配置文件的那几项")
-        known = {spec["path"] for spec in FAKE_CONFIG}
+                                  "config.reset 需要 paths：要退回环境变量 / 出厂默认的那几项")
+        known = {spec["path"]: spec for spec in FAKE_CONFIG}
         unknown = [path for path in paths if path not in known]
         if unknown:
             return _receipt_error(
                 "BadRequest", f"不认识的配置项 {unknown}（认得的见 config.schema）")
         for path in paths:
+            spec = known[path]
+            if not spec["writable"]:
+                return _receipt_error("BadRequest",
+                                      f"{path} 不从页面上改 —— {spec['locked_why']}")
+        removed = [path for path in dict.fromkeys(paths) if path in self._overrides]
+        for path in removed:
             self._overrides.pop(path, None)
-            self._pending.discard(path)
+        self._pending = {
+            path for path in self._overrides
+            if known[path]["apply"] == "restart"
+        }
         return _receipt("config_reset", {
-            "applied": sorted(paths),
+            "applied": sorted(path for path in removed
+                              if known[path]["apply"] == "live"),
             "pending_restart": sorted(self._pending),
+            "overrides_file": "（假件：只在内存里）",
             "config": self._config_entries(),
         })
 
@@ -444,9 +536,10 @@ class FakeVrSession:
 
     def _set_arm_devices(self, devices: Any,
                          grippers: Any = None) -> dict[str, Any]:
-        """`arms.set` —— 判据与拒绝时的原话照 `litearm-vr-bridge` 的 `set_arm_devices`。
+        """`arms.set` —— 判据与拒绝时的原话照 `litearm-vr-bridge` 的 `arms.set`。
 
-        两样口一起收：`devices` 是臂的串口，`grippers` 是这条臂那个夹爪的 CAN 口。
+        两样口一起收：`devices` 是臂的串口，`grippers` 是这条臂那个夹爪的 CAN 口
+        （桥从 v2 起把末端设备独立成 `effectors`，仍保留 `grippers` 兼容参数）。
         两张表都是**部分更新**，一条臂可以只改其中一样。
         """
         # ⚠ 两张表都可以为空，但不能都空：只改夹爪口的保存就是 `devices: {}` +
@@ -457,10 +550,10 @@ class FakeVrSession:
                 or (grippers is not None and not isinstance(grippers, dict))):
             return _receipt_error(
                 "BadRequest",
-                "arms.set 的参数是两张表：devices（{臂身份: 串口}）与 "
-                "grippers（{臂身份: CAN 口}）")
+                "arms.set 的参数是表：devices（{臂身份: 串口}）、"
+                "effectors（{槽位: {kind, device, endpoint}}）或兼容参数 grippers（{臂身份: CAN 口}）")
         if not devices and not grippers:
-            return _receipt_error("BadRequest", "arms.set 需要 devices 参数：{臂身份: 串口}")
+            return _receipt_error("BadRequest", "arms.set 需要 devices 或 effectors/grippers 参数")
 
         unknown = [key for key in list(devices) + list(grippers or {})
                    if key not in _ARM_IDS]
@@ -539,7 +632,7 @@ class FakeVrSession:
         return _receipt("arms_set", {"arms": self._arm_view(), "applied": applied})
 
     def _arm_view(self) -> list[dict[str, Any]]:
-        """臂清单给人看的样子（回执里的 `arms`，与桥的 `_arm_view()` 同形）。"""
+        """臂清单给人看的样子（回执里的 `arms`，与桥的 `Manifest.view()` 同形）。"""
         with self._lock:
             return [
                 {
@@ -547,6 +640,13 @@ class FakeVrSession:
                     "side": _SIDES[arm],
                     "device": self._devices[arm]["device"],
                     "gripper": self._devices[arm]["gripper"],
+                    "effector": {
+                        "kind": "gripper",
+                        "device": self._devices[arm]["gripper"],
+                        "endpoint": "127.0.0.1:9003",
+                        "source": self._devices[arm]["source"],
+                        "confirmed_at": self._devices[arm]["confirmed_at"],
+                    },
                     "device_source": self._devices[arm]["source"],
                     "device_confirmed_at": self._devices[arm]["confirmed_at"],
                     "follow": "127.0.0.1:9001",
@@ -611,7 +711,9 @@ class FakeVrSession:
                 # 接真机还是只跑仿真 —— **桥那一侧的事实**。页面上"机械臂"那一跳原来
                 # 只能从"臂连上了"猜，于是被迫在"真机"与"不知道"之间挤；有了它才说得出
                 # "仿真"。跟着配置面走：在假件上改 `machine.real` 这行就跟着翻。
-                "real": bool(self._overrides.get("machine.real", True)),
+                # ⚠ 它要**重启桥**才生效（`machine.real` 的 apply=restart）：存下来
+                #   但还没重启时，快照里仍是当前生效值。
+                "real": bool(self._config_value("machine.real")),
             },
             # ⚠ 头显**一直连着**：它推它的帧，跟"遥操开没开"是两件事 —— 桥停掉转发之后
             #   帧照旧进来，只是被拦下不转发（`frames_blocked` 就是这些）。
@@ -634,6 +736,8 @@ class FakeVrSession:
                 "frames_dropped": 0,
                 "frames_blocked": 0 if running else self._frames,
                 "bad_frames": 0,
+                "recenter": 0,
+                "recenter_pending": False,
             },
             # `arm` 这一段是**身份与去处**，不是真机状态（真机状态在 `vr_arm` 上，
             # 见 `vrLink.ts` 那段"别从快照里读臂的字段"）—— 两处的分工照桥的原样。
@@ -654,14 +758,36 @@ class FakeVrSession:
                 "enabled": running,
                 "forward_enabled": running,
                 "rearm_required": self._rearm,
+                "recenter_required": False,
+                "recenter_count": 0,
                 "warn_ms": 200.0,
                 "fallback_ms": 500.0,
             },
             "fallback": {"active": False, "reason": None, "guard_enabled": True},
+            # 末端执行器（litearm-vr-bridge #63 起的 `effector` 段，与臂三角色独立）：
+            # 假件里两条臂都配了夹爪。
+            "effector": {
+                "kind": "gripper",
+                "driver": "gripper",
+                "remote": "127.0.0.1:9003",
+                "managed": True,
+                "status": "running" if running else "stopped",
+            },
+            # 会话关节遥测自动录制（`up.sh --record` / `teleop.start record=true`）；
+            # 假件不演录制，如实报 disabled。
+            "recording": {
+                "enabled": False,
+                "active": False,
+                "status": "disabled",
+                "path": None,
+                "endpoints": [],
+                "error": None,
+            },
             "owner": "vr" if following else "none",
             "processes": {
                 "teleop": "running" if running else "stopped",
                 "follow_server": "running" if running else "stopped",
+                "effector": "running" if running else "stopped",
             },
             "processes_detail": {},
             # 事件流这一版不演（页面也不展示，见 `vrTypes.ts` 的 `VrBridgeEvent`）
@@ -710,15 +836,18 @@ class FakeVrSession:
           与臂那条不同（follow 要等下次开始遥操才重开，那才叫滞后）。
         """
         running = self._running
+        phase = time.monotonic() * 0.6 + index
         return {
             "device": self._devices[arm]["gripper"],
             "connected": running,
             "ok": running,
-            "q": round(0.4 + 0.1 * math.sin(time.monotonic() * 0.6 + index), 3)
-                 if running else 0.0,
+            "q": round(0.4 + 0.1 * math.sin(phase), 3) if running else 0.0,
             "tau": round(0.12 * math.sin(time.monotonic() + index), 3) if running else 0.0,
             "enabled": True if running else None,
             "error_code": None,
+            "position_mm": round(80.0 + 20.0 * math.sin(phase), 1) if running else None,
+            "ratio": round(0.5 + 0.25 * math.sin(phase), 3) if running else None,
+            "target_ratio": None,
             "age_ms": 0.6 if running else 0.0,
             "error": None,
         }

@@ -251,11 +251,11 @@ export class VrDaemonClient {
     return this.config as VrConfigSchema | null
   }
 
-  /** 改配置。`patch` 与 `config.toml` 同形：`{"machine": {"real": false}}`。 */
+  /** 改配置。`patch` 按 `config.set` 的形状分组：`{"machine": {"real": false}}`。 */
   setConfig = async (patch: Record<string, unknown>): Promise<Json | null> =>
     asObject(await this.socket.sendCmd('vr.set_config', { config: patch }))
 
-  /** 把这几项退回 `config.toml`（清掉上位机写下的那一条覆盖）。 */
+  /** 把这几项退回环境变量 / 出厂默认（清掉上位机写下的那一条覆盖）。 */
   resetConfig = async (paths: string[]): Promise<Json | null> =>
     asObject(await this.socket.sendCmd('vr.reset_config', { paths }))
 

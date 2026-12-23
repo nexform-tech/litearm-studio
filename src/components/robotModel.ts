@@ -89,7 +89,7 @@ export function dualJointNames(side: 'left' | 'right'): string[] {
 }
 
 export const DUAL_ARM_MODEL: RobotModel = {
-  label: 'metavr · dual',
+  label: 'teleop · dual',
   url: `${import.meta.env.BASE_URL}${DUAL_MODEL_PATH}`,
   workingPath: `${import.meta.env.BASE_URL}${DUAL_MODEL_DIR}`,
   baseLink: 'column_base_link',

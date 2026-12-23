@@ -81,8 +81,8 @@
     "sourceReal": "Real pose",
     "sourceUnknown": "Unknown",
     "modelLabel": "Model · {{model}}",
-    "modelHint": "Note: with a **single arm** this view renders the same URDF as the control page (studio/SDK) while the joint angles come from metavr’s own model. The two differ in joint origins, axes and limits, so the picture does not match what metavr believes and the arm looks askew. That is a known deviation, not bad data.",
-    "modelHintDual": "With two arms this is the rig model (metavr’s dual_litearm_column_description, low-poly meshes): two side-mounted arms on one column, each driven by its own chain of joint angles — what metavr itself believes."
+    "modelHint": "Note: with a **single arm** this view renders the same URDF as the control page (studio/SDK) while the joint angles come from teleop’s own model. The two differ in joint origins, axes and limits, so the picture does not match what teleop believes and the arm looks askew. That is a known deviation, not bad data.",
+    "modelHintDual": "With two arms this is the rig model (teleop’s dual_litearm_column_description, low-poly meshes): two side-mounted arms on one column, each driven by its own chain of joint angles — what teleop itself believes."
   },
   "control": {
     "title": "Teleop Control",
@@ -142,7 +142,6 @@
     "open": "Link config",
     "loading": "Reading the bridge configuration…",
     "unavailable": "Not connected to the bridge; editable settings appear once it is.",
-    "busy": "Teleop or the upstream processes are running. Managed command lines are fixed at launch.",
     "save": "Save",
     "saveNow": "Save",
     "saving": "Saving…",
@@ -150,14 +149,14 @@
     "savedShort": "Saved",
     "savedNothing": "No changes",
     "revert": "Discard",
-    "reset": "Reset to config file",
+    "reset": "Reset to environment default",
     "refresh": "Reload",
     "pick": "Select",
     "noValue": "(empty)",
     "on": "On",
     "off": "Off",
     "sourceOverride": "set here",
-    "sourceConfig": "config.toml",
+    "sourceConfig": "environment",
     "sourceDefault": "default",
     "notWritable": "read-only",
     "needsRestart": "needs restart",
@@ -183,6 +182,7 @@
       "follow.mode": "Follow link",
       "follow.ctrl_mode": "Control law",
       "follow.serial": "Serial port",
+      "follow.can": "CAN interface",
       "follow.dry_run": "Dry run",
       "arms.A.device": "Left arm port",
       "arms.A.grip": "Left gripper",
@@ -193,9 +193,13 @@
       "arms.B.host": "Right host",
       "arms.B.port": "Right port",
       "bridge.log_level": "Log level",
+      "bridge.status_hz": "Status rate (Hz)",
       "bridge.log_format": "Log format",
       "bridge.log_file": "Log file",
       "bridge.manifest_file": "Record file location",
+      "safety.fallback_enabled": "Automatic fallback hold",
+      "safety.frame_warn_ms": "Frame warning threshold (ms)",
+      "safety.frame_fallback_ms": "Fallback hold threshold (ms)",
       "upstream.manage": "Managed processes"
     },
     "bool": {
@@ -223,10 +227,22 @@
         "Enabled",
         "Disabled"
       ],
+      "safety.fallback_enabled": [
+        "Enabled",
+        "Disabled"
+      ],
       "follow.dry_run": [
         "Enabled",
         "Disabled"
       ]
+    },
+    "option": {
+      "machine.mount": {
+        "single_side": "Single arm · side mount",
+        "single_upright": "Single arm · upright",
+        "dual_side": "Dual arm · side column",
+        "dual_upright": "Dual arm · upright"
+      }
     },
     "section": {
       "machine": "Machine and mounting",

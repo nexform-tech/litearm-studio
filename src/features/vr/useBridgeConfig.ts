@@ -9,9 +9,9 @@ import type { VrConfigEntry, VrConfigSchema } from './vrTypes'
  * 全是桥下发的（`config.schema`）。所以桥以后新增一个配置项，这边不用改一行 ——
  * 这正是这张卡与"一个功能一套控件"的区别，也是它存在的理由。
  *
- * 三层值要分得开（`entry.source`）：**出厂默认 / `config.toml` 写的 / 上位机改过的**。
- * 覆盖层压过配置文件，所以"改了 config.toml 重启却什么都没变"在桥那边是**正常行为** ——
- * 页面上必须看得见这件事，否则它就是现场最难查的一类问题。
+ * 三层值要分得开（`entry.source`）：**出厂默认 / 环境变量（EnvironmentFile）/
+ * 上位机改过的**。覆盖层压过环境变量，所以"改了 EnvironmentFile 重启却什么都没变"
+ * 在桥那边是**正常行为** —— 页面上必须看得见这件事，否则它就是现场最难查的一类问题。
  *
  * 「存了但还没生效」（`pending_restart`，桥那一档要重启才生效）**要如实显示**：
  * 把新值显示成当前值，就是"假装已经生效"。
@@ -24,7 +24,7 @@ export type BridgeConfigRow = VrConfigEntry & {
   draft: unknown
   /** 改过、且与桥报的值不同 */
   dirty: boolean
-  /** 这一项来自覆盖层 —— 可以"恢复成 config.toml 的" */
+  /** 这一项来自覆盖层 —— 可以"恢复成环境变量 / 默认值的" */
   resetable: boolean
 }
 
@@ -32,7 +32,7 @@ export type BridgeConfigView = {
   rows: BridgeConfigRow[]
   loading: boolean
   saving: boolean
-  /** 桥拒绝的原话（"不从页面上改"、取值不认、链路忙…），不翻译 */
+  /** 桥拒绝的原话（"不从页面上改"、取值不认、写不进去…），不翻译 */
   error: string | null
   /** 刚刚保存成功的项（空数组 = 没有实际改动） */
   saved: string[] | null
@@ -40,7 +40,7 @@ export type BridgeConfigView = {
   pendingRestart: string[]
   configFile: string | null
   overridesFile: string | null
-  /** 门禁：桥在线、且没有一条臂在跟随（与臂映射卡同一条判据） */
+  /** 门禁：桥在线（桥的 `config.set` 不要求链路空闲；重启档由 `pending_restart` 如实提示） */
   canEdit: boolean
   /** 重新问桥要一份（别人在另一台上位机上改过时用） */
   refresh: () => void
@@ -89,13 +89,6 @@ export type BridgeConfigSource = {
 
 export function useBridgeConfig(): BridgeConfigView {
   const online = useSyncExternalStore(vrBridge.subscribe, () => vrBridge.online)
-  // 链路跑着的时候不给改 `respec` 那一档：命令行是启动那一刻冻下来的（判据与臂映射卡
-  // 一致，因为理由是同一条）。而 `live` 那一档其实随时能改 —— 但门禁只做一次、
-  // 写在一处，比"按档位分别放行"少一类"为什么这个能点那个不能"的现场疑问。
-  const following = useSyncExternalStore(
-    vrBridge.subscribe,
-    () => vrBridge.snapshot?.headset?.following === true,
-  )
 
   const [schema, setSchema] = useState<VrConfigSchema | null>(null)
   const [drafts, setDrafts] = useState<Record<string, unknown>>({})
@@ -156,7 +149,7 @@ export function useBridgeConfig(): BridgeConfigView {
 
   // 序号防串台：连点两次保存时，先回来的那一份不该把后一次的结果冲掉
   const pending = useRef(0)
-  const run = useCallback((action: () => Promise<unknown>) => {
+  const run = useCallback((action: () => Promise<unknown>, requested: string[] = []) => {
     const seq = (pending.current += 1)
     setSaving(true)
     setError(null)
@@ -166,12 +159,18 @@ export function useBridgeConfig(): BridgeConfigView {
         if (seq !== pending.current) return
         setSaving(false)
         const receipt = asReceipt(value)
-        setSaved(listOf(receipt, 'applied'))
+        // 桥的 `config.set` 回执里：`changed` 是保存了的键；`applied` 只含**立即生效**
+        // 的那几条（restart 档存下来时 `applied` 为空，但 `changed` 有它）。
+        // `config.reset` 的回执只有 `applied`（立即生效档）；退回一个需重启档的覆盖项时
+        // 它也是空的，这时按请求的那一项报（重置按钮只在有覆盖时出现）。
+        const changed = listOf(receipt, 'changed')
+        const applied = listOf(receipt, 'applied')
+        setSaved(changed.length ? changed : applied.length ? applied : requested)
         load()
       },
       (err: unknown) => {
         if (seq !== pending.current) return
-        // 桥拒绝时 daemon 把它的**原话**放进 `err`（不从页面上改、取值不认、链路忙…）：
+        // 桥拒绝时 daemon 把它的**原话**放进 `err`（不从页面上改、取值不认、写不进去…）：
         // 原样显示，不翻成"保存失败"这种什么都没说的句子
         setSaving(false)
         setError(messageOf(err))
@@ -182,7 +181,7 @@ export function useBridgeConfig(): BridgeConfigView {
   const save = useCallback(() => {
     const changed = rows.filter((row) => row.dirty && row.writable)
     if (!changed.length) return
-    // 只送改动过的那几项，且照 `config.toml` 的形状分组（`{"machine": {"real": false}}`）——
+    // 只送改动过的那几项，且按 `config.set` 的形状分组（`{"machine": {"real": false}}`）——
     // 桥那边收的就是这个形状，部分更新
     const patch: Record<string, Record<string, unknown>> = {}
     for (const row of changed) {
@@ -192,7 +191,7 @@ export function useBridgeConfig(): BridgeConfigView {
   }, [rows, run])
 
   const reset = useCallback((path: string) => {
-    run(() => vrBridge.resetConfig([path]))
+    run(() => vrBridge.resetConfig([path]), [path])
   }, [run])
 
   return {
@@ -204,7 +203,7 @@ export function useBridgeConfig(): BridgeConfigView {
     pendingRestart: schema?.pending_restart ?? [],
     configFile: str(schema?.config_file),
     overridesFile: str(schema?.overrides_file),
-    canEdit: online && !following,
+    canEdit: online,
     refresh: load,
     set,
     revert,

@@ -77,7 +77,7 @@ describe('synthesizeOwnership · 两条链路合成', () => {
   })
 
   it('桥只报真机处于被跟随状态（following / MOVE_JS）也算 VR 在控', () => {
-    // 老桥/降级路径：owner 没给对，但真机状态说明它正被 metavr 跟随
+    // 老桥/降级路径：owner 没给对，但真机状态说明它正被 teleop 跟随
     expect(synth({ owner: 'none', armState: 'MOVE_JS' }).vrActive).toBe(true)
     expect(synth({ owner: 'none', armState: 'following' }).vrActive).toBe(true)
     // 只是持位/空闲不算

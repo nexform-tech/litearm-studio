@@ -81,8 +81,8 @@
     "sourceReal": "真机姿态",
     "sourceUnknown": "未知",
     "modelLabel": "模型 · {{model}}",
-    "modelHint": "注意：**单臂**时这一格用的是控制页同一份 URDF（studio/SDK 那份）渲染，而桥报上来的关节角是 metavr 按它自己那份模型解出来的。两份模型关节 origin/轴向/限位不同，因此画面与 metavr 的认知对不上，看起来会「画歪」——这是已知偏差，不是数据出错。",
-    "modelHintDual": "双臂画的是支架那份模型（metavr 的 dual_litearm_column_description，低模网格）：两条侧装臂挂在同一根立柱上，各由自己那条链的关节角驱动，与 metavr 的认知一致。"
+    "modelHint": "注意：**单臂**时这一格用的是控制页同一份 URDF（studio/SDK 那份）渲染，而桥报上来的关节角是 teleop 按它自己那份模型解出来的。两份模型关节 origin/轴向/限位不同，因此画面与 teleop 的认知对不上，看起来会「画歪」——这是已知偏差，不是数据出错。",
+    "modelHintDual": "双臂画的是支架那份模型（teleop 的 dual_litearm_column_description，低模网格）：两条侧装臂挂在同一根立柱上，各由自己那条链的关节角驱动，与 teleop 的认知一致。"
   },
   "control": {
     "title": "遥操控制",
@@ -142,7 +142,6 @@
     "open": "链路配置",
     "loading": "正在读取桥接服务配置…",
     "unavailable": "尚未连接到桥接服务，连接后显示可修改项。",
-    "busy": "遥操或上游进程运行中，暂不可修改。受管进程的命令行在启动时已固定。",
     "save": "保存",
     "saveNow": "保存",
     "saving": "保存中…",
@@ -150,14 +149,14 @@
     "savedShort": "已保存",
     "savedNothing": "与当前配置一致，无改动",
     "revert": "撤销",
-    "reset": "恢复配置文件的值",
+    "reset": "恢复环境变量 / 默认值",
     "refresh": "重新读取",
     "pick": "请选择",
     "noValue": "（空）",
     "on": "开",
     "off": "关",
     "sourceOverride": "页面设置",
-    "sourceConfig": "config.toml",
+    "sourceConfig": "环境变量",
     "sourceDefault": "默认值",
     "notWritable": "只读",
     "needsRestart": "需重启",
@@ -183,6 +182,7 @@
       "follow.mode": "跟随方式",
       "follow.ctrl_mode": "控制律",
       "follow.serial": "单臂串口",
+      "follow.can": "跟随 CAN 口",
       "follow.dry_run": "空跑模式",
       "arms.A.device": "左臂串口",
       "arms.A.grip": "左臂夹爪",
@@ -193,9 +193,13 @@
       "arms.B.host": "右臂主机",
       "arms.B.port": "右臂端口",
       "bridge.log_level": "日志级别",
+      "bridge.status_hz": "状态推送频率（Hz）",
       "bridge.log_format": "日志格式",
       "bridge.log_file": "日志文件",
       "bridge.manifest_file": "记录文件位置",
+      "safety.fallback_enabled": "自动兜底 hold",
+      "safety.frame_warn_ms": "帧流告警阈值（ms）",
+      "safety.frame_fallback_ms": "兜底阈值（ms）",
       "upstream.manage": "托管的进程"
     },
     "bool": {
@@ -223,10 +227,22 @@
         "启用",
         "停用"
       ],
+      "safety.fallback_enabled": [
+        "启用",
+        "停用"
+      ],
       "follow.dry_run": [
         "启用",
         "停用"
       ]
+    },
+    "option": {
+      "machine.mount": {
+        "single_side": "单臂侧装",
+        "single_upright": "单臂正装",
+        "dual_side": "双臂侧装立柱",
+        "dual_upright": "双臂正装"
+      }
     },
     "section": {
       "machine": "机器与安装",
