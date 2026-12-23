@@ -527,7 +527,7 @@ export function TuningPage() {
             </Button>
             <Button
               size="sm"
-              variant="outline"
+              variant="destructive"
               disabled={!vm.connected || busy || !armDisabled}
               title={!armDisabled ? t('tuning:status.flashNeedsDisabled') : undefined}
               onClick={() => setConfirm('factory')}
