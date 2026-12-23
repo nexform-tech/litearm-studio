@@ -191,7 +191,7 @@ The first row of the control bar holds six buttons ordered by kind: the two stat
   - Set current pose as ready/folded pose: Saves the arm's current measured joint angles as the ready/folded pose. It asks for confirmation before overwriting, validates that the angle count matches the arm's joint count, that every value is finite and that each angle is inside the soft limits (read from the controller via `get_joint_params`, falling back to the built-in limits), and rejects invalid poses with a clear message. The pose is persisted by the local daemon in `ready-pose.json` under its config directory, independent of the webview port/origin, so it survives a restart or a fallback daemon port (49321 busy → 49322/49323); browser local storage is kept as a fallback/cache, and an existing local-storage pose is migrated on first load. Missing, corrupt or invalid stored data falls back to the default. Saving sends no motion command. The action is disabled while the arm is not connected or enabled, while it is in zero gravity, moving or faulted, and while a trajectory replay is active; the dialog shows the reason as visible text rather than only a tooltip;
   - Restore default: Asks for confirmation, then restores the factory pose `[0, 0.5, 0, -1, 0, 0.6, 0]` rad and sends no motion command. It stays available whenever a custom pose is stored locally, including a stale custom pose that no longer matches the arm's joint count or soft limits (such a pose is ignored and shown as default with a note until cleared);
   - A dot beside the button label and the button tooltip show whether the active ready/folded pose is custom or the default. Moving to it still uses the synchronized `movej_sync` path (all joints arrive together), the global speed factor and the takeover path, and STOP remains available. There is one customizable ready/folded pose (not separate ready and folded poses);
-- STOP (Emergency Stop): Immediately aborts all ongoing motions and locks the arm in place. In case of personnel danger or equipment collision, cut main power immediately.
+- STOP (Emergency Stop): A unified E-stop: one click sends `estop` to the arm (when connected) and `gripper.stop` to the gripper (when connected). It immediately aborts all ongoing motions and locks the arm in place, and stops and latches the gripper. STOP stays enabled during zero gravity, trajectory replay and while the gripper E-stop is latched; only sim mode or neither device connected disables it (with only the gripper connected it stops only the gripper). If either device's stop is not delivered, an error toast names the device. In case of personnel danger or equipment collision, cut main power immediately.
 
 **Do not** use Reset or Clear Fault as a stop button: the firmware counts both `0x13` and `0x14` as commands that discard the in-flight Cartesian plan (`cart_invalidate_before_motion()`), so pressing either silently drops the linear move that is currently running. Use STOP to stop; the two fault commands only exist to clear a latched alarm after its cause is gone.
 
@@ -251,7 +251,7 @@ Supports spatial pose adjustments referenced to the end-effector tool:
 
 ### 3.7 LiteGrip Gripper
 
-The LiteGrip two-finger parallel gripper shares the arm's CAN bus and fills the control page's right column below the E-stop. It is available in the Linux build only: its SDK needs Linux SocketCAN (`PF_CAN`), which the Windows build cannot load. On Windows the panel stays in place, disabled and labelled **Linux only**; the rest of the page is unchanged. It has its own connection, enable and stop controls; the CAN channel, mounting, calibration and travel are configured in **Settings → Gripper & bus** (§5.3), and the panel repeats the channel and CAN ID as one line of monospace text at the bottom.
+The LiteGrip two-finger parallel gripper shares the arm's CAN bus and fills the control page's right column below the E-stop. It is available in the Linux build only: its SDK needs Linux SocketCAN (`PF_CAN`), which the Windows build cannot load. On Windows the panel stays in place, disabled and labelled **Linux only**; the rest of the page is unchanged. It has its own connection and enable controls plus a local Stop button (the same `gripper.stop` as the top-right unified STOP); the CAN channel, mounting, calibration and travel are configured in **Settings → Gripper & bus** (§5.3), and the panel repeats the channel and CAN ID as one line of monospace text at the bottom.
 
 - Connect / Disconnect: open or close the gripper session. **Connect** is available only when the daemon runs a gripper session. The Windows build never has one; on Linux, start without `--no-gripper` and with the `litegrip` SDK installed;
 - Enable / Disable: energise or release the gripper drive. Opening, closing and calibration need the drive enabled;
@@ -259,7 +259,7 @@ The LiteGrip two-finger parallel gripper shares the arm's CAN bus and fills the 
 - Open / Close: drive to the open or closed mechanical stop;
 - Grasp: close with the **target force** limit, so a fragile part is not crushed;
 - Zero gravity: release the drive so the jaws can be moved by hand;
-- Stop / Release Stop / Clear Fault: stop immediately, release a latched stop, and clear a drive fault;
+- Stop / Release Stop / Clear Fault: stop immediately (the same `gripper.stop` as the top-right unified STOP), release a latched stop, and clear a drive fault;
 - Gripper parameters (collapsed by default): **target force** (0–40 N) and **move speed** (5–150 mm/s);
 - Calibration: the panel names the calibration in effect — a measured file, or a nominal template — and warns when the numbers are the program's own bundled default. With the nominal template it refuses millimetre targets until you run the zero calibration.
 
@@ -448,7 +448,7 @@ application area is incomplete it stays in the bootloader, and then the steps ab
 1. Pre-Motion Check: Confirm the arm is connected (the top bar shows **port · firmware**), **already activated** (see §1.4), and free of faults, before enabling;
 2. Drop Prevention: Always support the arm manually before disabling power;
 3. Zero-Gravity Drag: Guide smoothly without violent whipping; keep hands clear of joint pinch points;
-4. Emergency Stop (STOP): Use software STOP for immediate motion abort; cut power supply immediately in critical danger;
+4. Emergency Stop (STOP): Use software STOP for immediate motion abort of the arm and gripper; cut power supply immediately in critical danger;
 5. Configuration Integrity: Do not modify low-level system configuration files or firmware without authorization.
 
 ---
