@@ -170,10 +170,33 @@ $ litearm-studio-daemon
 **以下选项一旦被显式改过就不复用**（`__main__._SESSION_SHAPING`）：`--fake`、
 `--fake-unactivated`、`--port`、`--ui-dir`、`--no-reconnect`、
 `--no-gripper`、`--can-channel`、`--no-can-setup`、`--activation-url`、`--allow-origin`、
-`--update-base-url`、`--no-update-check`、`--update-allow-insecure`。
+`--update-base-url`、`--no-update-check`、`--update-allow-insecure`、
+`--bridge-port`、`--teleop-arm-port`、`--teleop-gripper-port`。
 它们描述的是"这次要一个什么样的会话"，而复用一个已经在跑的实例等于把它们静默丢掉 ——
 与「显式指定的口不做退让」（见「串口怎么选」）是同一条纪律。桌面条目不带参数，走的就是
 复用那条路。
+
+### 设备所有权与端口
+
+- **设备身份**：机械臂按 USB 序列号（`ports.serial_for_port`，读不到才退回端口名）；
+  夹爪按 CAN 通道 + CAN id。`ttyACM` 编号互换不影响身份。
+- **独占租约**（`ownership.DeviceRegistry`）：每台设备同一时刻只有一个持有者。
+  冲突默认拒绝并返回 `OwnershipConflict`（带上设备与当前持有者）；只有操作员显式
+  `takeover: true` 才交棒。急停/失能走各会话现有旁路，不受租约限制。
+- **有序交棒**：原持有者适配器先完成安全动作并确认设备关闭（手动：失能确认 → 断开 →
+  等串口关闭；夹爪：失能断开 → 等总线释放；升级：取消并等升级线程收尾 → 断开；VR：
+  `vr.teleop_stop` 后再释放桥设备；遥操：停遥操 → `movej` 持位 → 关 zenoh → 关串口 →
+  等 worker 退出），之后新租约才授予。
+- **异常释放**：`release(..., abnormal=(reason, message))` 留下标记并上报，默认拒绝
+  下一位持有者，必须显式接管才清除。
+- **所有权帧**：WebSocket 握手时与每次变化推送 `{"t":"ownership","devices":[...],"revision":n}`；
+  `/api/health` 同样带 `ownership` 与 `ports`。前端据此禁用冲突动作并只给显式「接管」。
+  手动控制与固件升级的适配器已默认注册；VR（`VrOwner`）与同构遥操（`TeleopOwner`）
+  由 #293 / #294 接线后注册。
+- **网络端口**（`netports.py`）：HTTP/WS 默认 `49321`；`--bridge-port` 显式登记 VR bridge
+  端口（默认 `8765`）；`--teleop-arm-port` / `--teleop-gripper-port` 登记遥操 zenoh 端口
+  （默认 `17447` / `17448`）。同一端口不许登记给两个角色，`PortRegistry.check(role)`
+  在真正使用前检查是否被外部进程占用。
 
 ### 退出行为
 
