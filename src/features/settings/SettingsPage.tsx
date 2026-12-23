@@ -1,13 +1,12 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useSearchParams } from 'react-router-dom'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { NumberField } from '@/components/ui/number-field'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { SegmentedControl } from '@/components/SegmentedControl'
-import { Check, Clock, Compass, Download, HardDriveDownload, Info, RefreshCw, Save, Scale, ShieldCheck, TriangleAlert, Upload, Activity, Grip, KeyRound } from 'lucide-react'
+import { Check, Clock, Compass, Download, HardDriveDownload, Info, RefreshCw, Save, Scale, TriangleAlert, Upload, Activity, Grip, KeyRound } from 'lucide-react'
 import { useSettingsState, type SettingsState } from './useSettingsState'
 import {
   gravityFromRpy,
@@ -546,17 +545,6 @@ export function SettingsPage() {
             <p className="mt-0.5 text-xs text-muted-foreground">{t('settings:header.description')}</p>
           </div>
           <div className="flex items-center gap-2">
-            {vm.connected ? (
-              <Badge variant="success" className="gap-1.5 py-1 text-xs">
-                <span className="size-2 rounded-full bg-success" />
-                {t('common:connected')}
-              </Badge>
-            ) : (
-              <Badge variant="outline" className="gap-1.5 py-1 text-xs text-muted-foreground">
-                <ShieldCheck className="size-3" />
-                {t('common:statusOffline')}
-              </Badge>
-            )}
             <Button size="sm" variant="outline" disabled={!vm.connected || vm.loading} onClick={() => void vm.refresh()}>
               <RefreshCw className={vm.loading ? 'size-3.5 animate-spin' : 'size-3.5'} />
               {t('settings:actions.read')}
