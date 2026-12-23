@@ -30,35 +30,55 @@ def test_pick_file_answers_with_the_path_the_dialog_chose(tmp_path) -> None:
     asked: list = []
     target = tmp_path / "can0_calibration.json"
 
-    def pick_path(initial_dir):
-        asked.append(initial_dir)
+    def pick_path(initial_dir, kind):
+        asked.append((initial_dir, kind))
         return str(target)
 
     response = _client(pick_path).post("/api/pick-file?dir=%2Fhome%2Fu%2F.litegrip")
 
     assert response.status_code == 200
     assert response.json() == {"ok": True, "picked": True, "path": str(target)}
-    assert asked == ["/home/u/.litegrip"]
+    assert asked == [("/home/u/.litegrip", "json")]
 
 
 def test_pick_file_passes_no_directory_when_the_page_gives_none(tmp_path) -> None:
     """页面没给起始目录 → 钩子收到 `None`, 对话框落回平台默认目录。"""
     asked: list = []
 
-    def pick_path(initial_dir):
-        asked.append(initial_dir)
+    def pick_path(initial_dir, kind):
+        asked.append((initial_dir, kind))
         return str(tmp_path / "x.json")
 
     response = _client(pick_path).post("/api/pick-file")
 
     assert response.status_code == 200
     assert response.json()["picked"] is True
-    assert asked == [None]
+    assert asked == [(None, "json")]
+
+
+def test_pick_file_passes_the_requested_kind(tmp_path) -> None:
+    """调参页的 YAML 选择要靠 `kind` 透传到对话框 (否则过滤器仍是 `*.json`)。"""
+    asked: list = []
+
+    def pick_path(initial_dir, kind):
+        asked.append((initial_dir, kind))
+        return str(tmp_path / "preset.yaml")
+
+    response = _client(pick_path).post("/api/pick-file?kind=yaml")
+
+    assert response.status_code == 200
+    assert asked == [(None, "yaml")]
+
+
+def test_pick_file_rejects_an_unknown_kind() -> None:
+    response = _client(lambda initial_dir, kind: "/tmp/x").post("/api/pick-file?kind=exe")
+    assert response.status_code == 400
+    assert response.json()["error"] == "bad-kind"
 
 
 def test_pick_file_reports_a_cancelled_dialog() -> None:
     """取消: 如实说取消, 页面据此一个字都不提示。"""
-    response = _client(lambda initial_dir: None).post("/api/pick-file")
+    response = _client(lambda initial_dir, kind: None).post("/api/pick-file")
 
     assert response.status_code == 200
     assert response.json() == {"ok": True, "picked": False, "reason": "cancelled"}
@@ -77,7 +97,7 @@ def test_pick_file_points_a_windowless_daemon_back_at_the_page() -> None:
 
 def test_pick_file_accepts_the_page_that_lives_on_this_daemon(tmp_path) -> None:
     """页面自己那一发请求带着 Origin —— 同源就放行, 否则生产里"浏览…"全都会被 403。"""
-    response = _client(lambda initial_dir: str(tmp_path / "x.json")).post(
+    response = _client(lambda initial_dir, kind: str(tmp_path / "x.json")).post(
         "/api/pick-file",
         headers={"Origin": "http://127.0.0.1:8765", "Host": "127.0.0.1:8765"})
 
@@ -87,7 +107,7 @@ def test_pick_file_accepts_the_page_that_lives_on_this_daemon(tmp_path) -> None:
 
 def test_pick_file_refuses_another_origin() -> None:
     """别的网页不该能把我们的打开对话框弹到操作员脸上 (与 `/ws`、`/api/export` 同一套判据)。"""
-    response = _client(lambda initial_dir: "/tmp/x.json").post(
+    response = _client(lambda initial_dir, kind: "/tmp/x.json").post(
         "/api/pick-file", headers={"Origin": "http://evil.example"})
 
     assert response.status_code == 403
@@ -109,11 +129,11 @@ def test_a_windowed_process_asks_the_window_that_exists() -> None:
     seen: list = []
 
     class _Handle:
-        def ask_open_path(self, initial_dir):
-            seen.append(initial_dir)
+        def ask_open_path(self, initial_dir, kind="json"):
+            seen.append((initial_dir, kind))
             return "/tmp/can0.json"
 
     pick = server._open_picker([_Handle()], window=True)
-    assert pick is not None and pick("/home/u") == "/tmp/can0.json"
-    assert seen == ["/home/u"]
-    assert server._open_picker([], window=True)("/home/u") is None
+    assert pick is not None and pick("/home/u", "yaml") == "/tmp/can0.json"
+    assert seen == [("/home/u", "yaml")]
+    assert server._open_picker([], window=True)("/home/u", "yaml") is None

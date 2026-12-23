@@ -251,6 +251,7 @@ describe('TuningPage', () => {
     })
 
     fireEvent.click(screen.getByRole('button', { name: 'Import preset' }))
+    await waitFor(() => expect(mocks.pickFile).toHaveBeenCalledWith(undefined, 'data'))
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByText('Import preset — diff preview')).toBeTruthy()
     expect(within(dialog).getByText('J1.kp')).toBeTruthy()
@@ -269,6 +270,7 @@ describe('TuningPage', () => {
     mocks.tuningHyyPreview.mockResolvedValue(hyyPreview(true))
 
     fireEvent.click(screen.getByRole('button', { name: 'Import HYY config' }))
+    await waitFor(() => expect(mocks.pickFile).toHaveBeenCalledWith(undefined, 'yaml'))
     let dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByText('Arm hardware may be faulty')).toBeTruthy()
     const cancel = within(dialog).getByRole('button', { name: 'Cancel (check first)' })

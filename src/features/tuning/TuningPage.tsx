@@ -286,8 +286,8 @@ export function TuningPage() {
   const busy = vm.saving || vm.loading
   const canEdit = vm.canEdit && !busy
 
-  const pickPath = async (): Promise<string | null> => {
-    const outcome = await pickFileThroughDaemon()
+  const pickPath = async (kind: 'data' | 'yaml'): Promise<string | null> => {
+    const outcome = await pickFileThroughDaemon(undefined, kind)
     if (outcome.kind === 'picked') return outcome.path
     if (outcome.kind === 'unavailable') vm.showAlert('error', t('tuning:toast.pickUnavailable'))
     return null
@@ -295,7 +295,7 @@ export function TuningPage() {
 
   const onImportPreset = async () => {
     if (!vm.snapshot || busy) return
-    const path = await pickPath()
+    const path = await pickPath('data')
     if (!path) return
     const preview = await vm.previewPreset(path)
     if (!preview) return
@@ -313,7 +313,7 @@ export function TuningPage() {
       vm.showAlert('error', t('tuning:gate.mustDisable'))
       return
     }
-    const path = await pickPath()
+    const path = await pickPath('yaml')
     if (!path) return
     const preview = await vm.previewHyy(path)
     if (!preview) return

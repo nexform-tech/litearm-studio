@@ -19,17 +19,25 @@ export type PickOutcome =
   | { kind: 'cancelled' }
   | { kind: 'unavailable' }
 
+/** 原生对话框的文件过滤器: 夹爪标定 `json` / HYY 辨识 `yaml` / 调参预设 `data`。 */
+export type PickKind = 'json' | 'yaml' | 'data'
+
 /**
  * 请本地程序弹原生打开对话框, 返回操作员挑中的路径。
  *
  * `initialDir` 是对话框从哪开始 (通常是当前所填路径的上级目录); 缺省由本地程序决定。
+ * `kind` 决定对话框的文件过滤器 (缺省 `json`, 即夹爪标定文件)。
  */
-export async function pickFileThroughDaemon(initialDir?: string): Promise<PickOutcome> {
+export async function pickFileThroughDaemon(
+  initialDir?: string,
+  kind: PickKind = 'json',
+): Promise<PickOutcome> {
   let response: Response
   try {
-    response = await fetch(`/api/pick-file?dir=${encodeURIComponent(initialDir ?? '')}`, {
-      method: 'POST',
-    })
+    response = await fetch(
+      `/api/pick-file?dir=${encodeURIComponent(initialDir ?? '')}&kind=${kind}`,
+      { method: 'POST' },
+    )
   } catch {
     // 连不上本地程序 —— 纯浏览器运行, 不是错误。
     return { kind: 'unavailable' }

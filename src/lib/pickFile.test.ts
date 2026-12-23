@@ -33,7 +33,7 @@ describe('选文件交给本地程序弹对话框', () => {
 
     expect(outcome).toEqual({ kind: 'picked', path: '/home/u/.litegrip/can0_calibration.json' })
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
-    expect(url).toBe(`/api/pick-file?dir=${encodeURIComponent('/home/u/.litegrip')}`)
+    expect(url).toBe(`/api/pick-file?dir=${encodeURIComponent('/home/u/.litegrip')}&kind=json`)
     expect(init.method).toBe('POST')
   })
 
@@ -43,7 +43,16 @@ describe('选文件交给本地程序弹对话框', () => {
 
     await pickFileThroughDaemon()
 
-    expect((fetchMock.mock.calls[0] as unknown as [string])[0]).toBe('/api/pick-file?dir=')
+    expect((fetchMock.mock.calls[0] as unknown as [string])[0]).toBe('/api/pick-file?dir=&kind=json')
+  })
+
+  it('把文件类型透传给 /api/pick-file (调参页的 YAML 选择)', async () => {
+    const fetchMock = vi.fn(async () => okJson({ ok: true, picked: true, path: '/tmp/DeviceConfig.yaml' }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await pickFileThroughDaemon(undefined, 'yaml')
+
+    expect((fetchMock.mock.calls[0] as unknown as [string])[0]).toBe('/api/pick-file?dir=&kind=yaml')
   })
 
   it('操作员取消 = 一个字都不说', async () => {
