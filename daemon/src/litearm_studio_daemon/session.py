@@ -621,6 +621,21 @@ def build_fake_transport_factory(*, activated: bool = True):
                 if item not in self._VEC_SUPPORTED:
                     self._push(P.pack_frame(P.RSP_ERR, bytes([cmd, 0x02])))
                     return
+                with self._tx_lock:
+                    self.tx_log.append((cmd, bytes(payload)))
+                    self.tx_stamps.append(time.monotonic())
+                if cmd == P.CMD_SET_FF_VEC:
+                    if len(payload) < 1 + 4 * 7:
+                        self._push(P.pack_frame(P.RSP_ERR, bytes([cmd, 0x01])))
+                        return
+                    self.ff_vec[item] = list(P.unpack_f32s(payload, 1, 7))
+                    self._ack(cmd)
+                    return
+                vals = self.ff_vec.get(item, [0.0] * 7)
+                vals = (list(vals) + [0.0] * 7)[:7]
+                self._push(P.pack_frame(P.RSP_FF_VEC,
+                                        bytes([P.RSP_FF_VEC, item]) + P.pack_f32s(vals)))
+                return
             elif cmd in (P.CMD_GET_FF_SCALAR, P.CMD_SET_FF_SCALAR):
                 item = payload[0] if payload else -1
                 if item not in self._SCALAR_SUPPORTED:
