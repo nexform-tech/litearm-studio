@@ -17,7 +17,6 @@ const mocks = vi.hoisted(() => ({
   setJointMotion: vi.fn(),
   saveParams: vi.fn(),
   resetFactoryParams: vi.fn(),
-  modelRevert: vi.fn(),
   tuningExport: vi.fn(),
   tuningPresetPreview: vi.fn(),
   tuningApplySnapshot: vi.fn(),
@@ -51,7 +50,6 @@ vi.mock('@/lib/arm', () => ({
     setJointMotion: mocks.setJointMotion,
     saveParams: mocks.saveParams,
     resetFactoryParams: mocks.resetFactoryParams,
-    modelRevert: mocks.modelRevert,
     tuningExport: mocks.tuningExport,
     tuningPresetPreview: mocks.tuningPresetPreview,
     tuningApplySnapshot: mocks.tuningApplySnapshot,
@@ -89,7 +87,10 @@ function hyyPreview(suspicious = false): TuningHyyPreview {
     serial: 'damiao',
     description: 'test',
     snapshot: { joints: snap.joints, global: snap.global },
-    model: snap.model!,
+    model: {
+      body: Array.from({ length: 9 }, () => Array(10).fill(1)),
+      jm: Array(7).fill(0),
+    },
     frictionDiffs: [],
     modelDiffs: [{ label: 'B1.m', old: 1, new: 2.5 }],
     unmapped: [{ path: 'robot_group.robot[].joint[].axis.smin', reason: 'hyy_ctrl_cfg' }],
@@ -133,7 +134,6 @@ describe('TuningPage', () => {
     mocks.setJointMotion.mockResolvedValue(null)
     mocks.saveParams.mockResolvedValue(null)
     mocks.resetFactoryParams.mockResolvedValue(null)
-    mocks.modelRevert.mockResolvedValue(null)
     mocks.tuningExport.mockResolvedValue({ yaml: 'joints: []', filename: 'litearm_params.yaml' })
     mocks.exportFile.mockResolvedValue({ kind: 'saved', path: '/tmp/litearm_params.yaml' })
     mocks.pickFile.mockResolvedValue({ kind: 'cancelled' })
@@ -311,37 +311,17 @@ describe('TuningPage', () => {
     await waitFor(() => expect(mocks.toastSuccess).toHaveBeenCalled())
   })
 
-  it('confirms model revert with the flash warnings', async () => {
-    await renderPage()
-    fireEvent.click(screen.getByRole('button', { name: 'Revert model' }))
-    const dialog = await screen.findByRole('dialog')
-    expect(within(dialog).getByText('Revert dynamics model?')).toBeTruthy()
-    expect(within(dialog).getByText(/returns on the next power cycle/)).toBeTruthy()
-    expect(within(dialog).getByText(/permanently deletes the imported model/)).toBeTruthy()
-    fireEvent.click(within(dialog).getByRole('button', { name: 'Revert model' }))
-    await waitFor(() => expect(mocks.modelRevert).toHaveBeenCalledTimes(1))
-  })
-
   it('shows explicit unsupported states for motion limits and model import', async () => {
     const snap = makeSnapshot({
       motion: { supported: false, joints: [] },
       modelSupported: false,
-      model: null,
     })
     await renderPage(snap)
     expect(screen.getByText(/does not support motion limits/)).toBeTruthy()
-    expect(screen.getByText(/does not support online model import/)).toBeTruthy()
+    const importBtn = screen.getByRole('button', { name: 'Import HYY config' })
+    expect((importBtn as HTMLButtonElement).disabled).toBe(true)
+    expect(importBtn.getAttribute('title')).toMatch(/does not support online model import/)
     expect(screen.queryByLabelText('motion.J1.speed_limit')).toBeNull()
-  })
-
-  it('renders the tuning guide with formulas and catalog parameter details', async () => {
-    await renderPage()
-    fireEvent.mouseDown(screen.getByRole('tab', { name: 'Tuning guide' }), { button: 0 })
-    expect(await screen.findByText(/τ_joint = PD_j/)).toBeTruthy()
-    const kpDetail = catalog.joints.find((p) => p.key === 'kp')!.detail.en
-    expect(await screen.findByText(kpDetail)).toBeTruthy()
-    const kpHint = catalog.joints.find((p) => p.key === 'kp')!.hint.en
-    expect(screen.getByText(kpHint)).toBeTruthy()
   })
 
   it('uses Simplified Chinese copy when the language is zh', async () => {

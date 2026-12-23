@@ -60,18 +60,6 @@ export type TuningFfBit = {
   detail: LocalizedText
 }
 
-export type TuningGuide = {
-  formula: LocalizedText
-  symbolMap: { zh: [string, string][]; en: [string, string][] }
-  readFirst: { zh: string[]; en: string[] }
-  symptomTable: { zh: [string, string, string][]; en: [string, string, string][] }
-  headings: {
-    zh: Record<string, string>
-    en: Record<string, string>
-  }
-  explanation: LocalizedText
-}
-
 export type TuningModelCatalog = {
   bodyKeys: string[]
   bodyLabels: { zh: string[]; en: string[] }
@@ -92,7 +80,6 @@ export type TuningCatalog = {
   globals: TuningGlobalParam[]
   motion: TuningMotionParam[]
   model: TuningModelCatalog
-  guide: TuningGuide
 }
 
 export type TuningModelStatus = {
@@ -122,7 +109,6 @@ export type TuningSnapshot = {
   readableJoints: number
   motion: { supported: boolean; joints: TuningMotionRow[] }
   modelSupported: boolean
-  model: TuningModel | null
 }
 
 export type TuningDiff = { label: string; old: number | null; new: number | null }

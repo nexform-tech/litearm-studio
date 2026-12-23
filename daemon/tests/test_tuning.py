@@ -45,7 +45,7 @@ def fake_session():
 def test_catalog_is_bilingual_and_matches_reference_rows():
     wire = C.catalog_wire()
     assert len(wire["joints"]) == 33
-    assert len(wire["globals"]) == 14
+    assert len(wire["globals"]) == 11
     assert len(wire["motion"]) == 4
     assert len(wire["ffBits"]) == 9
     assert [p["key"] for p in wire["joints"]][:5] == [
@@ -60,13 +60,9 @@ def test_catalog_is_bilingual_and_matches_reference_rows():
     assert C.SPEED_HW_MAX == (6.283, 6.283, 5.864, 5.864, 20.944, 20.944, 20.944)
     assert C.JOINT_BY_KEY["tau_max"]["safety"] is True
     assert C.JOINT_BY_KEY["q_min"]["safety"] is True
-    assert C.GLOBAL_BY_KEY["gravity"]["safety"] is True
+    assert C.GLOBAL_BY_KEY["watchdog_timeout_s"]["safety"] is True
     assert C.GLOBAL_BY_KEY["status_rate_hz"]["choices"] == [100.0, 300.0]
     assert C.JOINT_BY_KEY["temp_warning_cycles"]["integer"] is True
-    guide = wire["guide"]
-    assert guide["formula"]["zh"] and guide["formula"]["en"]
-    assert len(guide["symbolMap"]["en"]) == len(guide["symbolMap"]["zh"])
-    assert len(guide["symptomTable"]["en"]) == len(guide["symptomTable"]["zh"])
 
 
 def test_validation_covers_caps_relations_nan_inf_and_choices():
@@ -122,8 +118,7 @@ def _preset_raw():
     joint = dict(_JOINT_DEFAULTS)
     glob = {
         "fric_db": 0.02, "wall_margin": 0.02, "friction_slew": 60.0,
-        "payload_mass": 0.0, "payload_com": [0.0, 0.0, 0.0],
-        "gravity": [0.0, 0.0, -9.81], "friction_model": 1,
+        "friction_model": 1,
         "fric_v2_eps": 0.05, "drag_db": 0.0, "wall_fw_kd": 0.8,
         "hold_kp_gain": 2.0, "watchdog_timeout_s": 0.1, "fb_stale_s": 0.08,
         "status_rate_hz": 100, "ff_mask": 447,
@@ -186,8 +181,7 @@ def _hyy_baseline():
         "joints": [dict(joint) for _ in range(7)],
         "global": {
             "fric_db": 0.02, "wall_margin": 0.02, "friction_slew": 60.0,
-            "payload_mass": 0.0, "payload_com": [0.0, 0.0, 0.0],
-            "gravity": [0.0, 0.0, -9.81], "friction_model": 1,
+            "friction_model": 1,
             "fric_v2_eps": 0.05, "drag_db": 0.0, "wall_fw_kd": 0.8,
             "hold_kp_gain": 2.0, "watchdog_timeout_s": 0.1, "fb_stale_s": 0.08,
             "status_rate_hz": 100, "ff_mask": 447,
@@ -302,7 +296,7 @@ def test_tuning_catalog_is_session_free():
     try:
         wire = s.execute("tuning_catalog", {})
         assert len(wire["joints"]) == 33
-        assert wire["guide"]["headings"]["zh"]["title"]
+        assert wire["joints"][0]["label"]["zh"]
     finally:
         s.close()
 
@@ -332,8 +326,6 @@ def test_tuning_snapshot_reads_supported_items_motion_and_model(fake_session: Se
     assert snap["motion"]["joints"][0] == {
         "idx": 0, "speed_limit": 4.0, "vel_max": 4.0, "acc_max": 16.0, "jerk": 320.0}
     assert snap["modelSupported"] is True
-    assert len(snap["model"]["body"]) == 9
-    assert len(snap["model"]["jm"]) == 7
 
 
 def test_ff_and_motion_writes_validate_and_roundtrip(fake_session: Session):
@@ -416,7 +408,7 @@ def test_preset_preview_apply_and_export_roundtrip(fake_session: Session, tmp_pa
     snap["joints"][0]["kp"] = 60.0
     snap["joints"][0]["friction_fc1"] = -0.4
     snap["global"]["fric_db"] = 0.03
-    snap["global"]["gravity"] = [0.0, 0.0, -9.0]
+    snap["global"]["wall_margin"] = 0.05
     snap["global"]["ff_mask"] = 0x3F
     res = fake_session.execute("tuning_apply_snapshot",
                                {"snapshot": snap, "flashSave": False})
@@ -431,7 +423,7 @@ def test_preset_preview_apply_and_export_roundtrip(fake_session: Session, tmp_pa
     assert readback["joints"][0]["kp"] == pytest.approx(60.0)
     assert readback["joints"][0]["friction_fc1"] == pytest.approx(-0.4)
     assert readback["global"]["fric_db"] == pytest.approx(0.03)
-    assert readback["global"]["gravity"][2] == pytest.approx(-9.0)
+    assert readback["global"]["wall_margin"] == pytest.approx(0.05)
     assert readback["global"]["ff_mask"] == 0x3F
 
     # Limits excluding the current q are refused before any write.

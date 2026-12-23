@@ -673,25 +673,6 @@ export function useTuningState() {
     }
   }, [connected, loadSnapshot, showAlert, t])
 
-  const revertModel = useCallback(async (): Promise<boolean> => {
-    if (!connected) {
-      showAlert('error', t('common:errors.notConnected'))
-      return false
-    }
-    setSaving(true)
-    try {
-      await armClient.modelRevert()
-      await loadSnapshot()
-      showAlert('success', t('tuning:toast.modelReverted'))
-      return true
-    } catch (err) {
-      showAlert('error', t('tuning:toast.modelRevertFailed', { message: formatArmError(err) }))
-      return false
-    } finally {
-      setSaving(false)
-    }
-  }, [connected, loadSnapshot, showAlert, t])
-
   const exportPreset = useCallback(async (): Promise<ExportOutcome | null> => {
     if (!connected) {
       showAlert('error', t('common:errors.notConnected'))
@@ -840,7 +821,6 @@ export function useTuningState() {
     applyChanges,
     saveFlash,
     resetFactory,
-    revertModel,
     exportPreset,
     previewPreset,
     applyPreset,

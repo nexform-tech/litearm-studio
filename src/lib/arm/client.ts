@@ -20,7 +20,6 @@ import type {
   TuningCatalog,
   TuningHyyApplyResult,
   TuningHyyPreview,
-  TuningModel,
   TuningMotionRow,
   TuningPresetPreview,
   TuningSnapshot,
@@ -1339,12 +1338,12 @@ export class ArmClient {
   }
 
   // ───────────────── 参数调参（Tuning 页） ─────────────────
-  /** 参数目录 + 调参指南（双语；会话无关，未连接也能取）。 */
+  /** 参数目录（双语；会话无关，未连接也能取）。 */
   async tuningCatalog(): Promise<TuningCatalog> {
     return (await this._sendCmd('tuning_catalog')) as TuningCatalog
   }
 
-  /** 读回板子支持的整套参数 + 运动限制 + 动力学模型。 */
+  /** 读回板子支持的整套参数 + 运动限制 + 模型导入能力探测。 */
   async tuningSnapshot(): Promise<TuningSnapshot> {
     return (await this._sendCmd('tuning_snapshot')) as TuningSnapshot
   }
@@ -1418,17 +1417,6 @@ export class ArmClient {
       flashSave,
       confirmAsymmetry,
     })) as TuningHyyApplyResult
-  }
-
-  async modelGet(): Promise<{ supported: boolean; model: TuningModel | null }> {
-    return (await this._sendCmd('model_get')) as {
-      supported: boolean
-      model: TuningModel | null
-    }
-  }
-
-  async modelRevert(): Promise<unknown> {
-    return this._sendCmd('model_revert')
   }
 
   /** 固件运动学自检 + 链路诊断计数（CRC 错、FIFO 丢帧）。 */

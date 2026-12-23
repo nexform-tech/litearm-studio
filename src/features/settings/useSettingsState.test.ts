@@ -8,11 +8,7 @@ const mocks = vi.hoisted(() => ({
   readGravityVector: vi.fn(),
   setGravityVector: vi.fn(),
   getGravity: vi.fn(),
-  getJointParams: vi.fn(),
-  setJointParam: vi.fn(),
-  setJointLimits: vi.fn(),
   saveParams: vi.fn(),
-  resetFactoryParams: vi.fn(),
   kinBench: vi.fn(),
   toastError: vi.fn(),
   toastSuccess: vi.fn(),
@@ -36,11 +32,7 @@ vi.mock('@/lib/arm', () => ({
     readGravityVector: mocks.readGravityVector,
     setGravityVector: mocks.setGravityVector,
     getGravity: mocks.getGravity,
-    getJointParams: mocks.getJointParams,
-    setJointParam: mocks.setJointParam,
-    setJointLimits: mocks.setJointLimits,
     saveParams: mocks.saveParams,
-    resetFactoryParams: mocks.resetFactoryParams,
     kinBench: mocks.kinBench,
   },
   formatArmError: (e: unknown) => (e instanceof Error ? e.message : String(e)),
@@ -50,13 +42,10 @@ vi.mock('@/lib/arm', () => ({
 
 const { useSettingsState } = await import('./useSettingsState')
 
-const JOINT = { idx: 0, kp: 50, kd: 2, tau_max: 10, q_min: -1.5, q_max: 1.5 }
-
 function primeHappyPath() {
   mocks.readPayload.mockResolvedValue({ mass: 1, com: [0, 0, 0] })
   mocks.readGravityVector.mockResolvedValue([0, 0, -9.81])
   mocks.getGravity.mockResolvedValue([0, 0, 0, 0, 0, 0, 0])
-  mocks.getJointParams.mockResolvedValue([JOINT])
   mocks.robotState = { enabled: false, q: [0, 0, 0, 0, 0, 0, 0] }
 }
 
@@ -69,8 +58,9 @@ describe('useSettingsState', () => {
 
   it('reads every parameter group once the session is connected', async () => {
     const { result } = renderHook(() => useSettingsState())
-    await waitFor(() => expect(result.current.joints).toHaveLength(1))
+    await waitFor(() => expect(result.current.gravitySynced).toBe(true))
     expect(mocks.readPayload).toHaveBeenCalledTimes(1)
+    expect(mocks.readGravityVector).toHaveBeenCalledTimes(1)
     expect(result.current.gravityVector).toEqual([0, 0, -9.81])
   })
 
@@ -78,7 +68,7 @@ describe('useSettingsState', () => {
     // ⚠ 「读当前」不能走 `refresh()`: 那会把载荷与逐轴参数一起重读, 把别的页签里
     //   还没保存的草稿悄悄覆盖掉。
     const { result } = renderHook(() => useSettingsState())
-    await waitFor(() => expect(result.current.joints).toHaveLength(1))
+    await waitFor(() => expect(result.current.gravitySynced).toBe(true))
     mocks.readPayload.mockClear()
 
     mocks.readGravityVector.mockResolvedValueOnce([9.81, 0, 0])
@@ -93,14 +83,14 @@ describe('useSettingsState', () => {
   it('reports the enable bit, so the panel can block the write the firmware would refuse', async () => {
     mocks.robotState = { enabled: true, q: [0, 0, 0, 0, 0, 0, 0] }
     const { result } = renderHook(() => useSettingsState())
-    await waitFor(() => expect(result.current.joints).toHaveLength(1))
+    await waitFor(() => expect(result.current.gravitySynced).toBe(true))
     expect(result.current.enabled).toBe(true)
     expect(result.current.stateKnown).toBe(true)
   })
 
   it('shows the value read back after a write, not the value that was sent', async () => {
     const { result } = renderHook(() => useSettingsState())
-    await waitFor(() => expect(result.current.joints).toHaveLength(1))
+    await waitFor(() => expect(result.current.gravitySynced).toBe(true))
 
     mocks.setPayload.mockResolvedValue(null)
     // 固件把负质量静默钳成 0：下发 -5，读回 0。
@@ -116,11 +106,11 @@ describe('useSettingsState', () => {
 
   it('surfaces a rejected write instead of failing silently', async () => {
     const { result } = renderHook(() => useSettingsState())
-    await waitFor(() => expect(result.current.joints).toHaveLength(1))
+    await waitFor(() => expect(result.current.gravitySynced).toBe(true))
 
-    mocks.setJointLimits.mockRejectedValueOnce(new Error('firmware requires a disabled arm'))
+    mocks.setPayload.mockRejectedValueOnce(new Error('firmware rejected payload'))
     await act(async () => {
-      await result.current.saveJointLimits(0, -1, 1)
+      await result.current.savePayload(1, [0, 0, 0])
     })
 
     expect(mocks.toastError).toHaveBeenCalledTimes(1)
@@ -130,7 +120,7 @@ describe('useSettingsState', () => {
   it('runs the firmware self-test and stores the result', async () => {
     mocks.kinBench.mockResolvedValueOnce({ ok: true, crc_errors: 0, fifo_drops: 3 })
     const { result } = renderHook(() => useSettingsState())
-    await waitFor(() => expect(result.current.joints).toHaveLength(1))
+    await waitFor(() => expect(result.current.gravitySynced).toBe(true))
 
     await act(async () => {
       await result.current.runSelfTest()
@@ -159,7 +149,7 @@ describe('useSettingsState', () => {
   it('refuses to write while the state is unknown, because not knowing is not being safe', async () => {
     mocks.robotState = null // 一颗状态帧都还没到
     const { result } = renderHook(() => useSettingsState())
-    await waitFor(() => expect(result.current.joints).toHaveLength(1))
+    await waitFor(() => expect(result.current.gravitySynced).toBe(true))
     expect(result.current.gravitySynced).toBe(true) // 读回来了, 但仍然不知道使能态
     expect(result.current.stateKnown).toBe(false)
 
@@ -174,7 +164,7 @@ describe('useSettingsState', () => {
   it('refuses to write while the drives are enabled', async () => {
     mocks.robotState = { enabled: true, q: [0, 0, 0, 0, 0, 0, 0] }
     const { result } = renderHook(() => useSettingsState())
-    await waitFor(() => expect(result.current.joints).toHaveLength(1))
+    await waitFor(() => expect(result.current.gravitySynced).toBe(true))
 
     await act(async () => {
       await result.current.applyGravityVector([9.81, 0, 0])
@@ -190,7 +180,7 @@ describe('useSettingsState', () => {
     mocks.getGravity.mockResolvedValueOnce([0, 1, 1, 1, 1, 1, 1])
     mocks.getGravity.mockResolvedValueOnce([0.5, 1, 1, 1, 1, 1, 1])
     const { result } = renderHook(() => useSettingsState())
-    await waitFor(() => expect(result.current.joints).toHaveLength(1))
+    await waitFor(() => expect(result.current.gravitySynced).toBe(true))
 
     await act(async () => {
       await result.current.applyGravityVector([9.81, 0, 0])
@@ -214,7 +204,7 @@ describe('useSettingsState', () => {
     mocks.readGravityVector.mockResolvedValueOnce([0, 0, -9.81]).mockResolvedValue([9.81, 0, 0])
     mocks.getGravity.mockResolvedValue([0, 1, 1, 1, 1, 1, 1]) // 前后一样
     const { result } = renderHook(() => useSettingsState())
-    await waitFor(() => expect(result.current.joints).toHaveLength(1))
+    await waitFor(() => expect(result.current.gravitySynced).toBe(true))
 
     await act(async () => {
       await result.current.applyGravityVector([9.81, 0, 0])
@@ -229,7 +219,7 @@ describe('useSettingsState', () => {
   it('degrades to "skipped" when the firmware has no G(q) command', async () => {
     mocks.getGravity.mockRejectedValue(new Error('unknown command'))
     const { result } = renderHook(() => useSettingsState())
-    await waitFor(() => expect(result.current.joints).toHaveLength(1))
+    await waitFor(() => expect(result.current.gravitySynced).toBe(true))
 
     await act(async () => {
       await result.current.applyGravityVector([0, 0, -9.81])

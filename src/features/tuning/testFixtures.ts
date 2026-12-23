@@ -61,9 +61,6 @@ export function makeSnapshot(overrides: Partial<TuningSnapshot> = {}): TuningSna
       fric_db: 0.02,
       wall_margin: 0.02,
       friction_slew: 60,
-      payload_mass: 0,
-      payload_com: [0, 0, 0],
-      gravity: [0, 0, -9.81],
       friction_model: 1,
       fric_v2_eps: 0.05,
       drag_db: 0,
@@ -86,13 +83,6 @@ export function makeSnapshot(overrides: Partial<TuningSnapshot> = {}): TuningSna
       })),
     },
     modelSupported: true,
-    model: {
-      body: Array.from({ length: 9 }, (_, i) =>
-        Array.from({ length: 10 }, () => (i === 8 ? 0 : 1)),
-      ),
-      jm: Array(7).fill(0),
-      status: { override: 0, staged_mask: 0, dirty: 0 },
-    },
     ...overrides,
   }
 }

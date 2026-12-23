@@ -10,7 +10,6 @@
   "tabs": {
     "payload": "末端负载",
     "installation": "安装方向",
-    "joints": "增益与限位",
     "diagnostics": "诊断",
     "gripper": "夹爪与总线",
     "activation": "授权激活",
@@ -72,18 +71,6 @@
     "checkUnexpected": "⚠ 与预期不符",
     "checkReadbackFailed": "下发后回读与写入不一致 —— 不能确认已生效。",
     "checkGqFailed": "重力向量写进去了，但固件模型的重力项 G(q) 没有按预期变化 —— 只有这一条能说明它有没有真的生效。"
-  },
-  "joints": {
-    "title": "逐轴增益与软限位",
-    "desc": "MIT 刚度/阻尼/力矩钳幅，以及控制页滑条量程所依据的软限位。",
-    "joint": "关节",
-    "qMin": "q_min (rad)",
-    "qMax": "q_max (rad)",
-    "empty": "尚未读取到关节参数。",
-    "persist": "持久化到 flash",
-    "factory": "恢复出厂",
-    "factoryConfirm": "确认把所有参数恢复为出厂默认？此操作不可撤销。",
-    "persistHint": "固件要求**失能态**才允许擦写 flash；使能状态下会被拒绝。"
   },
   "diagnostics": {
     "title": "固件自检",
@@ -242,10 +229,7 @@
     "writeFailed": "写入参数失败：{{message}}",
     "payloadSaved": "末端负载已下发并读回",
     "gravityVectorSaved": "安装方向已下发并读回",
-    "jointParamSaved": "关节增益已下发",
-    "jointLimitsSaved": "关节软限位已下发",
     "paramsPersisted": "参数已持久化到 flash",
-    "factoryReset": "已恢复出厂参数",
     "selfTestDone": "自检完成",
     "selfTestFailed": "自检失败：{{message}}"
   }

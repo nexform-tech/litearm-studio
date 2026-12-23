@@ -62,7 +62,6 @@ export type {
   TuningDiff,
   TuningFfBit,
   TuningGlobalParam,
-  TuningGuide,
   TuningHyyApplyResult,
   TuningHyyPreview,
   TuningJointParam,

@@ -3,10 +3,6 @@
     "title": "参数调参",
     "subtitle": "读取、修改并持久化控制器的运行时参数。"
   },
-  "tabs": {
-    "parameters": "参数",
-    "guide": "调参指南"
-  },
   "actions": {
     "refresh": "读取当前",
     "importPreset": "导入预设",
@@ -16,7 +12,6 @@
     "restoreFactory": "恢复出厂",
     "apply": "下发改动",
     "discard": "放弃改动",
-    "revertModel": "回退模型",
     "applyConfirm": "下发",
     "cancel": "取消",
     "close": "关闭"
@@ -31,7 +26,9 @@
     "readCount": "已读取 {{joints}} 个关节 · ff_mask {{mask}} (0x{{maskHex}})",
     "enabledWarning": "机械臂已使能 — 下发会立即改变控制律。",
     "flashNeedsDisabled": "固化 Flash 或恢复出厂前请先失能机械臂。",
-    "stateUnknown": "等待状态帧后才能执行 Flash 操作。"
+    "stateUnknown": "等待状态帧后才能执行 Flash 操作。",
+    "catalogLoading": "加载参数目录…",
+    "catalogFailed": "无法加载参数目录：{{message}}"
   },
   "toast": {
     "readFailed": "读取失败：{{message}}",
@@ -43,8 +40,6 @@
     "saveFailed": "固化失败：{{message}}",
     "factoryDone": "已恢复出厂默认。",
     "factoryFailed": "恢复出厂失败：{{message}}",
-    "modelReverted": "模型已回退到出厂模型（仅 RAM）。",
-    "modelRevertFailed": "回退模型失败：{{message}}",
     "exportSaved": "已导出到 {{path}}",
     "exportFailed": "导出失败：{{message}}",
     "exportBrowser": "已下载导出文件。",
@@ -132,19 +127,7 @@
     "unsupported": "当前固件不支持运动限制 (0x0D/0x0E)。"
   },
   "model": {
-    "title": "动力学模型",
-    "factory": "出厂（编译期常量）",
-    "imported": "导入",
-    "staged": "暂存 0x{{mask}}",
-    "unsaved": "未固化（RAM 与 Flash 不一致）",
-    "unreadable": "模型读取失败 — 请刷新重试。",
-    "unsupported": "当前固件不支持在线模型导入 (0x34)。",
-    "revert": "回退模型",
-    "revertTitle": "回退动力学模型？",
-    "revertWarning": "只把 RAM 中的动力学模型恢复到出厂编译期常量，不动其它参数和 Flash。",
-    "revertWarningFlash": "Flash 里的导入模型仍在，重新上电会复活。",
-    "revertWarningSave": "回退后再固化 Flash 会永久删除 Flash 里的导入模型。",
-    "revertWarningDisabled": "机械臂须处于失能状态。"
+    "unsupported": "当前固件不支持在线模型导入 (0x34)。"
   },
   "diff": {
     "applyTitle": "下发参数改动",
@@ -211,12 +194,5 @@
     "flashFailed": "固化失败：{{message}}",
     "flashSkipped": "未固化到 Flash（写入或读回校验失败）",
     "flashNotRequested": "未固化到 Flash — 改动仅在 RAM"
-  },
-  "guide": {
-    "parameterReference": "参数参考",
-    "range": "范围",
-    "write": "写口",
-    "loading": "加载参数目录…",
-    "loadFailed": "无法加载参数目录：{{message}}"
   }
 }

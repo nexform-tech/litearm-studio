@@ -355,7 +355,7 @@ SESSION_FREE_COMMANDS = frozenset({"firmware_inspect", "firmware_status",
                                    # 把"这台机器上有哪些口"变成一句"请先连接设备",
                                    # 而那正是操作员此刻做不到的事。
                                    "list_ports",
-                                   # 参数目录/调参指南是静态数据, 没连机械臂也能看。
+                                   # 参数目录是静态数据, 没连机械臂也能看。
                                    "tuning_catalog"})
 
 #: 等 `0483:DF11` 枚举出来的上限 (秒)。固件侧从登记到交棒的上界是 100ms, 但 USB
@@ -417,8 +417,8 @@ COMMANDS: Dict[str, str] = {
     "save_params": "把当前参数持久化到 flash (固件要求失能态)",
     "reset_factory_params": "恢复出厂参数 (固件要求失能态)",
     # ---- 参数调参 (0x26/0x27/0x28 + 读回 0x2B/0x2C) ----
-    "tuning_catalog": "参数目录 + 调参指南 (双语静态数据; 会话无关)",
-    "tuning_snapshot": "读回板子支持的整套参数 + 运动限制 + 动力学模型 (0x24/0x2B/0x2C/0x0E/0x34)",
+    "tuning_catalog": "参数目录 (双语静态数据; 会话无关)",
+    "tuning_snapshot": "读回板子支持的整套参数 + 运动限制 + 模型导入能力 (0x24/0x2B/0x2C/0x0E/0x34)",
     "get_ff_mask": "读回前馈使能位 (0x2C item 9)",
     "set_ff_mask": "写前馈使能位 (0x27, 0..0x1FF)",
     "set_ff_vec": "写 0x26 向量 (item + 7 值, 一次写满 7 关节)",
@@ -2708,7 +2708,6 @@ class Session:
         snap = tuning_io.read_snapshot(arm)
         motion = tuning_io.read_motion(arm)
         model_supported = tuning_model.probe(arm)
-        model = tuning_model.read_model_safe(arm) if model_supported else None
         return {
             "joints": snap["joints"],
             "global": snap["global"],
@@ -2716,7 +2715,6 @@ class Session:
             "readableJoints": tuning_io.n_readable(arm),
             "motion": motion,
             "modelSupported": bool(model_supported),
-            "model": model,
         }
 
     def _tuning_preset_preview(self, arm: Arm, p: dict) -> Dict[str, Any]:

@@ -60,7 +60,7 @@ describe('tuning validation', () => {
     expect(sameF32(0.7516675845629472, 0.7516675591468811)).toBe(true)
     expect(formatLeafValue(catalog, 'J1.kp', 50)).toBe('50.0')
     expect(formatLeafValue(catalog, 'global.ff_mask', 447)).toBe('447 (0x1BF)')
-    expect(formatLeafValue(catalog, 'global.gravity[0]', -9.81)).toBe('-9.810')
+    expect(formatLeafValue(catalog, 'global.fric_db', 0.02)).toBe('0.0200')
     expect(formatLeafValue(catalog, 'motion.J1.vel_max', 4)).toBe('4.000')
     expect(formatLeafValue(catalog, 'B1.m', 1.234567891)).toBe('1.23456789')
   })

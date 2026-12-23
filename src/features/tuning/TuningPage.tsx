@@ -7,7 +7,6 @@ import {
   FileUp,
   RefreshCw,
   RotateCcw,
-  Undo2,
 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -19,7 +18,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { cn } from '@/lib/utils'
 import { pickFileThroughDaemon } from '@/lib/pickFile'
 import type {
@@ -31,7 +29,6 @@ import type {
   TuningJointParam,
   TuningPresetPreview,
 } from '@/lib/arm'
-import { TuningGuideView } from './TuningGuideView'
 import { ConfirmDialog, DiffDialog, HyyResultDialog, type DiffRowView, type DiffSectionView } from './TuningDialogs'
 import { firmwareCodeText, motionRangeText, validationErrorText, writePortText } from './format'
 import { useTuningState, type CellView } from './useTuningState'
@@ -265,13 +262,12 @@ function diffRows(
     }))
 }
 
-type ConfirmKind = 'saveFlash' | 'factory' | 'revertModel' | null
+type ConfirmKind = 'saveFlash' | 'factory' | null
 
 export function TuningPage() {
   const { t, i18n } = useTranslation(['common', 'tuning'])
   const lang = i18n.language
   const vm = useTuningState()
-  const [tab, setTab] = useState<'parameters' | 'guide'>('parameters')
   const [showApplyDiff, setShowApplyDiff] = useState(false)
   const [confirm, setConfirm] = useState<ConfirmKind>(null)
   const [presetPreview, setPresetPreview] = useState<TuningPresetPreview | null>(null)
@@ -443,119 +439,283 @@ export function TuningPage() {
           </div>
         </div>
 
-        <Tabs value={tab} onValueChange={(v) => setTab(v as 'parameters' | 'guide')} className="w-full space-y-4">
-          <TabsList className="grid h-auto w-fit grid-cols-2 gap-1 rounded-xl bg-muted/60 p-1">
-            <TabsTrigger value="parameters" className="h-8 rounded-lg px-4 text-xs font-semibold">
-              {t('tuning:tabs.parameters')}
-            </TabsTrigger>
-            <TabsTrigger value="guide" className="h-8 rounded-lg px-4 text-xs font-semibold">
-              {t('tuning:tabs.guide')}
-            </TabsTrigger>
-          </TabsList>
+        <div className="flex flex-col gap-4">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!vm.connected || !vm.snapshot || busy}
+              onClick={() => void onImportPreset()}
+            >
+              <FileUp className="size-3.5" />
+              {t('tuning:actions.importPreset')}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!vm.connected || busy}
+              onClick={() => void vm.exportPreset()}
+            >
+              <FileDown className="size-3.5" />
+              {t('tuning:actions.export')}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!vm.connected || !vm.snapshot || busy || !vm.snapshot.modelSupported}
+              title={vm.snapshot && !vm.snapshot.modelSupported ? t('tuning:model.unsupported') : undefined}
+              onClick={() => void onImportHyy()}
+            >
+              <FileUp className="size-3.5" />
+              {t('tuning:actions.importHyy')}
+            </Button>
+            <div className="flex-1" />
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!vm.connected || busy || !armDisabled}
+              title={!armDisabled ? t('tuning:status.flashNeedsDisabled') : undefined}
+              onClick={() => setConfirm('saveFlash')}
+            >
+              <Download className="size-3.5" />
+              {t('tuning:actions.saveFlash')}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!vm.connected || busy || !armDisabled}
+              title={!armDisabled ? t('tuning:status.flashNeedsDisabled') : undefined}
+              onClick={() => setConfirm('factory')}
+            >
+              <RotateCcw className="size-3.5" />
+              {t('tuning:actions.restoreFactory')}
+            </Button>
+          </div>
 
-          <TabsContent value="parameters" className="flex flex-col gap-4 focus-visible:outline-none">
-            <div className="flex flex-wrap items-center gap-2">
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={!vm.connected || !vm.snapshot || busy}
-                onClick={() => void onImportPreset()}
-              >
-                <FileUp className="size-3.5" />
-                {t('tuning:actions.importPreset')}
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={!vm.connected || busy}
-                onClick={() => void vm.exportPreset()}
-              >
-                <FileDown className="size-3.5" />
-                {t('tuning:actions.export')}
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={!vm.connected || !vm.snapshot || busy || !vm.snapshot.modelSupported}
-                title={vm.snapshot && !vm.snapshot.modelSupported ? t('tuning:model.unsupported') : undefined}
-                onClick={() => void onImportHyy()}
-              >
-                <FileUp className="size-3.5" />
-                {t('tuning:actions.importHyy')}
-              </Button>
-              <div className="flex-1" />
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={!vm.connected || busy || !armDisabled}
-                title={!armDisabled ? t('tuning:status.flashNeedsDisabled') : undefined}
-                onClick={() => setConfirm('saveFlash')}
-              >
-                <Download className="size-3.5" />
-                {t('tuning:actions.saveFlash')}
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={!vm.connected || busy || !armDisabled}
-                title={!armDisabled ? t('tuning:status.flashNeedsDisabled') : undefined}
-                onClick={() => setConfirm('factory')}
-              >
-                <RotateCcw className="size-3.5" />
-                {t('tuning:actions.restoreFactory')}
-              </Button>
-            </div>
+          <div className="flex flex-col gap-1">
+            <p className="text-xs text-muted-foreground">{statusLine}</p>
+            {vm.connected && vm.enabled ? (
+              <p className="text-xs text-amber-700 dark:text-amber-400">
+                {t('tuning:status.enabledWarning')}
+              </p>
+            ) : null}
+            {vm.connected && !vm.stateKnown && vm.snapshot ? (
+              <p className="text-xs text-amber-700 dark:text-amber-400">
+                {t('tuning:status.stateUnknown')}
+              </p>
+            ) : null}
+          </div>
 
-            <div className="flex flex-col gap-1">
-              <p className="text-xs text-muted-foreground">{statusLine}</p>
-              {vm.connected && vm.enabled ? (
-                <p className="text-xs text-amber-700 dark:text-amber-400">
-                  {t('tuning:status.enabledWarning')}
-                </p>
-              ) : null}
-              {vm.connected && !vm.stateKnown && vm.snapshot ? (
-                <p className="text-xs text-amber-700 dark:text-amber-400">
-                  {t('tuning:status.stateUnknown')}
-                </p>
-              ) : null}
-            </div>
-
-            {vm.catalogError ? (
-              <Card className="rounded-[0.875rem] p-5 text-sm text-destructive">
-                {t('tuning:guide.loadFailed', { message: vm.catalogError })}
+          {vm.catalogError ? (
+            <Card className="rounded-[0.875rem] p-5 text-sm text-destructive">
+              {t('tuning:status.catalogFailed', { message: vm.catalogError })}
+            </Card>
+          ) : !catalog ? (
+            <Card className="rounded-[0.875rem] p-5 text-sm text-muted-foreground">
+              {t('tuning:status.catalogLoading')}
+            </Card>
+          ) : !vm.snapshot ? (
+            <Card className="rounded-[0.875rem] p-5 text-sm text-muted-foreground">
+              {vm.readError ? (
+                <span className="text-destructive">{vm.readError}</span>
+              ) : vm.connected && !vm.loading ? (
+                <div className="flex flex-col items-start gap-3">
+                  <span>{t('tuning:status.notRead')}</span>
+                  <Button size="sm" variant="outline" onClick={() => void vm.refresh()}>
+                    <RefreshCw className="size-3.5" />
+                    {t('tuning:actions.refresh')}
+                  </Button>
+                </div>
+              ) : (
+                t('tuning:status.loading')
+              )}
+            </Card>
+          ) : (
+            <>
+              {/* ---------------- Joint parameters ---------------- */}
+              <Card className="flex flex-col gap-3 rounded-[0.875rem] p-5">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <h2 className="text-sm font-bold text-foreground">
+                    {t('tuning:diff.sectionJoints')}
+                  </h2>
+                  <span className="text-[11px] text-muted-foreground">
+                    {t('tuning:status.legend')}
+                  </span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[900px] text-xs">
+                    <thead className="text-[0.75rem] text-muted-foreground">
+                      <tr>
+                        <th className="w-64 py-1 pr-2 text-left font-medium">
+                          {t('tuning:table.param')}
+                        </th>
+                        {Array.from({ length: catalog.numJoints }, (_, j) => (
+                          <th key={j} className="py-1 px-0.5 text-center font-medium whitespace-nowrap">
+                            {t('tuning:table.jointName', { n: j + 1 })}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {vm.visibleJointParams.map((p) => {
+                        const rowRange = jointRowRange(t, catalog, p)
+                        const rowTooltip = t('tuning:table.tooltip', {
+                          role: localized(p.role, lang),
+                          hint: localized(p.hint, lang),
+                          detail: localized(p.detail, lang),
+                          range: rowRange,
+                          write: writePortText(t, p),
+                        })
+                        return (
+                          <tr key={p.key} className="border-t align-top">
+                            <td className="py-1 pr-2">
+                              <div className="flex items-center gap-1" title={rowTooltip}>
+                                <span className="text-[0.75rem] font-medium text-foreground">
+                                  {localized(p.label, lang)}
+                                </span>
+                                {p.safety ? (
+                                  <AlertTriangle className="size-3 flex-none text-amber-600" />
+                                ) : null}
+                              </div>
+                              <div className="text-[10px] text-muted-foreground">
+                                {rowRange}
+                              </div>
+                            </td>
+                            {Array.from({ length: catalog.numJoints }, (_, j) => {
+                              if (j >= vm.readableJoints) {
+                                return (
+                                  <td
+                                    key={j}
+                                    className="py-1 px-0.5 text-center text-muted-foreground"
+                                    title={t('tuning:table.readOnlyJoint')}
+                                  >
+                                    —
+                                  </td>
+                                )
+                              }
+                              const label = `J${j + 1}.${p.key}`
+                              const cell = vm.jointCells[label]
+                              if (!cell) return <td key={j} />
+                              const cellTooltip = t('tuning:table.tooltip', {
+                                role: localized(p.role, lang),
+                                hint: localized(p.hint, lang),
+                                detail: localized(p.detail, lang),
+                                range: t('tuning:table.range', {
+                                  lo: num(p.lo),
+                                  hi: num(effectiveJointHi(catalog, p, j)),
+                                  unit: p.unit,
+                                }),
+                                write: writePortText(t, p),
+                              })
+                              return (
+                                <td key={j} className="py-1 px-0.5 align-top">
+                                  <CellInput
+                                    cell={cell}
+                                    disabled={!canEdit}
+                                    onChange={(raw) => vm.setEdit(label, raw)}
+                                    tooltip={cellTooltip}
+                                    ariaLabel={label}
+                                  />
+                                </td>
+                              )
+                            })}
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                <p className="text-[11px] text-muted-foreground">{t('tuning:table.jointHint')}</p>
               </Card>
-            ) : !catalog ? (
-              <Card className="rounded-[0.875rem] p-5 text-sm text-muted-foreground">
-                {t('tuning:guide.loading')}
+
+              {/* ---------------- Global parameters ---------------- */}
+              <Card className="flex flex-col gap-3 rounded-[0.875rem] p-5">
+                <div>
+                  <h2 className="text-sm font-bold text-foreground">
+                    {t('tuning:global.title')}
+                  </h2>
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    {t('tuning:global.desc')}
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+                  {vm.visibleGlobals.map((gp) => (
+                    <GlobalField
+                      key={gp.key}
+                      gp={gp}
+                      cells={vm.globalCells}
+                      disabled={!canEdit}
+                      onEdit={vm.setEdit}
+                    />
+                  ))}
+                </div>
               </Card>
-            ) : !vm.snapshot ? (
-              <Card className="rounded-[0.875rem] p-5 text-sm text-muted-foreground">
-                {vm.readError ? (
-                  <span className="text-destructive">{vm.readError}</span>
-                ) : vm.connected && !vm.loading ? (
-                  <div className="flex flex-col items-start gap-3">
-                    <span>{t('tuning:status.notRead')}</span>
-                    <Button size="sm" variant="outline" onClick={() => void vm.refresh()}>
-                      <RefreshCw className="size-3.5" />
-                      {t('tuning:actions.refresh')}
-                    </Button>
-                  </div>
+
+              {/* ---------------- ff_mask ---------------- */}
+              <Card className="flex flex-col gap-3 rounded-[0.875rem] p-5">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <h2 className="text-sm font-bold text-foreground">{t('tuning:ff.title')}</h2>
+                  <span
+                    className={cn(
+                      'font-mono text-xs tabular-nums',
+                      vm.maskChanged ? 'font-semibold text-amber-700 dark:text-amber-400' : 'text-muted-foreground',
+                    )}
+                  >
+                    {t('tuning:ff.current', {
+                      mask: vm.maskValue,
+                      hex: vm.maskValue.toString(16).toUpperCase(),
+                    })}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {catalog.ffBits.map((bit) => {
+                    const on = (vm.maskValue & (1 << bit.bit)) !== 0
+                    const short = t(`tuning:ff.short.${bit.name}`)
+                    return (
+                      <label
+                        key={bit.bit}
+                        title={localized(bit.detail, lang)}
+                        className={cn(
+                          'flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-xs transition-colors',
+                          on ? 'border-primary/50 bg-muted/60' : 'border-input',
+                          !canEdit && 'cursor-not-allowed opacity-60',
+                        )}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={on}
+                          disabled={!canEdit}
+                          onChange={() => vm.toggleFfBit(bit.bit)}
+                          className="size-3.5 accent-primary"
+                        />
+                        <span className="font-mono font-semibold">{short}</span>
+                        <span>{localized(bit.label, lang)}</span>
+                      </label>
+                    )
+                  })}
+                </div>
+                {vm.maskFailure ? (
+                  <p className="text-xs text-destructive">
+                    {t('tuning:ff.writeFailed', {
+                      message: firmwareCodeText(t, vm.maskFailure.code),
+                    })}
+                  </p>
+                ) : null}
+              </Card>
+
+              {/* ---------------- Motion limits ---------------- */}
+              <Card className="flex flex-col gap-3 rounded-[0.875rem] p-5">
+                <div>
+                  <h2 className="text-sm font-bold text-foreground">
+                    {t('tuning:motion.title')}
+                  </h2>
+                  <p className="mt-0.5 text-xs text-muted-foreground">
+                    {t('tuning:motion.ramOnly')}
+                  </p>
+                </div>
+                {!vm.snapshot.motion.supported ? (
+                  <p className="text-xs text-muted-foreground">{t('tuning:motion.unsupported')}</p>
                 ) : (
-                  t('tuning:status.loading')
-                )}
-              </Card>
-            ) : (
-              <>
-                {/* ---------------- Joint parameters ---------------- */}
-                <Card className="flex flex-col gap-3 rounded-[0.875rem] p-5">
-                  <div className="flex flex-wrap items-baseline justify-between gap-2">
-                    <h2 className="text-sm font-bold text-foreground">
-                      {t('tuning:diff.sectionJoints')}
-                    </h2>
-                    <span className="text-[11px] text-muted-foreground">
-                      {t('tuning:status.legend')}
-                    </span>
-                  </div>
                   <div className="overflow-x-auto">
                     <table className="w-full min-w-[900px] text-xs">
                       <thead className="text-[0.75rem] text-muted-foreground">
@@ -571,317 +731,84 @@ export function TuningPage() {
                         </tr>
                       </thead>
                       <tbody>
-                        {vm.visibleJointParams.map((p) => {
-                          const rowRange = jointRowRange(t, catalog, p)
-                          const rowTooltip = t('tuning:table.tooltip', {
-                            role: localized(p.role, lang),
-                            hint: localized(p.hint, lang),
-                            detail: localized(p.detail, lang),
-                            range: rowRange,
-                            write: writePortText(t, p),
-                          })
-                          return (
-                            <tr key={p.key} className="border-t align-top">
-                              <td className="py-1 pr-2">
-                                <div className="flex items-center gap-1" title={rowTooltip}>
-                                  <span className="text-[0.75rem] font-medium text-foreground">
-                                    {localized(p.label, lang)}
-                                  </span>
-                                  {p.safety ? (
-                                    <AlertTriangle className="size-3 flex-none text-amber-600" />
-                                  ) : null}
-                                </div>
-                                <div className="text-[10px] text-muted-foreground">
-                                  {rowRange}
-                                </div>
-                              </td>
-                              {Array.from({ length: catalog.numJoints }, (_, j) => {
-                                if (j >= vm.readableJoints) {
-                                  return (
-                                    <td
-                                      key={j}
-                                      className="py-1 px-0.5 text-center text-muted-foreground"
-                                      title={t('tuning:table.readOnlyJoint')}
-                                    >
-                                      —
-                                    </td>
-                                  )
-                                }
-                                const label = `J${j + 1}.${p.key}`
-                                const cell = vm.jointCells[label]
-                                if (!cell) return <td key={j} />
-                                const cellTooltip = t('tuning:table.tooltip', {
-                                  role: localized(p.role, lang),
-                                  hint: localized(p.hint, lang),
-                                  detail: localized(p.detail, lang),
-                                  range: t('tuning:table.range', {
-                                    lo: num(p.lo),
-                                    hi: num(effectiveJointHi(catalog, p, j)),
-                                    unit: p.unit,
-                                  }),
-                                  write: writePortText(t, p),
-                                })
+                        {catalog.motion.map((mp) => (
+                          <tr key={mp.key} className="border-t align-top">
+                            <td className="py-1 pr-2">
+                              <div
+                                className="text-[0.75rem] font-medium text-foreground"
+                                title={localized(mp.hint, lang)}
+                              >
+                                {localized(mp.label, lang)}
+                              </div>
+                              <div className="text-[10px] text-muted-foreground">
+                                {motionRowRange(t, mp)}
+                              </div>
+                            </td>
+                            {Array.from({ length: catalog.numJoints }, (_, j) => {
+                              if (j >= vm.readableJoints) {
                                 return (
-                                  <td key={j} className="py-1 px-0.5 align-top">
-                                    <CellInput
-                                      cell={cell}
-                                      disabled={!canEdit}
-                                      onChange={(raw) => vm.setEdit(label, raw)}
-                                      tooltip={cellTooltip}
-                                      ariaLabel={label}
-                                    />
+                                  <td
+                                    key={j}
+                                    className="py-1 px-0.5 text-center text-muted-foreground"
+                                    title={t('tuning:table.readOnlyJoint')}
+                                  >
+                                    —
                                   </td>
                                 )
-                              })}
-                            </tr>
-                          )
-                        })}
+                              }
+                              const label = `motion.J${j + 1}.${mp.key}`
+                              const cell = vm.motionCells[label]
+                              if (!cell) return <td key={j} />
+                              return (
+                                <td key={j} className="py-1 px-0.5 align-top">
+                                  <CellInput
+                                    cell={cell}
+                                    disabled={!canEdit}
+                                    onChange={(raw) => vm.setEdit(label, raw)}
+                                    tooltip={`${localized(mp.hint, lang)} · ${motionRangeText(t, mp, j)}`}
+                                    ariaLabel={label}
+                                  />
+                                </td>
+                              )
+                            })}
+                          </tr>
+                        ))}
                       </tbody>
                     </table>
                   </div>
-                  <p className="text-[11px] text-muted-foreground">{t('tuning:table.jointHint')}</p>
-                </Card>
+                )}
+              </Card>
 
-                {/* ---------------- Global parameters ---------------- */}
-                <Card className="flex flex-col gap-3 rounded-[0.875rem] p-5">
-                  <div>
-                    <h2 className="text-sm font-bold text-foreground">
-                      {t('tuning:global.title')}
-                    </h2>
-                    <p className="mt-0.5 text-xs text-muted-foreground">
-                      {t('tuning:global.desc')}
-                    </p>
-                  </div>
-                  <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-                    {vm.visibleGlobals.map((gp) => (
-                      <GlobalField
-                        key={gp.key}
-                        gp={gp}
-                        cells={vm.globalCells}
-                        disabled={!canEdit}
-                        onEdit={vm.setEdit}
-                      />
-                    ))}
-                  </div>
-                </Card>
-
-                {/* ---------------- ff_mask ---------------- */}
-                <Card className="flex flex-col gap-3 rounded-[0.875rem] p-5">
-                  <div className="flex flex-wrap items-baseline justify-between gap-2">
-                    <h2 className="text-sm font-bold text-foreground">{t('tuning:ff.title')}</h2>
-                    <span
-                      className={cn(
-                        'font-mono text-xs tabular-nums',
-                        vm.maskChanged ? 'font-semibold text-amber-700 dark:text-amber-400' : 'text-muted-foreground',
-                      )}
-                    >
-                      {t('tuning:ff.current', {
-                        mask: vm.maskValue,
-                        hex: vm.maskValue.toString(16).toUpperCase(),
-                      })}
+              {vm.changedCount > 0 || vm.hasValidationErrors ? (
+                <div className="sticky bottom-0 z-10">
+                  <Card className="flex flex-row flex-wrap items-center gap-2 rounded-[0.875rem] bg-card px-4 py-2.5 shadow-md">
+                    <span className="text-xs text-muted-foreground tabular-nums">
+                      {vm.hasValidationErrors
+                        ? t('tuning:toast.fixErrors')
+                        : t('tuning:status.unsaved', { count: vm.changedCount })}
                     </span>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {catalog.ffBits.map((bit) => {
-                      const on = (vm.maskValue & (1 << bit.bit)) !== 0
-                      const short = t(`tuning:ff.short.${bit.name}`)
-                      return (
-                        <label
-                          key={bit.bit}
-                          title={localized(bit.detail, lang)}
-                          className={cn(
-                            'flex cursor-pointer items-center gap-1.5 rounded-md border px-2 py-1 text-xs transition-colors',
-                            on ? 'border-primary/50 bg-muted/60' : 'border-input',
-                            !canEdit && 'cursor-not-allowed opacity-60',
-                          )}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={on}
-                            disabled={!canEdit}
-                            onChange={() => vm.toggleFfBit(bit.bit)}
-                            className="size-3.5 accent-primary"
-                          />
-                          <span className="font-mono font-semibold">{short}</span>
-                          <span>{localized(bit.label, lang)}</span>
-                        </label>
-                      )
-                    })}
-                  </div>
-                  {vm.maskFailure ? (
-                    <p className="text-xs text-destructive">
-                      {t('tuning:ff.writeFailed', {
-                        message: firmwareCodeText(t, vm.maskFailure.code),
-                      })}
-                    </p>
-                  ) : null}
-                </Card>
-
-                {/* ---------------- Motion limits ---------------- */}
-                <Card className="flex flex-col gap-3 rounded-[0.875rem] p-5">
-                  <div>
-                    <h2 className="text-sm font-bold text-foreground">
-                      {t('tuning:motion.title')}
-                    </h2>
-                    <p className="mt-0.5 text-xs text-muted-foreground">
-                      {t('tuning:motion.ramOnly')}
-                    </p>
-                  </div>
-                  {!vm.snapshot.motion.supported ? (
-                    <p className="text-xs text-muted-foreground">{t('tuning:motion.unsupported')}</p>
-                  ) : (
-                    <div className="overflow-x-auto">
-                      <table className="w-full min-w-[900px] text-xs">
-                        <thead className="text-[0.75rem] text-muted-foreground">
-                          <tr>
-                            <th className="w-64 py-1 pr-2 text-left font-medium">
-                              {t('tuning:table.param')}
-                            </th>
-                            {Array.from({ length: catalog.numJoints }, (_, j) => (
-                              <th key={j} className="py-1 px-0.5 text-center font-medium whitespace-nowrap">
-                                {t('tuning:table.jointName', { n: j + 1 })}
-                              </th>
-                            ))}
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {catalog.motion.map((mp) => (
-                            <tr key={mp.key} className="border-t align-top">
-                              <td className="py-1 pr-2">
-                                <div
-                                  className="text-[0.75rem] font-medium text-foreground"
-                                  title={localized(mp.hint, lang)}
-                                >
-                                  {localized(mp.label, lang)}
-                                </div>
-                                <div className="text-[10px] text-muted-foreground">
-                                  {motionRowRange(t, mp)}
-                                </div>
-                              </td>
-                              {Array.from({ length: catalog.numJoints }, (_, j) => {
-                                if (j >= vm.readableJoints) {
-                                  return (
-                                    <td
-                                      key={j}
-                                      className="py-1 px-0.5 text-center text-muted-foreground"
-                                      title={t('tuning:table.readOnlyJoint')}
-                                    >
-                                      —
-                                    </td>
-                                  )
-                                }
-                                const label = `motion.J${j + 1}.${mp.key}`
-                                const cell = vm.motionCells[label]
-                                if (!cell) return <td key={j} />
-                                return (
-                                  <td key={j} className="py-1 px-0.5 align-top">
-                                    <CellInput
-                                      cell={cell}
-                                      disabled={!canEdit}
-                                      onChange={(raw) => vm.setEdit(label, raw)}
-                                      tooltip={`${localized(mp.hint, lang)} · ${motionRangeText(t, mp, j)}`}
-                                      ariaLabel={label}
-                                    />
-                                  </td>
-                                )
-                              })}
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </Card>
-
-                {/* ---------------- Dynamics model ---------------- */}
-                <Card className="flex flex-col gap-3 rounded-[0.875rem] p-5">
-                  <h2 className="text-sm font-bold text-foreground">{t('tuning:model.title')}</h2>
-                  {!vm.snapshot.modelSupported ? (
-                    <p className="text-xs text-muted-foreground">{t('tuning:model.unsupported')}</p>
-                  ) : !vm.snapshot.model ? (
-                    <p className="text-xs text-muted-foreground">{t('tuning:model.unreadable')}</p>
-                  ) : (
-                    <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <Badge variant={vm.snapshot.model.status.override ? 'default' : 'outline'}>
-                        {vm.snapshot.model.status.override
-                          ? t('tuning:model.imported')
-                          : t('tuning:model.factory')}
-                      </Badge>
-                      {vm.snapshot.model.status.staged_mask ? (
-                        <span className="font-mono text-muted-foreground">
-                          {t('tuning:model.staged', {
-                            mask: vm.snapshot.model.status.staged_mask.toString(16).toUpperCase().padStart(3, '0'),
-                          })}
-                        </span>
-                      ) : null}
-                      {vm.snapshot.model.status.dirty ? (
-                        <span className="text-amber-700 dark:text-amber-400">
-                          {t('tuning:model.unsaved')}
-                        </span>
-                      ) : null}
-                    </div>
-                  )}
-                  {vm.snapshot.modelSupported ? (
-                    <div>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={!vm.connected || busy || !armDisabled || !vm.snapshot.model}
-                        title={!armDisabled ? t('tuning:gate.mustDisable') : undefined}
-                        onClick={() => setConfirm('revertModel')}
-                      >
-                        <Undo2 className="size-3.5" />
-                        {t('tuning:model.revert')}
-                      </Button>
-                    </div>
-                  ) : null}
-                </Card>
-
-                {vm.changedCount > 0 || vm.hasValidationErrors ? (
-                  <div className="sticky bottom-0 z-10">
-                    <Card className="flex flex-row flex-wrap items-center gap-2 rounded-[0.875rem] bg-card px-4 py-2.5 shadow-md">
-                      <span className="text-xs text-muted-foreground tabular-nums">
-                        {vm.hasValidationErrors
-                          ? t('tuning:toast.fixErrors')
-                          : t('tuning:status.unsaved', { count: vm.changedCount })}
-                      </span>
-                      <div className="flex-1" />
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={busy}
-                        onClick={vm.clearEdits}
-                      >
-                        {t('tuning:actions.discard')}
-                      </Button>
-                      <Button
-                        size="sm"
-                        disabled={vm.changedCount === 0 || vm.hasValidationErrors || !canEdit}
-                        onClick={() => setShowApplyDiff(true)}
-                      >
-                        {t('tuning:actions.apply')}
-                      </Button>
-                    </Card>
-                  </div>
-                ) : null}
-              </>
-            )}
-          </TabsContent>
-
-          <TabsContent value="guide" className="focus-visible:outline-none">
-            {vm.catalogError ? (
-              <Card className="rounded-[0.875rem] p-5 text-sm text-destructive">
-                {t('tuning:guide.loadFailed', { message: vm.catalogError })}
-              </Card>
-            ) : catalog ? (
-              <TuningGuideView catalog={catalog} />
-            ) : (
-              <Card className="rounded-[0.875rem] p-5 text-sm text-muted-foreground">
-                {t('tuning:guide.loading')}
-              </Card>
-            )}
-          </TabsContent>
-        </Tabs>
+                    <div className="flex-1" />
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={busy}
+                      onClick={vm.clearEdits}
+                    >
+                      {t('tuning:actions.discard')}
+                    </Button>
+                    <Button
+                      size="sm"
+                      disabled={vm.changedCount === 0 || vm.hasValidationErrors || !canEdit}
+                      onClick={() => setShowApplyDiff(true)}
+                    >
+                      {t('tuning:actions.apply')}
+                    </Button>
+                  </Card>
+                </div>
+              ) : null}
+            </>
+          )}
+        </div>
       </div>
 
       <DiffDialog
@@ -1009,28 +936,6 @@ export function TuningPage() {
         }}
       >
         <p>{t('tuning:confirm.factoryBody')}</p>
-      </ConfirmDialog>
-
-      <ConfirmDialog
-        open={confirm === 'revertModel'}
-        title={t('tuning:model.revertTitle')}
-        confirmLabel={t('tuning:model.revert')}
-        cancelLabel={t('tuning:actions.cancel')}
-        destructive
-        defaultCancel
-        busy={vm.saving}
-        onCancel={() => setConfirm(null)}
-        onConfirm={() => {
-          setConfirm(null)
-          void vm.revertModel()
-        }}
-      >
-        <ul className="list-disc space-y-1 pl-5 text-xs">
-          <li>{t('tuning:model.revertWarning')}</li>
-          <li>{t('tuning:model.revertWarningFlash')}</li>
-          <li>{t('tuning:model.revertWarningSave')}</li>
-          <li>{t('tuning:model.revertWarningDisabled')}</li>
-        </ul>
       </ConfirmDialog>
 
       <HyyResultDialog

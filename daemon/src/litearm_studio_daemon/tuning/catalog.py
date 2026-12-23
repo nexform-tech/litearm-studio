@@ -36,7 +36,6 @@ GLOBAL_PARAMS: List[Dict[str, Any]] = list(DATA["globals"])
 JOINT_BY_KEY: Dict[str, Dict[str, Any]] = {p["key"]: p for p in JOINT_PARAMS}
 GLOBAL_BY_KEY: Dict[str, Dict[str, Any]] = {p["key"]: p for p in GLOBAL_PARAMS}
 MODEL: Dict[str, Any] = dict(DATA["model"])
-GUIDE: Dict[str, Any] = dict(DATA["guide"])
 
 JOINT_CTRL_KEYS = ("kp", "kd", "tau_max", "q_min", "q_max")
 JOINT_VEC_KEYS = [p["key"] for p in JOINT_PARAMS if p["kind"] == "vec"]
@@ -95,15 +94,15 @@ MOTION_KEYS = tuple(p["key"] for p in MOTION_PARAMS)
 MOTION_BY_KEY = {p["key"]: p for p in MOTION_PARAMS}
 
 SCALAR_KEYS = {
-    "fric_db", "wall_margin", "friction_slew", "payload_mass", "fric_v2_eps",
+    "fric_db", "wall_margin", "friction_slew", "fric_v2_eps",
     "drag_db", "wall_fw_kd", "hold_kp_gain",
     "watchdog_timeout_s", "fb_stale_s", "status_rate_hz",
 }
-ARRAY_KEYS = {"payload_com", "gravity"}
+ARRAY_KEYS: set[str] = set()
 
 
 def catalog_wire() -> Dict[str, Any]:
-    """The payload served to the UI: the full bilingual catalog + guide."""
+    """The payload served to the UI: the bilingual parameter catalog."""
     return {
         "numJoints": NUM_JOINTS,
         "ffAllMask": FF_ALL_MASK,
@@ -114,7 +113,6 @@ def catalog_wire() -> Dict[str, Any]:
         "globals": GLOBAL_PARAMS,
         "motion": MOTION_PARAMS,
         "model": MODEL,
-        "guide": GUIDE,
     }
 
 
