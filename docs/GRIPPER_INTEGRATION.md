@@ -565,9 +565,11 @@ behaviour. i18n assertions for the new namespace in both locales.
   fails the build: an artifact that silently ships without the gripper is worse
   than a build that stops.
 - The SDK is not on PyPI. Install it from a checkout the way `litearm` already is,
-  and pin the revision through the submodule pointer (currently `v1.3.1`), which
-  carries `LiteGrip.write_zero()` (CAN `0xFE`), named templates, and per-channel
-  calibration paths.
+  and pin the revision through the submodule pointer (currently `e206ea6` on
+  `test/device-validation-20261125`). The daemon reaches it through
+  `gripper/litegrip_compat.py`, an adapter that keeps the 1.x surface the backend
+  uses (`LiteGrip(config=...)`, `send_mit_frame`, `poll`, `write_zero`,
+  `open`/`close(progress=...)`) without modifying the SDK.
 - Linux only. `litegrip` needs `fcntl` and `PF_CAN`, so it is never imported at
   module scope: `gripper/backend/real.py` is imported inside `_make_backend`, the
   daemon's session import is guarded, and `__main__` builds no gripper session off
@@ -598,7 +600,7 @@ Three items, each with the check that closes it. None of them blocks P1 or P2.
 3. **Per-unit calibration files.** Confirm with the gripper's SDK owner whether a
    per-unit file ships with each gripper or whether the templates are the intended
    factory default. The implementation supports both; only the default differs.
-   The SDK revision is pinned through the submodule pointer (currently `v1.3.1`);
+   The SDK revision is pinned through the submodule pointer (currently `e206ea6`);
    if a per-unit file becomes the default,
    the resolution order in §5.3 does not change — only the file that ships.
 

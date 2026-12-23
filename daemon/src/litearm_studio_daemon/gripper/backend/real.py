@@ -1,5 +1,9 @@
 """The real backend: the LiteGrip SDK behind the same four primitives.
 
+The SDK is reached through :mod:`litearm_studio_daemon.gripper.litegrip_compat`,
+the adapter that presents the 1.x surface this backend was written against on
+top of the vendored 2.x SDK; the calls named below are that adapter's surface.
+
 The control path is ``send_mit_frame``, ``poll``, ``get_state(wait=False)`` and
 ``stop`` — one frame per tick, never a blocking loop — with **two** exceptions,
 :meth:`RealBackend.open_plain` and :meth:`RealBackend.close_plain`, which drive
@@ -7,7 +11,7 @@ the SDK's own ``open()`` and ``close()``.  Every other convenience method is
 deliberately unused, and the reasons are structural rather than stylistic (they
 are listed at length in :mod:`litearm_studio_daemon.gripper.backend`).  The one
 that matters most here: ``control_mit_stream`` has no abort hook of its own
-(``litegrip.protocols.can_bus.control_mit_stream``), so anything built on it cannot be interrupted — which rules
+(``litegrip.can.bus.CanBus.control_mit_stream``), so anything built on it cannot be interrupted — which rules
 out ``grasp``, ``goto``, ``move_to`` and ``move_at_speed`` for a console whose
 E-stop has to work inside one tick.  ``open`` and ``close`` are the exceptions
 only because they accept a ``progress`` callback, and the two ``*_plain``
@@ -42,7 +46,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable
 
-from litegrip import GripperConfig, LiteGrip, LiteGripError, describe_error
+from ..litegrip_compat import GripperConfig, LiteGrip, LiteGripError, describe_error
 
 from .. import calibration, constants
 from ..can_link import link_failure
