@@ -36,6 +36,8 @@ const ACTIONS: Record<string, string> = {
   'config.get': 'vr.get_config',
   'config.set': 'vr.set_config',
   'config.reset': 'vr.reset_config',
+  // 桥托管的进程：目前只给 /vr 页在 effector 启动失败后重试用。
+  'process.start': 'vr.start_processes',
 }
 
 /** daemon `vr_conn` 帧的连接信息。 */

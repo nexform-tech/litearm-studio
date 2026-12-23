@@ -54,7 +54,17 @@
     "guardOff": "兜底已关闭（桥侧 FALLBACK_ENABLED=0）：超过 {{ms}} ms 没有新帧也不会自动持位",
     "rearmHint": "需重新按一次右手 grip（松 → 按）才会恢复跟随",
     "recenterHint": "头显已重定位：跟踪坐标系变了。松开再按一次 grip，重新锚定后才会恢复跟随",
-    "sourceBridge": "数据源 · litearm-vr-bridge"
+    "sourceBridge": "数据源 · litearm-vr-bridge",
+    "gripperTitle": "末端夹爪",
+    "gripperNotConfigured": "桥未配置末端执行器：在「链路配置」里启用 machine.gripper 并重启桥。",
+    "gripperOtherEffector": "桥配置的末端设备是 {{kind}} 而不是夹爪，没有夹爪遥测可显示。",
+    "gripperEffectorDown": "桥的末端进程状态为 {{status}}，请查桥日志或点下方重试。",
+    "gripperRetryEffector": "启动末端进程",
+    "gripperServiceDown": "夹爪服务 {{remote}} 不可达：{{reason}}。请在桥主机启动 litearm-vr-follow/run_gripper_server.sh。",
+    "gripperNoReason": "无响应",
+    "gripperServiceConnected": "夹爪服务已连接（{{device}}）。",
+    "gripperServiceWaiting": "等待桥上报夹爪状态（开始遥操后由桥拉起汇总服务）。",
+    "gripperControlledByHeadset": "夹爪由头显扳机经桥驱动；本页不提供开合按钮。"
   },
   "load": {
     "title": "电机负载",
@@ -111,7 +121,8 @@
     "actionFailedTitle": "桥拒绝了这次动作",
     "notStarted": "遥操尚未开始 —— 点“开始遥操”才会拉起 teleop 与跟随服务。",
     "armHeldTitle": "机械臂正被占用",
-    "takeoverAndStart": "接管并开始遥操"
+    "takeoverAndStart": "接管并开始遥操",
+    "gripperHeldTitle": "夹爪正被占用"
   },
   "manifest": {
     "title": "臂映射",

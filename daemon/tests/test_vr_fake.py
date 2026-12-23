@@ -465,3 +465,12 @@ def _drain_until_res(ws: Any, frame: dict) -> Optional[dict]:
             assert receipt["result"]["applied"] == ["armB"]
             return got
     raise AssertionError("没有等到 res 帧")
+
+
+def test_process_start_restarts_the_effector(fake: FakeVrSession) -> None:
+    """`/vr` 页的「启动末端进程」走桥的 `process.start`：effector 状态跟着翻。"""
+    assert fake.state("armA")["effector"]["status"] == "stopped"
+    receipt = fake.execute("vr.start_processes", {"processes": ["effector"]})
+    assert receipt["ok"] is True and receipt["code"] == "process_started"
+    assert fake.state("armA")["effector"]["status"] == "running"
+    assert fake.state("armA")["processes"]["effector"] == "running"

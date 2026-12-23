@@ -168,6 +168,22 @@ export type VrLinkSnapshot = {
    */
   q: number[] | null
 
+  // ── 末端执行器 / 夹爪（桥的 effector 段 + 上游 vr_grip）──
+  /** 桥当前配置的末端类型：gripper / hand / 自定义 / none；空串 = 这版桥没报 */
+  effectorKind: string
+  /** 桥是否托管独立 effector 进程 */
+  effectorManaged: boolean
+  /** 桥报的 effector 进程状态（running / stopped / crashed / disabled…） */
+  effectorStatus: string
+  /** 末端设备远端地址（夹爪服务 host:port） */
+  effectorRemote: string
+  /** 最近一帧 vr_grip 是否 connected；null = 还没收到过 */
+  gripperServiceConnected: boolean | null
+  /** vr_grip 报的链路错误（如 gripper_server 未启动时的 Connection refused） */
+  gripperServiceError: string | null
+  /** vr_grip 报的设备口（can0） */
+  gripperServiceDevice: string
+
   // ── 归属 ──
   /** 谁在控臂：vr / console / none（DESIGN 6.5） */
   owner: string

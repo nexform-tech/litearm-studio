@@ -488,6 +488,10 @@ class Daemon:
         #: 桥可用且没被手动接管时, 机械臂串口归桥 —— 手动连接必须先显式接管。
         self._vr_reserved = bool(vr_owns_serial)
         self._vr_connected = False
+        #: zenoh 线程按快照补登记夹爪，与命令线程的 takeover 共用这把锁。
+        self._vr_claim_lock = threading.Lock()
+        #: 启动时本机枚举到的机械臂 —— 桥快照还没到的时候先按它预占。
+        self._vr_discovered_arms: List[ownership.Device] = []
         #: VR 连接态的重播任务 (见 `_vr_conn_loop`) —— 只有起了 VR 通道才起。
         self.vr_conn_task: Optional[asyncio.Task] = None
         if vr is not None:
@@ -607,16 +611,55 @@ class Daemon:
         self.broadcast_threadsafe(ownership_frame(snapshot))
 
     # ------------------------------------------------------------ VR 持有者与租约
+    def _desired_vr_devices(self) -> List[ownership.Device]:
+        """VR 应持有的设备：桥快照里的臂/夹爪 + 启动时本机枚举到的机械臂。"""
+        devices = self._vr_devices_from_snapshots()
+        seen = {dev.id for dev in devices}
+        for dev in self._vr_discovered_arms:
+            if dev.id not in seen:
+                seen.add(dev.id)
+                devices.append(dev)
+        return devices
+
     def _preclaim_vr_devices(self) -> None:
-        """桥可用: 把本机枚举到的机械臂登记为 VR 持有 (daemon 代表桥)。"""
-        devices = self._discovered_arm_devices()
+        """桥可用: 把本机枚举到的机械臂以及桥快照里认到的夹爪登记为 VR 持有。"""
+        self._vr_discovered_arms = self._discovered_arm_devices()
+        devices = self._desired_vr_devices()
         if not devices:
             return
         try:
-            self._vr_lease = self.ownership.claim(
-                ownership.VR, ownership.EXCLUSIVE, devices)
+            with self._vr_claim_lock:
+                self._vr_lease = self.ownership.claim(
+                    ownership.VR, ownership.EXCLUSIVE, devices)
         except Exception:  # noqa: BLE001 - 已被别处占用就保持现状
-            log.warning("启动时登记 VR 机械臂租约失败", exc_info=True)
+            log.warning("启动时登记 VR 设备租约失败", exc_info=True)
+
+    def _sync_vr_devices_from_snapshot(self) -> None:
+        """收到桥快照后把新认到的设备（尤其是夹爪 CAN 口）补进 VR 租约。
+
+        启动时 `_preclaim_vr_devices` 可能早于桥的首个快照，只能先占本机枚举到的
+        机械臂；夹爪 CAN 口只在桥快照的 `arm.gripper` 里。预占它才能让手动夹爪页在
+        遥操前就看到 VR 占用 —— CAN 没有内核级独占，不预占两边会静默抢同一只夹爪。
+        """
+        if self.vr is None or bool(getattr(self.session, "fake", False)):
+            return
+        devices = self._desired_vr_devices()
+        if not devices:
+            return
+        desired = {dev.id for dev in devices}
+        with self._vr_claim_lock:
+            if self._vr_lease is not None and set(self._vr_lease.devices) == desired:
+                return
+            try:
+                lease = self.ownership.claim(
+                    ownership.VR, ownership.EXCLUSIVE, devices)
+            except Exception as exc:  # noqa: BLE001 - 冲突由所有权帧呈现
+                log.debug("补登记 VR 设备租约失败: %s", exc)
+                return
+            old, self._vr_lease = self._vr_lease, lease
+            if old is not None and old.id != lease.id:
+                self.ownership.release(old)
+        self._vr_reserved = True
 
     def _discovered_arm_devices(self) -> List[ownership.Device]:
         found: List[ownership.Device] = []
@@ -666,13 +709,17 @@ class Daemon:
         if bool(getattr(self.session, "fake", False)):
             devices = [ownership.arm_device("fake", "fake")]
         else:
-            devices = (self._vr_devices_from_snapshots()
-                       or self._discovered_arm_devices())
+            if not self._vr_discovered_arms:
+                self._vr_discovered_arms = self._discovered_arm_devices()
+            devices = self._desired_vr_devices()
         if not devices:
             return None
-        lease = self.ownership.claim(
-            ownership.VR, ownership.EXCLUSIVE, devices, takeover=takeover)
-        self._vr_lease = lease
+        with self._vr_claim_lock:
+            lease = self.ownership.claim(
+                ownership.VR, ownership.EXCLUSIVE, devices, takeover=takeover)
+            old, self._vr_lease = self._vr_lease, lease
+            if old is not None and old.id != lease.id:
+                self.ownership.release(old)
         self._vr_reserved = True
         return lease
 
@@ -695,8 +742,31 @@ class Daemon:
             status["bridge"] = self.bridge_status.get("state")
         return status
 
+    def _vr_bridge_processes_stopped(self) -> bool:
+        """桥快照里的受管进程是否都已停下。
+
+        CAN raw socket 没有内核级独占（多个进程可以同时 bind），释放夹爪 CAN 时
+        不能像串口那样靠 flock 探测；以桥托管的进程（follow / effector / teleop /
+        status_aggregator）都退出为准，避免交接后桥的末端节点还在往总线上发帧。
+        """
+        if self.vr is None:
+            return True
+        for snap in self.vr.snapshots().values():
+            if not isinstance(snap, dict):
+                continue
+            processes = snap.get("processes")
+            if isinstance(processes, dict) and any(
+                    isinstance(state, str) and state == "running"
+                    for state in processes.values()):
+                return False
+            effector = snap.get("effector")
+            if isinstance(effector, dict) and effector.get("status") == "running":
+                return False
+        return True
+
     def _vr_release_devices(self, devices: Sequence[str]) -> bool:
-        """停掉桥托管的进程并等它们真正放下串口; 返回设备是否已释放。"""
+        """停掉桥托管的进程并等它们真正放下串口 / CAN; 返回设备是否已释放。"""
+        bridge_unreachable = False
         if self.vr is not None:
             names: List[str] = []
             for snap in self.vr.snapshots().values():
@@ -709,21 +779,31 @@ class Daemon:
                 try:
                     self.vr.execute("vr.stop_processes", {"processes": names})
                 except VrBridgeUnreachableError:
-                    log.info("释放 VR 设备时桥不可达 (串口应已释放)")
-                except Exception:  # noqa: BLE001 - 停进程失败仍以串口可开为准
+                    bridge_unreachable = True
+                    log.info("释放 VR 设备时桥不可达 (设备应已释放)")
+                except Exception:  # noqa: BLE001 - 停进程失败仍以设备可开为准
                     log.warning("停止 VR 桥托管的进程失败", exc_info=True)
         addresses: List[str] = []
+        needs_can = False
         for entry in self.ownership.snapshot().get("devices", []):
-            if entry.get("id") in devices and entry.get("kind") == ownership.ARM:
+            if entry.get("id") not in devices:
+                continue
+            kind = entry.get("kind")
+            if kind == ownership.ARM:
                 addr = entry.get("address")
                 if isinstance(addr, str) and addr:
                     addresses.append(addr)
-        if not addresses:
+            elif kind == ownership.GRIPPER:
+                needs_can = True
+        if not addresses and not needs_can:
             self._vr_reserved = False
             return True
         deadline = time.monotonic() + ownership.CLOSE_TIMEOUT_S
         while time.monotonic() < deadline:
-            if all(_serial_claimable(addr) for addr in addresses):
+            serial_ready = all(_serial_claimable(addr) for addr in addresses)
+            can_ready = (not needs_can or bridge_unreachable
+                         or self._vr_bridge_processes_stopped())
+            if serial_ready and can_ready:
                 self._vr_reserved = False
                 return True
             time.sleep(0.1)
@@ -739,20 +819,22 @@ class Daemon:
             else:
                 was_connected, self._vr_connected = self._vr_connected, False
                 if was_connected and self._vr_lease is not None:
-                    lease, self._vr_lease = self._vr_lease, None
-                    self.ownership.release(
-                        lease, abnormal=("crash", "VR 桥连接中断, 设备状态未知"))
+                    with self._vr_claim_lock:
+                        lease, self._vr_lease = self._vr_lease, None
+                        self.ownership.release(
+                            lease, abnormal=("crash", "VR 桥连接中断, 设备状态未知"))
                     self._vr_link_cmd = None
-        elif kind == "vr_state" and self._vr_lease is None:
-            # 桥在别处被打开 (例如命令行 `--ctl up`): 补登记 VR 租约。
+        elif kind == "vr_state":
+            # 快照到得比预占晚时补登记夹爪 CAN；桥在别处被打开 (例如命令行 `--ctl up`)
+            # 时同样在这里补登记 VR 租约。
             snap = event.get("state")
             snap = snap if isinstance(snap, dict) else {}
             link = snap.get("link") if isinstance(snap.get("link"), dict) else {}
-            if link.get("forward_enabled") or snap.get("owner") == "vr":
-                try:
-                    self._vr_claim_devices(takeover=False)
-                except Exception:  # noqa: BLE001 - 冲突由 UI 的所有权帧呈现
-                    log.debug("补登记 VR 租约失败", exc_info=True)
+            if (self._vr_reserved
+                    or self._vr_lease is not None
+                    or link.get("forward_enabled")
+                    or snap.get("owner") == "vr"):
+                self._sync_vr_devices_from_snapshot()
         self.broadcast_threadsafe(event)
 
     # ------------------------------------------------------------ 会话事件 → WS

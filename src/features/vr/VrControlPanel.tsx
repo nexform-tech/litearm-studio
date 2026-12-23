@@ -24,7 +24,9 @@ export function VrControlPanel({ vm }: { vm: VrLinkView }) {
   // 两条链路互斥：只要上位机侧正在驱动机械臂，就不能从这一页再开一路控制
   const blocked = ownership.conflict || ownership.console.inControl
   const armConflict = vm.armConflict ?? null
-  const heldByOther = armConflict !== null
+  const gripperConflict = vm.gripperConflict ?? null
+  const deviceConflict = armConflict ?? gripperConflict
+  const heldByOther = deviceConflict !== null
   // 会话是否**真的**开了：`link.enabled` 一个人说了不算 —— 桥开机就报 true
   // （governor 的初始值），那时 teleop / follow_server 一个都没起。判据取
   // teleop 订上了帧话题，或桥托管的进程真的在跑（issue #27：只看 enabled 会把
@@ -66,14 +68,14 @@ export function VrControlPanel({ vm }: { vm: VrLinkView }) {
           <TriangleAlert size="0.9375rem" className="mt-[0.0625rem] flex-none text-warn" />
           <div className="min-w-0 flex-1">
             <div className="text-[0.78125rem] font-semibold text-warn">
-              {t('control.armHeldTitle')}
+              {armConflict ? t('control.armHeldTitle') : t('control.gripperHeldTitle')}
             </div>
             <div className="text-[0.6875rem] leading-relaxed text-warn/85">
-              {armConflict?.abnormal
+              {deviceConflict?.abnormal
                 ? t('common:ownership.abnormalTitle')
                 : t('common:ownership.heldBy', {
-                    holder: t(`common:ownership.holders.${armConflict?.owner ?? ''}`, {
-                      defaultValue: armConflict?.ownerLabel || armConflict?.owner || '',
+                    holder: t(`common:ownership.holders.${deviceConflict?.owner ?? ''}`, {
+                      defaultValue: deviceConflict?.ownerLabel || deviceConflict?.owner || '',
                     }),
                   })}
             </div>

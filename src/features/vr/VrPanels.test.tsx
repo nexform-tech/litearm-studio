@@ -3,7 +3,7 @@ import { cleanup, render, screen } from '@testing-library/react'
 import i18n from '@/i18n'
 import { VrControlPanel } from './VrControlPanel'
 import { VrLinkPanel } from './VrLinkPanel'
-import { armFieldsOf, mapBridgeSnapshot, type VrArmView } from './vrLink'
+import { armFieldsOf, gripperFieldsOf, mapBridgeSnapshot, type VrArmView } from './vrLink'
 import type { VrBridgeSnapshot } from './vrTypes'
 import type { VrLinkView } from './useVrLink'
 import { synthesizeOwnership, type VrConsoleSignals } from './vrOwnership'
@@ -47,6 +47,7 @@ function viewOf(
   return {
     ...fields,
     ...armFields,
+    ...gripperFieldsOf(null),
     // 关节角走 3D 视口那条高频通道（`vrLink.poseFor`），不在这份视图里
     q: null,
     arms,
@@ -60,6 +61,7 @@ function viewOf(
     startFollow: () => {},
     stopFollow: () => {},
     emergencyStop: () => {},
+    startEffector: () => {},
   }
 }
 
@@ -73,6 +75,7 @@ function armViewOf(
   return {
     ...mapBridgeSnapshot(SNAP_FOLLOWING),
     ...armFieldsOf(status),
+    ...gripperFieldsOf(null),
     q: null,
     arm,
     side,
@@ -379,6 +382,70 @@ describe('VR 面板 · 真实固件渲染', () => {
     const takeover = screen.getByRole('button', { name: '接管并开始遥操' })
     takeover.click()
     expect(calls).toEqual([true])
+  })
+
+  it('控制面板：夹爪被手动控制占用时同样要显式接管才开始', () => {
+    const calls: boolean[] = []
+    const vm: VrLinkView = {
+      ...viewOf(SNAP_STOPPED),
+      gripperConflict: {
+        id: 'gripper:can0:8',
+        kind: 'gripper',
+        label: 'can0 · 0x08',
+        owner: 'manual',
+        ownerLabel: '手动控制',
+        mode: 'exclusive',
+        since: null,
+        abnormal: null,
+      },
+      startFollow: (takeover?: boolean) => calls.push(takeover === true),
+    }
+    render(<VrControlPanel vm={vm} />)
+
+    expect(screen.getByTestId('vr-arm-ownership')).toBeTruthy()
+    expect(screen.getByText('夹爪正被占用')).toBeTruthy()
+    expect((screen.getByRole('button', { name: '▶ 开始遥操' }) as HTMLButtonElement).disabled).toBe(true)
+    const takeover = screen.getByRole('button', { name: '接管并开始遥操' })
+    takeover.click()
+    expect(calls).toEqual([true])
+  })
+
+  it('控制面板：夹爪服务未连接时说出原因与启动命令', () => {
+    const started: number[] = []
+    const vm: VrLinkView = {
+      ...viewOf({
+        ...SNAP_FOLLOWING,
+        effector: { kind: 'gripper', managed: true, status: 'running', remote: '127.0.0.1:9003' },
+        processes: { teleop: 'running', follow_server: 'running', effector: 'running' },
+      }),
+      gripperServiceConnected: false,
+      gripperServiceError: 'connect: [Errno 111] Connection refused',
+      startEffector: () => started.push(1),
+    }
+    render(<VrLinkPanel vm={vm} />)
+
+    const status = screen.getByTestId('vr-gripper-status')
+    expect(status.textContent).toContain('夹爪服务 127.0.0.1:9003 不可达')
+    expect(status.textContent).toContain('run_gripper_server.sh')
+    expect(status.textContent).toContain('头显扳机')
+  })
+
+  it('控制面板：末端进程停了时提供“启动末端进程”重试', () => {
+    const started: number[] = []
+    const vm: VrLinkView = {
+      ...viewOf({
+        ...SNAP_FOLLOWING,
+        effector: { kind: 'gripper', managed: true, status: 'crashed', remote: '127.0.0.1:9003' },
+        processes: { teleop: 'running', follow_server: 'running', effector: 'crashed' },
+      }),
+      gripperServiceConnected: null,
+      startEffector: () => started.push(1),
+    }
+    render(<VrLinkPanel vm={vm} />)
+
+    expect(screen.getByTestId('vr-gripper-status').textContent).toContain('crashed')
+    screen.getByRole('button', { name: '启动末端进程' }).click()
+    expect(started).toEqual([1])
   })
 })
 

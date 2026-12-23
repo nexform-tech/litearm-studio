@@ -21,9 +21,13 @@ export type VrLinkView = VrLinkSnapshot & {
   actionError: string | null
   /** 机械臂正被其它持有者占用或上次异常释放（daemon 的 ownership 帧）；没有则 null。 */
   armConflict?: OwnershipDevice | null
+  /** 夹爪正被其它持有者占用或上次异常释放；没有则 null。 */
+  gripperConflict?: OwnershipDevice | null
   startFollow: (takeover?: boolean) => void
   stopFollow: () => void
   emergencyStop: () => void
+  /** 重试桥托管的末端进程（`process.start` effector）。 */
+  startEffector: () => void
 }
 
 /**
@@ -48,6 +52,12 @@ export function useVrLink(): VrLinkView {
     ownershipSnapshot?.devices.find(
       (d) =>
         d.kind === 'arm' &&
+        ((d.owner !== null && d.owner !== 'vr') || d.abnormal !== null),
+    ) ?? null
+  const gripperConflict =
+    ownershipSnapshot?.devices.find(
+      (d) =>
+        d.kind === 'gripper' &&
         ((d.owner !== null && d.owner !== 'vr') || d.abnormal !== null),
     ) ?? null
 
@@ -76,8 +86,10 @@ export function useVrLink(): VrLinkView {
     ownership,
     actionError: vrLink.actionError,
     armConflict,
+    gripperConflict,
     startFollow: vrLink.startFollow,
     stopFollow: vrLink.stopFollow,
     emergencyStop: vrLink.emergencyStop,
+    startEffector: vrLink.startEffector,
   }
 }

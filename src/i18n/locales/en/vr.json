@@ -54,7 +54,17 @@
     "guardOff": "Fallback is off (FALLBACK_ENABLED=0 on the bridge): no automatic hold even after {{ms}} ms without new frames",
     "rearmHint": "Press the right grip again (release → press) to resume following",
     "recenterHint": "Headset recentered: the tracking frame changed. Release and press the grip again to re-anchor and resume following",
-    "sourceBridge": "Source · litearm-vr-bridge"
+    "sourceBridge": "Source · litearm-vr-bridge",
+    "gripperTitle": "End effector · gripper",
+    "gripperNotConfigured": "No end effector is configured on the bridge. Set machine.gripper in Link configuration and restart the bridge.",
+    "gripperOtherEffector": "The bridge is configured for {{kind}}, not a gripper; there is no gripper telemetry to show.",
+    "gripperEffectorDown": "The bridge effector process is {{status}}. Check the bridge log or retry it below.",
+    "gripperRetryEffector": "Start effector",
+    "gripperServiceDown": "Gripper service {{remote}} is not reachable: {{reason}}. Start litearm-vr-follow/run_gripper_server.sh on the bridge host.",
+    "gripperNoReason": "no response",
+    "gripperServiceConnected": "Gripper service connected ({{device}}).",
+    "gripperServiceWaiting": "Waiting for gripper status from the bridge (the status service starts with Teleop).",
+    "gripperControlledByHeadset": "The gripper is driven by the headset trigger through the bridge; open/close buttons are not provided on this page."
   },
   "load": {
     "title": "Motor Load",
@@ -111,7 +121,8 @@
     "actionFailedTitle": "The bridge rejected the action",
     "notStarted": "Teleop has not started yet — press Start Teleop to launch teleop and the follow server.",
     "armHeldTitle": "Arm is in use",
-    "takeoverAndStart": "Take over & start"
+    "takeoverAndStart": "Take over & start",
+    "gripperHeldTitle": "Gripper is in use"
   },
   "manifest": {
     "title": "Arm mapping",

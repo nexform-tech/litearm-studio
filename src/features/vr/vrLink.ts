@@ -125,6 +125,26 @@ export function armFieldsOf(state: Frame | null, bridgeReal?: boolean | null): P
   }
 }
 
+/** 夹爪服务（`vr_grip`，上游状态汇总发的 `GripperStatus`）→ 页面那几个字段。 */
+export function gripperFieldsOf(state: Frame | null): Pick<
+  VrBridgeFields,
+  'gripperServiceConnected' | 'gripperServiceError' | 'gripperServiceDevice'
+> {
+  if (state === null) {
+    return {
+      gripperServiceConnected: null,
+      gripperServiceError: null,
+      gripperServiceDevice: '',
+    }
+  }
+  return {
+    gripperServiceConnected: state.connected === true,
+    gripperServiceError:
+      typeof state.error === 'string' && state.error ? state.error : null,
+    gripperServiceDevice: typeof state.device === 'string' ? state.device : '',
+  }
+}
+
 /**
  * 一条故障码 → 一句话。
  *
@@ -190,6 +210,13 @@ export function emptyBridgeFields(): VrBridgeFields {
     armState: null,
     armError: null,
     armFault: null,
+    effectorKind: '',
+    effectorManaged: false,
+    effectorStatus: '',
+    effectorRemote: '',
+    gripperServiceConnected: null,
+    gripperServiceError: null,
+    gripperServiceDevice: '',
     owner: 'none',
     events: [],
     processes: [],
@@ -209,6 +236,7 @@ export function mapBridgeSnapshot(snapshot: VrBridgeSnapshot): VrBridgeFields {
   const link = snapshot.link ?? {}
   const fallback = snapshot.fallback ?? {}
   const processes = snapshot.processes ?? {}
+  const effector = snapshot.effector ?? {}
 
   return {
     headsetOnline: Boolean(headset.online),
@@ -260,6 +288,12 @@ export function mapBridgeSnapshot(snapshot: VrBridgeSnapshot): VrBridgeFields {
     // 臂那一组在 `readArm` 里从 `vr_arm` 补上（见 `armFieldsOf`）。这里给的是空态：
     // 一个字节都没收到过时，页面就该显示"未连接 / —"，而不是拿编造的值顶上。
     ...armFieldsOf(null),
+    effectorKind: asString(effector.kind),
+    effectorManaged: Boolean(effector.managed),
+    effectorStatus: asString(effector.status),
+    effectorRemote: asString(effector.remote),
+    // 夹爪链路来自 `vr_grip`，由 `readArm` 合进每条臂的视图（这里先给空态）
+    ...gripperFieldsOf(null),
     owner: asString(snapshot.owner, 'none'),
     events: eventsOf(snapshot.events),
     processes: processesOf(snapshot),
@@ -432,6 +466,14 @@ class VrLink {
     vrBridge.sendAction('estop')
   }
 
+  /**
+   * 重试桥托管的末端进程（`effector`）—— `teleop.start` 会随桥拉起它，失败后
+   * 可以用桥的 `process.start` 单独再拉一次。夹爪服务（gripper_server）不归桥托管。
+   */
+  startEffector = () => {
+    vrBridge.sendAction('process.start', { processes: ['effector'] })
+  }
+
   private handleBridgeChange = () => {
     this.update(performance.now())
   }
@@ -472,6 +514,7 @@ class VrLink {
     const previous = this.entries.get(arm)
     const state = vrBridge.armStateFor(arm)
     const snapshot = vrBridge.snapshotFor(arm)
+    const grip = vrBridge.gripStateFor(arm)
     // 真机状态这一帧没报 q（或报了个不能用的）时保留上一组：3D 视口停在最后一次真值上，
     // 比跳回零位诚实
     const q = armQ(state) ?? previous?.q ?? null
@@ -481,7 +524,8 @@ class VrLink {
       // 桥的快照里 `arm` 那段是**身份与去处**（谁、装在哪、follow 在哪），侧别就在里面
       side: asString(snapshot?.arm?.side, previous?.side ?? ''),
       fields: { ...(snapshot ? mapBridgeSnapshot(snapshot) : emptyBridgeFields()),
-        ...armFieldsOf(state, snapshot?.bridge?.real) },
+        ...armFieldsOf(state, snapshot?.bridge?.real),
+        ...gripperFieldsOf(grip) },
       q,
     })
 

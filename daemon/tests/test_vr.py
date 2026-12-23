@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import socket
+import threading
 import time
 from pathlib import Path
 from typing import Any, Optional
@@ -493,3 +494,68 @@ def test_no_vr_channel_answers_with_a_named_error() -> None:
     assert [f["t"] for f in frames] == ["conn", "log_meta", "ownership"]  # 没有 vr_conn
     assert res["ok"] is False
     assert res["err"]["kind"] == "VrNotAvailableError"
+
+
+# ── 设备所有权：VR 预占夹爪 CAN + 释放时等桥进程退出 ─────────────────────────
+
+
+def test_vr_snapshot_sync_claims_gripper_can_before_teleop() -> None:
+    """桥快照里认到的夹爪 CAN 口与机械臂一起归 VR —— `teleop.start` 前手动夹爪就被挡住。
+
+    CAN 没有内核级独占：不预占的话，手动夹爪和桥托管的 effector 会静默抢同一只夹爪。
+    """
+    vr = StubVr()
+    session = Session(port_finder=lambda: None)
+    app = create_app(session, vr=vr)
+    daemon = app.state.daemon
+    try:
+        daemon._vr_reserved = True
+        arm_path = "/dev/serial/by-id/usb-TEST"
+        snap = {"arm": {"device": arm_path, "gripper": "can0"}}
+        vr.snapshot_map = {"armA": snap}
+        daemon._on_vr_event({"t": "vr_state", "state": snap})
+
+        arm_id = ownership.resolve_arm_device(arm_path).id
+        assert daemon.ownership.owner_of(arm_id) == ownership.VR
+        assert daemon.ownership.owner_of("gripper:can0:8") == ownership.VR
+        with pytest.raises(OwnershipConflict):
+            daemon.ownership.claim(
+                ownership.MANUAL, ownership.EXCLUSIVE,
+                [ownership.gripper_device("can0", 0x08)])
+    finally:
+        session.close()
+
+
+def test_vr_release_waits_for_bridge_processes_to_free_the_gripper_can() -> None:
+    """交棒出夹爪 CAN 前要等桥的受管进程（effector 等）真的停下。"""
+    vr = StubVr()
+    session = Session(port_finder=lambda: None)
+    app = create_app(session, vr=vr)
+    daemon = app.state.daemon
+    try:
+        gripper = ownership.gripper_device("can0", 0x08)
+        daemon._vr_lease = daemon.ownership.claim(
+            ownership.VR, ownership.EXCLUSIVE, [gripper])
+        daemon._vr_reserved = True
+        vr.snapshot_map = {"armA": {
+            "processes": {"teleop": "stopped", "effector": "running"},
+            "effector": {"status": "running"},
+        }}
+
+        def stop_later() -> None:
+            time.sleep(0.15)
+            vr.snapshot_map["armA"]["processes"]["effector"] = "stopped"
+            vr.snapshot_map["armA"]["effector"]["status"] = "stopped"
+
+        stopper = threading.Thread(target=stop_later)
+        stopper.start()
+        started = time.monotonic()
+        try:
+            assert daemon._vr_release_devices([gripper.id]) is True
+        finally:
+            stopper.join()
+        assert time.monotonic() - started >= 0.1
+        assert vr.calls == [("vr.stop_processes", {"processes": ["teleop", "effector"]})]
+        assert daemon._vr_reserved is False
+    finally:
+        session.close()
