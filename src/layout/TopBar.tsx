@@ -5,7 +5,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
-import { useArmConnection, useArmPorts, useArmState } from '@/lib/arm'
+import { useArmConflict, useArmConnection, useArmPorts, useArmState } from '@/lib/arm'
 import { TopBarClock } from './TopBarClock'
 import { TopBarStatus } from './TopBarStatus'
 
@@ -28,14 +28,28 @@ export function TopBar() {
   }
   const title = titleMap[pathname] ?? t('nav:controlTitle')
 
-  const { status, conn, motionBusy, lastError, connectError, clearConnectError, connect, disconnect } =
+  const { status, conn, motionBusy, lastError, connectError, connectConflict, clearConnectError, connect, disconnect } =
     useArmConnection()
   const armState = useArmState()
+  const armConflict = useArmConflict()
   const ports = useArmPorts()
   const [selected, setSelected] = useState<string>(AUTO_PORT)
 
   const connected = status === 'connected'
   const connecting = status === 'connecting'
+  const connectSelected = (takeover = false) =>
+    takeover
+      ? connect(selected === AUTO_PORT ? undefined : selected, { takeover: true })
+      : connect(selected === AUTO_PORT ? undefined : selected)
+  const ownerLabel = armConflict
+    ? armConflict.abnormal
+      ? t('common:ownership.abnormalTitle')
+      : t('common:ownership.heldBy', {
+          holder: t(`common:ownership.holders.${armConflict.owner ?? ''}`, {
+            defaultValue: armConflict.ownerLabel || armConflict.owner || '',
+          }),
+        })
+    : ''
   const port = conn?.port || '—'
   const firmware = conn?.firmware || '—'
 
@@ -82,6 +96,19 @@ export function TopBar() {
           <div className={cn('size-[0.4375rem] rounded-full', dotClass)} />
           <span className="text-[0.84375rem] font-semibold">{statusLabel}</span>
         </Badge>
+
+        {/* 设备所有权 (issue #334): 机械臂被其它持有者占用 / 异常释放时明确显示出来,
+            并拦住会抢串口的动作 —— 只有操作员显式点「接管」才交棒。 */}
+        {armConflict ? (
+          <Badge
+            id="topbar-arm-owner"
+            data-testid="topbar-arm-owner"
+            variant="outline"
+            className="h-auto flex-none gap-[0.4375rem] rounded-full px-[0.6875rem] py-1 text-xs font-semibold whitespace-nowrap"
+          >
+            {ownerLabel}
+          </Badge>
+        ) : null}
 
         {/* 选「这次连哪台」，旁边只读显示「现在连着哪台 · 固件」——两者不是一回事:
             自动发现连上的时候下拉仍停在「自动发现」。
@@ -131,11 +158,22 @@ export function TopBar() {
             size="sm"
             // ⚠ 不能写成 `onClick={connect}`: React 会把点击事件当第一个参数传进去, 而
             //   `connect(port?)` 会拿事件对象去 `trim()`。
-            onClick={() => connect(selected === AUTO_PORT ? undefined : selected)}
-            disabled={connected || connecting}
+            onClick={() => connectSelected()}
+            disabled={connected || connecting || armConflict !== null}
           >
             {t('nav:connect')}
           </Button>
+          {armConflict ? (
+            <Button
+              id="topbar-takeover-btn"
+              variant="outline"
+              size="sm"
+              onClick={() => connectSelected(true)}
+              disabled={connected || connecting}
+            >
+              {t('common:ownership.takeover')}
+            </Button>
+          ) : null}
           <Button
             id="topbar-disconnect-btn"
             variant="outline"
@@ -156,9 +194,11 @@ export function TopBar() {
             motionBusy={motionBusy}
             lastError={lastError}
             connectError={connectError}
-            onReconnect={() => connect(selected === AUTO_PORT ? undefined : selected)}
+            connectConflict={connectConflict}
+            onReconnect={() => connectSelected()}
             onDisconnect={disconnect}
             onDismissConnectError={clearConnectError}
+            onTakeover={() => connectSelected(true)}
           />
 
           {/* 当前时刻（按「设置 → 显示」的时区与 12/24 小时制）—— 常驻在顶栏右侧，

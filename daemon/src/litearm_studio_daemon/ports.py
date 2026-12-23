@@ -61,17 +61,20 @@ def _looks_like_usb_serial(device: str) -> bool:
     return any(marker in name for marker in _USB_SERIAL_MARKERS)
 
 
-def _pyserial_devices() -> List[Tuple[str, Optional[Tuple[int, int]]]]:
-    """pyserial 枚举到的 (设备名, VID:PID) —— 拿不到就回空表。
+def _pyserial_devices() -> List[Tuple[str, Optional[Tuple[int, int]], Optional[str]]]:
+    """pyserial 枚举到的 (设备名, VID:PID, USB 序列号) —— 拿不到就回空表。
 
     pyserial 由 `litearm` 带进来, 正常安装下都在; 但**这里不许因它缺席就崩**:
     串口列表少了 VID:PID 只是排序变差, 不是列不出设备 (下面还有 glob 那条退路)。
+
+    序列号是设备身份 (issue #334): 同型号两条臂的 `ttyACM` 编号会互换, 只有序列号
+    跨重枚举稳定。
     """
     try:
         from serial.tools import list_ports as _list_ports
     except Exception:  # noqa: BLE001 - 缺 pyserial 不是错误, 只是少一条线索
         return []
-    out: List[Tuple[str, Optional[Tuple[int, int]]]] = []
+    out: List[Tuple[str, Optional[Tuple[int, int]], Optional[str]]] = []
     try:
         comports = list(_list_ports.comports())
     except Exception:  # noqa: BLE001 - 枚举失败 (权限/驱动异常) 同上
@@ -84,8 +87,32 @@ def _pyserial_devices() -> List[Tuple[str, Optional[Tuple[int, int]]]]:
         vid = getattr(entry, "vid", None)
         pid = getattr(entry, "pid", None)
         pair = (int(vid), int(pid)) if vid is not None and pid is not None else None
-        out.append((str(device), pair))
+        serial = getattr(entry, "serial_number", None)
+        serial_text = str(serial).strip() if serial is not None else ""
+        out.append((str(device), pair, serial_text or None))
     return out
+
+
+def _pyserial_parts(entry: Tuple) -> Tuple[str, Optional[Tuple[int, int]], Optional[str]]:
+    """兼容测试桩的 2 元组 `(device, VID:PID)` 与生产的 3 元组。"""
+    if len(entry) >= 3:
+        return entry[0], entry[1], entry[2]
+    return entry[0], entry[1], None
+
+
+def serial_for_port(device: str) -> Optional[str]:
+    """串口路径 → USB 序列号 (读不到返回 `None`)。
+
+    只认 pyserial 的枚举: 它给的序列号来自 USB 描述符, 是跨 `ttyACM` 重枚举稳定的
+    身份。没有序列号 (虚拟串口 / 权限异常) 时调用方退回端口名作身份。
+    """
+    target = os.path.abspath(device) if device.startswith("/") else device
+    for entry in _pyserial_devices():
+        name, _vid_pid, serial = _pyserial_parts(entry)
+        if (name == device or (name.startswith("/") and os.path.abspath(name) == target)) \
+                and serial:
+            return str(serial)
+    return None
 
 
 def _glob_devices(platform: str) -> List[str]:
@@ -102,7 +129,8 @@ def _candidates() -> List[Tuple[str, Optional[Tuple[int, int]]]]:
     Windows 上**全部** pyserial 串口都留: 那边没有 `/dev/ttyS*` 这种板载噪声, 而
     `COM*` 这个名字本身分不出 CDC 与普通 USB 串口 —— 用名字筛会把真设备筛掉。
     """
-    devices = _pyserial_devices()
+    devices = [(name, vid_pid)
+               for name, vid_pid, _serial in map(_pyserial_parts, _pyserial_devices())]
     if os.name == "nt":
         return devices
     # 非 Windows: 用名字/VID:PID 把板载口与虚拟口挡在外面。

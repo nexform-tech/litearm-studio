@@ -44,8 +44,9 @@ from starlette.exceptions import HTTPException
 from starlette.responses import Response
 from starlette.types import Scope
 
-from . import (__version__, display_settings_store, logread, obs, ready_pose_store,
-               trajectory_store, ui_language, updates, waypoint_store, window)
+from . import (__version__, display_settings_store, logread, netports, obs,
+               ownership, ready_pose_store, trajectory_store, ui_language, updates,
+               waypoint_store, window)
 from .errors import UpdateInProgressError, UpdateRequiredError, error_to_dict
 from .statemap import jsonable
 from .session import (ENERGY_DOWN_COMMANDS, READ_COMMANDS, TAKEOVER_COMMANDS,
@@ -290,6 +291,12 @@ def _is_supersede_frame(raw: str) -> bool:
     return isinstance(params, dict) and params.get("supersede") is True
 
 
+def ownership_frame(snapshot: Optional[dict] = None) -> dict:
+    """把注册表快照包成 `ownership` 帧 —— 握手时与每次变更各发一次。"""
+    body = snapshot if snapshot is not None else {"devices": [], "revision": 0}
+    return {"t": "ownership", **body}
+
+
 def _is_gripper_frame(raw: str) -> bool:
     """这条上行帧是不是夹爪命令 —— 走夹爪自己的有序队列，不等臂运动。
 
@@ -307,28 +314,23 @@ def _is_gripper_frame(raw: str) -> bool:
 
 
 #: `pick_free_http_port` 从 `start` 起最多试几个端口。⚠ 复用探测
-#: (`instance.find_running`) **必须扫同一个范围**: 上一个实例可能因为 8765 被别的程序
-#: 占着而挪到了 8766, 只问 `start` 会漏掉它 (issue #75)。
-HTTP_PORT_TRIES = 50
+#: (`instance.find_running`) **必须扫同一个范围**: 上一个实例可能因为起点被别的程序
+#: 占着而挪到了下一个端口, 只问 `start` 会漏掉它 (issue #75)。
+HTTP_PORT_TRIES = netports.HTTP_PORT_TRIES
 
 
-def pick_free_http_port(host: str = "127.0.0.1", start: int = 8765,
+def pick_free_http_port(host: str = "127.0.0.1", start: int = netports.DEFAULT_HTTP_PORT,
                         tries: int = HTTP_PORT_TRIES) -> int:
     """从 `start` 起找一个能绑的端口 —— 被占用就 +1, 逐个试。找不到抛 `OSError`。
 
     ⚠ 这里是**先探测再交给 uvicorn**, 中间有一个极小的竞态窗口 (探到空 → 别人抢走)。
     可接受: 真撞上时 uvicorn 会自己报 `address already in use`, 而我们相对于"直接在
     端口冲突时崩掉"已经好了一大截 (计划要求: 被占用就自动换一个并打印实际端口)。
+
+    默认起点来自 `netports.DEFAULT_HTTP_PORT` (49321) —— **不再是 8765**, 那是 VR
+    bridge 的默认 WebSocket 端口 (issue #334)。
     """
-    for port in range(int(start), int(start) + int(tries)):
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            try:
-                s.bind((host, port))
-            except OSError:
-                continue
-            return port
-    raise OSError(f"{host}:{start}..{start + tries - 1} 都不可用")
+    return netports.pick_free_port(host, start, tries)
 
 
 def resolve_ui_dir(ui_dir: Optional[str], *,
@@ -395,8 +397,28 @@ class Daemon:
                  ui_dir: Optional[Path] = None,
                  allow_origins: Iterable[str] = (),
                  ui_languages: Iterable[str] = (),
-                 updater: Optional[Any] = None) -> None:
+                 updater: Optional[Any] = None,
+                 http_port: Optional[int] = None) -> None:
         self.session = session
+        #: 网络端口登记表 (issue #334): HTTP 在这里登记, bridge 8765 与遥操
+        #: zenoh 17447/17448 在 `PortRegistry.default()` 里预留。
+        self.net_ports = netports.PortRegistry.default()
+        self.net_ports.register(
+            netports.ROLE_HTTP,
+            netports.DEFAULT_HTTP_PORT if http_port is None else int(http_port))
+        #: 设备所有权注册表 (issue #334) —— 设备身份、独占租约与有序交棒。
+        self.ownership = ownership.DeviceRegistry()
+        self.manual_owner = ownership.ManualOwner(session, gripper)
+        self.upgrade_owner = ownership.UpgradeOwner(session)
+        #: 手动连接申请租约时认定的设备 —— 连上后与实际链路身份对账 (自动发现可能
+        #: 先试上次的口再换到另一台)。
+        self._manual_arm_device: Optional[ownership.Device] = None
+        self.ownership.register_adapter(self.manual_owner)
+        self.ownership.register_adapter(self.upgrade_owner)
+        set_ownership = getattr(session, "set_ownership", None)
+        if callable(set_ownership):
+            set_ownership(self.ownership)
+        self.ownership.add_listener(self._on_ownership_event)
         #: 桌面自己的语言列表 (`ui_language.desktop_languages`), 由
         #: `/api/ui-language.js` 交给页面, 也在 `/api/health` 里如实显示。
         #: 空 = 认不出来 (非 Linux, 或环境里没有可用的 locale), 页面退回 navigator。
@@ -492,14 +514,114 @@ class Daemon:
         return (updates.command_blocked_by_update_apply(method)
                 and self.update_applying())
 
+    # ------------------------------------------------------------ 设备所有权 → WS
+    def _on_ownership_event(self, snapshot: dict) -> None:
+        """所有权变更监听器 —— 可能来自任何线程, 只做线程安全的投递。"""
+        self.broadcast_threadsafe(ownership_frame(snapshot))
+
     # ------------------------------------------------------------ 会话事件 → WS
     def _on_session_event(self, event: dict) -> None:
         """会话监听器 —— **可能在任何线程上被调用**, 故只做线程安全的投递。"""
+        if event.get("t") == "conn" and event.get("status") == "connected":
+            self._reconcile_manual_arm_lease()
         self.broadcast_threadsafe(event)
+
+    def _reconcile_manual_arm_lease(self) -> None:
+        """连上之后把租约对齐到**实际**连上的那台臂 (按序列号识别)。
+
+        自动发现会按"上次的口 → 发现"依次试; 两条同型号的臂换过 `ttyACM` 编号时,
+        先认定的设备可能不是最后打开的那台。对不上就把租约挪到实际设备; 若那台正归
+        别的持有者, 断开这次连接而不是让它继续占着别人的设备。
+        """
+        actual = getattr(self.session, "current_arm_device", lambda: None)()
+        claimed = self._manual_arm_device
+        if actual is None or claimed is None or actual.id == claimed.id:
+            return
+        owner = self.ownership.owner_of(actual.id)
+        if owner not in (None, ownership.MANUAL):
+            log.warning("自动连接连上的 %s 正由 %s 持有, 断开这次手动会话",
+                        actual.id, owner)
+            threading.Thread(target=self._disconnect_manual_arm,
+                             name="litearm-ownership-reconcile",
+                             daemon=True).start()
+            return
+        self.ownership.release_owner(ownership.MANUAL, kind=ownership.ARM)
+        try:
+            self.ownership.claim(
+                ownership.MANUAL, ownership.EXCLUSIVE, [actual])
+            self._manual_arm_device = actual
+        except Exception:  # noqa: BLE001 - 对账失败不盖住连接本身
+            log.warning("把机械臂租约对齐到 %s 失败", actual.id, exc_info=True)
 
     def _on_gripper_event(self, event: dict) -> None:
         """夹爪会话监听器 —— 同样只做线程安全的投递。"""
+        # 连接失败 (异步握手失败) ⇒ 手动控制不再实际持有这台夹爪, 释放租约。
+        if event.get("t") == "gripper_conn" and event.get("status") == "error":
+            self.ownership.release_owner(ownership.MANUAL, kind=ownership.GRIPPER)
         self.broadcast_threadsafe(event)
+
+    # ------------------------------------------------------------ 手动控制的设备租约
+    def _arm_device_for(self, port: Optional[str]) -> ownership.Device:
+        target = self.session.connect_target(port)
+        return ownership.resolve_arm_device(
+            target, fake=bool(getattr(self.session, "fake", False)))
+
+    def _claim_and_connect_arm(self, raw_port: Optional[str], *, takeover: bool,
+                               trace_id: Optional[str]) -> bool:
+        """申请手动控制对这台机械臂的租约, 再发起连接。
+
+        租约先于打开串口 (冲突时直接拒绝, 不碰设备); 连接请求本身被同步拒绝
+        (例如已连着时换口) 时, 把这次新申请的租约退回去 —— 原有的不动。
+        """
+        device = self._arm_device_for(raw_port)
+        already = self.ownership.owner_of(device.id) == ownership.MANUAL
+        lease = self.ownership.claim(
+            ownership.MANUAL, ownership.EXCLUSIVE, [device], takeover=takeover)
+        previous = self._manual_arm_device
+        self._manual_arm_device = device
+        try:
+            return self.session.connect(raw_port, trace=trace_id)
+        except Exception:
+            self._manual_arm_device = previous
+            if not already:
+                self.ownership.release(lease)
+            raise
+
+    def _disconnect_manual_arm(self) -> bool:
+        """断开会话 → 等串口真正关闭 → 释放租约 (顺序不能反)。"""
+        stopped = self.session.disconnect()
+        wait = getattr(self.session, "wait_link_closed", None)
+        if callable(wait) and not wait(ownership.CLOSE_TIMEOUT_S):
+            log.warning("手动断开后串口未在 %.0fs 内关闭", ownership.CLOSE_TIMEOUT_S)
+        self.ownership.release_owner(ownership.MANUAL, kind=ownership.ARM)
+        self._manual_arm_device = None
+        return stopped
+
+    def _gripper_device_for(self, params: dict) -> Optional[ownership.Device]:
+        gripper = self.gripper
+        if gripper is None:
+            return None
+        config = getattr(gripper, "config", None)
+        channel = params.get("channel")
+        can_id = params.get("canId")
+        if config is not None:
+            if not isinstance(channel, str) or not channel.strip():
+                channel = getattr(config, "channel", None)
+            if isinstance(can_id, bool) or not isinstance(can_id, int):
+                can_id = getattr(config, "can_id", None)
+        if not isinstance(channel, str) or not channel.strip():
+            return None
+        if isinstance(can_id, bool) or not isinstance(can_id, int):
+            return None
+        return ownership.gripper_device(channel.strip(), can_id)
+
+    def _disconnect_gripper_owned(self, params: dict) -> Any:
+        value = self.gripper.execute("gripper.disconnect", params)
+        wait = getattr(self.gripper, "wait_disconnected", None)
+        if callable(wait) and not wait(ownership.CLOSE_TIMEOUT_S):
+            log.warning("夹爪断开未在 %.0fs 内完成", ownership.CLOSE_TIMEOUT_S)
+        self.ownership.release_owner(ownership.MANUAL, kind=ownership.GRIPPER)
+        return value
 
     # ------------------------------------------------------------ 夹爪心跳
     def stamp_gripper_heartbeat(self) -> None:
@@ -582,8 +704,9 @@ class Daemon:
         except asyncio.QueueFull:
             pass
 
-        # 慢客户端丢**状态**帧就好 (下一拍就有新的)。
-        if kind not in ("conn", "res", "log"):
+        # 慢客户端丢**状态**帧就好 (下一拍就有新的)。`ownership` 是低频的
+        # 权威状态 (变化才推), 与 `conn` 同级: 宁可挤掉一条旧的 state。
+        if kind not in ("conn", "res", "log", "ownership"):
             return False
 
         if kind == "log":
@@ -780,6 +903,8 @@ class Daemon:
                     await self._send_direct(ws, client, {
                         "t": "gripper_state", "stamp": 0.0, "state": gs,
                     })
+            # 所有权快照 (issue #334): 页面据此决定自动连接能不能发、哪些动作要禁用。
+            await self._send_direct(ws, client, ownership_frame(self.ownership.snapshot()))
             self.clients.append(client)
             registered = True
             pump = asyncio.create_task(self._pump(ws, client))
@@ -997,13 +1122,29 @@ class Daemon:
                     "err": {"kind": "BadMessage", "msg": "connect 的 port 需是字符串"},
                 })
                 return
+            # `takeover` (可选, 默认 false) = 操作员显式点了「接管」: 冲突时先走
+            # 有序交棒 (原持有者的安全动作 → 关闭设备), 再申请租约。
+            raw_takeover = msg.get("takeover", False)
+            if not isinstance(raw_takeover, bool):
+                await self._send_direct(ws, client, {
+                    "t": "res", "id": msg.get("id"), "ok": False,
+                    "err": {"kind": "BadMessage", "msg": "connect 的 takeover 需是布尔值"},
+                })
+                return
             # 幂等, 且**立刻**回: 握手在命令执行器上跑, 进度由 `conn` 帧报。
             # ⚠ 已连着时指一个**不同**的口 ⇒ `Session.connect` 抛
             #   `PortChangeWhileConnectedError`; 这里必须把它变成 `ok:false` 的应答,
             #   否则帧发出去就没人接 (静默丢弃正是这个功能要修的缺陷)。用与
             #   `_run_command` 同一条 `error_to_dict` 通道, 不另造错误形状。
+            # 交棒 (takeover) 会阻塞到原持有者失能并关闭设备, 必须放到线程里。
             try:
-                started = self.session.connect(raw_port, trace=trace_id)
+                if raw_takeover:
+                    started = await asyncio.to_thread(
+                        self._claim_and_connect_arm, raw_port,
+                        takeover=True, trace_id=trace_id)
+                else:
+                    started = self._claim_and_connect_arm(
+                        raw_port, takeover=False, trace_id=trace_id)
             except Exception as e:  # noqa: BLE001 - 任何失败都回一条结构化 err
                 obs.warning(obs.UPSTREAM_INVALID,
                             body=f"connect 被拒: {type(e).__name__}: {e}",
@@ -1021,7 +1162,8 @@ class Daemon:
             })
             return
         if kind == "disconnect":
-            stopped = self.session.disconnect()
+            # 等串口真正关闭 (最长几秒) 再释放租约, 不占事件循环。
+            stopped = await asyncio.to_thread(self._disconnect_manual_arm)
             await self._send_direct(ws, client, {
                 "t": "res", "id": msg.get("id"), "ok": True, "v": {"stopped": stopped},
             })
@@ -1131,12 +1273,42 @@ class Daemon:
                         "method": method},
             })
             return
+        # 夹爪也有独占租约 (CAN 没有系统级独占, 两个进程同时打开不会报错):
+        # `gripper.connect` 先申请 `channel + CAN id` 的租约, `gripper.disconnect`
+        # 等 worker 真正关总线后才释放。
+        claimed_new = False
+        if method == "gripper.connect":
+            device = self._gripper_device_for(params)
+            if device is not None:
+                already = self.ownership.owner_of(device.id) == ownership.MANUAL
+                try:
+                    if params.get("takeover") is True:
+                        await asyncio.to_thread(
+                            self.ownership.claim, ownership.MANUAL,
+                            ownership.EXCLUSIVE, [device], takeover=True)
+                    else:
+                        self.ownership.claim(
+                            ownership.MANUAL, ownership.EXCLUSIVE, [device])
+                except Exception as e:  # noqa: BLE001 - 冲突按普通拒绝应答
+                    await self._send_direct(ws, client, {
+                        "t": "res", "id": mid, "ok": False,
+                        "err": error_to_dict(e, method=method),
+                    })
+                    return
+                claimed_new = not already
         timeout = COMMAND_TIMEOUT_S
+        runner: Callable[[], Any]
+        if method == "gripper.disconnect":
+            runner = lambda: self._disconnect_gripper_owned(params)  # noqa: E731
+        else:
+            runner = lambda: self.gripper.execute(method, params)     # noqa: E731
         try:
             value = await asyncio.wait_for(
-                asyncio.to_thread(self.gripper.execute, method, params),
+                asyncio.to_thread(runner),
                 timeout=timeout)
         except asyncio.TimeoutError:
+            if claimed_new:
+                self.ownership.release_owner(ownership.MANUAL, kind=ownership.GRIPPER)
             obs.error(obs.COMMAND_TIMEOUT,
                       body=f"{method} 超过 {timeout:.0f}s 未返回",
                       fields={"method": method, "timeout_s": timeout,
@@ -1150,6 +1322,8 @@ class Daemon:
             })
             return
         except Exception as e:  # noqa: BLE001 - 任何失败都回一条结构化 err
+            if claimed_new:
+                self.ownership.release_owner(ownership.MANUAL, kind=ownership.GRIPPER)
             await self._send_direct(ws, client, {
                 "t": "res", "id": mid, "ok": False,
                 "err": error_to_dict(e, method=method),
@@ -1306,7 +1480,8 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
                display_settings: Optional[display_settings_store.DisplaySettingsStore] = None,
                trajectories: Optional[trajectory_store.TrajectoryStore] = None,
                waypoints: Optional[waypoint_store.WaypointStore] = None,
-               ready_pose: Optional[ready_pose_store.ReadyPoseStore] = None) -> FastAPI:
+               ready_pose: Optional[ready_pose_store.ReadyPoseStore] = None,
+               http_port: Optional[int] = None) -> FastAPI:
     """建 FastAPI 应用 (不含绑定/启动 —— 那是 `run()` 的事)。
 
     `/api/health` 返回版本与连接状态; 给了静态目录就把它挂在 `/` 上
@@ -1347,7 +1522,7 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
         updater = updates.disabled_updater(version=version)
     daemon = Daemon(session, gripper=gripper, version=version, ui_dir=resolved,
                     allow_origins=allow_origins, ui_languages=system_languages,
-                    updater=updater)
+                    updater=updater, http_port=http_port)
 
     @asynccontextmanager
     async def _lifespan(_app: FastAPI):     # pragma: no cover - 由 TestClient 覆盖
@@ -1843,6 +2018,9 @@ def _health(daemon: Daemon) -> dict:
         "conn": info,
         # DFU 侧的事实 (与 `firmware_status` 同源, 见 `Session.dfu_status`)。
         "dfu": daemon.session.dfu_status(),
+        # 设备所有权快照与网络端口登记 (issue #334) —— 与 `ownership` 帧、端口表同源。
+        "ownership": daemon.ownership.snapshot(),
+        "ports": daemon.net_ports.snapshot(),
     }
     # 夹爪与臂并列上报, 判据是"本进程有没有夹爪会话" —— 没有就如实说没有,
     # 而不是编一个 disconnected 出来 (那会让前端以为接上就能用)。
@@ -1904,7 +2082,7 @@ def _stop_server(server: Any, thread: threading.Thread,
 
 
 async def serve(session: Session, *, gripper: Optional[Any] = None,
-                host: str = "127.0.0.1", http_port: int = 8765,
+                host: str = "127.0.0.1", http_port: int = netports.DEFAULT_HTTP_PORT,
                 ui_dir: Optional[str] = None, open_browser: bool = True,
                 version: str = __version__,
                 allow_origins: Iterable[str] = (),
@@ -1937,6 +2115,14 @@ async def serve(session: Session, *, gripper: Optional[Any] = None,
             probe.bind((host, 0))
             http_port = int(probe.getsockname()[1])
         log.info("端口 0: 内核挑定 %d", http_port)
+    if http_port:
+        # 显式指到别的角色预留的端口 (最常见: 又写回 8765) 时响亮拒绝, 而不是
+        # 悄悄起不来或抢走 VR bridge 的端口。
+        for role, reserved in netports.PortRegistry.default().snapshot().items():
+            if reserved == int(http_port):
+                raise ValueError(
+                    f"拒绝监听 {host}:{http_port}: 该端口保留给 {role} "
+                    f"(见 netports); 请用 --http-port 指定别的端口")
     port = pick_free_http_port(host, http_port)
     if port != http_port:
         print(f"[litearm-studio-daemon] 端口 {http_port} 被占用, 改用 {port}")
@@ -1979,7 +2165,7 @@ async def serve(session: Session, *, gripper: Optional[Any] = None,
                          version=version, base_url=update_base_url,
                          disabled=no_update_check,
                          allow_insecure=update_allow_insecure),
-                     request_exit=_request_exit)
+                     request_exit=_request_exit, http_port=port)
     config = uvicorn.Config(app, host=host, port=port, log_level="info",
                             ws_ping_interval=20.0, ws_ping_timeout=20.0)
     server = uvicorn.Server(config)

@@ -171,7 +171,7 @@ make description-check          # fail if the lock is behind the newest upstream
 link and joint names the viewport drives, or with the preview's triangle budget. The pinned
 upstream bytes live in `.cache/description/`, which is also gitignored.
 
-The console prints the URL it bound to (default `http://127.0.0.1:8765/`, auto-incrementing if busy) and opens a window.
+The console prints the URL it bound to (default `http://127.0.0.1:49321/`, auto-incrementing if busy) and opens a window.
 
 **Connecting to the arm is triggered by the UI** — the daemon never starts a connection on its own:
 it waits for the UI to send a `{"t":"connect"}` frame over the WebSocket. Start it before
@@ -188,7 +188,7 @@ To debug the daemon on its own, run `pnpm build` first, or use the UI dev server
 
 ```bash
 pnpm install
-pnpm dev        # http://localhost:5173 — proxies /ws and /api to 127.0.0.1:8765
+pnpm dev        # http://localhost:5173 — proxies /ws and /api to 127.0.0.1:49321
 ```
 
 Run `litearm-studio-daemon --fake --no-open` alongside it.

@@ -30,6 +30,8 @@ const mocks = vi.hoisted(() => ({
   motionBusy: { current: false as boolean },
   lastError: { current: null as string | null },
   connectError: { current: null as string | null },
+  connectConflict: { current: null as Record<string, unknown> | null },
+  armConflict: { current: null as Record<string, unknown> | null },
   clearConnectError: vi.fn(),
   reload: vi.fn(),
   connect: vi.fn(),
@@ -48,11 +50,13 @@ vi.mock('@/lib/arm', () => ({
     motionBusy: mocks.motionBusy.current,
     lastError: mocks.lastError.current,
     connectError: mocks.connectError.current,
+    connectConflict: mocks.connectConflict.current,
     clearConnectError: mocks.clearConnectError,
     connect: mocks.connect,
     disconnect: mocks.disconnect,
     requestStop: vi.fn(),
   }),
+  useArmConflict: () => mocks.armConflict.current,
   useArmState: () => mocks.armState.current,
   useArmPorts: () => ({
     ports: mocks.ports.current,
@@ -89,6 +93,8 @@ describe('TopBar port picker', () => {
     mocks.motionBusy.current = false
     mocks.lastError.current = null
     mocks.connectError.current = null
+    mocks.connectConflict.current = null
+    mocks.armConflict.current = null
     vi.clearAllMocks()
   })
 
@@ -159,6 +165,8 @@ describe('TopBar live arm state', () => {
     mocks.motionBusy.current = false
     mocks.lastError.current = null
     mocks.connectError.current = null
+    mocks.connectConflict.current = null
+    mocks.armConflict.current = null
   })
 
   it('summarises enabled and run state in one chip', () => {
@@ -252,6 +260,8 @@ describe('TopBar unified alerts', () => {
     mocks.motionBusy.current = false
     mocks.lastError.current = null
     mocks.connectError.current = null
+    mocks.connectConflict.current = null
+    mocks.armConflict.current = null
     vi.clearAllMocks()
   })
 
@@ -312,5 +322,49 @@ describe('TopBar unified alerts', () => {
     fireEvent.click(chip)
     fireEvent.click(screen.getByTestId('alert-dismiss-connect'))
     expect(mocks.clearConnectError).toHaveBeenCalled()
+  })
+})
+
+describe('TopBar device ownership (issue #334)', () => {
+  beforeEach(() => {
+    resetConsoleStatus()
+    mocks.status.current = 'disconnected'
+    mocks.conn.current = null
+    mocks.ports.current = ['/dev/ttyACM0']
+    mocks.armState.current = null
+    mocks.motionBusy.current = false
+    mocks.lastError.current = null
+    mocks.connectError.current = null
+    mocks.connectConflict.current = null
+    mocks.armConflict.current = {
+      id: 'arm:3244386E3233', kind: 'arm', label: '3244386E3233',
+      owner: 'vr', ownerLabel: 'VR', mode: 'exclusive', since: 1, abnormal: null,
+    }
+    vi.clearAllMocks()
+  })
+
+  it('shows the holder, disables Connect and takes over only from the explicit button', () => {
+    render(<TopBar />)
+    expect(screen.getByTestId('topbar-arm-owner').textContent).toContain(
+      i18n.t('common:ownership.holders.vr'),
+    )
+    expect((document.getElementById('topbar-connect-btn') as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(document.getElementById('topbar-takeover-btn')!)
+    expect(mocks.connect).toHaveBeenCalledWith(undefined, { takeover: true })
+  })
+
+  it('offers takeover from the ownership-conflict alert', () => {
+    mocks.armConflict.current = null
+    mocks.connectError.current = '设备正由 VR 占用'
+    mocks.connectConflict.current = {
+      device: { id: 'arm:3244386E3233', kind: 'arm', label: '3244386E3233' },
+      holder: { owner: 'vr', label: 'VR', abnormal: null },
+    }
+    render(<TopBar />)
+    const chip = screen.getByTestId('topbar-alert')
+    expect(chip.textContent).toContain(i18n.t('common:ownership.conflictTitle'))
+    fireEvent.click(chip)
+    fireEvent.click(screen.getByTestId('alert-action-takeover'))
+    expect(mocks.connect).toHaveBeenCalledWith(undefined, { takeover: true })
   })
 })

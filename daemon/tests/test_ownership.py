@@ -1,0 +1,359 @@
+"""设备所有权与租约 (issue #334) —— 身份、独占、有序交棒、异常释放、ownership 帧。"""
+from __future__ import annotations
+
+import time
+from pathlib import Path
+from typing import List
+
+import pytest
+from fastapi.testclient import TestClient
+
+from litearm_studio_daemon import netports, ownership, ports
+from litearm_studio_daemon.errors import OwnershipConflict
+from litearm_studio_daemon.server import create_app
+from litearm_studio_daemon.session import Session
+
+VERSION = "9.9.9-test"
+ARM = ownership.arm_device("3244386E3233", "/dev/ttyACM0")
+GRIPPER = ownership.gripper_device("can0", 0x08)
+
+
+class _Adapter(ownership.OwnerAdapter):
+    def __init__(self, owner: str, label: str, events: List[str] | None = None,
+                 fail: bool = False) -> None:
+        self.owner = owner
+        self.label = label
+        self.events = events if events is not None else []
+        self.fail = fail
+
+    def release(self, devices) -> None:
+        self.events.append(f"release:{self.owner}:{','.join(devices)}")
+        if self.fail:
+            raise RuntimeError("release failed")
+
+
+# ------------------------------------------------------------------ 独占租约
+
+def test_claim_is_exclusive_and_refuses_with_the_current_holder() -> None:
+    reg = ownership.DeviceRegistry()
+    reg.register_adapter(_Adapter("manual", "手动控制"))
+    reg.register_adapter(_Adapter("vr", "VR"))
+    lease = reg.claim("manual", ownership.EXCLUSIVE, [ARM])
+    assert lease.owner == "manual" and lease.devices == (ARM.id,)
+    assert reg.owner_of(ARM.id) == "manual"
+    # 同一持有者重复申请自己已持有的设备 = 幂等。
+    assert reg.claim("manual", ownership.EXCLUSIVE, [ARM]).id == lease.id
+    # 别人被拒绝, 且错误里带着当前持有者 (界面据此显示"谁在用"并给出接管)。
+    with pytest.raises(OwnershipConflict) as err:
+        reg.claim("vr", ownership.EXCLUSIVE, [ARM])
+    info = err.value
+    assert info.device["id"] == ARM.id
+    assert info.holder["owner"] == "manual"
+    assert info.holder["label"] == "手动控制"
+    assert info.holder["abnormal"] is None
+    assert reg.owner_of(ARM.id) == "manual"
+    reg.release(lease)
+    assert reg.owner_of(ARM.id) is None
+
+
+def test_device_identity_uses_serial_number_not_the_tty_name(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    """同一序列号换了 ttyACM 编号仍是同一台设备; 不同序列号是不同设备。"""
+    monkeypatch.setattr(ports, "_pyserial_devices", lambda: [
+        ("/dev/ttyACM0", ports.STM32_VID_PID, "AAA"),
+        ("/dev/ttyACM1", ports.STM32_VID_PID, "BBB"),
+    ])
+    reg = ownership.DeviceRegistry()
+    reg.register_adapter(_Adapter("manual", "手动控制"))
+    reg.register_adapter(_Adapter("vr", "VR"))
+    lease = reg.claim("manual", ownership.EXCLUSIVE,
+                      [ownership.resolve_arm_device("/dev/ttyACM0")])
+    assert lease.devices == ("arm:AAA",)
+    # 另一条臂 (BBB) 是另一台设备, 可以归 vr。
+    vr_lease = reg.claim("vr", ownership.EXCLUSIVE,
+                         [ownership.resolve_arm_device("/dev/ttyACM1")])
+    assert vr_lease.devices == ("arm:BBB",)
+    # 两条臂的 ttyACM 编号互换 (实测过): 同一个序列号 AAA 认到的仍是 manual
+    # 那一台, 所以 vr 在 ttyACM1 上再申请会被 manual 拒掉。
+    monkeypatch.setattr(ports, "_pyserial_devices", lambda: [
+        ("/dev/ttyACM0", ports.STM32_VID_PID, "BBB"),
+        ("/dev/ttyACM1", ports.STM32_VID_PID, "AAA"),
+    ])
+    with pytest.raises(OwnershipConflict) as err:
+        reg.claim("vr", ownership.EXCLUSIVE,
+                  [ownership.resolve_arm_device("/dev/ttyACM1")])
+    assert err.value.device["id"] == "arm:AAA"
+    assert err.value.holder["owner"] == "manual"
+    assert reg.owner_of(ownership.arm_device("AAA", "/dev/ttyACM5").id) == "manual"
+    # 夹爪身份 = CAN 通道 + CAN id。
+    assert ownership.gripper_device("can0", 0x08).id == "gripper:can0:8"
+    assert ownership.gripper_device("can1", 0x08).id != GRIPPER.id
+    assert ownership.gripper_device("can0", 0x09).id != GRIPPER.id
+
+
+def test_serial_for_port_reads_the_usb_descriptor(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ports, "_pyserial_devices", lambda: [
+        ("/dev/ttyACM0", ports.STM32_VID_PID, "3244386E3233"),
+        ("/dev/ttyACM1", ports.STM32_VID_PID, "355035373333"),
+        ("/dev/ttyUSB0", None, None),
+    ])
+    assert ports.serial_for_port("/dev/ttyACM0") == "3244386E3233"
+    assert ports.serial_for_port("/dev/ttyACM1") == "355035373333"
+    assert ports.serial_for_port("/dev/ttyUSB0") is None
+    assert ownership.resolve_arm_device("/dev/ttyACM0").id == "arm:3244386E3233"
+    # 读不到序列号时退回端口名 (稳定但不如序列号)。
+    assert ownership.resolve_arm_device("/dev/ttyUSB0").id == "arm:port:/dev/ttyUSB0"
+
+
+# ------------------------------------------------------------------ 有序交棒
+
+def test_takeover_releases_the_old_owner_before_granting() -> None:
+    events: List[str] = []
+    reg = ownership.DeviceRegistry()
+    reg.register_adapter(_Adapter("manual", "手动控制", events))
+    new_adapter = _Adapter("vr", "VR", events)
+    reg.register_adapter(new_adapter)
+    reg.claim("manual", ownership.EXCLUSIVE, [ARM])
+
+    def on_change(snapshot: dict) -> None:
+        for d in snapshot["devices"]:
+            events.append(f"frame:{d['id']}:{d['owner']}")
+
+    reg.add_listener(on_change)
+    lease = reg.claim("vr", ownership.EXCLUSIVE, [ARM], takeover=True)
+    assert lease.owner == "vr"
+    assert reg.owner_of(ARM.id) == "vr"
+    # 顺序: 原持有者先完成释放, 新租约才生效 (ownership 帧在交接过程中更新)。
+    assert events.index(f"release:manual:{ARM.id}") < events.index("frame:arm:3244386E3233:vr")
+    assert not any(e.startswith("release:vr:") for e in events)
+
+
+def test_failed_release_leaves_the_old_lease_in_place() -> None:
+    reg = ownership.DeviceRegistry()
+    reg.register_adapter(_Adapter("manual", "手动控制", fail=True))
+    old = reg.claim("manual", ownership.EXCLUSIVE, [ARM])
+    with pytest.raises(RuntimeError, match="release failed"):
+        reg.claim("vr", ownership.EXCLUSIVE, [ARM], takeover=True)
+    assert reg.owner_of(ARM.id) == "manual"
+    assert reg.lease_for(ARM.id) == old
+
+
+def test_manual_release_disables_then_disconnects_then_waits_for_closure() -> None:
+    events: List[str] = []
+
+    class _StubSession:
+        connected = True
+
+        def execute(self, method, params=None, **kwargs):
+            events.append(f"execute:{method}")
+            return None
+
+        def state(self):
+            return {"enabled": False}
+
+        def disconnect(self):
+            events.append("disconnect")
+            self.connected = False
+            return True
+
+        def wait_link_closed(self, timeout_s=3.0):
+            events.append("wait_link_closed")
+            return True
+
+        def arm_info(self):
+            return {"status": "connected"}
+
+        def firmware_running(self):
+            return False
+
+    stub = _StubSession()
+    ownership.ManualOwner(stub).release_arm()
+    assert events == ["execute:disable", "disconnect", "wait_link_closed"]
+
+
+# ------------------------------------------------------------------ 异常释放
+
+def test_abnormal_release_blocks_until_an_explicit_takeover() -> None:
+    reg = ownership.DeviceRegistry()
+    reg.register_adapter(_Adapter("manual", "手动控制"))
+    lease = reg.claim("manual", ownership.EXCLUSIVE, [GRIPPER])
+    reg.release(lease, abnormal=("crash", "worker 进程退出"))
+    assert reg.owner_of(GRIPPER.id) is None
+    snap = reg.snapshot()
+    assert snap["devices"][0]["owner"] is None
+    assert snap["devices"][0]["abnormal"]["reason"] == "crash"
+
+    with pytest.raises(OwnershipConflict) as err:
+        reg.claim("vr", ownership.EXCLUSIVE, [GRIPPER])
+    assert err.value.reason == "abnormal_release"
+    assert err.value.holder["abnormal"]["reason"] == "crash"
+    # 显式接管清掉异常标记并授予租约。
+    lease2 = reg.claim("vr", ownership.EXCLUSIVE, [GRIPPER], takeover=True)
+    assert lease2.owner == "vr"
+    assert reg.snapshot()["devices"][0]["abnormal"] is None
+
+
+# ------------------------------------------------------------------ 端口分配
+
+def test_port_defaults_do_not_collide_and_http_moved_off_8765() -> None:
+    assert netports.DEFAULT_HTTP_PORT != 8765
+    reg = netports.PortRegistry.default()
+    reg.register(netports.ROLE_HTTP, netports.DEFAULT_HTTP_PORT)
+    values = list(reg.snapshot().values())
+    assert len(values) == len(set(values)), "端口表里有重复端口"
+    assert reg.get(netports.ROLE_BRIDGE) == 8765
+    assert reg.get(netports.ROLE_TELEOP_ARM) == 17447
+    assert reg.get(netports.ROLE_TELEOP_GRIPPER) == 17448
+    with pytest.raises(netports.PortConflict):
+        reg.register("other", 8765)
+
+
+def test_registry_check_detects_an_occupied_port() -> None:
+    import socket
+
+    reg = netports.PortRegistry.default()
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as holder:
+        holder.bind(("127.0.0.1", 0))
+        holder.listen(1)
+        busy = holder.getsockname()[1]
+        reg.register("probe", busy)
+        assert reg.available("probe") is False
+        with pytest.raises(netports.PortUnavailable):
+            reg.check("probe")
+    assert reg.available("probe") is True
+
+
+# ------------------------------------------------------------------ ownership 帧
+
+def _wait(pred, timeout: float = 5.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if pred():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+class _Reader:
+    """保留跳过的帧 —— `res` 与 `ownership` 可能以任意先后到达。"""
+
+    def __init__(self, ws) -> None:
+        self.ws = ws
+        self.seen: List[dict] = []
+
+    def until(self, tag: str, predicate=None, limit: int = 200) -> dict:
+        for frame in list(self.seen):
+            if frame.get("t") == tag and (predicate is None or predicate(frame)):
+                self.seen.remove(frame)
+                return frame
+        for _ in range(limit):
+            frame = self.ws.receive_json()
+            if frame.get("t") == tag and (predicate is None or predicate(frame)):
+                return frame
+            self.seen.append(frame)
+        raise AssertionError(f"没有等到 {tag} 帧")
+
+
+def test_upgrade_adapter_takes_the_lease_and_hands_it_back_to_manual() -> None:
+    import base64
+
+    from litearm_studio_daemon.dfu import fake as fake_engine
+
+    def record(off: int, typ: int, data: bytes) -> str:
+        body = bytes([len(data), (off >> 8) & 0xFF, off & 0xFF, typ]) + data
+        return ":" + (body + bytes([(-sum(body)) & 0xFF])).hex().upper()
+
+    payload = b"Litearm1.9.0-7J\x00\x00\x00\x00"
+    lines = [record(0, 0x04, b"\x08\x00")]
+    for off in range(0, len(payload), 16):
+        lines.append(record(off, 0x00, payload[off:off + 16]))
+    lines.append(":00000001FF")
+    text = ("\n".join(lines) + "\n").encode()
+
+    session = Session(fake=True, poll_period=0.02, state_push_interval=0.05,
+                      dfu_engine=fake_engine.FakeEngine(steps=3))
+    reg = ownership.DeviceRegistry()
+    reg.register_adapter(ownership.ManualOwner(session))
+    reg.register_adapter(ownership.UpgradeOwner(session))
+    session.set_ownership(reg)
+    seen: List[str] = []
+    reg.add_listener(lambda snap: seen.append(
+        snap["devices"][0]["owner"] + ":" + (snap["devices"][0]["abnormal"] or {}).get("reason", "")))
+    try:
+        assert session.connect() is True
+        assert _wait(lambda: session.connected)
+        reg.claim(ownership.MANUAL, ownership.EXCLUSIVE,
+                  [ownership.arm_device("fake", "fake")])
+        token = session.execute("firmware_inspect", {
+            "name": "fw.hex", "data": base64.b64encode(text).decode()})["token"]
+        session.execute("firmware_upgrade", {"token": token, "confirm": True})
+        assert _wait(lambda: session._upgrading is False and session.connected)
+        assert "upgrade:" in seen, seen
+        assert reg.owner_of("arm:fake") == "manual"
+        assert reg.snapshot()["devices"][0]["abnormal"] is None
+    finally:
+        session.close()
+
+
+def test_ownership_frame_publishes_claims_refusals_and_handover() -> None:
+    session = Session(fake=True, reconnect=False,
+                      poll_period=0.02, state_push_interval=0.05)
+    app = create_app(session, version=VERSION, repo_dist=Path("/nonexistent-ui"))
+    daemon = app.state.daemon
+    released: List[str] = []
+    daemon.ownership.register_adapter(_Adapter("vr", "VR", released))
+    try:
+        with TestClient(app) as client:
+            with client.websocket_connect("/ws") as ws:
+                reader = _Reader(ws)
+                assert reader.until("hello")
+                assert reader.until("conn")
+                # 握手时发一份空的所有权快照。
+                handshake = reader.until("ownership")
+                assert handshake["devices"] == []
+
+                # 手动连接 ⇒ 租约归 manual, 推 ownership 帧。
+                ws.send_json({"t": "connect", "id": 1})
+                res = reader.until("res", lambda f: f.get("id") == 1)
+                assert res["ok"] is True
+                owned = reader.until(
+                    "ownership",
+                    lambda f: any(d["owner"] == "manual" for d in f["devices"]))
+                arm = owned["devices"][0]
+                assert arm["id"] == "arm:fake" and arm["kind"] == "arm"
+                assert arm["ownerLabel"] == "手动控制"
+
+                # 断开 ⇒ 等串口关闭后释放租约。
+                ws.send_json({"t": "disconnect", "id": 2})
+                res = reader.until("res", lambda f: f.get("id") == 2)
+                assert res["ok"] is True
+                freed = reader.until(
+                    "ownership",
+                    lambda f: all(d["owner"] is None for d in f["devices"]))
+                assert freed["devices"][0]["abnormal"] is None
+
+                # 另一个持有者占着设备时, 手动连接被拒并带上持有者信息。
+                daemon.ownership.claim(
+                    "vr", ownership.EXCLUSIVE, [ownership.arm_device("fake", "fake")])
+                ws.send_json({"t": "connect", "id": 3})
+                refused = reader.until("res", lambda f: f.get("id") == 3)
+                assert refused["ok"] is False
+                assert refused["err"]["kind"] == "OwnershipConflict"
+                assert refused["err"]["holder"]["owner"] == "vr"
+                assert refused["err"]["device"]["id"] == "arm:fake"
+
+                # 显式 takeover ⇒ 先释放原持有者, 再连上并归 manual。
+                ws.send_json({"t": "connect", "id": 4, "takeover": True})
+                accepted = reader.until("res", lambda f: f.get("id") == 4)
+                assert accepted["ok"] is True
+                assert released == ["release:vr:arm:fake"]
+                reader.until(
+                    "ownership",
+                    lambda f: any(d["owner"] == "manual" for d in f["devices"]))
+
+                # 全部释放后等待会话关闭, 避免影响后面的用例。
+                ws.send_json({"t": "disconnect", "id": 5})
+                reader.until("res", lambda f: f.get("id") == 5)
+        assert _wait(lambda: not session.connected)
+    finally:
+        session.close()
