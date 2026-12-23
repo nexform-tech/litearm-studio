@@ -418,6 +418,13 @@ class Daemon:
         #: 手动连接申请租约时认定的设备 —— 连上后与实际链路身份对账 (自动发现可能
         #: 先试上次的口再换到另一台)。
         self._manual_arm_device: Optional[ownership.Device] = None
+        self._manual_arm_lease: Optional[ownership.Lease] = None
+        #: 一次 connect 已发起但还没落到 connected —— 异步握手失败 (`conn status=error`)
+        #: 时据此释放这次失败连接占的租约 (已连上后的链路故障不算)。
+        self._arm_connect_pending = False
+        self._manual_gripper_device: Optional[ownership.Device] = None
+        self._manual_gripper_lease: Optional[ownership.Lease] = None
+        self._gripper_connect_pending = False
         self.ownership.register_adapter(self.manual_owner)
         self.ownership.register_adapter(self.upgrade_owner)
         set_ownership = getattr(session, "set_ownership", None)
@@ -527,9 +534,23 @@ class Daemon:
     # ------------------------------------------------------------ 会话事件 → WS
     def _on_session_event(self, event: dict) -> None:
         """会话监听器 —— **可能在任何线程上被调用**, 故只做线程安全的投递。"""
-        if event.get("t") == "conn" and event.get("status") == "connected":
-            self._reconcile_manual_arm_lease()
+        if event.get("t") == "conn":
+            status = event.get("status")
+            if status == "connected":
+                self._arm_connect_pending = False
+                self._reconcile_manual_arm_lease()
+            elif status == "error" and self._arm_connect_pending:
+                self._release_failed_arm_claim()
         self.broadcast_threadsafe(event)
+
+    def _release_failed_arm_claim(self) -> None:
+        """异步握手/打开失败 ⇒ 释放这次连接申请的手动租约 (设备并未被打开)。"""
+        lease, self._manual_arm_lease = self._manual_arm_lease, None
+        self._manual_arm_device = None
+        self._arm_connect_pending = False
+        if lease is not None and not self.session.connected:
+            log.info("连接失败, 释放手动机械臂租约: %s", lease.devices)
+            self.ownership.release(lease)
 
     def _reconcile_manual_arm_lease(self) -> None:
         """连上之后把租约对齐到**实际**连上的那台臂 (按序列号识别)。
@@ -550,19 +571,37 @@ class Daemon:
                              name="litearm-ownership-reconcile",
                              daemon=True).start()
             return
-        self.ownership.release_owner(ownership.MANUAL, kind=ownership.ARM)
+        old_lease = self._manual_arm_lease
+        if old_lease is not None:
+            self.ownership.release(old_lease)
+        else:
+            self.ownership.release_owner(ownership.MANUAL, kind=ownership.ARM)
         try:
-            self.ownership.claim(
+            self._manual_arm_lease = self.ownership.claim(
                 ownership.MANUAL, ownership.EXCLUSIVE, [actual])
             self._manual_arm_device = actual
-        except Exception:  # noqa: BLE001 - 对账失败不盖住连接本身
-            log.warning("把机械臂租约对齐到 %s 失败", actual.id, exc_info=True)
+        except Exception:  # noqa: BLE001 - 对账失败不能留着无租约的连接
+            log.warning("把机械臂租约对齐到 %s 失败, 断开这次连接", actual.id,
+                        exc_info=True)
+            threading.Thread(target=self._disconnect_manual_arm,
+                             name="litearm-ownership-reconcile",
+                             daemon=True).start()
 
     def _on_gripper_event(self, event: dict) -> None:
         """夹爪会话监听器 —— 同样只做线程安全的投递。"""
-        # 连接失败 (异步握手失败) ⇒ 手动控制不再实际持有这台夹爪, 释放租约。
-        if event.get("t") == "gripper_conn" and event.get("status") == "error":
-            self.ownership.release_owner(ownership.MANUAL, kind=ownership.GRIPPER)
+        if event.get("t") == "gripper_conn":
+            status = event.get("status")
+            if status == "connected":
+                self._gripper_connect_pending = False
+            elif status == "error" and self._gripper_connect_pending:
+                # 异步握手失败 ⇒ 只释放**这次**申请的那台夹爪的租约。
+                lease = self._manual_gripper_lease
+                self._manual_gripper_lease = None
+                self._manual_gripper_device = None
+                self._gripper_connect_pending = False
+                if lease is not None:
+                    log.info("夹爪连接失败, 释放手动租约: %s", lease.devices)
+                    self.ownership.release(lease)
         self.broadcast_threadsafe(event)
 
     # ------------------------------------------------------------ 手动控制的设备租约
@@ -577,29 +616,43 @@ class Daemon:
 
         租约先于打开串口 (冲突时直接拒绝, 不碰设备); 连接请求本身被同步拒绝
         (例如已连着时换口) 时, 把这次新申请的租约退回去 —— 原有的不动。
+        异步握手/打开失败由 `_on_session_event` 的 `conn status=error` 收尾。
         """
         device = self._arm_device_for(raw_port)
         already = self.ownership.owner_of(device.id) == ownership.MANUAL
         lease = self.ownership.claim(
             ownership.MANUAL, ownership.EXCLUSIVE, [device], takeover=takeover)
-        previous = self._manual_arm_device
+        previous = (self._manual_arm_device, self._manual_arm_lease,
+                    self._arm_connect_pending)
         self._manual_arm_device = device
+        self._manual_arm_lease = lease
         try:
-            return self.session.connect(raw_port, trace=trace_id)
+            started = self.session.connect(raw_port, trace=trace_id)
         except Exception:
-            self._manual_arm_device = previous
+            (self._manual_arm_device, self._manual_arm_lease,
+             self._arm_connect_pending) = previous
             if not already:
                 self.ownership.release(lease)
             raise
+        self._arm_connect_pending = not bool(self.session.connected)
+        return started
 
     def _disconnect_manual_arm(self) -> bool:
         """断开会话 → 等串口真正关闭 → 释放租约 (顺序不能反)。"""
         stopped = self.session.disconnect()
         wait = getattr(self.session, "wait_link_closed", None)
         if callable(wait) and not wait(ownership.CLOSE_TIMEOUT_S):
-            log.warning("手动断开后串口未在 %.0fs 内关闭", ownership.CLOSE_TIMEOUT_S)
-        self.ownership.release_owner(ownership.MANUAL, kind=ownership.ARM)
+            # 没确认关闭就保留租约 —— 否则下一个持有者会撞上仍被旧 fd/flock 占着的口。
+            raise RuntimeError(
+                f"断开失败: 串口未在 {ownership.CLOSE_TIMEOUT_S:.0f}s 内关闭, 设备租约保留")
+        lease = self._manual_arm_lease
+        if lease is not None:
+            self.ownership.release(lease)
+        else:
+            self.ownership.release_owner(ownership.MANUAL, kind=ownership.ARM)
         self._manual_arm_device = None
+        self._manual_arm_lease = None
+        self._arm_connect_pending = False
         return stopped
 
     def _gripper_device_for(self, params: dict) -> Optional[ownership.Device]:
@@ -624,8 +677,16 @@ class Daemon:
         value = self.gripper.execute("gripper.disconnect", params)
         wait = getattr(self.gripper, "wait_disconnected", None)
         if callable(wait) and not wait(ownership.CLOSE_TIMEOUT_S):
-            log.warning("夹爪断开未在 %.0fs 内完成", ownership.CLOSE_TIMEOUT_S)
-        self.ownership.release_owner(ownership.MANUAL, kind=ownership.GRIPPER)
+            raise RuntimeError(
+                f"夹爪未在 {ownership.CLOSE_TIMEOUT_S:.0f}s 内断开, 设备租约保留")
+        lease = self._manual_gripper_lease
+        if lease is not None:
+            self.ownership.release(lease)
+        else:
+            self.ownership.release_owner(ownership.MANUAL, kind=ownership.GRIPPER)
+        self._manual_gripper_device = None
+        self._manual_gripper_lease = None
+        self._gripper_connect_pending = False
         return value
 
     # ------------------------------------------------------------ 夹爪心跳
@@ -1168,7 +1229,14 @@ class Daemon:
             return
         if kind == "disconnect":
             # 等串口真正关闭 (最长几秒) 再释放租约, 不占事件循环。
-            stopped = await asyncio.to_thread(self._disconnect_manual_arm)
+            try:
+                stopped = await asyncio.to_thread(self._disconnect_manual_arm)
+            except Exception as e:  # noqa: BLE001 - 没确认关闭要如实拒绝
+                await self._send_direct(ws, client, {
+                    "t": "res", "id": msg.get("id"), "ok": False,
+                    "err": error_to_dict(e),
+                })
+                return
             await self._send_direct(ws, client, {
                 "t": "res", "id": msg.get("id"), "ok": True, "v": {"stopped": stopped},
             })
@@ -1281,18 +1349,22 @@ class Daemon:
         # 夹爪也有独占租约 (CAN 没有系统级独占, 两个进程同时打开不会报错):
         # `gripper.connect` 先申请 `channel + CAN id` 的租约, `gripper.disconnect`
         # 等 worker 真正关总线后才释放。
-        claimed_new = False
-        if method == "gripper.connect":
+        claimed_lease: Optional[ownership.Lease] = None
+        previous_gripper = (
+            self._manual_gripper_device, self._manual_gripper_lease,
+            self._gripper_connect_pending)
+        connecting = method == "gripper.connect"
+        if connecting:
             device = self._gripper_device_for(params)
             if device is not None:
                 already = self.ownership.owner_of(device.id) == ownership.MANUAL
                 try:
                     if params.get("takeover") is True:
-                        await asyncio.to_thread(
+                        lease = await asyncio.to_thread(
                             self.ownership.claim, ownership.MANUAL,
                             ownership.EXCLUSIVE, [device], takeover=True)
                     else:
-                        self.ownership.claim(
+                        lease = self.ownership.claim(
                             ownership.MANUAL, ownership.EXCLUSIVE, [device])
                 except Exception as e:  # noqa: BLE001 - 冲突按普通拒绝应答
                     await self._send_direct(ws, client, {
@@ -1300,7 +1372,18 @@ class Daemon:
                         "err": error_to_dict(e, method=method),
                     })
                     return
-                claimed_new = not already
+                if not already:
+                    claimed_lease = lease
+                self._manual_gripper_device = device
+                self._manual_gripper_lease = lease
+
+        def _rollback_connect_claim() -> None:
+            """这次连接失败 ⇒ 只退**本次**申请的租约, 并恢复之前的租约记录。"""
+            if claimed_lease is not None:
+                self.ownership.release(claimed_lease)
+            (self._manual_gripper_device, self._manual_gripper_lease,
+             self._gripper_connect_pending) = previous_gripper
+
         timeout = COMMAND_TIMEOUT_S
         runner: Callable[[], Any]
         if method == "gripper.disconnect":
@@ -1312,8 +1395,8 @@ class Daemon:
                 asyncio.to_thread(runner),
                 timeout=timeout)
         except asyncio.TimeoutError:
-            if claimed_new:
-                self.ownership.release_owner(ownership.MANUAL, kind=ownership.GRIPPER)
+            if connecting:
+                _rollback_connect_claim()
             obs.error(obs.COMMAND_TIMEOUT,
                       body=f"{method} 超过 {timeout:.0f}s 未返回",
                       fields={"method": method, "timeout_s": timeout,
@@ -1327,13 +1410,19 @@ class Daemon:
             })
             return
         except Exception as e:  # noqa: BLE001 - 任何失败都回一条结构化 err
-            if claimed_new:
-                self.ownership.release_owner(ownership.MANUAL, kind=ownership.GRIPPER)
+            if connecting:
+                _rollback_connect_claim()
             await self._send_direct(ws, client, {
                 "t": "res", "id": mid, "ok": False,
                 "err": error_to_dict(e, method=method),
             })
             return
+        if connecting:
+            started = isinstance(value, dict) and value.get("started") is True
+            if started:
+                self._gripper_connect_pending = True
+            elif self.gripper.status == "connected":
+                self._gripper_connect_pending = False
         await self._send_direct(ws, client, {
             "t": "res", "id": mid, "ok": True, "v": jsonable(value),
         })

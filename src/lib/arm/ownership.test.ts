@@ -87,6 +87,33 @@ describe('device ownership on the arm client (issue #334)', () => {
     expect(client.connectConflict).toBeNull()
   })
 
+  it('clears the ownership conflict when the holder releases the arm', async () => {
+    const client = new ArmClient()
+    client.connect()
+    const ws = FakeWebSocket.instances.at(-1)!
+    ws.open()
+    ws.receive(heldByVr)
+    const frame = ws.lastFrame('connect')!
+    ws.receive({
+      t: 'res', id: frame.id, ok: false,
+      err: {
+        kind: 'OwnershipConflict',
+        msg: '设备正由VR占用',
+        device: { id: 'arm:3244386E3233', kind: 'arm' },
+        holder: { owner: 'vr', label: 'VR', abnormal: null },
+      },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(client.connectConflict?.holder?.owner).toBe('vr')
+    // 占用方释放后, 快照不再冲突 ⇒ 旧告警 / 接管按钮必须跟着消失。
+    ws.receive({
+      t: 'ownership', revision: 2,
+      devices: [{ ...heldByVr.devices[0], owner: null, ownerLabel: undefined }],
+    })
+    expect(client.connectConflict).toBeNull()
+    expect(client.connectError).toBeNull()
+  })
+
   it('notifies ownership subscribers when the snapshot changes', () => {
     const client = new ArmClient()
     const seen: Array<string | null> = []

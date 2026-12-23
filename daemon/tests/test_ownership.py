@@ -105,6 +105,22 @@ def test_serial_for_port_reads_the_usb_descriptor(monkeypatch: pytest.MonkeyPatc
     assert ownership.resolve_arm_device("/dev/ttyUSB0").id == "arm:port:/dev/ttyUSB0"
 
 
+def test_serial_for_port_resolves_by_id_symlinks(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`/dev/serial/by-id/...` (软链) 也要认成 pyserial 枚举到的同一台臂。"""
+    target = tmp_path / "ttyACM0"
+    target.write_text("", encoding="utf-8")
+    by_id = tmp_path / "by-id"
+    by_id.mkdir()
+    link = by_id / "usb-STMicroelectronics_STM32-if01"
+    link.symlink_to(target)
+    monkeypatch.setattr(ports, "_pyserial_devices", lambda: [
+        (str(target), ports.STM32_VID_PID, "385B33563134"),
+    ])
+    assert ports.serial_for_port(str(link)) == "385B33563134"
+    assert ownership.resolve_arm_device(str(link)).id == "arm:385B33563134"
+
+
 # ------------------------------------------------------------------ 有序交棒
 
 def test_takeover_releases_the_old_owner_before_granting() -> None:
@@ -526,5 +542,200 @@ def test_ownership_frame_publishes_claims_refusals_and_handover() -> None:
                 ws.send_json({"t": "disconnect", "id": 5})
                 reader.until("res", lambda f: f.get("id") == 5)
         assert _wait(lambda: not session.connected)
+    finally:
+        session.close()
+
+
+def test_failed_manual_connect_releases_the_arm_lease() -> None:
+    """异步握手失败 (没设备/打不开) ⇒ 这次连接占的租约不能泄漏。"""
+    session = Session(port_finder=lambda: None, reconnect=False)
+    app = create_app(session, version=VERSION, repo_dist=Path("/nonexistent-ui"))
+    try:
+        with TestClient(app) as client:
+            with client.websocket_connect("/ws") as ws:
+                reader = _Reader(ws)
+                reader.until("ownership")
+                ws.send_json({"t": "connect", "id": 1})
+                assert reader.until("res", lambda f: f.get("id") == 1)["ok"] is True
+                reader.until(
+                    "ownership",
+                    lambda f: any(d["owner"] == "manual" for d in f["devices"]))
+                freed = reader.until(
+                    "ownership",
+                    lambda f: all(d["owner"] is None for d in f["devices"]))
+                assert freed["devices"]
+                assert freed["devices"][0]["abnormal"] is None
+        assert session.arm_info()["status"] == "error"
+    finally:
+        session.close()
+
+
+def test_disconnect_without_confirmed_closure_keeps_the_arm_lease() -> None:
+    session = Session(fake=True, reconnect=False,
+                      poll_period=0.02, state_push_interval=0.05)
+    app = create_app(session, version=VERSION, repo_dist=Path("/nonexistent-ui"))
+    try:
+        with TestClient(app) as client:
+            with client.websocket_connect("/ws") as ws:
+                reader = _Reader(ws)
+                reader.until("ownership")
+                ws.send_json({"t": "connect", "id": 1})
+                assert reader.until("res", lambda f: f.get("id") == 1)["ok"] is True
+                reader.until(
+                    "ownership",
+                    lambda f: any(d["owner"] == "manual" for d in f["devices"]))
+                assert _wait(lambda: session.connected)
+
+                session.wait_link_closed = lambda timeout_s=3.0: False  # type: ignore[method-assign]
+                ws.send_json({"t": "disconnect", "id": 2})
+                res = reader.until("res", lambda f: f.get("id") == 2)
+                assert res["ok"] is False
+                assert "串口未在" in res["err"]["msg"]
+        snap = app.state.daemon.ownership.snapshot()
+        assert any(d["owner"] == "manual" for d in snap["devices"]), snap
+    finally:
+        session.close()
+
+
+class _OwnershipFakeGripper:
+    """够 `create_app` 握手与 `gripper.connect`/disconnect 用的夹爪替身。"""
+
+    def __init__(self) -> None:
+        import types
+
+        self.status = "disconnected"
+        self.config = types.SimpleNamespace(channel="can0", can_id=8)
+        self.listeners = []
+        self.wait_result = True
+        self.fail_channel = None
+
+    def add_listener(self, cb) -> None:
+        self.listeners.append(cb)
+
+    def conn_info(self) -> dict:
+        return {"status": self.status, "channel": self.config.channel,
+                "canId": self.config.can_id, "error": None}
+
+    def connected(self) -> bool:
+        return self.status == "connected"
+
+    def state(self):
+        return None
+
+    def heartbeat(self) -> None:
+        pass
+
+    def wait_disconnected(self, timeout_s: float = 3.0) -> bool:
+        if self.wait_result:
+            self.status = "disconnected"
+        return self.wait_result
+
+    def emit_error(self) -> None:
+        for cb in list(self.listeners):
+            cb({"t": "gripper_conn", "status": "error", "error": "boom"})
+
+    def execute(self, method: str, params: dict | None = None):
+        params = params or {}
+        if method == "gripper.connect":
+            channel = params.get("channel")
+            if self.status == "connected" and channel and channel != self.config.channel:
+                raise ValueError("请先断开夹爪, 再修改通道/ID")
+            if self.fail_channel and channel == self.fail_channel:
+                raise ValueError("connect failed")
+            if channel:
+                self.config.channel = channel
+            self.status = "connecting"
+            return {"started": True}
+        if method == "gripper.disconnect":
+            self.status = "disconnected" if self.wait_result else self.status
+            return {"stopped": True}
+        return None
+
+
+def test_failed_gripper_connect_keeps_the_other_grippers_lease() -> None:
+    session = Session(port_finder=lambda: None)
+    gripper = _OwnershipFakeGripper()
+    app = create_app(session, gripper=gripper, version=VERSION,
+                     repo_dist=Path("/nonexistent-ui"))
+    daemon = app.state.daemon
+    try:
+        with TestClient(app) as client:
+            with client.websocket_connect("/ws") as ws:
+                reader = _Reader(ws)
+                reader.until("ownership")
+                ws.send_json({"t": "cmd", "id": 1, "m": "gripper.connect",
+                              "p": {"channel": "can0"}})
+                assert reader.until("res", lambda f: f.get("id") == 1)["ok"] is True
+                reader.until("ownership", lambda f: any(
+                    d["id"] == "gripper:can0:8" and d["owner"] == "manual"
+                    for d in f["devices"]))
+                # 异步握手成功 → 之后连上。
+                gripper.status = "connected"
+                for cb in gripper.listeners:
+                    cb({"t": "gripper_conn", "status": "connected"})
+
+                # 换通道的请求被会话拒绝: 不能把仍在用的 can0 租约一起放掉。
+                ws.send_json({"t": "cmd", "id": 2, "m": "gripper.connect",
+                              "p": {"channel": "can1"}})
+                res = reader.until("res", lambda f: f.get("id") == 2)
+                assert res["ok"] is False
+                snap = daemon.ownership.snapshot()
+                owners = {d["id"]: d["owner"] for d in snap["devices"]}
+                assert owners.get("gripper:can0:8") == "manual", snap
+                assert owners.get("gripper:can1:8") is None, snap
+                assert gripper.status == "connected"
+        assert daemon.ownership.owner_of("gripper:can0:8") == "manual"
+    finally:
+        session.close()
+
+
+def test_gripper_async_connect_failure_releases_only_that_lease() -> None:
+    session = Session(port_finder=lambda: None)
+    gripper = _OwnershipFakeGripper()
+    app = create_app(session, gripper=gripper, version=VERSION,
+                     repo_dist=Path("/nonexistent-ui"))
+    daemon = app.state.daemon
+    try:
+        with TestClient(app) as client:
+            with client.websocket_connect("/ws") as ws:
+                reader = _Reader(ws)
+                reader.until("ownership")
+                ws.send_json({"t": "cmd", "id": 1, "m": "gripper.connect",
+                              "p": {"channel": "can0"}})
+                assert reader.until("res", lambda f: f.get("id") == 1)["ok"] is True
+                assert daemon.ownership.owner_of("gripper:can0:8") == "manual"
+                gripper.emit_error()
+                freed = reader.until(
+                    "ownership",
+                    lambda f: all(d["owner"] is None for d in f["devices"]))
+                assert freed["devices"][0]["abnormal"] is None
+        assert daemon.ownership.owner_of("gripper:can0:8") is None
+    finally:
+        session.close()
+
+
+def test_gripper_disconnect_without_confirmed_close_keeps_the_lease() -> None:
+    session = Session(port_finder=lambda: None)
+    gripper = _OwnershipFakeGripper()
+    app = create_app(session, gripper=gripper, version=VERSION,
+                     repo_dist=Path("/nonexistent-ui"))
+    daemon = app.state.daemon
+    try:
+        with TestClient(app) as client:
+            with client.websocket_connect("/ws") as ws:
+                reader = _Reader(ws)
+                reader.until("ownership")
+                ws.send_json({"t": "cmd", "id": 1, "m": "gripper.connect",
+                              "p": {"channel": "can0"}})
+                assert reader.until("res", lambda f: f.get("id") == 1)["ok"] is True
+                gripper.status = "connected"
+                for cb in gripper.listeners:
+                    cb({"t": "gripper_conn", "status": "connected"})
+                gripper.wait_result = False
+                ws.send_json({"t": "cmd", "id": 2, "m": "gripper.disconnect", "p": {}})
+                res = reader.until("res", lambda f: f.get("id") == 2)
+                assert res["ok"] is False
+                assert "夹爪未在" in res["err"]["msg"]
+        assert daemon.ownership.owner_of("gripper:can0:8") == "manual"
     finally:
         session.close()

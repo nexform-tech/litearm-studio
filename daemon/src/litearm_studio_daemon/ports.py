@@ -105,12 +105,20 @@ def serial_for_port(device: str) -> Optional[str]:
 
     只认 pyserial 的枚举: 它给的序列号来自 USB 描述符, 是跨 `ttyACM` 重枚举稳定的
     身份。没有序列号 (虚拟串口 / 权限异常) 时调用方退回端口名作身份。
+
+    ⚠ 两边都用 `realpath` 比较: 操作员 / VR bridge 常用 `/dev/serial/by-id/...`
+    或软链指定串口, 而 pyserial 枚举出来的永远是 `/dev/ttyACM*` —— 用 `abspath`
+    不解析符号链接, 会一直匹配不上并退化成按路径识别的身份。
     """
-    target = os.path.abspath(device) if device.startswith("/") else device
+    target = os.path.realpath(device) if device.startswith("/") else device
     for entry in _pyserial_devices():
         name, _vid_pid, serial = _pyserial_parts(entry)
-        if (name == device or (name.startswith("/") and os.path.abspath(name) == target)) \
-                and serial:
+        if not serial:
+            continue
+        matches = name == device or (
+            name.startswith("/") and device.startswith("/")
+            and os.path.realpath(name) == target)
+        if matches:
             return str(serial)
     return None
 

@@ -630,6 +630,8 @@ export class ArmClient {
   private _connectError: string | null = null
   /** 被拒的 `connect` 若是所有权冲突，保留设备/持有者信息供界面给出「接管」。 */
   private _connectConflict: ConnectConflict | null = null
+  /** 当前 `_connectError` 是否来自所有权冲突（冲突解除时一起清掉）。 */
+  private _connectErrorIsConflict = false
 
   /** 共用的 daemon socket。默认自建一条，`armClient` 用默认值；夹爪注入同一条。 */
   readonly socket: DaemonSocket
@@ -898,12 +900,13 @@ export class ArmClient {
       () => this._clearConnectError(),
       (err: unknown) => {
         if (!this.socket.open) return
-        this._setConnectError(formatArmError(err) || String(err))
         const info = (err as Partial<CommandError> | undefined)?.err
-        if (info?.kind === 'OwnershipConflict') {
-          this._connectConflict = { device: info.device, holder: info.holder }
-          this._notifyStatus()
-        }
+        const conflict = info?.kind === 'OwnershipConflict'
+        this._connectConflict = conflict
+          ? { device: info?.device, holder: info?.holder }
+          : null
+        this._connectErrorIsConflict = conflict
+        this._setConnectError(formatArmError(err) || String(err))
       },
     )
   }
@@ -918,6 +921,7 @@ export class ArmClient {
     if (this._connectError === null && this._connectConflict === null) return
     this._connectError = null
     this._connectConflict = null
+    this._connectErrorIsConflict = false
     this._notifyStatus()
   }
 
@@ -1371,6 +1375,18 @@ export class ArmClient {
             : null,
       }))
     this._ownership = { devices, revision: num(msg.revision) }
+    // 占用方释放后, 旧的「设备被占用 / 接管」告警不再成立。
+    if (
+      this._connectConflict !== null &&
+      conflictingArmDevice(this._ownership) === null
+    ) {
+      this._connectConflict = null
+      if (this._connectErrorIsConflict) {
+        this._connectError = null
+        this._connectErrorIsConflict = false
+      }
+      this._notifyStatus()
+    }
     this._emitOwnership()
     if (this._autoConnect) this._resolveAutoConnect()
   }
