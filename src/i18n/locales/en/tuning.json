@@ -7,7 +7,7 @@
     "refresh": "Read from controller",
     "importPreset": "Import preset",
     "export": "Export",
-    "importHyy": "Import HYY config",
+    "importHyy": "Import identification result",
     "saveFlash": "Save to flash",
     "restoreFactory": "Restore factory",
     "apply": "Apply changes",
@@ -130,7 +130,7 @@
   "diff": {
     "applyTitle": "Apply parameter changes",
     "presetTitle": "Import preset — diff preview",
-    "hyyTitle": "Import HYY config — diff preview",
+    "hyyTitle": "Import identification result — diff preview",
     "old": "Current",
     "new": "New",
     "note": "Note",
@@ -152,7 +152,7 @@
       "kinematic": "Link geometry, fixed per model",
       "non_runtime": "Not a runtime parameter",
       "axis_fixed": "Axis configuration (direction/encoder/gear), compile-time constant",
-      "hyy_ctrl_cfg": "HYY controller configuration, not an identification result (the arm keeps its own limits)",
+      "hyy_ctrl_cfg": "Identification rig configuration, not an identification result (the arm keeps its own limits)",
       "unregistered": "Unregistered — needs review"
     },
     "hyyInfo": "{{name}} · sha {{sha}} · v{{version}} · unmapped {{unmapped}}",
@@ -175,7 +175,7 @@
     "modelUnsupportedBody": "This firmware's dynamics model is compiled in and has no online import (0x34 unavailable). Update the firmware first."
   },
   "hyy": {
-    "resultTitle": "HYY import result",
+    "resultTitle": "Import result",
     "friction": "Friction triplets",
     "frictionSummary": "{{ok}} written, {{fail}} failed",
     "model": "Dynamics model",

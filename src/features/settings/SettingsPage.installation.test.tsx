@@ -171,16 +171,16 @@ describe('SettingsPage — installation direction', () => {
     await renderInstallation()
 
     expect((screen.getByRole('button', { name: /下发/ }) as HTMLButtonElement).disabled).toBe(true)
-    // 固化到 Flash 同样被拦住：固件在这里也要求失能态，而"提前替它撒谎"与"发出去
+    // 保存到 Flash 同样被拦住：固件在这里也要求失能态，而"提前替它撒谎"与"发出去
     // 再解释拒绝"相比，前者省掉一次注定失败的往返。
-    expect((screen.getByRole('button', { name: /固化到 Flash/ }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: /保存到 Flash/ }) as HTMLButtonElement).disabled).toBe(true)
     expect(screen.getByText(/请先失能/)).toBeDefined()
   })
 
   it('persists the direction to flash on demand', async () => {
     await renderInstallation()
 
-    fireEvent.click(screen.getByRole('button', { name: /固化到 Flash/ }))
+    fireEvent.click(screen.getByRole('button', { name: /保存到 Flash/ }))
     await waitFor(() => expect(mocks.saveParams).toHaveBeenCalledTimes(1))
   })
 
@@ -202,7 +202,7 @@ describe('SettingsPage — installation direction', () => {
     await screen.findByText(/尚未成功读取固件的重力向量/)
 
     expect((screen.getByRole('button', { name: /下发/ }) as HTMLButtonElement).disabled).toBe(true)
-    expect((screen.getByRole('button', { name: /固化到 Flash/ }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: /保存到 Flash/ }) as HTMLButtonElement).disabled).toBe(true)
     // 读当前仍然可点 —— 它正是解除这道闸门的那一步。
     await waitFor(() =>
       expect((screen.getByRole('button', { name: /读当前/ }) as HTMLButtonElement).disabled).toBe(false),
@@ -216,7 +216,7 @@ describe('SettingsPage — installation direction', () => {
     await renderInstallation()
 
     expect((screen.getByRole('button', { name: /下发/ }) as HTMLButtonElement).disabled).toBe(true)
-    expect((screen.getByRole('button', { name: /固化到 Flash/ }) as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByRole('button', { name: /保存到 Flash/ }) as HTMLButtonElement).disabled).toBe(true)
     expect(screen.getByText(/尚未收到状态帧/)).toBeDefined()
   })
 

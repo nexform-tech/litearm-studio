@@ -4,11 +4,11 @@
     "subtitle": "读取、修改并持久化控制器的运行时参数。"
   },
   "actions": {
-    "refresh": "读取当前",
+    "refresh": "从控制器读取",
     "importPreset": "导入预设",
     "export": "导出",
-    "importHyy": "从 HYY 配置导入",
-    "saveFlash": "固化 Flash",
+    "importHyy": "导入辨识结果",
+    "saveFlash": "保存到 Flash",
     "restoreFactory": "恢复出厂",
     "apply": "下发改动",
     "discard": "放弃改动",
@@ -18,13 +18,13 @@
   },
   "status": {
     "disconnected": "连接机械臂后可读取和修改参数。",
-    "notRead": "尚未读取参数 — 请点击「读取当前」。",
+    "notRead": "尚未读取参数 — 请点击「从控制器读取」。",
     "unsaved": "{{count}} 项未下发",
     "loading": "读取中…",
     "saving": "下发中…",
     "readCount": "已读取 {{joints}} 个关节 · ff_mask {{mask}} (0x{{maskHex}})",
     "enabledWarning": "机械臂已使能 — 下发会立即改变控制律。",
-    "flashNeedsDisabled": "固化 Flash 或恢复出厂前请先失能机械臂。",
+    "flashNeedsDisabled": "保存到 Flash 或恢复出厂前请先失能机械臂。",
     "stateUnknown": "等待状态帧后才能执行 Flash 操作。",
     "catalogLoading": "加载参数目录…",
     "catalogFailed": "无法加载参数目录：{{message}}"
@@ -35,8 +35,8 @@
     "noChanges": "没有需要下发的改动。",
     "applied": "已下发 {{count}} 项。",
     "applyPartial": "成功 {{ok}} 项，失败 {{fail}} 项（已标红）。",
-    "savedFlash": "已固化到 Flash。",
-    "saveFailed": "固化失败：{{message}}",
+    "savedFlash": "已保存到 Flash。",
+    "saveFailed": "保存失败：{{message}}",
     "factoryDone": "已恢复出厂默认。",
     "factoryFailed": "恢复出厂失败：{{message}}",
     "exportSaved": "已导出到 {{path}}",
@@ -121,7 +121,7 @@
   },
   "motion": {
     "title": "运动限制 (0x0D/0x0E)",
-    "ramOnly": "仅 RAM：重启后恢复默认，不会随固化写入 Flash。",
+    "ramOnly": "仅 RAM：重启后恢复默认，不会随保存写入 Flash。",
     "unsupported": "当前固件不支持运动限制 (0x0D/0x0E)。"
   },
   "model": {
@@ -130,7 +130,7 @@
   "diff": {
     "applyTitle": "下发参数改动",
     "presetTitle": "导入预设 — 差异预览",
-    "hyyTitle": "导入 HYY 配置 — 差异预览",
+    "hyyTitle": "导入辨识结果 — 差异预览",
     "old": "当前值",
     "new": "新值",
     "note": "说明",
@@ -144,7 +144,7 @@
     "sectionFriction": "关节摩擦三元组",
     "sectionGlobalUnchanged": "全局参数 — 无改动",
     "sectionModel": "动力学模型（{{count}} 项）",
-    "saveFlash": "下发后固化到 Flash（须先失能）",
+    "saveFlash": "下发后保存到 Flash（须先失能）",
     "enabledWarning": "机械臂已使能，这些写入会立即改变控制律。",
     "unmappedTitle": "未映射字段（{{count}} 项）— 不导入",
     "unmappedReasons": {
@@ -152,7 +152,7 @@
       "kinematic": "连杆几何，同型号恒定",
       "non_runtime": "非运行时参数",
       "axis_fixed": "轴配置（方向/编码器/减速比），编译期常量",
-      "hyy_ctrl_cfg": "HYY 控制器配置，非辨识产物（本机用自身限位/钳幅）",
+      "hyy_ctrl_cfg": "辨识设备自身配置，不是辨识结果（本机使用自身限位与力矩上限）",
       "unregistered": "未登记 — 需裁决"
     },
     "hyyInfo": "{{name}} · sha {{sha}} · v{{version}} · 未映射 {{unmapped}}",
@@ -160,7 +160,7 @@
     "noChanges": "没有差异 — 无需下发。"
   },
   "confirm": {
-    "saveFlashTitle": "固化参数到 Flash？",
+    "saveFlashTitle": "保存参数到 Flash？",
     "saveFlashBody": "当前 RAM 参数将写入 Flash 并在掉电后保留。擦写期间控制器停顿约 1 秒，且要求机械臂处于失能状态。",
     "factoryTitle": "恢复出厂默认？",
     "factoryBody": "所有运行时参数将恢复为固件出厂默认，并失效 Flash 中已保存的参数。此操作不可撤销。",
@@ -175,7 +175,7 @@
     "modelUnsupportedBody": "本固件的动力学模型是编译期常量，没有在线导入能力 (0x34 不可用)。请先升级固件。"
   },
   "hyy": {
-    "resultTitle": "HYY 导入结果",
+    "resultTitle": "导入结果",
     "friction": "摩擦三元组",
     "frictionSummary": "成功 {{ok}} 项，失败 {{fail}} 项",
     "model": "动力学模型",
@@ -188,10 +188,10 @@
     "readbackOk": "模型与写入值一致",
     "readbackFailed": "读回不一致：{{items}}",
     "flash": "Flash",
-    "flashSaved": "已固化到 Flash",
-    "flashFailed": "固化失败：{{message}}",
-    "flashSkipped": "未固化到 Flash（写入或读回校验失败）",
-    "flashNotRequested": "未固化到 Flash — 改动仅在 RAM"
+    "flashSaved": "已保存到 Flash",
+    "flashFailed": "保存失败：{{message}}",
+    "flashSkipped": "未保存到 Flash（写入或读回校验失败）",
+    "flashNotRequested": "未保存到 Flash — 改动仅在 RAM"
   },
   "info": {
     "open": "查看 {{name}} 详情",
