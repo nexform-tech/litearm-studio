@@ -1,7 +1,7 @@
 {
   "header": {
     "title": "Parameter tuning",
-    "subtitle": "Read, edit and persist the controller's runtime parameters."
+    "subtitle": "Read, edit and persist the controller's runtime parameters. Entering the page reads automatically and clears unsaved edits."
   },
   "actions": {
     "refresh": "Read from controller",
@@ -46,7 +46,8 @@
     "applyFailed": "Apply failed: {{message}}",
     "pickUnavailable": "The local window is unavailable, so a file cannot be picked.",
     "importCancelled": "Import cancelled.",
-    "presetPartial": "Applied {{ok}}, {{fail}} failed: {{items}}"
+    "presetPartial": "Applied {{ok}}, {{fail}} failed: {{items}}",
+    "pickFailed": "Could not pick a file: {{message}}"
   },
   "gate": {
     "armEnabled": "The arm is enabled — disable it first.",

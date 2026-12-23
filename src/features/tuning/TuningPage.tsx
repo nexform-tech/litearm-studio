@@ -350,6 +350,9 @@ export function TuningPage() {
     if (outcome.kind === 'path') return { path: outcome.path }
     if (outcome.kind === 'content') return { name: outcome.name, content: outcome.content }
     if (outcome.kind === 'unavailable') vm.showAlert('error', t('tuning:toast.pickUnavailable'))
+    else if (outcome.kind === 'failed') {
+      vm.showAlert('error', t('tuning:toast.pickFailed', { message: outcome.detail }))
+    }
     return null
   }
 

@@ -1,7 +1,7 @@
 {
   "header": {
     "title": "参数调参",
-    "subtitle": "读取、修改并持久化控制器的运行时参数。"
+    "subtitle": "读取、修改并持久化控制器的运行时参数。进入页面会自动读取，未下发的改动会被清空。"
   },
   "actions": {
     "refresh": "从控制器读取",
@@ -46,7 +46,8 @@
     "applyFailed": "下发失败：{{message}}",
     "pickUnavailable": "当前没有本地窗口，无法选择文件。",
     "importCancelled": "已取消导入。",
-    "presetPartial": "成功 {{ok}} 项，失败 {{fail}} 项：{{items}}"
+    "presetPartial": "成功 {{ok}} 项，失败 {{fail}} 项：{{items}}",
+    "pickFailed": "选择文件失败：{{message}}"
   },
   "gate": {
     "armEnabled": "机械臂已使能 — 请先失能。",

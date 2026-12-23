@@ -944,7 +944,8 @@ def _arm_renderer_crash_guard(window: Any, url: str, *,
 PICK_FILTERS = {
     "json": ("JSON (*.json)",),
     "yaml": ("YAML (*.yaml;*.yml)",),
-    "data": ("YAML/JSON (*.yaml;*.yml;*.json)",),
+    # pywebview 的 parse_file_type 只允许描述部分含 [\w ]，不能写 "YAML/JSON"。
+    "data": ("YAML JSON (*.yaml;*.yml;*.json)",),
 }
 
 

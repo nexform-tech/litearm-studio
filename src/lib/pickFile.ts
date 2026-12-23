@@ -18,6 +18,7 @@ export type PickOutcome =
   | { kind: 'picked'; path: string }
   | { kind: 'cancelled' }
   | { kind: 'unavailable' }
+  | { kind: 'failed'; detail: string }
 
 /** 原生对话框的文件过滤器: 夹爪标定 `json` / HYY 辨识 `yaml` / 调参预设 `data`。 */
 export type PickKind = 'json' | 'yaml' | 'data'
@@ -28,6 +29,7 @@ export type TuningPickOutcome =
   | { kind: 'content'; name: string; content: string }
   | { kind: 'cancelled' }
   | { kind: 'unavailable' }
+  | { kind: 'failed'; detail: string }
 
 const TUNING_ACCEPT: Record<'data' | 'yaml', string> = {
   data: '.yaml,.yml,.json',
@@ -74,6 +76,7 @@ export async function pickTuningFile(kind: 'data' | 'yaml'): Promise<TuningPickO
   const outcome = await pickFileThroughDaemon(undefined, kind)
   if (outcome.kind === 'picked') return { kind: 'path', path: outcome.path }
   if (outcome.kind === 'cancelled') return { kind: 'cancelled' }
+  if (outcome.kind === 'failed') return { kind: 'failed', detail: outcome.detail }
   const file = await chooseFileInBrowser(TUNING_ACCEPT[kind])
   if (!file) return { kind: 'cancelled' }
   try {
@@ -106,7 +109,16 @@ export async function pickFileThroughDaemon(
   // 不是本地程序在答话 (开发服务器/静态站返回了 HTML) 时 `json()` 会抛, 同样按"没有
   // 本地程序"处理。
   const payload = (await response.json().catch(() => null)) as Record<string, unknown> | null
-  if (!payload || payload.ok !== true) return { kind: 'unavailable' }
+  if (!payload) {
+    // 非 JSON 的 4xx/5xx 是本地程序出错（例如对话框过滤器抛异常），不能当成"没有
+    // 本地程序"静默回退 —— 嵌入式窗口里浏览器文件选择器根本不会弹出来。
+    return response.ok ? { kind: 'unavailable' } : { kind: 'failed', detail: `HTTP ${response.status}` }
+  }
+  if (payload.ok === false && typeof payload.error === 'string') {
+    const detail = typeof payload.detail === 'string' && payload.detail ? payload.detail : payload.error
+    return { kind: 'failed', detail }
+  }
+  if (payload.ok !== true) return { kind: 'unavailable' }
   if (payload.picked === true && typeof payload.path === 'string') {
     return { kind: 'picked', path: payload.path }
   }

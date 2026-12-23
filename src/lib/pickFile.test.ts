@@ -123,4 +123,21 @@ describe('调参导入选文件', () => {
     input.dispatchEvent(new Event('cancel'))
     expect(await pending).toEqual({ kind: 'cancelled' })
   })
+
+  it('本地程序报错时回 failed，不再静默回退浏览器选择器', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () =>
+      okJson({ ok: false, error: 'bad-kind' }, 400)))
+    expect(await pickTuningFile('data')).toEqual({ kind: 'failed', detail: 'bad-kind' })
+  })
+
+  it('本地程序回非 JSON 的 500 也按失败上报', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({
+      ok: false,
+      status: 500,
+      json: async () => {
+        throw new SyntaxError('Internal Server Error')
+      },
+    }) as unknown as Response))
+    expect(await pickFileThroughDaemon()).toEqual({ kind: 'failed', detail: 'HTTP 500' })
+  })
 })
