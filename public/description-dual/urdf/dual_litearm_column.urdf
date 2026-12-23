@@ -84,7 +84,7 @@
     <parent link="left_base_link"/>
     <child link="left_Link1"/>
     <axis xyz="0 0 1"/>
-    <limit effort="97" lower="-2.949607" upper="2.949607" velocity="1"/>
+    <limit effort="97" lower="-2.827" upper="2.827" velocity="1"/>
   </joint>
   <!-- Link2 -->
   <link name="left_Link2">
@@ -114,7 +114,7 @@
     <parent link="left_Link1"/>
     <child link="left_Link2"/>
     <axis xyz="0 0 1"/>
-    <limit effort="97" lower="-1.797689" upper="1.797689" velocity="1"/>
+    <limit effort="97" lower="-1.745" upper="1.745" velocity="1"/>
   </joint>
   <!-- Link3 -->
   <link name="left_Link3">
@@ -144,7 +144,7 @@
     <parent link="left_Link2"/>
     <child link="left_Link3"/>
     <axis xyz="0 0 1"/>
-    <limit effort="27" lower="-2.80998" upper="2.80998" velocity="1"/>
+    <limit effort="27" lower="-2.827" upper="2.827" velocity="1"/>
   </joint>
   <!-- Link4 -->
   <link name="left_Link4">
@@ -174,7 +174,7 @@
     <parent link="left_Link3"/>
     <child link="left_Link4"/>
     <axis xyz="0 0 1"/>
-    <limit effort="27" lower="-3.07178" upper="0.593412" velocity="1"/>
+    <limit effort="27" lower="-3.089" upper="0.035" velocity="1"/>
   </joint>
   <!-- Link5 -->
   <link name="left_Link5">
@@ -204,7 +204,7 @@
     <parent link="left_Link4"/>
     <child link="left_Link5"/>
     <axis xyz="0 0 1"/>
-    <limit effort="12.5" lower="-2.80998" upper="2.80998" velocity="1"/>
+    <limit effort="12.5" lower="-2.827" upper="2.827" velocity="1"/>
   </joint>
   <!-- Link6 -->
   <link name="left_Link6">
@@ -234,7 +234,7 @@
     <parent link="left_Link5"/>
     <child link="left_Link6"/>
     <axis xyz="0 0 -1"/>
-    <limit effort="12.5" lower="-1.553343" upper="1.553343" velocity="1"/>
+    <limit effort="12.5" lower="-1.571" upper="1.571" velocity="1"/>
   </joint>
   <!-- Link7 -->
   <link name="left_Link7">
@@ -264,7 +264,7 @@
     <parent link="left_Link6"/>
     <child link="left_Link7"/>
     <axis xyz="0 0 1"/>
-    <limit effort="12.5" lower="-1.553343" upper="1.553343" velocity="1"/>
+    <limit effort="12.5" lower="-1.571" upper="1.571" velocity="1"/>
   </joint>
   <!-- End effector link -->
   <link name="left_ee_frame_link">
@@ -351,7 +351,7 @@
     <parent link="right_base_link"/>
     <child link="right_Link1"/>
     <axis xyz="0 0 1"/>
-    <limit effort="97" lower="-2.949607" upper="2.949607" velocity="1"/>
+    <limit effort="97" lower="-2.827" upper="2.827" velocity="1"/>
   </joint>
   <!-- Link2 -->
   <link name="right_Link2">
@@ -381,7 +381,7 @@
     <parent link="right_Link1"/>
     <child link="right_Link2"/>
     <axis xyz="0 0 1"/>
-    <limit effort="97" lower="-1.797689" upper="1.797689" velocity="1"/>
+    <limit effort="97" lower="-1.745" upper="1.745" velocity="1"/>
   </joint>
   <!-- Link3 -->
   <link name="right_Link3">
@@ -411,7 +411,7 @@
     <parent link="right_Link2"/>
     <child link="right_Link3"/>
     <axis xyz="0 0 1"/>
-    <limit effort="27" lower="-2.80998" upper="2.80998" velocity="1"/>
+    <limit effort="27" lower="-2.827" upper="2.827" velocity="1"/>
   </joint>
   <!-- Link4 -->
   <link name="right_Link4">
@@ -441,7 +441,7 @@
     <parent link="right_Link3"/>
     <child link="right_Link4"/>
     <axis xyz="0 0 1"/>
-    <limit effort="27" lower="-3.07178" upper="0.593412" velocity="1"/>
+    <limit effort="27" lower="-3.089" upper="0.035" velocity="1"/>
   </joint>
   <!-- Link5 -->
   <link name="right_Link5">
@@ -471,7 +471,7 @@
     <parent link="right_Link4"/>
     <child link="right_Link5"/>
     <axis xyz="0 0 1"/>
-    <limit effort="12.5" lower="-2.80998" upper="2.80998" velocity="1"/>
+    <limit effort="12.5" lower="-2.827" upper="2.827" velocity="1"/>
   </joint>
   <!-- Link6 -->
   <link name="right_Link6">
@@ -501,7 +501,7 @@
     <parent link="right_Link5"/>
     <child link="right_Link6"/>
     <axis xyz="0 0 -1"/>
-    <limit effort="12.5" lower="-1.553343" upper="1.553343" velocity="1"/>
+    <limit effort="12.5" lower="-1.571" upper="1.571" velocity="1"/>
   </joint>
   <!-- Link7 -->
   <link name="right_Link7">
@@ -531,7 +531,7 @@
     <parent link="right_Link6"/>
     <child link="right_Link7"/>
     <axis xyz="0 0 1"/>
-    <limit effort="12.5" lower="-1.553343" upper="1.553343" velocity="1"/>
+    <limit effort="12.5" lower="-1.571" upper="1.571" velocity="1"/>
   </joint>
   <!-- End effector link -->
   <link name="right_ee_frame_link">
