@@ -1,0 +1,1824 @@
+{
+ "numJoints": 7,
+ "ffAllMask": 511,
+ "ffBits": [
+  {
+   "bit": 0,
+   "name": "MASTER",
+   "label": {
+    "zh": "主开关 (动力学总前馈)",
+    "en": "Master switch (total dynamics feedforward)"
+   },
+   "detail": {
+    "zh": "主开关: 动力学前馈总开关。须置位 G/inertia 子位才生效。想整组关掉全部前馈(只剩 PD 电机内反馈)就清这一位; 其余位不动时把它关掉是回退到纯 PD 的最快路径。",
+    "en": "Master switch: the master switch for dynamics feedforward. Takes effect only when the G/inertia sub-bits are set. To turn off all feedforward as a group (leaving only PD motor-internal feedback), clear this bit; with the other bits untouched, clearing it is the fastest way back to pure PD."
+   }
+  },
+  {
+   "bit": 1,
+   "name": "G",
+   "label": {
+    "zh": "重力",
+    "en": "Gravity"
+   },
+   "detail": {
+    "zh": "重力补偿: 开启 gs_j·G_j(q) 重力前馈。到位下垂/保持软先确认此位开 + gs 是否足够。关闭=完全不做重力补偿(持位会软)。",
+    "en": "Gravity compensation: enables the gs_j·G_j(q) gravity feedforward. If the arm sags at target or holds softly, first confirm this bit is on and whether gs is sufficient. Off = no gravity compensation at all (holding will be soft)."
+   }
+  },
+  {
+   "bit": 2,
+   "name": "INERTIA",
+   "label": {
+    "zh": "惯量",
+    "en": "Inertia"
+   },
+   "detail": {
+    "zh": "惯量补偿: 开启 is_j·(M·q̈(+科氏)) 惯量前馈, 用于大惯量轴启停/动态跟不准。动态抖动时先降 kp 再看此位。",
+    "en": "Inertia compensation: enables the is_j·(M·q̈(+ Coriolis)) inertia feedforward, for start/stop on high-inertia axes or poor dynamic tracking. When there is dynamic jitter, lower kp first, then look at this bit."
+   }
+  },
+  {
+   "bit": 3,
+   "name": "CORIOLIS",
+   "label": {
+    "zh": "科氏",
+    "en": "Coriolis"
+   },
+   "detail": {
+    "zh": "科氏/离心: 仅在惯量组内决定是否含 C(q,q̇)·q̇ 科氏项。高速大臂段跟偏时可开; 低速几乎无感。与 INERTIA 位配合。",
+    "en": "Coriolis/centrifugal: only within the inertia group, decides whether the C(q,q̇)·q̇ Coriolis term is included. Can be enabled when tracking drifts on high-speed large-arm segments; at low speed it is almost imperceptible. Works together with the INERTIA bit."
+   }
+  },
+  {
+   "bit": 4,
+   "name": "FRICTION",
+   "label": {
+    "zh": "摩擦 (v1/v2 共用此位, 由 friction_model 选择)",
+    "en": "Friction (v1/v2 share this bit, selected by friction_model)"
+   },
+   "detail": {
+    "zh": "摩擦前馈: 开启摩擦项 (v1/v2 共用本位的开关, 模型由 friction_model 选)。低速一顿一顿/粘滑先确认此位开再调 fv/fc0/fc1。",
+    "en": "Friction feedforward: enables the friction term (v1/v2 share this bit's switch; the model is selected by friction_model). For low-speed judder/stick-slip, first confirm this bit is on, then tune fv/fc0/fc1."
+   }
+  },
+  {
+   "bit": 5,
+   "name": "INTEGRAL",
+   "label": {
+    "zh": "积分",
+    "en": "Integral"
+   },
+   "detail": {
+    "zh": "积分项: 开启 ki·∫e 消除稳态残差。到位有静差但此位关了, 加 ki 无效。",
+    "en": "Integral term: enables ki·∫e to eliminate steady-state residual. If there is a static error at target but this bit is off, raising ki has no effect."
+   }
+  },
+  {
+   "bit": 6,
+   "name": "WALL",
+   "label": {
+    "zh": "限位虚拟墙",
+    "en": "Limit virtual wall"
+   },
+   "detail": {
+    "zh": "限位虚拟墙: 默认关。开启后在软限位附近加虚拟墙 (本固件无手动柔顺, movej 合法目标已被软限位挡)。",
+    "en": "Limit virtual wall: off by default. When enabled, adds a virtual wall near the soft limits (this firmware has no manual compliance; legal movej targets are already blocked by the soft limits)."
+   }
+  },
+  {
+   "bit": 7,
+   "name": "QUANT",
+   "label": {
+    "zh": "MIT 量化补偿",
+    "en": "MIT quantization compensation"
+   },
+   "detail": {
+    "zh": "MIT 量化补偿: 对电机 MIT 16bit 位置/12bit 力矩量化误差做前馈补偿。低速微动/贴点精度在意时开。",
+    "en": "MIT quantization compensation: feedforward compensation for the motor's MIT 16-bit position / 12-bit torque quantization error. Enable when low-speed fine motion / point-contact accuracy matters."
+   }
+  },
+  {
+   "bit": 8,
+   "name": "VELREF",
+   "label": {
+    "zh": "速度参考",
+    "en": "Velocity reference"
+   },
+   "detail": {
+    "zh": "速度参考力矩: MIT 模式把 kd·dq_d 作为速度参考前馈叠加。默认开; 关掉会改变低速跟踪手感。",
+    "en": "Velocity-reference torque: in MIT mode, adds kd·dq_d as a velocity-reference feedforward. On by default; turning it off changes the low-speed tracking feel."
+   }
+  }
+ ],
+ "tauHardMax": [
+  97.0,
+  97.0,
+  40.0,
+  40.0,
+  12.5,
+  12.5,
+  12.5
+ ],
+ "speedHwMax": [
+  6.283,
+  6.283,
+  5.864,
+  5.864,
+  20.944,
+  20.944,
+  20.944
+ ],
+ "joints": [
+  {
+   "key": "kp",
+   "unit": "Nm/rad",
+   "lo": 0.0,
+   "hi": 500.0,
+   "decimals": 1,
+   "kind": "ctrl",
+   "item": 0,
+   "safety": false,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "kp 刚度",
+    "en": "kp stiffness"
+   },
+   "role": {
+    "zh": "MIT 位置刚度 (PD 的 P 项)",
+    "en": "MIT position stiffness (the P term of PD)"
+   },
+   "hint": {
+    "zh": "跟手/抗下垂旋钮: 大→更紧、下垂小; 过大→易振/啸叫。上限 500, 在振荡拐点前逐轴小步加 (见症状表'到位下垂/保持软')",
+    "en": "Responsiveness/anti-sag knob: larger -> tighter and less sag; too large -> prone to vibration/whine. Upper limit 500; raise in small per-axis steps before the oscillation point (see symptom table 'sags at target / holds soft')."
+   },
+   "detail": {
+    "zh": "含义: MIT 控制的位置刚度 kp, PD_j=kp·(q_d−q)+kd·(q̇_d−q̇) 在电机内执行。单位 Nm/rad, 范围 [0,500]。典型值按电机: 6248 轴 360~420, 4340 轴 220, 4310 小臂 50。改大→跟手更紧、抗下垂/残差更小; 改太大→该轴抖动/啸叫/振荡(振荡拐点前停)。常见误用: 全轴一起大改(应先从承重大轴入手小步试)或把饱和误当刚度不足。",
+    "en": "Meaning: the MIT-control position stiffness kp, with PD_j=kp·(q_d−q)+kd·(q̇_d−q̇) executed inside the motor. Unit Nm/rad, range [0,500]. Typical values by motor: 6248 axis 360~420, 4340 axis 220, 4310 forearm 50. Larger -> tighter tracking and less sag/residual; too large -> that axis jitters/whines/oscillates (stop before the oscillation point). Common misuse: changing all axes at once (start with the load-bearing large axes and try small steps), or mistaking saturation for insufficient stiffness."
+   }
+  },
+  {
+   "key": "kd",
+   "unit": "Nm·s/rad",
+   "lo": 0.0,
+   "hi": 5.0,
+   "decimals": 3,
+   "kind": "ctrl",
+   "item": 0,
+   "safety": false,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "kd 阻尼",
+    "en": "kd damping"
+   },
+   "role": {
+    "zh": "MIT 阻尼 (PD 的 D 项)",
+    "en": "MIT damping (the D term of PD)"
+   },
+   "hint": {
+    "zh": "抑制振荡/回冲: 抖动啸叫、到位回冲→kd↑ (≤5)。过大偏僵硬且放大高频噪声。",
+    "en": "Suppresses oscillation/recoil: jitter, whine, recoil at target -> raise kd (≤5). Too large -> stiff and amplifies high-frequency noise."
+   },
+   "detail": {
+    "zh": "含义: MIT 控制阻尼 kd, 抑制速度差 (q̇_d−q̇)。单位 Nm·s/rad, 范围 [0,5]。典型值 2.5(小臂)~5(大臂)。抖动/啸叫/到位回冲→先加 kd (≤5), 配合降 kp。改太大→轴显僵硬、跟不上且放大测量噪声。常见误用: 用 kd 硬压 kp 造成的振(应同时降 kp)。",
+    "en": "Meaning: the MIT-control damping kd, which damps the velocity error (q̇_d−q̇). Unit Nm·s/rad, range [0,5]. Typical values 2.5 (forearm)~5 (upper arm). Jitter/whine/recoil at target -> add kd first (≤5), together with lowering kp. Too large -> the axis feels stiff, lags behind, and amplifies measurement noise. Common misuse: using kd to force down vibration caused by kp (lower kp at the same time)."
+   }
+  },
+  {
+   "key": "tau_max",
+   "unit": "Nm",
+   "lo": 0.1,
+   "hi": 120.0,
+   "decimals": 2,
+   "kind": "ctrl",
+   "item": 0,
+   "safety": true,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "tau_max 力矩钳幅",
+    "en": "tau_max torque clamp"
+   },
+   "role": {
+    "zh": "单轴力矩钳幅 (安全天花板)",
+    "en": "Per-axis torque clamp (safety ceiling)"
+   },
+   "hint": {
+    "zh": "该轴输出力矩 ±上限。常贴 ±tau_max=饱和: 降速度包络/减负载, 别加 kp (见症状表 'τ 恒贴 ±tau_max')",
+    "en": "Absolute ± limit on this axis's commanded torque. Constantly pinned at ±tau_max means saturation: lower the velocity envelope / reduce load, do not add kp (see symptom table 'tau constantly at ±tau_max')."
+   },
+   "detail": {
+    "zh": "含义: 该轴命令力矩的绝对钳幅, 公式最终 τ=clamp(τ,±tau_max)。单位 Nm。1.12.4 起硬上限 = min(该关节 TMAX, 型号峰值): J1/J2 97、J3/J4 40、J5~J7 12.5; 超过时固件回 ERR{0x22,0x02}。若 τ 常贴 ±tau_max 说明在饱和: 先降速度包络或减负载, 加 kp 只会更冲。常见误用: 为压饱和而调大 tau_max 超过电机硬件扭矩。",
+    "en": "Meaning: the absolute clamp on this axis's commanded torque; the final formula is τ=clamp(τ,±tau_max). Unit Nm, range [0.1,120]; motor models have hardware limits (6248->120, 4340->28, 4310->10). If τ constantly sits at ±tau_max the axis is saturated: lower the velocity envelope or reduce the load first; adding kp only makes it more aggressive. Common misuse: raising tau_max above the motor's hardware torque in order to suppress saturation."
+   }
+  },
+  {
+   "key": "q_min",
+   "unit": "rad",
+   "lo": -15.0,
+   "hi": 15.0,
+   "decimals": 4,
+   "kind": "limits",
+   "item": 0,
+   "safety": true,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "q_min 软限位下界",
+    "en": "q_min soft-limit lower bound"
+   },
+   "role": {
+    "zh": "软限位下界 (rad)",
+    "en": "Soft-limit lower bound (rad)"
+   },
+   "hint": {
+    "zh": "角度下限, 越界触发 POS_VIOL/FAULT。改前请确认当前 q 仍在新限位内。",
+    "en": "Lower angle bound; exceeding it triggers POS_VIOL/FAULT. Before changing it, make sure the current q is still inside the new limit."
+   },
+   "detail": {
+    "zh": "含义: 该关节允许的最小角度 (软限位, rad)。范围 [-15,15], 须 q_min<q_max。越界运动会触发 POS_VIOL/FAULT。出厂值 = URDF 硬限位内缩约 1°。改前 GUI 会校验当前 q 是否在新限位内; 改太大可能让臂够不到原工作点。",
+    "en": "Meaning: the minimum allowed angle of this joint (soft limit, rad). Range [-15,15]; q_min<q_max is required. Motion past it triggers POS_VIOL/FAULT. The factory value is the URDF hard limit inset by about 1°. Before applying, the GUI checks whether the current q is inside the new limit; making it too large may leave the arm unable to reach its original working point."
+   }
+  },
+  {
+   "key": "q_max",
+   "unit": "rad",
+   "lo": -15.0,
+   "hi": 15.0,
+   "decimals": 4,
+   "kind": "limits",
+   "item": 0,
+   "safety": true,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "q_max 软限位上界",
+    "en": "q_max soft-limit upper bound"
+   },
+   "role": {
+    "zh": "软限位上界 (rad)",
+    "en": "Soft-limit upper bound (rad)"
+   },
+   "hint": {
+    "zh": "角度上限, 越界触发 POS_VIOL/FAULT。改前请确认当前 q 仍在新限位内。",
+    "en": "Upper angle bound; exceeding it triggers POS_VIOL/FAULT. Before changing it, make sure the current q is still inside the new limit."
+   },
+   "detail": {
+    "zh": "含义: 该关节允许的最大角度 (软限位, rad)。范围 [-15,15], 须 q_min<q_max。越界运动触发 POS_VIOL/FAULT。注意 J4 上限接近 0 (非对称限位)。常见误用: 放宽限位以规避越限告警——真正该查的是运动目标/速度包络。",
+    "en": "Meaning: the maximum allowed angle of this joint (soft limit, rad). Range [-15,15]; q_min<q_max is required. Motion past it triggers POS_VIOL/FAULT. Note that J4's upper bound is near 0 (asymmetric limit). Common misuse: widening the limit to get around over-limit alarms — what should really be checked is the motion target/velocity envelope."
+   }
+  },
+  {
+   "key": "friction",
+   "unit": "Nm",
+   "lo": 0.0,
+   "hi": 50.0,
+   "decimals": 4,
+   "kind": "vec",
+   "item": 1,
+   "safety": false,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "friction 库仑摩擦(v1)",
+    "en": "friction Coulomb friction (v1)"
+   },
+   "role": {
+    "zh": "库仑摩擦前馈 v1 (误差方向)",
+    "en": "Coulomb friction feedforward v1 (error direction)"
+   },
+   "hint": {
+    "zh": "仅 friction_model=0 生效: 摩擦·tanh(e/fric_db)。v2(出厂)开着时应保持 0。",
+    "en": "Only effective with friction_model=0: friction·tanh(e/fric_db). Keep at 0 while v2 (factory default) is enabled."
+   },
+   "detail": {
+    "zh": "含义: v1 摩擦前馈幅值, 沿位置误差方向输出 摩擦·tanh(e/fric_db) (friction_model=0 时)。单位 Nm, 范围 [0,50]。出厂为 0 (v2 摩擦已接管)。若手动切回 v1, 值大约等于该轴启动所需力矩并叠加余量。常见误用: v2 默认开启时仍去改 friction 列(不生效)。",
+    "en": "Meaning: v1 friction feedforward magnitude, output along the position-error direction as friction·tanh(e/fric_db) (when friction_model=0). Unit Nm, range [0,50]. Factory value 0 (v2 friction has taken over). If switching back to v1 manually, the value roughly equals the torque needed to start this axis plus margin. Common misuse: editing the friction column while v2 is enabled by default (it has no effect)."
+   }
+  },
+  {
+   "key": "ki",
+   "unit": "Nm/(rad·s)",
+   "lo": 0.0,
+   "hi": 1000.0,
+   "decimals": 2,
+   "kind": "vec",
+   "item": 2,
+   "safety": false,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "ki 积分增益",
+    "en": "ki integral gain"
+   },
+   "role": {
+    "zh": "积分增益 (消静态残差)",
+    "en": "Integral gain (removes steady-state residual)"
+   },
+   "hint": {
+    "zh": "稳态残差/到位下垂→ki↑; 过大易振荡/超调。输出受 i_max 钳, 运动起点固件自动清零。",
+    "en": "Steady-state residual/sag at target -> raise ki; too large -> oscillation/overshoot. The output is clamped by i_max; the firmware auto-clears the integral at motion start."
+   },
+   "detail": {
+    "zh": "含义: 位置误差积分项增益 τ_int=ki·∫(q_d−q)dt。单位 Nm/(rad·s), 范围 [0,1000]。用于消除稳态残差/静差 (重力被 gs 补偿后剩下的)。运动起点固件自动清零积分, 避免 windup 冲击; 输出被 i_max 钳制。典型值 10~40 (小臂 10, 大臂 40)。过大→振荡/超调。",
+    "en": "Meaning: the gain of the position-error integral term τ_int=ki·∫(q_d−q)dt. Unit Nm/(rad·s), range [0,1000]. Used to remove steady-state residual/offset (what remains after gravity is compensated by gs). The firmware auto-clears the integral at motion start to avoid windup shocks; the output is clamped by i_max. Typical values 10~40 (forearm 10, upper arm 40). Too large -> oscillation/overshoot."
+   }
+  },
+  {
+   "key": "i_max",
+   "unit": "Nm",
+   "lo": 0.0,
+   "hi": 100.0,
+   "decimals": 2,
+   "kind": "vec",
+   "item": 3,
+   "safety": false,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "i_max 积分钳幅",
+    "en": "i_max integral clamp"
+   },
+   "role": {
+    "zh": "积分钳幅 (anti-windup)",
+    "en": "Integral clamp (anti-windup)"
+   },
+   "hint": {
+    "zh": "积分输出上限: 大→抗下垂更强但启停更冲。防 windup 的刹车。",
+    "en": "Upper limit on the integral output: larger -> stronger anti-sag but harsher start/stop. The brake against windup."
+   },
+   "detail": {
+    "zh": "含义: 积分项输出钳幅 ±i_max (anti-windup)。单位 Nm, 范围 [0,100]。典型值 3~20 (小臂 3~4, 大臂 20)。值越大抗下垂越强但启停冲得越明显。常见误用: ki/i_max 双双拉满试图「永不动」, 极易起振荡。",
+    "en": "Meaning: output clamp ±i_max of the integral term (anti-windup). Unit Nm, range [0,100]. Typical values 3~20 (forearm 3~4, upper arm 20). The larger the value, the stronger the anti-sag but the more pronounced the start/stop kick. Common misuse: maxing out both ki and i_max to try to make the arm 'never move', which very easily starts oscillation."
+   }
+  },
+  {
+   "key": "wall_stiff",
+   "unit": "Nm/rad",
+   "lo": 0.0,
+   "hi": 2000.0,
+   "decimals": 1,
+   "kind": "vec",
+   "item": 4,
+   "safety": false,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "wall_stiff 限位墙刚度",
+    "en": "wall_stiff limit-wall stiffness"
+   },
+   "role": {
+    "zh": "限位虚拟墙刚度 (默认 FF_WALL 关)",
+    "en": "Limit virtual-wall stiffness (FF_WALL off by default)"
+   },
+   "hint": {
+    "zh": "接近限位时弹簧-阻尼推回。本固件 movej 合法目标一般不触发。",
+    "en": "Spring-damper push-back as the limit is approached. On this firmware, legal movej targets normally do not trigger it."
+   },
+   "detail": {
+    "zh": "含义: 软限位处虚拟墙的弹簧刚度 (墙力=k·δ+墙阻尼项)。单位 Nm/rad, 范围 [0,2000]。FF_WALL 位默认关; 开启后仅在 q 逼近限位时才出力。本固件无手动柔顺模式, movej 合法目标已被软限位挡住, 墙主要兜底。",
+    "en": "Meaning: the spring stiffness of the virtual wall at the soft limit (wall force = k·δ + wall damping term). Unit Nm/rad, range [0,2000]. The FF_WALL bit is off by default; once enabled it only produces force when q approaches the limit. This firmware has no manual compliance mode, and legal movej targets are already blocked by the soft limits, so the wall is mainly a backstop."
+   }
+  },
+  {
+   "key": "wall_damp",
+   "unit": "Nm·s/rad",
+   "lo": 0.0,
+   "hi": 50.0,
+   "decimals": 3,
+   "kind": "vec",
+   "item": 5,
+   "safety": false,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "wall_damp 限位墙阻尼",
+    "en": "wall_damp limit-wall damping"
+   },
+   "role": {
+    "zh": "限位墙阻尼",
+    "en": "Limit-wall damping"
+   },
+   "hint": {
+    "zh": "墙区阻尼 (只阻碍出墙方向)。",
+    "en": "Wall-zone damping (only resists motion in the outward direction past the wall)."
+   },
+   "detail": {
+    "zh": "含义: 虚拟墙的速度阻尼, 只阻碍向墙外运动方向 (出墙钳 0), 防撞限弹回。单位 Nm·s/rad, 范围 [0,50]。",
+    "en": "Meaning: the velocity damping of the virtual wall; it only resists motion in the outward direction past the wall (the force that would pull the joint out of the wall is clamped to 0), preventing bounce-back after hitting the limit. Unit Nm·s/rad, range [0,50]."
+   }
+  },
+  {
+   "key": "wall_tau_max",
+   "unit": "Nm",
+   "lo": 0.0,
+   "hi": 50.0,
+   "decimals": 3,
+   "kind": "vec",
+   "item": 6,
+   "safety": false,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "wall_tau_max 墙力钳幅",
+    "en": "wall_tau_max wall-force clamp"
+   },
+   "role": {
+    "zh": "限位墙力钳幅",
+    "en": "Limit-wall force clamp"
+   },
+   "hint": {
+    "zh": "虚拟墙输出力矩上限 (±tau_max)。",
+    "en": "Upper limit on the virtual wall's output torque (±tau_max)."
+   },
+   "detail": {
+    "zh": "含义: 墙力的力矩钳幅 (输出前 sign·clamp)。单位 Nm, 范围 [0,50]。设太小墙形同虚设, 设过大接近 tau_max 也受其兜底。",
+    "en": "Meaning: the torque clamp of the wall force (sign·clamp before output). Unit Nm, range [0,50]. Too small makes the wall useless; if set too large, values approaching tau_max are still backstopped by tau_max."
+   }
+  },
+  {
+   "key": "gravity_scale",
+   "unit": "",
+   "lo": 0.0,
+   "hi": 20.0,
+   "decimals": 3,
+   "kind": "vec",
+   "item": 7,
+   "safety": false,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "gs 重力缩放",
+    "en": "gs gravity scale"
+   },
+   "role": {
+    "zh": "逐关节重力补偿缩放 gs",
+    "en": "Per-joint gravity compensation scale gs"
+   },
+   "hint": {
+    "zh": "重力项输出旋钮: 到位下垂/保持软→该轴 gs↑ (重力偏小)。出厂基线 [1, 1, 1, 1, 1, 1, 1]。",
+    "en": "Gravity-term output knob: sag at target / holds soft -> raise gs on that axis (gravity compensation too small). Factory baseline [1, 1, 1, 1, 1, 1, 1]."
+   },
+   "detail": {
+    "zh": "含义: 重力前馈 gs_j·G_j(q) 的逐关节缩放 (输出端乘法旋钮)。无量纲 [0,20]。出厂基线 [1, 1, 1, 1, 1, 1, 1] (2026-09-12 随模型换源重定: 辨识惯量模型下必须归 1.0, 旧的 CAD 口径补偿值已废弃)。到位下垂/保持软→相关轴 gs↑; 抬过头/往上顶→gs↓。常见误用: 全局改 gravity 向量代替逐关节 gs (应先用 gs 旋钮), 或只加大臂 gs 不管小臂。",
+    "en": "Meaning: per-joint scale on the gravity feedforward gs_j·G_j(q) (an output-end multiplier knob). Dimensionless [0,20]. Factory baseline [1, 1, 1, 1, 1, 1, 1] (re-set on 2026-09-12 when the model source changed: under the identified inertia model it must return to 1.0; the old CAD-based compensation values are deprecated). Sag at target/holds soft -> raise gs on the affected axis; lifts past the target/pushes upward -> lower gs. Common misuse: changing the global gravity vector instead of per-joint gs (use the gs knob first), or only raising gs on the upper arm and ignoring the forearm."
+   }
+  },
+  {
+   "key": "inertia_scale",
+   "unit": "",
+   "lo": 0.0,
+   "hi": 20.0,
+   "decimals": 3,
+   "kind": "vec",
+   "item": 8,
+   "safety": false,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "is 惯量缩放",
+    "en": "is inertia scale"
+   },
+   "role": {
+    "zh": "逐关节惯量缩放 is",
+    "en": "Per-joint inertia scale is"
+   },
+   "hint": {
+    "zh": "惯量/科氏项旋钮: 大惯量轴动态跟不准→is↑。过大易振。",
+    "en": "Inertia/Coriolis-term knob: high-inertia axes that track poorly dynamically -> raise is. Too large -> prone to vibration."
+   },
+   "detail": {
+    "zh": "含义: 惯量/科氏前馈 is_j·[M·q̈+C·q̇]_j 的逐关节缩放。无量纲 [0,20], 出厂全 1。启停/换向跟不上、画方拐角被拽歪→大惯量轴 is↑。过大会前馈过冲、起振。常见误用: 拿 is 当「更大力」去压大 kp 才出现的饱和 (应先看 tau_max 是否贴顶)。",
+    "en": "Meaning: per-joint scale on the inertia/Coriolis feedforward is_j·[M·q̈+C·q̇]_j. Dimensionless [0,20], factory all 1. Slow to start/stop or reverse, square corners pulled off -> raise is on the high-inertia axes. Too large -> feedforward overshoot and oscillation. Common misuse: treating is as 'more force' to suppress saturation that only appears with large kp (check first whether tau_max is pinned at its ceiling)."
+   }
+  },
+  {
+   "key": "friction_v",
+   "unit": "Nm·s/rad",
+   "lo": 0.0,
+   "hi": 20.0,
+   "decimals": 4,
+   "kind": "vec",
+   "item": 9,
+   "safety": false,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "friction_v 粘滞(v2)",
+    "en": "friction_v viscous (v2)"
+   },
+   "role": {
+    "zh": "v2 粘滞摩擦 fv (速度方向)",
+    "en": "v2 viscous friction fv (velocity direction)"
+   },
+   "hint": {
+    "zh": "τ= fv·q̇_d。低速一顿一顿(粘滑)→fv↑; 过大会过零顿挫。",
+    "en": "τ= fv·q̇_d. Low-speed jerking (stick-slip) -> raise fv; too large -> jolt at zero crossing."
+   },
+   "detail": {
+    "zh": "含义: v2 摩擦的粘滞项 fv·q̇_d (q̇_d=期望速度, 非测量)。单位 Nm·s/rad, 范围 [0,20]。出厂为 SE1 辨识值 (J1~J7 ≈ 0.75/0.64/0.20/0.26/0.03/0.08/0.04)。低速粘滑/一顿一顿→fv↑; 过大会过零时反向顿挫。",
+    "en": "Meaning: the viscous term of v2 friction, fv·q̇_d (q̇_d = desired velocity, not measured). Unit Nm·s/rad, range [0,20]. Factory values are the SE1 identified values (J1~J7 ≈ 0.75/0.64/0.20/0.26/0.03/0.08/0.04). Low-speed stick-slip/jerking -> raise fv; too large -> reverse jolt when crossing zero."
+   }
+  },
+  {
+   "key": "friction_fc0",
+   "unit": "Nm",
+   "lo": 0.0,
+   "hi": 50.0,
+   "decimals": 4,
+   "kind": "vec",
+   "item": 10,
+   "safety": false,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "friction_fc0 正库仑(v2)",
+    "en": "friction_fc0 positive Coulomb (v2)"
+   },
+   "role": {
+    "zh": "v2 正库仑 fc0 (≥0)",
+    "en": "v2 positive Coulomb fc0 (≥0)"
+   },
+   "hint": {
+    "zh": "速度方向正半支; 低速爬行/静止摩擦补偿。",
+    "en": "Positive half-branch along the velocity direction; low-speed creep/static friction compensation."
+   },
+   "detail": {
+    "zh": "含义: v2 库仑正半支 (速度>0 侧) 幅值, 要求 ≥0。单位 Nm, 范围 [0,50]。出厂 SE1 值约 J1~J7=1.24/2.28/0.39/0.59/0.09/0.12/0.08。低速爬行补偿不足→fc0↑; 太大→停止/起步有顿挫。",
+    "en": "Meaning: the magnitude of the v2 Coulomb positive half-branch (velocity > 0 side), must be ≥0. Unit Nm, range [0,50]. Factory SE1 values approx J1~J7=1.24/2.28/0.39/0.59/0.09/0.12/0.08. Insufficient low-speed creep compensation -> raise fc0; too large -> jolt when stopping/starting."
+   }
+  },
+  {
+   "key": "friction_fc1",
+   "unit": "Nm",
+   "lo": -50.0,
+   "hi": 0.0,
+   "decimals": 4,
+   "kind": "vec",
+   "item": 11,
+   "safety": false,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "friction_fc1 负库仑(v2)",
+    "en": "friction_fc1 negative Coulomb (v2)"
+   },
+   "role": {
+    "zh": "v2 负库仑 fc1 (≤0, 存负)",
+    "en": "v2 negative Coulomb fc1 (≤0, stored negative)"
+   },
+   "hint": {
+    "zh": "速度方向负半支; 与 fc0 合出非对称静摩擦 (符号契约 ≤0)。",
+    "en": "Negative half-branch along the velocity direction; together with fc0 it forms asymmetric static friction (sign contract ≤0)."
+   },
+   "detail": {
+    "zh": "含义: v2 库仑负半支 (速度<0 侧) 幅值, 存为负值 (≤0, 符号契约)。单位 Nm, 范围 [-50,0]。与 fc0 合成非对称静摩擦 (SE1 辨识负向常略大)。常见误用: 填成正数会被固件整组拒绝/回钳 0。",
+    "en": "Meaning: the magnitude of the v2 Coulomb negative half-branch (velocity < 0 side), stored as a negative value (≤0, sign contract). Unit Nm, range [-50,0]. Together with fc0 it forms asymmetric static friction (SE1 identification is usually slightly larger in the negative direction). Common misuse: entering a positive number makes the firmware reject the whole group / clamp it back to 0."
+   }
+  },
+  {
+   "key": "kd_extra",
+   "unit": "Nm·s/rad",
+   "lo": 0.0,
+   "hi": 50.0,
+   "decimals": 3,
+   "kind": "vec",
+   "item": 15,
+   "safety": false,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "kd_extra τ域软件阻尼",
+    "en": "kd_extra τ-domain software damping"
+   },
+   "role": {
+    "zh": "τ 域软件微分阻尼 (治 movej 起步振铃)",
+    "en": "τ-domain software derivative damping (fixes movej startup ringing)"
+   },
+   "hint": {
+    "zh": "运动模式专用: τ += kd_extra·(q̇_d−q̇)。出厂 [6,6,6,6,0,0,0] —— 腕部必须 0。",
+    "en": "Motion mode only: τ += kd_extra·(q̇_d−q̇). Factory [6,6,6,6,0,0,0] — must be 0 for wrist joints."
+   },
+   "detail": {
+    "zh": "含义: 加在【力矩】字段上的额外微分阻尼, 用于治 movej 起步振铃。单位 Nm·s/rad, 范围 [0,50], 出厂 [6,6,6,6,0,0,0]。为什么放 τ 而不是 kd: MIT 的 kd 走 12-bit q̇ 通道且硬上限 5, 而 τ 虽同为 12-bit 但量程是力矩, 分辨率高得多。⚠ **腕部(J5/J6/J7)必须保持 0**: J7 惯量极小(≈0.0002 kg·m²), kd_extra/J 远快于控制周期, 延迟阻尼会反向激发(上游实测全轴加 3 时 J7 冲到 −3.33 rad/s 被速度包络中止)。",
+    "en": "Meaning: extra derivative damping added on the [torque] field, used to fix movej startup ringing. Unit Nm·s/rad, range [0,50], factory [6,6,6,6,0,0,0]. Why put it on τ rather than kd: MIT's kd goes through the 12-bit q̇ channel and has a hard cap of 5, whereas τ, though also 12-bit, has torque as its full scale, so its resolution is much higher. ⚠ **Wrist joints (J5/J6/J7) must stay at 0**: J7 has extremely low inertia (≈0.0002 kg·m²), so kd_extra/J is far faster than the control period, and the delayed damping reverse-excites the axis (in upstream testing, adding 3 on all axes drove J7 to −3.33 rad/s and it was aborted by the velocity envelope)."
+   }
+  },
+  {
+   "key": "drag_gain",
+   "unit": "",
+   "lo": 0.0,
+   "hi": 5.0,
+   "decimals": 3,
+   "kind": "vec",
+   "item": 16,
+   "safety": false,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "drag_gain 拖动补偿比例",
+    "en": "drag_gain drag-compensation ratio"
+   },
+   "role": {
+    "zh": "拖动摩擦补偿比例 (逐关节)",
+    "en": "Drag friction compensation ratio (per joint)"
+   },
+   "hint": {
+    "zh": "零重力/拖动专用: 每个关节单独补多少摩擦。出厂全 0.6 (厂商 coeff 同值); 调大=补得更狠, 调小=更涩。只影响拖动路径。",
+    "en": "Zero-gravity/drag only: how much friction each joint compensates. Factory all 0.6 (same value as the vendor coeff); larger = compensates harder, smaller = stickier. Only affects the drag path."
+   },
+   "detail": {
+    "zh": "含义: 拖动摩擦补偿 τ_drag = drag_gain_j·(fv_j·q̇ + 库仑_j) 的逐关节比例。单位无量纲, 范围 [0,5], 出厂全 0.6 (与厂商 MITDragDemo 的 coeff[ROBOT_MAX_DOF] 同值)。与 friction_v/fc0/fc1 分工: 后者是辨识出来的物理摩擦参数, 本项只是补偿比例。⚠ 本固件(1.12.0)零重力律固定 kd=0.1、drag_db=0=硬 sign, 不再有 kd 下限/二次稳定项; gain 调得明显大于 1 会过补偿, 可能出现单向漂移。只在【零重力】与 friction_model=2 路径生效, 常规模运动控制不吃本项。",
+    "en": "Meaning: per-joint ratio of the drag friction compensation τ_drag = drag_gain_j·(fv_j·q̇ + Coulomb_j). Unitless, range [0,5], factory all 0.6 (same value as coeff[ROBOT_MAX_DOF] in the vendor MITDragDemo). Division of labor with friction_v/fc0/fc1: those are the identified physical friction parameters, while this item is only the compensation ratio. ⚠ This firmware (1.12.0) fixes the zero-gravity law at kd=0.1 and drag_db=0=hard sign, with no kd lower bound/quadratic stabilization term any more; setting gain clearly above 1 over-compensates and may cause one-directional drift. Only effective on the [zero gravity] and friction_model=2 paths; regular motion control does not use this item."
+   }
+  },
+  {
+   "key": "temp_warning_c",
+   "unit": "°C",
+   "lo": 60.0,
+   "hi": 120.0,
+   "decimals": 1,
+   "kind": "vec",
+   "item": 17,
+   "safety": true,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "temp_warning_c 温度告警",
+    "en": "temp_warning_c temperature warning"
+   },
+   "role": {
+    "zh": "温度告警阈值 (°C)",
+    "en": "Motor temperature warning threshold (°C)"
+   },
+   "hint": {
+    "zh": "电机 t_mos/t_coil 超此值并连续 N 拍 -> TEMP_WARNING + 单轴锁存。默认 100 = 型号过温建议上限; 调低更保守。",
+    "en": "Latch the axis when t_mos/t_coil stays above this for N ticks. Default 100 = the model recommended limit; lower is more conservative."
+   },
+   "detail": {
+    "zh": "含义: 逐关节温度保护阈值。`safety_check.c` 对 t_mos 或 t_coil > 本值持续 `temp_warning_cycles` 拍后锁存该轴 (FAULT_R_TEMP)。范围 [60,120], 默认 100。注意电机内部也有过温保护 (约 100°C): 设得高于它时通常先由电机自保护失能, 再由 err!=1 判据兜底。",
+    "en": "Meaning: per-joint temperature protection threshold. safety_check.c latches FAULT_R_TEMP after t_mos or t_coil exceeds it for temp_warning_cycles ticks. Range [60,120], default 100. The motor also has its own over-temperature protection (about 100°C); values above it usually make the motor self-protect first, with the err!=1 check as a backstop."
+   }
+  },
+  {
+   "key": "temp_warning_cycles",
+   "unit": "ticks",
+   "lo": 2.0,
+   "hi": 50.0,
+   "decimals": 0,
+   "kind": "vec",
+   "item": 18,
+   "safety": true,
+   "integer": true,
+   "hiByJoint": null,
+   "label": {
+    "zh": "temp_warning_cycles 温度去抖",
+    "en": "temp_warning_cycles temperature debounce"
+   },
+   "role": {
+    "zh": "温度告警去抖 (拍)",
+    "en": "Temperature debounce (ticks)"
+   },
+   "hint": {
+    "zh": "连续超温多少控制拍才锁存。默认 5 拍 (~17ms)。",
+    "en": "Consecutive over-temperature ticks before latching. Default 5 (~17ms)."
+   },
+   "detail": {
+    "zh": "含义: 温度越限的连续拍数门限。300Hz 下 5 拍约 16.7ms。范围 [2,50], 必须是整数; 默认 5。调大更抗单帧尖峰, 但过热发现更慢。",
+    "en": "Meaning: consecutive-tick threshold for the temperature limit. At 300Hz, 5 ticks is about 16.7ms. Range [2,50], integer, default 5. Larger is more robust to single-frame spikes but detects overheating later."
+   }
+  },
+  {
+   "key": "fb_stable_frames",
+   "unit": "frames",
+   "lo": 4.0,
+   "hi": 50.0,
+   "decimals": 0,
+   "kind": "vec",
+   "item": 19,
+   "safety": true,
+   "integer": true,
+   "hiByJoint": null,
+   "label": {
+    "zh": "fb_stable_frames 免判帧数",
+    "en": "fb_stable_frames feedback settle frames"
+   },
+   "role": {
+    "zh": "反馈稳定免判帧数",
+    "en": "Feedback settle frames"
+   },
+   "hint": {
+    "zh": "使能/重连后先收够这么多帧才启用位置/超速/跟随判据。默认 8 帧。",
+    "en": "After enable/reconnect, wait for this many frames before enabling the position/overspeed/tracking checks. Default 8."
+   },
+   "detail": {
+    "zh": "含义: 电机刚切 MIT 或反馈恢复时, 头几帧可能含垃圾; 收满本帧数前不判位置包络、超速、跟随误差和电机 err。范围 [4,50] 整数, 默认 8。调大延长免判窗口, 调小更快进入保护。",
+    "en": "Meaning: motor feedback may contain garbage in the first frames after MIT mode switch or reconnect. Position envelope, overspeed, tracking error and motor err are not checked until this many frames arrive. Range [4,50], integer, default 8. Larger extends the grace window; smaller enters protection sooner."
+   }
+  },
+  {
+   "key": "pos_margin_rad",
+   "unit": "rad",
+   "lo": 0.0,
+   "hi": 0.2,
+   "decimals": 4,
+   "kind": "vec",
+   "item": 20,
+   "safety": true,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "pos_margin_rad 位置余量",
+    "en": "pos_margin_rad position envelope margin"
+   },
+   "role": {
+    "zh": "位置包络余量 (rad)",
+    "en": "Position envelope margin (rad)"
+   },
+   "hint": {
+    "zh": "允许越过软限位多少仍不判越限。默认 0.05 rad。",
+    "en": "How far past the soft limit is still tolerated. Default 0.05 rad."
+   },
+   "detail": {
+    "zh": "含义: 位置包络阈值 = 软限位 ± 本余量。超过后先上报 POSITION_VIOLATION, 连续 `pos_debounce_cycles` 拍仍越限才锁存。范围 [0,0.2], 默认 0.05。调大更宽容, 但真实越限也更晚被发现。",
+    "en": "Meaning: position envelope threshold = soft limit ± this margin. Past it the firmware raises POSITION_VIOLATION immediately and latches after pos_debounce_cycles consecutive violations. Range [0,0.2], default 0.05. Larger is more tolerant but detects real violations later."
+   }
+  },
+  {
+   "key": "pos_recover_band_rad",
+   "unit": "rad",
+   "lo": 0.05,
+   "hi": 0.5,
+   "decimals": 4,
+   "kind": "vec",
+   "item": 21,
+   "safety": true,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "pos_recover_band_rad 可回程带",
+    "en": "pos_recover_band_rad unpowered recovery band"
+   },
+   "role": {
+    "zh": "未使能可回程带 (rad)",
+    "en": "Unpowered recovery band (rad)"
+   },
+   "hint": {
+    "zh": "未使能时小幅越界不锁存, 留给 enable 时受控回程; 超过本带仍锁。默认 0.30。",
+    "en": "When disabled, a small overshoot is not latched and is left to the controlled enable return; larger overshoot still latches. Default 0.30."
+   },
+   "detail": {
+    "zh": "含义: 未使能且越界幅度 ≤ 本带时不累积位置锁存, 由 enable 的 q_ref 钳位把轴带回; 超过本带仍按故障锁存。范围 [0.05,0.5], 默认 0.30。放宽可覆盖失能自重滚出限位的工况, 但不能替代软限位。",
+    "en": "Meaning: when disabled and the overshoot is within this band, position latching is not accumulated; the enable path clamps q_ref and brings the axis back. Beyond the band it still latches. Range [0.05,0.5], default 0.30. This covers gravity-driven drift after disable, but does not replace the soft limits."
+   }
+  },
+  {
+   "key": "overspeed_factor",
+   "unit": "×vel_max",
+   "lo": 1.1,
+   "hi": 2.0,
+   "decimals": 3,
+   "kind": "vec",
+   "item": 22,
+   "safety": true,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "overspeed_factor 超速系数",
+    "en": "overspeed_factor overspeed ratio"
+   },
+   "role": {
+    "zh": "超速系数 (×vel_max)",
+    "en": "Overspeed ratio (×vel_max)"
+   },
+   "hint": {
+    "zh": "|dq| > vel_max × 本系数并连续 N 拍 -> OVERSPEED 锁存。默认 1.5。",
+    "en": "|dq| > vel_max × this ratio for N ticks -> OVERSPEED latch. Default 1.5."
+   },
+   "detail": {
+    "zh": "含义: 超速阈值相对 vel_max 的倍率。范围 [1.1,2.0], 默认 1.5。注意 MIT 反馈 dq 受量化量程限制: J5~J7 的 vel_max=20.944 时 1.5×=31.4 已超过 12bit 量程 30, 默认参数下腕部超速锁存实际不可达; 要保留兜底可把本项调到 ≤1.43。",
+    "en": "Meaning: overspeed threshold relative to vel_max. Range [1.1,2.0], default 1.5. Note that MIT feedback dq is bounded by the quantization range: for J5~J7 with vel_max=20.944, 1.5×=31.4 is above the 12-bit range 30, so the wrist overspeed latch is unreachable with defaults; set this to ≤1.43 to keep a backstop."
+   }
+  },
+  {
+   "key": "pos_debounce_cycles",
+   "unit": "ticks",
+   "lo": 3.0,
+   "hi": 20.0,
+   "decimals": 0,
+   "kind": "vec",
+   "item": 23,
+   "safety": true,
+   "integer": true,
+   "hiByJoint": null,
+   "label": {
+    "zh": "pos_debounce_cycles 位置去抖",
+    "en": "pos_debounce_cycles position debounce"
+   },
+   "role": {
+    "zh": "位置越限去抖 (拍)",
+    "en": "Position violation debounce (ticks)"
+   },
+   "hint": {
+    "zh": "位置越限连续多少拍才锁存。默认 5 拍。",
+    "en": "Consecutive violating ticks before latching. Default 5."
+   },
+   "detail": {
+    "zh": "含义: 位置越限锁存的连续拍数门限。范围 [3,20] 整数, 默认 5。首拍仍上报 POSITION_VIOLATION 做预警, 只有锁存动作被延迟。",
+    "en": "Meaning: consecutive-tick threshold for latching a position violation. Range [3,20], integer, default 5. POSITION_VIOLATION is still reported on the first tick; only the latch/disable is delayed."
+   }
+  },
+  {
+   "key": "overspeed_debounce_cycles",
+   "unit": "ticks",
+   "lo": 3.0,
+   "hi": 20.0,
+   "decimals": 0,
+   "kind": "vec",
+   "item": 24,
+   "safety": true,
+   "integer": true,
+   "hiByJoint": null,
+   "label": {
+    "zh": "overspeed_debounce_cycles 超速去抖",
+    "en": "overspeed_debounce_cycles overspeed debounce"
+   },
+   "role": {
+    "zh": "超速去抖 (拍)",
+    "en": "Overspeed debounce (ticks)"
+   },
+   "hint": {
+    "zh": "超速连续多少拍才锁存。默认 5 拍。",
+    "en": "Consecutive overspeed ticks before latching. Default 5."
+   },
+   "detail": {
+    "zh": "含义: 超速锁存的连续拍数门限。范围 [3,20] 整数, 默认 5。用于滤掉单帧速度尖峰, 持续超速仍会锁存。",
+    "en": "Meaning: consecutive-tick threshold for latching overspeed. Range [3,20], integer, default 5. Filters single-frame speed spikes; sustained overspeed still latches."
+   }
+  },
+  {
+   "key": "follow_debounce_cycles",
+   "unit": "ticks",
+   "lo": 2.0,
+   "hi": 20.0,
+   "decimals": 0,
+   "kind": "vec",
+   "item": 25,
+   "safety": true,
+   "integer": true,
+   "hiByJoint": null,
+   "label": {
+    "zh": "follow_debounce_cycles 跟随去抖",
+    "en": "follow_debounce_cycles tracking-error debounce"
+   },
+   "role": {
+    "zh": "跟随误差去抖 (拍)",
+    "en": "Tracking-error debounce (ticks)"
+   },
+   "hint": {
+    "zh": "MOVE_J/MOVE_JS 下 |q-q_ref| 超限连续多少拍才锁存。默认 5 拍。",
+    "en": "In MOVE_J/MOVE_JS, consecutive |q-q_ref| violations before latching. Default 5."
+   },
+   "detail": {
+    "zh": "含义: 跟随误差锁存的连续拍数门限。范围 [2,20] 整数, 默认 5。只在位置类模式生效; 零重力与 joint_follow 不判。",
+    "en": "Meaning: consecutive-tick threshold for latching tracking error. Range [2,20], integer, default 5. Only active in position modes; zero-gravity and joint_follow are exempt."
+   }
+  },
+  {
+   "key": "motor_err_debounce_cycles",
+   "unit": "ticks",
+   "lo": 5.0,
+   "hi": 50.0,
+   "decimals": 0,
+   "kind": "vec",
+   "item": 26,
+   "safety": true,
+   "integer": true,
+   "hiByJoint": null,
+   "label": {
+    "zh": "motor_err_debounce_cycles 电机err去抖",
+    "en": "motor_err_debounce_cycles motor error debounce"
+   },
+   "role": {
+    "zh": "电机 err 去抖 (拍)",
+    "en": "Motor error debounce (ticks)"
+   },
+   "hint": {
+    "zh": "使能中 err!=1 连续多少拍才锁存/升格整臂持位。默认 20 拍。",
+    "en": "Consecutive err!=1 ticks while enabled before latching / upgrading to arm-wide drop_hold. Default 20."
+   },
+   "detail": {
+    "zh": "含义: 电机自报故障 (err 不等于 1) 的连续拍数门限。范围 [5,50] 整数, 默认 20 (约 67ms)。用于滤掉使能切换瞬态; 持续异常会锁存该轴, 若该轴本来健康则升格为整臂 drop_hold。",
+    "en": "Meaning: consecutive-tick threshold for a motor self-reported fault. Range [5,50], integer, default 20 (~67ms). Filters the enable transition; a sustained fault latches the axis, and a previously healthy axis escalates to arm-wide drop_hold."
+   }
+  },
+  {
+   "key": "hold_kp_scale",
+   "unit": "×mit_kp",
+   "lo": 0.2,
+   "hi": 2.0,
+   "decimals": 3,
+   "kind": "vec",
+   "item": 27,
+   "safety": true,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "hold_kp_scale fail-soft 持位 kp",
+    "en": "hold_kp_scale fail-soft hold kp scale"
+   },
+   "role": {
+    "zh": "fail-soft 持位 kp 倍率",
+    "en": "Fail-soft hold kp scale"
+   },
+   "hint": {
+    "zh": "看门狗/断链后持位刚度 = mit_kp × 本值。默认 0.6; park 声明时用 1.0。",
+    "en": "Holding stiffness after watchdog/link loss = mit_kp × this. Default 0.6; park uses 1.0."
+   },
+   "detail": {
+    "zh": "含义: fail-soft 持位时 kp 相对 mit_kp 的缩放。范围 [0.2,2.0], 默认 0.6。注意电机 MIT kp 硬上限 500: J1/J2 的 mit_kp=400 时本值 >1.25 会被驱动层静默饱和, 读回仍是设定值但实际不是。",
+    "en": "Meaning: kp scale relative to mit_kp during fail-soft hold. Range [0.2,2.0], default 0.6. Note the motor MIT kp hard cap of 500: for J1/J2 mit_kp=400, values above 1.25 silently saturate in the driver even though readback shows the setting."
+   }
+  },
+  {
+   "key": "hold_kd_scale",
+   "unit": "×mit_kd",
+   "lo": 0.2,
+   "hi": 2.0,
+   "decimals": 3,
+   "kind": "vec",
+   "item": 28,
+   "safety": true,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "hold_kd_scale fail-soft 持位 kd",
+    "en": "hold_kd_scale fail-soft hold kd scale"
+   },
+   "role": {
+    "zh": "fail-soft 持位 kd 倍率",
+    "en": "Fail-soft hold kd scale"
+   },
+   "hint": {
+    "zh": "看门狗/断链后持位阻尼 = mit_kd × 本值。默认 1.0。",
+    "en": "Holding damping after watchdog/link loss = mit_kd × this. Default 1.0."
+   },
+   "detail": {
+    "zh": "含义: fail-soft 持位时 kd 相对 mit_kd 的缩放。范围 [0.2,2.0], 默认 1.0。同理 kd 硬上限 5: J1~J4 的 mit_kd=5 时本值 >1.0 会被静默饱和。",
+    "en": "Meaning: kd scale relative to mit_kd during fail-soft hold. Range [0.2,2.0], default 1.0. Likewise the kd hard cap of 5: for J1~J4 mit_kd=5, values above 1.0 silently saturate."
+   }
+  },
+  {
+   "key": "zg_drag_kd",
+   "unit": "Nm·s/rad",
+   "lo": 0.01,
+   "hi": 1.0,
+   "decimals": 3,
+   "kind": "vec",
+   "item": 29,
+   "safety": true,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "zg_drag_kd 零重力拖动 kd",
+    "en": "zg_drag_kd zero-g drag kd"
+   },
+   "role": {
+    "zh": "零重力拖动 kd",
+    "en": "Zero-gravity drag kd"
+   },
+   "hint": {
+    "zh": "零重力模式 MIT kd (kp=0)。默认 0.1; 太小更飘, 太大拖动发涩。",
+    "en": "MIT kd in zero-gravity mode (kp=0). Default 0.1; smaller is floatier, larger is stickier."
+   },
+   "detail": {
+    "zh": "含义: 零重力拖动时下发的 MIT kd。范围 [0.01,1.0], 默认 0.1。该模式 kp=0, 力矩由重力前馈 + 拖动摩擦 + 限位墙构成。",
+    "en": "Meaning: MIT kd sent during zero-gravity drag. Range [0.01,1.0], default 0.1. In this mode kp=0 and torque comes from gravity feedforward + drag friction + the limit wall."
+   }
+  },
+  {
+   "key": "following_error",
+   "unit": "rad",
+   "lo": 0.05,
+   "hi": 2.0,
+   "decimals": 4,
+   "kind": "vec",
+   "item": 30,
+   "safety": true,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "following_error 跟随误差上限",
+    "en": "following_error tracking-error limit"
+   },
+   "role": {
+    "zh": "跟随误差上限 (rad)",
+    "en": "Tracking-error limit (rad)"
+   },
+   "hint": {
+    "zh": "MOVE_J/MOVE_JS 下 |q-q_ref| 超此值连续 N 拍 -> 跟随误差锁存。1.14.3 默认 2.0 是测量占位, 量产前必须实测。",
+    "en": "In MOVE_J/MOVE_JS, |q-q_ref| above this for N ticks latches a tracking fault. The 1.14.3 default 2.0 is a measurement placeholder; measure before production."
+   },
+   "detail": {
+    "zh": "含义: 位置类模式的跟随误差阈值。范围 [0.05,2.0], 默认 2.0 (占位)。默认 2.0 对多数关节行程过大, 实际上会关掉堵转/卡死的主要保护; 量产默认应按设计文档 §7.3 实测后按关节填写。",
+    "en": "Meaning: tracking-error threshold in position modes. Range [0.05,2.0], default 2.0 (placeholder). A 2.0 default is too large for most joint ranges and effectively disables the main stall/jam protection; production defaults must be measured per axis and written to defaults.c."
+   }
+  },
+  {
+   "key": "jf_vel_max",
+   "unit": "rad/s",
+   "lo": 0.1,
+   "hi": 20.944,
+   "decimals": 3,
+   "kind": "vec",
+   "item": 31,
+   "safety": true,
+   "integer": false,
+   "hiByJoint": [
+    6.283,
+    6.283,
+    5.864,
+    5.864,
+    20.944,
+    20.944,
+    20.944
+   ],
+   "label": {
+    "zh": "jf_vel_max joint_follow 速度上限",
+    "en": "jf_vel_max joint-follow speed cap"
+   },
+   "role": {
+    "zh": "joint_follow 速度上限 (rad/s)",
+    "en": "joint_follow speed cap (rad/s)"
+   },
+   "hint": {
+    "zh": "0x08 joint_follow 会话的 dq 钳幅; 不影响 0x0D/普通 movej。默认 = 硬件上限。",
+    "en": "dq clamp for 0x08 joint_follow only; does not affect 0x0D/normal movej. Default = hardware limit."
+   },
+   "detail": {
+    "zh": "含义: joint_follow 会话专用的速度能力上限, 与普通运动路径的 vel_max 分开。范围 [0.1, 该关节 speed_hw_max], 默认 6.283/6.283/5.864/5.864/20.944×3。joint_follow 会话本就豁免位置/超速锁存, 调大相当于允许从臂跟得更快。",
+    "en": "Meaning: speed capability cap dedicated to the joint_follow session, separate from vel_max on the normal motion path. Range [0.1, that joint speed_hw_max], default 6.283/6.283/5.864/5.864/20.944×3. joint_follow already exempts position/overspeed latching, so raising this lets the slave follow faster."
+   }
+  }
+ ],
+ "globals": [
+  {
+   "key": "fric_db",
+   "unit": "rad",
+   "lo": 0.0001,
+   "hi": 0.5,
+   "decimals": 4,
+   "item": 1,
+   "subs": [
+    0
+   ],
+   "isArray": false,
+   "model": false,
+   "choices": null,
+   "safety": false,
+   "label": {
+    "zh": "摩擦死区 fric_db",
+    "en": "Friction deadband fric_db"
+   },
+   "role": {
+    "zh": "v1 摩擦 tanh 死区带宽",
+    "en": "v1 friction tanh deadband bandwidth"
+   },
+   "hint": {
+    "zh": "v1: 摩擦·tanh(e/fric_db) 的平滑带宽, 越小摩擦切换越陡。v2(出厂)不用但保留默认。",
+    "en": "v1: smoothing bandwidth of friction·tanh(e/fric_db); smaller means sharper friction switching. v2 (factory default) does not use it but keeps the default."
+   },
+   "detail": {
+    "zh": "含义: v1 摩擦 tanh 死区带宽 ε (误差方向)。单位 rad, 范围 [1e-4,0.5], 出厂 0.02。越小摩擦在误差 0 附近越陡(接近硬库仑), 越大越平滑。只在 friction_model=0 时参与。常见误用: v2 开着时调它无感; v1 下调太大会让到位 0 附近力矩软。",
+    "en": "Meaning: v1 friction tanh deadband bandwidth ε (error direction). Unit rad, range [1e-4,0.5], factory 0.02. The smaller it is, the steeper the friction near zero error (closer to hard Coulomb); the larger, the smoother. Participates only when friction_model=0. Common misuse: adjusting it with v2 on has no effect; under v1, too large a value makes the torque soft near zero on target."
+   }
+  },
+  {
+   "key": "wall_margin",
+   "unit": "rad",
+   "lo": 0.0,
+   "hi": 0.5,
+   "decimals": 4,
+   "item": 2,
+   "subs": [
+    0
+   ],
+   "isArray": false,
+   "model": false,
+   "choices": null,
+   "safety": false,
+   "label": {
+    "zh": "限位墙提前角",
+    "en": "Limit wall lead angle"
+   },
+   "role": {
+    "zh": "限位墙提前角",
+    "en": "Limit wall lead angle"
+   },
+   "hint": {
+    "zh": "距软限位多远开始进入虚拟墙区。",
+    "en": "How far from the soft limit the virtual-wall zone begins."
+   },
+   "detail": {
+    "zh": "含义: 虚拟墙的提前角 (距软限位多远开始出力)。单位 rad, 范围 [0,0.5], 出厂 0.0524。FF_WALL 关时不参与。",
+    "en": "Meaning: the virtual wall's lead angle (how far from the soft limit it starts applying force). Unit rad, range [0,0.5], factory 0.0524. Not involved when FF_WALL is off."
+   }
+  },
+  {
+   "key": "friction_slew",
+   "unit": "Nm/s",
+   "lo": 0.0,
+   "hi": 500.0,
+   "decimals": 2,
+   "item": 3,
+   "subs": [
+    0
+   ],
+   "isArray": false,
+   "model": false,
+   "choices": null,
+   "safety": false,
+   "label": {
+    "zh": "摩擦变化率限",
+    "en": "Friction slew limit"
+   },
+   "role": {
+    "zh": "摩擦/墙输出变化率限 Nm/s",
+    "en": "Friction/wall output slew limit Nm/s"
+   },
+   "hint": {
+    "zh": "摩擦与墙力矩的 slew 上限, 消启停阶跃异响; 0=输出冻结于历史。",
+    "en": "Slew ceiling for friction and wall torque, eliminating start/stop step noise; 0 = output frozen at its history."
+   },
+   "detail": {
+    "zh": "含义: 摩擦与虚拟墙输出的变化率上限 (一阶 slew)。单位 Nm/s, 范围 [0,500], 出厂 60。用于消启停时摩擦力矩的阶跃异响。0=输出冻结于历史值。常见误用: 调太小会感觉摩擦补偿跟不上(慢), 调太大失去平滑作用。",
+    "en": "Meaning: rate-of-change ceiling for friction and virtual-wall output (first-order slew). Unit Nm/s, range [0,500], factory 60. Used to eliminate step noise in friction torque at start/stop. 0 = output frozen at its historical value. Common misuse: too small feels like friction compensation cannot keep up (slow); too large loses the smoothing effect."
+   }
+  },
+  {
+   "key": "payload_mass",
+   "unit": "kg",
+   "lo": 0.0,
+   "hi": 20.0,
+   "decimals": 3,
+   "item": 4,
+   "subs": [
+    0
+   ],
+   "isArray": false,
+   "model": false,
+   "choices": null,
+   "safety": false,
+   "label": {
+    "zh": "负载质量",
+    "en": "Payload mass"
+   },
+   "role": {
+    "zh": "末端负载质量 (kg)",
+    "en": "End-effector payload mass (kg)"
+   },
+   "hint": {
+    "zh": "抓/挂重物下垂或跟不准→填负载质量, 别只猛加 kp。与 payload_com 配合。",
+    "en": "Sagging or poor tracking with a grasped/hung heavy object → enter the payload mass, don't just crank up kp. Works together with payload_com."
+   },
+   "detail": {
+    "zh": "含义: 末端挂载质量, 并入动力学重力项 (改质量等价于动态重算)。单位 kg, 范围 [0,20]。抓/挂重物后下垂或跟不准→先填真实负载 (含夹爪), 而不是只加 kp。与 payload_com 一起给才准确; 填错方向可能反而让补偿过量。",
+    "en": "Meaning: mass mounted at the end effector, merged into the dynamics gravity term (changing the mass is equivalent to recomputing the dynamics). Unit kg, range [0,20]. After grasping/hanging a heavy object, sagging or poor tracking → enter the real payload (gripper included) first, instead of only raising kp. Accurate only when given together with payload_com; a wrong direction can instead make compensation excessive."
+   }
+  },
+  {
+   "key": "payload_com",
+   "unit": "m",
+   "lo": -1.0,
+   "hi": 1.0,
+   "decimals": 3,
+   "item": 5,
+   "subs": [
+    0,
+    1,
+    2
+   ],
+   "isArray": true,
+   "model": false,
+   "choices": null,
+   "safety": false,
+   "label": {
+    "zh": "负载质心 com",
+    "en": "Payload center of mass com"
+   },
+   "role": {
+    "zh": "负载质心偏移 (ee 系, m)",
+    "en": "Payload center-of-mass offset (ee frame, m)"
+   },
+   "hint": {
+    "zh": "负载质心相对末端的偏移, 供重力项正确折算。",
+    "en": "Offset of the payload center of mass relative to the end effector, so the gravity term converts correctly."
+   },
+   "detail": {
+    "zh": "含义: 负载质心在末端坐标系的偏移 (x,y,z)。单位 m, 范围 [-1,1]×3, 出厂 0。负载挂得偏→补偿会算歪, 造成某些姿态下垂/上顶。量好偏移填入。典型误用: 只有质量没有偏置(重物悬臂时补偿仍不准)。",
+    "en": "Meaning: offset of the payload center of mass in the end-effector frame (x,y,z). Unit m, range [-1,1]×3, factory 0. If the load hangs off-center → compensation is computed wrong, causing sag/push-up in some poses. Measure the offset and enter it. Typical misuse: mass with no offset (compensation is still inaccurate when a heavy load is cantilevered)."
+   }
+  },
+  {
+   "key": "gravity",
+   "unit": "m/s²",
+   "lo": -50.0,
+   "hi": 50.0,
+   "decimals": 3,
+   "item": 6,
+   "subs": [
+    0,
+    1,
+    2
+   ],
+   "isArray": true,
+   "model": false,
+   "choices": null,
+   "safety": true,
+   "label": {
+    "zh": "重力向量 g",
+    "en": "Gravity vector g"
+   },
+   "role": {
+    "zh": "base 系重力向量 (m/s²)",
+    "en": "Gravity vector in base frame (m/s²)"
+   },
+   "hint": {
+    "zh": "默认 (0,0,-9.81)。侧装/倒装/桌面斜置改这里 (或先用 gs 逐关节旋钮)。",
+    "en": "Default (0,0,-9.81). For side-mounted/upside-down/tilted-table mounting, change it here (or start with the per-joint gs knobs)."
+   },
+   "detail": {
+    "zh": "含义: 基座系的重力向量, 方向+大小。单位 m/s², 每分量 [-50,50], 出厂 (0,0,-9.81)。侧装/倒装/斜置机座→改这里让模型重力方向贴合实际。小偏差优先用逐关节 gs 旋钮微调。常见误用: 拿它当 gs 用(它是全局几何, gs 才是逐轴残差旋钮)。",
+    "en": "Meaning: gravity vector in the base frame, direction + magnitude. Unit m/s², each component [-50,50], factory (0,0,-9.81). Side-mounted/upside-down/tilted base → change it here so the model's gravity direction matches reality. For small deviations, prefer fine-tuning with the per-joint gs knobs. Common misuse: treating it as gs (it is global geometry; gs is the per-axis residual knob)."
+   }
+  },
+  {
+   "key": "friction_model",
+   "unit": "",
+   "lo": 0.0,
+   "hi": 2.0,
+   "decimals": 0,
+   "item": 7,
+   "subs": [
+    0
+   ],
+   "isArray": false,
+   "model": true,
+   "choices": null,
+   "safety": false,
+   "label": {
+    "zh": "摩擦模型",
+    "en": "Friction model"
+   },
+   "role": {
+    "zh": "摩擦模型开关 0=v1 / 1=v2",
+    "en": "Friction model switch 0=v1 / 1=v2"
+   },
+   "hint": {
+    "zh": "出厂=1 (v2 速度方向, SE1 三元组); 0 回 v1 (误差方向 tanh, 用 friction/fric_db)。",
+    "en": "Factory = 1 (v2 velocity direction, SE1 triplet); 0 reverts to v1 (error-direction tanh, uses friction/fric_db)."
+   },
+   "detail": {
+    "zh": "含义: 选择摩擦前馈实现。1=v2 速度方向 (fv/fc0/fc1 三元组, 出厂默认), 0=v1 误差方向 (friction + fric_db)。v1/v2 共用 FF_FRICTION 位。切 0 前把 friction/fric_db 调到接近该轴启动力矩再试; 切回 1 恢复三元组。",
+    "en": "Meaning: selects the friction feedforward implementation. 1 = v2 velocity direction (fv/fc0/fc1 triplet, factory default), 0 = v1 error direction (friction + fric_db). v1/v2 share the FF_FRICTION bit. Before switching to 0, tune friction/fric_db close to that axis's breakaway torque and try; switching back to 1 restores the triplet."
+   }
+  },
+  {
+   "key": "fric_v2_eps",
+   "unit": "rad/s",
+   "lo": 0.001,
+   "hi": 0.5,
+   "decimals": 4,
+   "item": 8,
+   "subs": [
+    0
+   ],
+   "isArray": false,
+   "model": false,
+   "choices": null,
+   "safety": false,
+   "label": {
+    "zh": "v2 tanh 平滑带宽",
+    "en": "v2 tanh smoothing bandwidth"
+   },
+   "role": {
+    "zh": "v2 tanh 平滑带宽 (rad/s)",
+    "en": "v2 tanh smoothing bandwidth (rad/s)"
+   },
+   "hint": {
+    "zh": "v2: tanh(q̇_d/ε) 的 ε。越小滑移切换越陡(硬), 太大则摩擦被抹平。",
+    "en": "v2: the ε in tanh(q̇_d/ε). Smaller means sharper (harder) slip switching; too large flattens the friction."
+   },
+   "detail": {
+    "zh": "含义: v2 摩擦 tanh 平滑带宽 ε (tanh(q̇_d/ε))。单位 rad/s, 范围 [1e-3,0.5], 出厂 0.02。ε 越小速度方向切换越陡(更贴理想库仑, 但过零更冲); 越大摩擦被抹平(补偿不足)。通常保持出厂, 需要「硬一点」才小步减小。",
+    "en": "Meaning: v2 friction tanh smoothing bandwidth ε (tanh(q̇_d/ε)). Unit rad/s, range [1e-3,0.5], factory 0.02. The smaller ε is, the steeper the velocity-direction switching (closer to ideal Coulomb, but harsher through zero); the larger, the more the friction is flattened (undercompensated). Normally keep the factory value; reduce it in small steps only when you need it \"harder\"."
+   }
+  },
+  {
+   "key": "drag_db",
+   "unit": "rad/s",
+   "lo": 0.0,
+   "hi": 0.5,
+   "decimals": 4,
+   "item": 11,
+   "subs": [
+    0
+   ],
+   "isArray": false,
+   "model": false,
+   "choices": null,
+   "safety": false,
+   "label": {
+    "zh": "拖动库仑死区带宽",
+    "en": "Drag Coulomb deadband bandwidth"
+   },
+   "role": {
+    "zh": "拖动库仑死区带宽",
+    "en": "Drag Coulomb deadband bandwidth"
+   },
+   "hint": {
+    "zh": "零重力专用库仑的死区带宽。出厂 0.0 = 硬 sign (与厂商 MITDragDemo 同款); 真机抖振时再退 0.02/0.05 走 tanh。",
+    "en": "Deadband bandwidth of the Coulomb term used specifically for zero gravity. Factory 0.0 = hard sign (same as the vendor's MITDragDemo); if the real robot chatters, fall back to 0.02/0.05 to use tanh."
+   },
+   "detail": {
+    "zh": "含义: 拖动摩擦里 u=(q̇/drag_db)² 的死区带宽。单位 rad/s, 范围 [0,0.5], 出厂 0.0。0.0 = 硬 sign 库仑: 只要 q̇≠0 就给满幅库仑推力, 零速处没有死区 —— 真机出现零速抖振时再改 0.02/0.05, 走 tanh (零速一阶导为 0)。与 fric_v2_eps 不同: 这个只在【拖动】用。",
+    "en": "Meaning: deadband bandwidth of u=(q̇/drag_db)² in drag friction. Unit rad/s, range [0,0.5], factory 0.0. 0.0 = hard sign Coulomb: full-amplitude Coulomb thrust whenever q̇≠0, with no deadband at zero speed — if zero-speed chatter appears on the real robot, change to 0.02/0.05 to use tanh (zero first derivative at zero speed). Different from fric_v2_eps: this one is used only in [drag] mode."
+   }
+  },
+  {
+   "key": "wall_fw_kd",
+   "unit": "Nm·s/rad",
+   "lo": 0.0,
+   "hi": 5.0,
+   "decimals": 3,
+   "item": 17,
+   "subs": [
+    0
+   ],
+   "isArray": false,
+   "model": false,
+   "choices": null,
+   "safety": false,
+   "label": {
+    "zh": "墙区叠加固件 kd",
+    "en": "Firmware kd added in wall zone"
+   },
+   "role": {
+    "zh": "墙区叠加固件速度阻尼",
+    "en": "Firmware velocity damping added in the wall zone"
+   },
+   "hint": {
+    "zh": "进入限位墙区时给电机 kd 额外叠加的量(封顶 5)。治手-工具-墙耦合振荡。",
+    "en": "Extra amount added to the motor kd when entering the limit wall zone (capped at 5). Treats hand-tool-wall coupled oscillation."
+   },
+   "detail": {
+    "zh": "含义: 关节进入限位墙区时, 给 MIT kd 叠加的量 (叠加后封顶 5)。单位 Nm·s/rad, 范围 [0,5], 出厂 0.8。理由: 固件的 kd 在电机 kHz 电流环执行、无控制环延迟, 是治「手-工具-墙」耦合振荡的干净耗散通道(上位机侧阻尼相位滞后不够)。⚠ 仅在【零重力模式】的墙区生效 —— movej 路径的墙默认关。",
+    "en": "Meaning: amount added to MIT kd when a joint enters the limit wall zone (capped at 5 after addition). Unit Nm·s/rad, range [0,5], factory 0.8. Rationale: firmware kd executes in the motor's kHz current loop with no control-loop delay, making it a clean dissipation path for hand-tool-wall coupled oscillation (host-side damping does not provide enough phase lag). ⚠ Effective only in the wall zone of [zero-gravity mode] — the wall on the movej path is off by default."
+   }
+  },
+  {
+   "key": "hold_kp_gain",
+   "unit": "",
+   "lo": 0.0,
+   "hi": 5.0,
+   "decimals": 3,
+   "item": 18,
+   "subs": [
+    0
+   ],
+   "isArray": false,
+   "model": false,
+   "choices": null,
+   "safety": false,
+   "label": {
+    "zh": "到位增刚倍数",
+    "en": "On-target stiffness multiplier"
+   },
+   "role": {
+    "zh": "到位增刚倍数",
+    "en": "On-target stiffness multiplier"
+   },
+   "hint": {
+    "zh": "movej 到位后 0.2s 内把 kp 渐变到 kp×本值(封顶 500), 同时 τ 渐变到 G(q_hold)。出厂 2.0。",
+    "en": "Within 0.2s after movej reaches target, ramps kp to kp×this value (capped at 500), while τ ramps to G(q_hold). Factory 2.0."
+   },
+   "detail": {
+    "zh": "含义: 运动到位后持位刚度的放大倍数。单位无量纲, 范围 [0,5], 出厂 2.0。到位后固件用 smoothstep 在 0.2s 内把 kp 渐变到 mit_kp×本值(封顶 500), 同时令 τ=G(q_hold)、冻结 q_ref —— 即「到位增刚」，由 kp 而非积分承担持位刚度。⚠ 命名: 本项与固件里另一个同名参数(hold_kp_scale=0.6, 看门狗 fail-soft 的降额倍数)语义完全不同, 故此处命名为 gain。调大→到位后更硬; 调小→到位后更软/可能下垂。",
+    "en": "Meaning: amplification factor for holding stiffness after motion reaches target. Unitless, range [0,5], factory 2.0. After arrival the firmware uses smoothstep to ramp kp to mit_kp×this value within 0.2s (capped at 500), while setting τ=G(q_hold) and freezing q_ref — i.e. \"on-target stiffening\", with holding stiffness carried by kp rather than the integral. ⚠ Naming: this item is semantically completely different from another similarly named firmware parameter (hold_kp_scale=0.6, the derating factor for watchdog fail-soft), hence it is named gain here. Larger → stiffer after arrival; smaller → softer after arrival / may sag."
+   }
+  },
+  {
+   "key": "watchdog_timeout_s",
+   "unit": "s",
+   "lo": 0.05,
+   "hi": 2.0,
+   "decimals": 3,
+   "item": 32,
+   "subs": [
+    0
+   ],
+   "isArray": false,
+   "model": false,
+   "choices": null,
+   "safety": true,
+   "label": {
+    "zh": "命令看门狗超时",
+    "en": "Command watchdog timeout"
+   },
+   "role": {
+    "zh": "命令看门狗超时 (s)",
+    "en": "Command watchdog timeout (s)"
+   },
+   "hint": {
+    "zh": "超过这么久没有有效命令 -> 看门狗置位, 进入 fail-soft 持位。默认 0.10s。",
+    "en": "No valid command for this long -> watchdog trips into fail-soft hold. Default 0.10s."
+   },
+   "detail": {
+    "zh": "含义: 命令看门狗的超时时间。范围 [0.05,2.0], 默认 0.10。上位机须以高于 1/本值的频率重发运动命令; 调大能容忍更长的网络停顿, 但失控窗口也变长。该值经 0x25 保存。",
+    "en": "Meaning: command watchdog timeout. Range [0.05,2.0], default 0.10. The host must resend motion commands faster than 1/this value; a larger value tolerates longer network stalls but also lengthens the uncontrolled window. Persisted by 0x25."
+   }
+  },
+  {
+   "key": "fb_stale_s",
+   "unit": "s",
+   "lo": 0.08,
+   "hi": 0.5,
+   "decimals": 3,
+   "item": 33,
+   "subs": [
+    0
+   ],
+   "isArray": false,
+   "model": false,
+   "choices": null,
+   "safety": true,
+   "label": {
+    "zh": "反馈陈旧超时",
+    "en": "Feedback stale timeout"
+   },
+   "role": {
+    "zh": "反馈陈旧超时 (s)",
+    "en": "Feedback stale timeout (s)"
+   },
+   "hint": {
+    "zh": "整臂/单轴超过这么久没有新反馈帧 -> FEEDBACK_STALE。默认 0.08s。",
+    "en": "No new feedback for this long (whole arm or one axis) -> FEEDBACK_STALE. Default 0.08s."
+   },
+   "detail": {
+    "zh": "含义: 反馈陈旧判据超时。范围 [0.08,0.5], 默认 0.08 (24 拍)。下限与固件寄存器应答窗口 REG_REPLY_WINDOW_TICKS=20 拍耦合 (20 <= 24-4), 不要再调低。单轴陈旧走 drop_hold, 全轴陈旧走 EMERGENCY。经 0x25 保存。",
+    "en": "Meaning: feedback-stale timeout. Range [0.08,0.5], default 0.08 (24 ticks). The lower bound is coupled to REG_REPLY_WINDOW_TICKS=20 (20 <= 24-4); do not lower it. Single-axis staleness goes to drop_hold; all-axis staleness goes to EMERGENCY. Persisted by 0x25."
+   }
+  },
+  {
+   "key": "status_rate_hz",
+   "unit": "Hz",
+   "lo": 100.0,
+   "hi": 300.0,
+   "decimals": 0,
+   "item": 34,
+   "subs": [
+    0
+   ],
+   "isArray": false,
+   "model": false,
+   "choices": [
+    100.0,
+    300.0
+   ],
+   "safety": true,
+   "label": {
+    "zh": "状态帧速率",
+    "en": "Status frame rate"
+   },
+   "role": {
+    "zh": "状态帧速率 (Hz)",
+    "en": "Status frame rate (Hz)"
+   },
+   "hint": {
+    "zh": "100 或 300。默认 100 保持老 SDK 兼容; 新 SDK/遥操可设 300 与控制环同拍。",
+    "en": "100 or 300. Default 100 keeps old SDKs compatible; new SDKs/teleop may use 300 to match the control loop."
+   },
+   "detail": {
+    "zh": "含义: 主循环状态帧 (RSP_STATUS 0x40) 的发送速率, 只接受 100 或 300。300Hz 时 153B×300 ≈ 46KB/s, 需要实测 USB CDC 丢帧与主机 CPU; 100Hz 是默认值, 老 SDK 行为不变。该值经 0x25 保存; 若保存 300, 之后接入的老 SDK 也会收到 300Hz, 需自行评估。",
+    "en": "Meaning: main-loop RSP_STATUS (0x40) send rate; only 100 or 300 is accepted. At 300Hz, 153B×300 ≈ 46KB/s, so measure USB CDC drops and host CPU. 100Hz is the default and preserves old-SDK behavior. Persisted by 0x25; if 300 is saved, an old SDK connecting later will also receive 300Hz."
+   }
+  }
+ ],
+ "model": {
+  "bodyKeys": [
+   "m",
+   "cmx",
+   "cmy",
+   "cmz",
+   "ixx",
+   "ixy",
+   "ixz",
+   "iyy",
+   "iyz",
+   "izz"
+  ],
+  "bodyLabels": {
+   "zh": [
+    "质量(辨识基)",
+    "质心x(辨识基)",
+    "质心y(辨识基)",
+    "质心z(辨识基)",
+    "惯量ixx",
+    "惯量ixy",
+    "惯量ixz",
+    "惯量iyy",
+    "惯量iyz",
+    "惯量izz"
+   ],
+   "en": [
+    "Mass (identification basis)",
+    "CoM x (identification basis)",
+    "CoM y (identification basis)",
+    "CoM z (identification basis)",
+    "Inertia ixx",
+    "Inertia ixy",
+    "Inertia ixz",
+    "Inertia iyy",
+    "Inertia iyz",
+    "Inertia izz"
+   ]
+  },
+  "bodyDecimals": 8,
+  "nbody": 9,
+  "jmN": 7,
+  "absMax": 1000000.0,
+  "maskWritten": 766
+ },
+ "guide": {
+  "formula": {
+   "zh": "τ_joint = PD_j + gs_j·G_j(q) + is_j·[M(q)·q̈ + C(q,q̇)·q̇]_j + τ_fric_j + τ_int_j + τ_wall_j(默认关) + τ_quant_j + τ_velref_j\n\nPD_j      = kp_j·(q_d − q) + kd_j·(q̇_d − q̇)      （电机 MIT 内执行, kp≤500, kd≤5）\nG/M/C     = 固件内置辨识模型 (litearm_id.urdf: MDH 几何 + 辨识惯量); gs/is = 逐关节缩放旋钮\nτ_fric v2 = fv_j·q̇_d + fc0_j·max(tanh(q̇_d/ε),0) + fc1_j·max(−tanh(q̇_d/ε),0)   （friction_model=1, 速度方向, slew 限速）\nv1(回退)  = friction_j·tanh(e/fric_db)      （friction_model=0, 误差方向）\nτ_int     = ki_j·∫(q_d−q)dt, 钳 ±i_max\n最后一律 τ = clamp(τ, ±tau_max)   ← 力矩钳幅=安全天花板\n",
+   "en": "τ_joint = PD_j + gs_j·G_j(q) + is_j·[M(q)·q̈ + C(q,q̇)·q̇]_j + τ_fric_j + τ_int_j + τ_wall_j(off by default) + τ_quant_j + τ_velref_j\n\nPD_j      = kp_j·(q_d − q) + kd_j·(q̇_d − q̇)      (executed inside the motor's MIT mode, kp≤500, kd≤5)\nG/M/C     = firmware built-in identified model (litearm_id.urdf: MDH geometry + identified inertia); gs/is = per-joint scaling knobs\nτ_fric v2 = fv_j·q̇_d + fc0_j·max(tanh(q̇_d/ε),0) + fc1_j·max(−tanh(q̇_d/ε),0)   (friction_model=1, velocity direction, slew-limited)\nv1(fallback) = friction_j·tanh(e/fric_db)      (friction_model=0, error direction)\nτ_int     = ki_j·∫(q_d−q)dt, clamped to ±i_max\nfinal law τ = clamp(τ, ±tau_max)   ← torque clamp = safety ceiling\n"
+  },
+  "symbolMap": {
+   "zh": [
+    [
+     "kp_j / kd_j",
+     "表中 kp/kd 列 (该关节 MIT 刚度/阻尼; PD 在电机内执行)"
+    ],
+    [
+     "gs_j",
+     "表中 gs (gravity_scale) 列 —— 逐关节重力旋钮, 实测基线 [1, 1, 1, 1, 1, 1, 1]"
+    ],
+    [
+     "is_j",
+     "表中 is (inertia_scale) 列; FF_CORIOLIS 位决定是否含 C(q,q̇)·q̇"
+    ],
+    [
+     "G_j(q) / M(q) / C(q,q̇)",
+     "固件内置辨识动力学 (litearm_id.urdf), 编译期常量, GUI 不直接改"
+    ],
+    [
+     "q_d / q̇_d",
+     "期望位置/期望速度 = 轨迹规划输出 (非测量值); 故 v2 摩擦不吃编码器噪声"
+    ],
+    [
+     "q / q̇",
+     "编码器测量位置/速度"
+    ],
+    [
+     "fv_j / fc0_j / fc1_j",
+     "表中 friction_v / friction_fc0 / friction_fc1 列 (v2, 符号 fv≥0,fc0≥0,fc1≤0)"
+    ],
+    [
+     "ε",
+     "全局 friction_model v2: fric_v2_eps (tanh 平滑带宽)"
+    ],
+    [
+     "friction_j / fric_db",
+     "v1 摩擦: friction 列 + 全局 fric_db (仅 friction_model=0)"
+    ],
+    [
+     "τ_int, ki_j, i_max_j",
+     "积分项: ki 列, 输出钳 ±i_max (表中 i_max)"
+    ],
+    [
+     "τ_wall_j",
+     "限位虚拟墙 (wall_stiff/wall_damp/wall_tau_max 列; FF_WALL 默认关)"
+    ],
+    [
+     "τ_quant_j / τ_velref_j",
+     "MIT 量化补偿 (FF_QUANT) / 速度参考力矩 (FF_VELREF), 默认由 ff_mask 位开关"
+    ],
+    [
+     "±tau_max",
+     "每关节 tau_max 列 = 力矩钳幅 (安全天花板; 饱和见症状表)"
+    ]
+   ],
+   "en": [
+    [
+     "kp_j / kd_j",
+     "kp/kd columns in the table (this joint's MIT stiffness/damping; PD is executed inside the motor)"
+    ],
+    [
+     "gs_j",
+     "gs (gravity_scale) column in the table — per-joint gravity knob; measured baseline [1, 1, 1, 1, 1, 1, 1]"
+    ],
+    [
+     "is_j",
+     "is (inertia_scale) column in the table; the FF_CORIOLIS bit decides whether C(q,q̇)·q̇ is included"
+    ],
+    [
+     "G_j(q) / M(q) / C(q,q̇)",
+     "firmware built-in identified dynamics (litearm_id.urdf); compile-time constants, not changed directly from the GUI"
+    ],
+    [
+     "q_d / q̇_d",
+     "desired position/desired velocity = trajectory-planning output (not measured values); that is why v2 friction does not pick up encoder noise"
+    ],
+    [
+     "q / q̇",
+     "encoder-measured position/velocity"
+    ],
+    [
+     "fv_j / fc0_j / fc1_j",
+     "friction_v / friction_fc0 / friction_fc1 columns in the table (v2, signs fv≥0, fc0≥0, fc1≤0)"
+    ],
+    [
+     "ε",
+     "global friction_model v2: fric_v2_eps (tanh smoothing bandwidth)"
+    ],
+    [
+     "friction_j / fric_db",
+     "v1 friction: friction column + global fric_db (only when friction_model=0)"
+    ],
+    [
+     "τ_int, ki_j, i_max_j",
+     "integral term: ki column, output clamped to ±i_max (i_max in the table)"
+    ],
+    [
+     "τ_wall_j",
+     "limit virtual wall (wall_stiff/wall_damp/wall_tau_max columns; FF_WALL off by default)"
+    ],
+    [
+     "τ_quant_j / τ_velref_j",
+     "MIT quantization compensation (FF_QUANT) / velocity-reference torque (FF_VELREF), toggled via the ff_mask bits by default"
+    ],
+    [
+     "±tau_max",
+     "per-joint tau_max column = torque clamp (safety ceiling; for saturation see the symptom table)"
+    ]
+   ]
+  },
+  "readFirst": {
+   "zh": [
+    "改动即时进 RAM：下发即生效, 不影响 Flash (下电后回出厂/上次固化值)。",
+    "固化才持久：param_save (0x25) 写 Flash, 固件要求关节处于 disable 态 (enable 态拒绝 0x04)。",
+    "使能中写 = 实时改控制律：臂 enable 时写 kp/kd/tau/gs/is/摩擦/ff_mask 等会立刻改变电机指令 —— GUI 有二次确认, 操作前请确认周围安全、急停可及。",
+    "固件永远兜底：NaN/越界静默钳制或拒绝 (0x02); 软限位/速度包络/看门狗在固件内, GUI 只提示不兜底。",
+    "摩擦 v2 为出厂默认 (friction_model=1, FF_FRICTION 开): 摩擦 v1/friction 列在 v2 下不生效, 保持 0。",
+    "调参原则: 一次只动 1~2 个参数, 小步 (<10%), 每次记录旧值以便回退。"
+   ],
+   "en": [
+    "Changes go into RAM immediately: they take effect as soon as they are sent and do not touch Flash (after power-off the values revert to the factory/last persisted values).",
+    "Only persisting makes them durable: param_save (0x25) writes Flash, and the firmware requires the joint to be in the disabled state (it rejects 0x04 in the enabled state).",
+    "Writing while enabled = changing the control law live: writing kp/kd/tau/gs/is/friction/ff_mask etc. while the arm is enabled changes the motor commands immediately — the GUI asks for a second confirmation; before operating, make sure the surroundings are safe and the emergency stop is within reach.",
+    "The firmware always backstops: NaN/out-of-range values are silently clamped or rejected (0x02); soft limits/velocity envelope/watchdog live in the firmware, and the GUI only warns rather than backstopping.",
+    "Friction v2 is the factory default (friction_model=1, FF_FRICTION on): friction v1/the friction column has no effect under v2; keep it at 0.",
+    "Tuning principle: change only 1~2 parameters at a time, in small steps (<10%), and record the old values each time so you can roll back."
+   ]
+  },
+  "symptomTable": {
+   "zh": [
+    [
+     "到位下垂 / 保持软",
+     "ki↑ (承重轴)；**先核对安装方向**",
+     "别急着调 gs/is —— 辨识模型下它们应恒为基线的 [1, 1, 1, 1, 1, 1, 1]，拿它凑下垂等于把模型误差伪装成标定值。先到 [安装方向] 页看当前装向对不对；挂重物先填 payload_mass"
+    ],
+    [
+     "侧装 / 倒装后重力补偿方向不对",
+     "改 gravity 向量 (0x28 item6)",
+     "[安装方向] 页选装向（按钮自带向量标注，不必猜「侧装 +y」是哪边）。**须先失能** —— 固件 1.5.3 起 armed 态回 ERR{0x28,0x04}，且三条分量非原子（中途模长 13.87、方向偏 45°）"
+    ],
+    [
+     "稳态残差 / 画方拐角不准",
+     "kp↑ (承重轴)、is↑",
+     "kp 受 500 上限 + 振荡拐点约束, 逐轴小步"
+    ],
+    [
+     "低速一顿一顿 (粘滑)",
+     "friction_v/fc0↑、速度包络降",
+     "摩擦 v2 默认开; 过大过零会顿挫"
+    ],
+    [
+     "抖动 / 啸叫 / 高频振",
+     "kp↓、kd↑ (≤5)",
+     "jerk/acc 为编译期常量, 只读提示见 defaults.c 注释"
+    ],
+    [
+     "过冲 / 到位回冲",
+     "kd↑ (≤5)",
+     "另有 S 曲线常数在 defaults.c (编译期)"
+    ],
+    [
+     "τ 恒贴 ±tau_max (饱和)",
+     "降速度包络 / 减负载, 勿加 kp",
+     "饱和=力矩预算不足, 不是刚度不够"
+    ],
+    [
+     "触发跟随误差 FAULT",
+     "speed_limit / vel_max 降",
+     "跟随误差上限在固件 (1.14.3 起 0x26 item30 逐轴可调; 默认 2.0 为测量占位)"
+    ],
+    [
+     "手感试验参考",
+     "friction_model 0/1 切换、ff_mask 位开关",
+     "见下方 ff_mask 位含义脚注"
+    ]
+   ],
+   "en": [
+    [
+     "Droop at target / soft holding",
+     "ki↑ (load-bearing axes); **check the mounting orientation first**",
+     "Don't rush to adjust gs/is — under the identified model they should always stay at the baseline [1, 1, 1, 1, 1, 1, 1]; using them to compensate for droop amounts to disguising model error as a calibrated value. First go to the [Mounting orientation] page to check whether the current mounting orientation is correct; if a payload is attached, fill in payload_mass first"
+    ],
+    [
+     "Gravity compensation points the wrong way after side/inverted mounting",
+     "change the gravity vector (0x28 item6)",
+     "Choose the orientation on the [Mounting orientation] page (the buttons carry vector labels, so you don't have to guess which side 'side mount +y' means). **Must disable first** — since firmware 1.5.3 the armed state returns ERR{0x28,0x04}, and the three components are not atomic (mid-write the magnitude is 13.87 and the direction is off by 45°)"
+    ],
+    [
+     "Steady-state residual / square corners drawn inaccurately",
+     "kp↑ (load-bearing axes), is↑",
+     "kp is constrained by the 500 upper limit + the oscillation knee; step per axis in small increments"
+    ],
+    [
+     "Jerky motion at low speed (stick-slip)",
+     "friction_v/fc0↑, lower the velocity envelope",
+     "friction v2 is on by default; too large and it stutters through zero crossing"
+    ],
+    [
+     "Chatter / whine / high-frequency vibration",
+     "kp↓, kd↑ (≤5)",
+     "jerk/acc are compile-time constants; for the read-only hint see the comments in defaults.c"
+    ],
+    [
+     "Overshoot / recoil at target",
+     "kd↑ (≤5)",
+     "there are also S-curve constants in defaults.c (compile-time)"
+    ],
+    [
+     "τ always pinned at ±tau_max (saturation)",
+     "lower the velocity envelope / reduce the load; do not add kp",
+     "saturation = insufficient torque budget, not insufficient stiffness"
+    ],
+    [
+     "Tracking-error FAULT triggered",
+     "lower speed_limit / vel_max",
+     "the tracking-error limit lives in the firmware (per-axis 0x26 item30 since 1.14.3; the 2.0 default is a measurement placeholder)"
+    ],
+    [
+     "Reference for feel testing",
+     "toggle friction_model 0/1, switch ff_mask bits",
+     "see the ff_mask bit legend below"
+    ]
+   ]
+  },
+  "headings": {
+   "zh": {
+    "title": "公式 & 调参指南",
+    "formula": "1) 动力学 / 控制律公式",
+    "read_first": "2) 读前须知",
+    "symptoms": "3) 症状 → 建议参数",
+    "ff_bits": "4) ff_mask 位含义脚注",
+    "note": "说明:",
+    "footer": "以上为经验起点, 每次小步试并记录; 权威钳幅/限位始终在固件。",
+    "symbols": "符号",
+    "ui_param": "对应界面参数",
+    "symptom": "症状",
+    "first_move": "先动",
+    "remarks": "备注",
+    "bit": "位",
+    "value": "值",
+    "meaning": "含义"
+   },
+   "en": {
+    "title": "Formulas & tuning guide",
+    "formula": "1) Dynamics / control-law formulas",
+    "read_first": "2) Read before you start",
+    "symptoms": "3) Symptom → suggested parameters",
+    "ff_bits": "4) ff_mask bit legend",
+    "note": "Explanation:",
+    "footer": "The above is an empirical starting point; try in small steps and record each time; the authoritative clamps/limits always live in the firmware.",
+    "symbols": "Symbol",
+    "ui_param": "UI parameter",
+    "symptom": "Symptom",
+    "first_move": "First action",
+    "remarks": "Remarks",
+    "bit": "Bit",
+    "value": "Value",
+    "meaning": "Meaning"
+   }
+  },
+  "explanation": {
+   "zh": "PD 与各种前馈在固件内按 ff_mask 使能位合成; 出厂默认 ff_mask=0x1BF(447)。符号对应界面参数见下表（悬停参数页相应行列亦可看到同款说明）。",
+   "en": "PD and all feedforward terms are combined inside the firmware by the ff_mask enable bits; the factory default is ff_mask=0x1BF(447). The symbols map to UI parameters in the table below (hovering the matching row/column on the Parameters page shows the same explanation)."
+  }
+ }
+}
