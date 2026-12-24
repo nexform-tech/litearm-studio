@@ -2300,6 +2300,14 @@ class Session:
                     raise MotionBusyError(m)
                 record_control = _ActiveRecord()
                 self._active_record = record_control
+            # ⚠ 运动/回放/录制在途时进入零重力会把在途关节目标静默丢掉 (固件收到
+            #   zero_g(on) 后离开 MOVE_J), 且 SDK 的返程守卫只查笛卡尔在途 —— 与
+            #   `trajectory_record` 同一条准入, 立刻拒绝, 不排队 (issue #346)。
+            if m == "zero_g_start" and (
+                    self._motion_in_flight_locked()
+                    or self._active_replay is not None
+                    or self._active_record is not None):
+                raise MotionBusyError(m)
             if m in MOTION_COMMANDS and self._motion_in_flight_locked() and not supersede:
                 raise MotionBusyError(m)
             if m in MOTION_COMMANDS:

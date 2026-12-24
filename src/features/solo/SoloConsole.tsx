@@ -78,6 +78,7 @@ export function SoloConsole() {
           toggleZeroGravity={vm.toggleZeroGravity}
           readyPose={vm.homeJoints}
           motionLocked={replayActive}
+          motionActive={vm.motionActive}
           readyPoseCustom={vm.readyPoseCustom}
           readyPoseStoredCustom={vm.readyPoseStoredCustom}
           readyPoseSaveBlockedReason={vm.readyPoseSaveBlockedReason}
@@ -133,6 +134,7 @@ export function SoloConsole() {
               connected={vm.realConnected}
               fault={vm.fault}
               simMode={simMode}
+              motionActive={vm.motionActive}
               jointLimits={vm.jointLimits}
               onEnterZeroGravity={vm.enterZeroGravity}
               onExitZeroGravity={vm.exitZeroGravity}

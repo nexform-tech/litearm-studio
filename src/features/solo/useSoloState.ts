@@ -806,7 +806,8 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
   const realMode: ArmMode = s.modeIntent ?? broadcastMode ?? s.mode
 
   // 笛卡尔运动（点动 / movel）在零重力或故障下会被固件拒绝（零重力下臂还会继续
-  // 下垂）。零重力门禁把广播与意图都算上：进入时立刻生效，退出时等广播确认真正回到
+  // 下垂）；关节运动（就绪姿态 / 回零点）在零重力下同样会被 SDK 拒绝（issue #346）。
+  // 零重力门禁把广播与意图都算上：进入时立刻生效，退出时等广播确认真正回到
   // 位置控制才放行。故障门禁包含控制器 fault 与逐轴 errs>=8。
   const cartesianZeroGravityBlocked =
     s.real && (realMode === '零重力' || broadcastMode === '零重力')
@@ -833,6 +834,20 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
     }
     return true
   }, [ensureRealConnected, cartHintKey, cartesianZeroGravityBlocked, realFaulted, enableOn, t])
+
+  /** 关节运动（就绪姿态 / 回零点）前的统一门禁：零重力下固件会拒绝 `movej_sync`。 */
+  const ensureJointMotionAllowed = useCallback((): boolean => {
+    if (!ensureRealConnected()) return false
+    if (cartesianZeroGravityBlocked) {
+      toast.warning(t('solo:controlBar.zeroGravityJointHint'), { id: 'solo-joint-zero-gravity' })
+      return false
+    }
+    if (!enableOn) {
+      toast.warning(t('common:errors.notEnabled'), { id: 'solo-not-enabled' })
+      return false
+    }
+    return true
+  }, [ensureRealConnected, cartesianZeroGravityBlocked, enableOn, t])
 
   // 零重力是一颗可反复开关的按钮：按一下进入（固件 zero_g_start），再按一下退出
   // （zero_g_stop，固件没有 hold 指令）。目标模式由**当前显示的模式**取反，
@@ -1041,6 +1056,10 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
   // 仍报 zero_gravity 的一次受控运动。仿真视图也显示 —— 真机确实在动，切到
   // 仿真预览不会让它停下。零重力**手拖**（没有命令在途）仍然不标。
   const moving = connected && (armState?.state === 'moving' || motionBusy)
+  // 「有运动在执行」：比 `moving` 多算在途关节目标（`pendingJoints` 在 RPC 返回前就
+  // 挂上）与未连接时的 motionBusy。零重力开关与录制入口据此禁用 —— 运动中进入零重力
+  // 会丢掉在途关节目标（issue #346）。
+  const motionActive = moving || pendingJoints !== null || motionBusy
 
   const currentModeName = realMode === '位置' ? t('solo:modes.position') : t('solo:modes.drag')
 
@@ -1138,6 +1157,8 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
     preview,
     /** 实机广播正在运动（状态卡与 3D 角标共用）。 */
     moving,
+    /** 有任何运动在执行（广播 moving、在途关节目标或 daemon 运动在飞）。 */
+    motionActive,
 
     poseJoint,
     poseCart,
@@ -1236,13 +1257,9 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
     saveReadyPose,
     restoreDefaultReadyPose,
     homeJoints: () => {
-      // 未连接 / 仿真 / 未使能时不要把滑条先拨到目标再静默不动 —— 那会让操作员
-      // 以为姿态已经变了。先给提示，再决定要不要下发。
-      if (!ensureRealConnected()) return
-      if (!enableOn) {
-        toast.warning(t('common:errors.notEnabled'), { id: 'solo-not-enabled' })
-        return
-      }
+      // 未连接 / 仿真 / 零重力 / 未使能时不要把滑条先拨到目标再静默不动 —— 那会让
+      // 操作员以为姿态已经变了。先给提示，再决定要不要下发。
+      if (!ensureJointMotionAllowed()) return
       // 就绪/折叠姿态：自定义姿态（校验通过时）或出厂默认 HOME_JOINTS（按轴数裁剪/补齐）。
       const target = readyPose.joints
       // 就绪姿态本身也要在滑条上保持到落地：它和滑条松手一样是 supersede 接管，
@@ -1256,11 +1273,7 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
       )
     },
     zeroJoints: () => {
-      if (!ensureRealConnected()) return
-      if (!enableOn) {
-        toast.warning(t('common:errors.notEnabled'), { id: 'solo-not-enabled' })
-        return
-      }
+      if (!ensureJointMotionAllowed()) return
       // 直立零位 Zero [0, 0, 0, 0, 0, 0, 0]。用同步 PTP 保证全关节同一拍到达；
       // 速度写死 10%，不跟全局滑条走（回零是低速安全动作，issue #236 的调速器另算）。
       const target = fitJoints(ZERO_JOINTS, jointCount)

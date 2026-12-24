@@ -511,6 +511,29 @@ describe('useSoloState cartesian jog', () => {
     )
   })
 
+  it('refuses ready pose and go-home in zero gravity mode', async () => {
+    mocks.armState = enabledArm({ state: 'zero_gravity' })
+    const { result } = await renderSolo()
+
+    act(() => result.current.homeJoints())
+    await settle()
+    expect(mocks.movejSync).not.toHaveBeenCalled()
+    expect(mocks.toastWarning).toHaveBeenCalledWith(
+      i18n.t('solo:controlBar.zeroGravityJointHint'),
+      { id: 'solo-joint-zero-gravity' },
+    )
+
+    mocks.toastWarning.mockClear()
+    act(() => result.current.zeroJoints())
+    await settle()
+    expect(mocks.movejSync).not.toHaveBeenCalled()
+    expect(mocks.home).not.toHaveBeenCalled()
+    expect(mocks.toastWarning).toHaveBeenCalledWith(
+      i18n.t('solo:controlBar.zeroGravityJointHint'),
+      { id: 'solo-joint-zero-gravity' },
+    )
+  })
+
   it('refuses Cartesian jog and movel while the arm is faulted', async () => {
     // 逐轴 errs>=8 即使 daemon 的 faulted 位仍是 false 也算故障；state=fault 同理。
     mocks.armState = enabledArm({ errs: [1, 1, 1, 1, 1, 1, 8], faulted: false, state: 'ready' })
@@ -1055,6 +1078,21 @@ describe('useSoloState joint dispatch', () => {
     mocks.motionBusy = false
     act(() => rerender())
     expect(result.current.moving).toBe(false)
+  })
+
+  it('marks motion active while a joint target is in flight', async () => {
+    const { result } = await renderSolo()
+    const move = deferred<unknown>()
+    mocks.movejSync.mockReturnValueOnce(move.promise)
+    expect(result.current.motionActive).toBe(false)
+
+    act(() => result.current.homeJoints())
+    // 广播还是 ready、client motionBusy 也未置位：在途关节目标本身就算有运动。
+    expect(result.current.motionActive).toBe(true)
+
+    move.resolve(null)
+    await settle()
+    expect(result.current.motionActive).toBe(false)
   })
 })
 
