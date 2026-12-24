@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
   Dialog,
+  DialogBody,
   DialogContent,
   DialogFooter,
   DialogHeader,
@@ -317,370 +318,372 @@ export function TrajectoryEditorDialog({
       <DialogContent
         data-testid="trajectory-editor-dialog"
         aria-describedby={undefined}
-        className="max-h-[90vh] overflow-y-auto sm:max-w-3xl"
+        className="flex max-h-[90vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-3xl"
       >
-        <DialogHeader>
+        <DialogHeader className="border-b px-4 py-3 pr-10">
           <DialogTitle>{t('trajectory.editTitle')}</DialogTitle>
         </DialogHeader>
 
-        <div
-          data-testid="trajectory-editor-summary"
-          className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[0.8125rem] text-ink-soft tabular-nums"
-        >
-          <span>
-            {t('trajectory.meta', {
-              points: samples.length,
-              time: formatDuration(trajectoryDurationMs(samples)),
-              date: formatTimestamp(trajectory.createdAt),
-            })}
-          </span>
-          {dirty ? (
+        <DialogBody className="flex flex-col gap-4 px-4 py-4">
+          <div
+            data-testid="trajectory-editor-summary"
+            className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[0.8125rem] text-ink-soft tabular-nums"
+          >
+            <span>
+              {t('trajectory.meta', {
+                points: samples.length,
+                time: formatDuration(trajectoryDurationMs(samples)),
+                date: formatTimestamp(trajectory.createdAt),
+              })}
+            </span>
+            {dirty ? (
+              <span
+                data-testid="trajectory-editor-dirty"
+                className="rounded-full border border-warn-line bg-warn-soft px-1.5 py-0.5 font-sans text-[0.75rem] font-medium text-warn"
+              >
+                {t('trajectory.editorDirty')}
+              </span>
+            ) : null}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              type="button"
+              size="icon-sm"
+              variant="outline"
+              data-testid="trajectory-editor-prev"
+              aria-label={t('trajectory.editorPrevPage')}
+              title={t('trajectory.editorPrevPage')}
+              onClick={() => goToPage(currentPage - 1)}
+              disabled={busy || currentPage <= 0}
+              className="cursor-pointer disabled:cursor-not-allowed"
+            >
+              <ChevronLeft className="size-3.5" />
+            </Button>
             <span
-              data-testid="trajectory-editor-dirty"
-              className="rounded-full border border-warn-line bg-warn-soft px-1.5 py-0.5 font-sans text-[0.75rem] font-medium text-warn"
+              data-testid="trajectory-editor-page"
+              className="text-[0.8125rem] text-ink-soft tabular-nums"
             >
-              {t('trajectory.editorDirty')}
-            </span>
-          ) : null}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Button
-            type="button"
-            size="icon-sm"
-            variant="outline"
-            data-testid="trajectory-editor-prev"
-            aria-label={t('trajectory.editorPrevPage')}
-            title={t('trajectory.editorPrevPage')}
-            onClick={() => goToPage(currentPage - 1)}
-            disabled={busy || currentPage <= 0}
-            className="cursor-pointer disabled:cursor-not-allowed"
-          >
-            <ChevronLeft className="size-3.5" />
-          </Button>
-          <span
-            data-testid="trajectory-editor-page"
-            className="text-[0.8125rem] text-ink-soft tabular-nums"
-          >
-            {t('trajectory.editorPageRange', {
-              from: rangeFrom,
-              to: rangeTo,
-              total: samples.length,
-              page: currentPage + 1,
-              pages: pageCount,
-            })}
-          </span>
-          <Button
-            type="button"
-            size="icon-sm"
-            variant="outline"
-            data-testid="trajectory-editor-next"
-            aria-label={t('trajectory.editorNextPage')}
-            title={t('trajectory.editorNextPage')}
-            onClick={() => goToPage(currentPage + 1)}
-            disabled={busy || currentPage >= pageCount - 1}
-            className="cursor-pointer disabled:cursor-not-allowed"
-          >
-            <ChevronRight className="size-3.5" />
-          </Button>
-          <div className="ml-auto flex flex-wrap items-center gap-x-3 gap-y-1">
-          <div className="flex items-center gap-1">
-            <label
-              htmlFor="trajectory-editor-page-input"
-              className="text-[0.75rem] text-muted-foreground"
-            >
-              {t('trajectory.editorPageJumpLabel')}
-            </label>
-            <Input
-              id="trajectory-editor-page-input"
-              data-testid="trajectory-editor-page-jump"
-              value={pageDraft}
-              inputMode="numeric"
-              disabled={busy}
-              aria-label={t('trajectory.editorPageJumpLabel')}
-              onChange={(e) => setPageDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') jumpToPage()
-              }}
-              className="h-7 w-12 font-mono text-[0.8125rem]"
-            />
-            <span className="font-mono text-[0.75rem] text-muted-foreground">
-              / {pageCount}
+              {t('trajectory.editorPageRange', {
+                from: rangeFrom,
+                to: rangeTo,
+                total: samples.length,
+                page: currentPage + 1,
+                pages: pageCount,
+              })}
             </span>
             <Button
               type="button"
-              size="sm"
+              size="icon-sm"
               variant="outline"
-              data-testid="trajectory-editor-page-jump-go"
-              onClick={jumpToPage}
-              disabled={busy}
-              className="h-7 cursor-pointer px-2 text-[0.8125rem] disabled:cursor-not-allowed"
+              data-testid="trajectory-editor-next"
+              aria-label={t('trajectory.editorNextPage')}
+              title={t('trajectory.editorNextPage')}
+              onClick={() => goToPage(currentPage + 1)}
+              disabled={busy || currentPage >= pageCount - 1}
+              className="cursor-pointer disabled:cursor-not-allowed"
             >
-              {t('trajectory.editorJumpGo')}
+              <ChevronRight className="size-3.5" />
             </Button>
-          </div>
-          <div className="flex items-center gap-1">
-            <label
-              htmlFor="trajectory-editor-jump-input"
-              className="text-[0.75rem] text-muted-foreground"
-            >
-              {t('trajectory.editorJumpLabel')}
-            </label>
-            <Input
-              id="trajectory-editor-jump-input"
-              data-testid="trajectory-editor-jump"
-              value={jumpDraft}
-              inputMode="numeric"
-              disabled={busy}
-              onChange={(e) => setJumpDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') jumpToSample()
-              }}
-              className="h-7 w-16 font-mono text-[0.8125rem]"
-            />
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              data-testid="trajectory-editor-jump-go"
-              onClick={jumpToSample}
-              disabled={busy}
-              className="h-7 cursor-pointer px-2 text-[0.8125rem] disabled:cursor-not-allowed"
-            >
-              {t('trajectory.editorJumpGo')}
-            </Button>
-          </div>
-          </div>
-        </div>
-
-        <div className="overflow-x-auto rounded-[0.5625rem] border border-line-soft">
-          <table
-            data-testid="trajectory-editor-table"
-            aria-label={t('trajectory.editorTableLabel', { name: trajectory.name })}
-            className="w-full border-collapse font-mono text-[0.75rem]"
-          >
-            <thead>
-              <tr className="border-b border-line-soft bg-muted/30 text-left font-sans text-[0.8125rem] text-muted-foreground">
-                <th scope="col" className="px-2 py-1 font-medium">
-                  #
-                </th>
-                <th scope="col" className="px-2 py-1 font-medium">
-                  {t('trajectory.editorTimeColumn')}
-                </th>
-                {Array.from({ length: jointCount }, (_, j) => (
-                  <th key={j} scope="col" className="px-2 py-1 text-right font-medium">
-                    J{j + 1}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {pageRows.map((sample, offset) => {
-                const index = startIndex + offset
-                const isSelected = selected === index
-                return (
-                  <tr
-                    key={`${index}-${sample.t}`}
-                    data-testid={`trajectory-editor-row-${index + 1}`}
-                    tabIndex={busy ? undefined : 0}
-                    aria-selected={isSelected}
-                    onClick={() => selectSample(index)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault()
-                        selectSample(index)
-                      }
-                    }}
-                    className={cn(
-                      'border-b border-line-soft last:border-b-0 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary focus-visible:outline-none',
-                      busy ? 'cursor-default' : 'cursor-pointer hover:bg-[var(--hover)]',
-                      isSelected && 'bg-info-soft',
-                    )}
-                  >
-                    <td className="px-2 py-0.5 font-semibold text-ink-strong">
-                      {index + 1}
-                    </td>
-                    <td className="px-2 py-0.5 text-muted-foreground">
-                      {formatSeconds(sample.t)}
-                    </td>
-                    {sample.q.map((value, j) => (
-                      <td key={j} className="px-2 py-0.5 text-right text-ink-strong">
-                        {formatRad(value)}
-                      </td>
-                    ))}
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
-        </div>
-
-        {selectedSample ? (
-          <div
-            data-testid="trajectory-editor-edit-form"
-            className="flex flex-col gap-2 rounded-[0.5625rem] border border-line-soft bg-muted/20 p-2.5"
-          >
-            <div
-              data-testid="trajectory-editor-selected"
-              className="text-[0.8125rem] font-medium text-ink-strong tabular-nums"
-            >
-              {t('trajectory.editorSelected', {
-                index: (selected ?? 0) + 1,
-                time: formatSeconds(selectedSample.t),
-              })}
-            </div>
-            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
-              {Array.from({ length: jointCount }, (_, j) => {
-                const limit = jointLimitFor(j, limits)
-                return (
-                  <label
-                    key={j}
-                    className="flex flex-col gap-0.5 text-[0.75rem] text-muted-foreground"
-                    title={`${limit.min}..${limit.max} rad`}
-                  >
-                    <span>{t('trajectory.editorJointLabel', { joint: j + 1 })}</span>
-                    <Input
-                      data-testid={`trajectory-editor-q-${j + 1}`}
-                      value={jointDraft[j] ?? ''}
-                      disabled={busy}
-                      onChange={(e) =>
-                        setJointDraft((draft) => {
-                          const next = [...draft]
-                          next[j] = e.target.value
-                          return next
-                        })
-                      }
-                      className="h-7 font-mono text-[0.8125rem]"
-                    />
-                  </label>
-                )
-              })}
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Button
-                type="button"
-                size="sm"
-                data-testid="trajectory-editor-apply"
-                onClick={applyEdit}
+            <div className="ml-auto flex flex-wrap items-center gap-x-3 gap-y-1">
+            <div className="flex items-center gap-1">
+              <label
+                htmlFor="trajectory-editor-page-input"
+                className="text-[0.75rem] text-muted-foreground"
+              >
+                {t('trajectory.editorPageJumpLabel')}
+              </label>
+              <Input
+                id="trajectory-editor-page-input"
+                data-testid="trajectory-editor-page-jump"
+                value={pageDraft}
+                inputMode="numeric"
                 disabled={busy}
-                className="h-auto cursor-pointer gap-1 px-2 py-1 text-[0.8125rem] disabled:cursor-not-allowed"
-              >
-                <Check className="size-3.5" />
-                {t('trajectory.editorApply')}
-              </Button>
+                aria-label={t('trajectory.editorPageJumpLabel')}
+                onChange={(e) => setPageDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') jumpToPage()
+                }}
+                className="h-7 w-12 font-mono text-[0.8125rem]"
+              />
+              <span className="font-mono text-[0.75rem] text-muted-foreground">
+                / {pageCount}
+              </span>
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
-                data-testid="trajectory-editor-delete-sample"
-                onClick={deleteSelected}
-                disabled={busy || samples.length <= 1}
-                className="h-auto cursor-pointer gap-1 px-2 py-1 text-[0.8125rem] text-danger disabled:cursor-not-allowed"
+                data-testid="trajectory-editor-page-jump-go"
+                onClick={jumpToPage}
+                disabled={busy}
+                className="h-7 cursor-pointer px-2 text-[0.8125rem] disabled:cursor-not-allowed"
               >
-                <Trash2 className="size-3.5" />
-                {t('trajectory.editorDeleteSample')}
+                {t('trajectory.editorJumpGo')}
               </Button>
             </div>
-          </div>
-        ) : null}
-
-        <div
-          data-testid="trajectory-editor-trim"
-          className="flex flex-wrap items-end gap-2 rounded-[0.5625rem] border border-line-soft p-2.5"
-        >
-          <div className="w-full text-[0.8125rem] font-medium text-foreground">
-            {t('trajectory.editorTrimTitle')}
-          </div>
-          <label className="flex flex-col gap-0.5 text-[0.75rem] text-muted-foreground">
-            <span>{t('trajectory.editorTrimHead')}</span>
-            <Input
-              data-testid="trajectory-editor-trim-head"
-              value={trimHead}
-              inputMode="numeric"
-              disabled={busy}
-              onChange={(e) => setTrimHead(e.target.value)}
-              className="h-7 w-20 font-mono text-[0.8125rem]"
-            />
-          </label>
-          <label className="flex flex-col gap-0.5 text-[0.75rem] text-muted-foreground">
-            <span>{t('trajectory.editorTrimTail')}</span>
-            <Input
-              data-testid="trajectory-editor-trim-tail"
-              value={trimTail}
-              inputMode="numeric"
-              disabled={busy}
-              onChange={(e) => setTrimTail(e.target.value)}
-              className="h-7 w-20 font-mono text-[0.8125rem]"
-            />
-          </label>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            data-testid="trajectory-editor-trim-apply"
-            onClick={applyTrim}
-            disabled={busy}
-            className="h-7 cursor-pointer gap-1 px-2 py-1 text-[0.8125rem] disabled:cursor-not-allowed"
-          >
-            <Scissors className="size-3.5" />
-            {t('trajectory.editorTrimApply')}
-          </Button>
-        </div>
-
-        {errorText ? (
-          <div
-            role="alert"
-            data-testid="trajectory-editor-error"
-            className="rounded-[0.5rem] border border-danger-line bg-danger-soft px-2 py-1.5 text-[0.78125rem] leading-snug text-danger"
-          >
-            {errorText}
-          </div>
-        ) : null}
-
-        {confirmDiscard ? (
-          <div
-            role="alertdialog"
-            aria-labelledby="trajectory-editor-discard-title"
-            aria-describedby="trajectory-editor-discard-body"
-            data-testid="trajectory-editor-discard-dialog"
-            className="flex flex-col gap-2 rounded-[0.5625rem] border border-warn-line bg-warn-soft p-2.5"
-          >
-            <div
-              id="trajectory-editor-discard-title"
-              className="text-[0.8125rem] font-medium text-warn"
-            >
-              {t('trajectory.editorDiscardTitle')}
-            </div>
-            <div
-              id="trajectory-editor-discard-body"
-              className="text-[0.75rem] leading-snug text-warn"
-            >
-              {t('trajectory.editorDiscardBody')}
-            </div>
-            <div className="flex flex-wrap justify-end gap-1.5">
+            <div className="flex items-center gap-1">
+              <label
+                htmlFor="trajectory-editor-jump-input"
+                className="text-[0.75rem] text-muted-foreground"
+              >
+                {t('trajectory.editorJumpLabel')}
+              </label>
+              <Input
+                id="trajectory-editor-jump-input"
+                data-testid="trajectory-editor-jump"
+                value={jumpDraft}
+                inputMode="numeric"
+                disabled={busy}
+                onChange={(e) => setJumpDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') jumpToSample()
+                }}
+                className="h-7 w-16 font-mono text-[0.8125rem]"
+              />
               <Button
                 type="button"
+                size="sm"
                 variant="outline"
-                size="sm"
-                data-testid="trajectory-editor-discard-cancel"
-                onClick={() => setConfirmDiscard(false)}
+                data-testid="trajectory-editor-jump-go"
+                onClick={jumpToSample}
+                disabled={busy}
+                className="h-7 cursor-pointer px-2 text-[0.8125rem] disabled:cursor-not-allowed"
               >
-                {t('trajectory.editorKeepEditing')}
-              </Button>
-              <Button
-                type="button"
-                variant="destructive"
-                size="sm"
-                data-testid="trajectory-editor-discard-confirm"
-                onClick={onCancel}
-              >
-                {t('trajectory.editorDiscardConfirm')}
+                {t('trajectory.editorJumpGo')}
               </Button>
             </div>
+            </div>
           </div>
-        ) : null}
 
-        <DialogFooter>
+          <div className="overflow-x-auto rounded-[0.5625rem] border border-line-soft">
+            <table
+              data-testid="trajectory-editor-table"
+              aria-label={t('trajectory.editorTableLabel', { name: trajectory.name })}
+              className="w-full border-collapse font-mono text-[0.75rem]"
+            >
+              <thead>
+                <tr className="border-b border-line-soft bg-muted/30 text-left font-sans text-[0.8125rem] text-muted-foreground">
+                  <th scope="col" className="px-2 py-1 font-medium">
+                    #
+                  </th>
+                  <th scope="col" className="px-2 py-1 font-medium">
+                    {t('trajectory.editorTimeColumn')}
+                  </th>
+                  {Array.from({ length: jointCount }, (_, j) => (
+                    <th key={j} scope="col" className="px-2 py-1 text-right font-medium">
+                      J{j + 1}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {pageRows.map((sample, offset) => {
+                  const index = startIndex + offset
+                  const isSelected = selected === index
+                  return (
+                    <tr
+                      key={`${index}-${sample.t}`}
+                      data-testid={`trajectory-editor-row-${index + 1}`}
+                      tabIndex={busy ? undefined : 0}
+                      aria-selected={isSelected}
+                      onClick={() => selectSample(index)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
+                          selectSample(index)
+                        }
+                      }}
+                      className={cn(
+                        'border-b border-line-soft last:border-b-0 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-primary focus-visible:outline-none',
+                        busy ? 'cursor-default' : 'cursor-pointer hover:bg-[var(--hover)]',
+                        isSelected && 'bg-info-soft',
+                      )}
+                    >
+                      <td className="px-2 py-0.5 font-semibold text-ink-strong">
+                        {index + 1}
+                      </td>
+                      <td className="px-2 py-0.5 text-muted-foreground">
+                        {formatSeconds(sample.t)}
+                      </td>
+                      {sample.q.map((value, j) => (
+                        <td key={j} className="px-2 py-0.5 text-right text-ink-strong">
+                          {formatRad(value)}
+                        </td>
+                      ))}
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          {selectedSample ? (
+            <div
+              data-testid="trajectory-editor-edit-form"
+              className="flex flex-col gap-2 rounded-[0.5625rem] border border-line-soft bg-muted/20 p-2.5"
+            >
+              <div
+                data-testid="trajectory-editor-selected"
+                className="text-[0.8125rem] font-medium text-ink-strong tabular-nums"
+              >
+                {t('trajectory.editorSelected', {
+                  index: (selected ?? 0) + 1,
+                  time: formatSeconds(selectedSample.t),
+                })}
+              </div>
+              <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                {Array.from({ length: jointCount }, (_, j) => {
+                  const limit = jointLimitFor(j, limits)
+                  return (
+                    <label
+                      key={j}
+                      className="flex flex-col gap-0.5 text-[0.75rem] text-muted-foreground"
+                      title={`${limit.min}..${limit.max} rad`}
+                    >
+                      <span>{t('trajectory.editorJointLabel', { joint: j + 1 })}</span>
+                      <Input
+                        data-testid={`trajectory-editor-q-${j + 1}`}
+                        value={jointDraft[j] ?? ''}
+                        disabled={busy}
+                        onChange={(e) =>
+                          setJointDraft((draft) => {
+                            const next = [...draft]
+                            next[j] = e.target.value
+                            return next
+                          })
+                        }
+                        className="h-7 font-mono text-[0.8125rem]"
+                      />
+                    </label>
+                  )
+                })}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  data-testid="trajectory-editor-apply"
+                  onClick={applyEdit}
+                  disabled={busy}
+                  className="h-auto cursor-pointer gap-1 px-2 py-1 text-[0.8125rem] disabled:cursor-not-allowed"
+                >
+                  <Check className="size-3.5" />
+                  {t('trajectory.editorApply')}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="trajectory-editor-delete-sample"
+                  onClick={deleteSelected}
+                  disabled={busy || samples.length <= 1}
+                  className="h-auto cursor-pointer gap-1 px-2 py-1 text-[0.8125rem] text-danger disabled:cursor-not-allowed"
+                >
+                  <Trash2 className="size-3.5" />
+                  {t('trajectory.editorDeleteSample')}
+                </Button>
+              </div>
+            </div>
+          ) : null}
+
+          <div
+            data-testid="trajectory-editor-trim"
+            className="flex flex-wrap items-end gap-2 rounded-[0.5625rem] border border-line-soft p-2.5"
+          >
+            <div className="w-full text-[0.8125rem] font-medium text-foreground">
+              {t('trajectory.editorTrimTitle')}
+            </div>
+            <label className="flex flex-col gap-0.5 text-[0.75rem] text-muted-foreground">
+              <span>{t('trajectory.editorTrimHead')}</span>
+              <Input
+                data-testid="trajectory-editor-trim-head"
+                value={trimHead}
+                inputMode="numeric"
+                disabled={busy}
+                onChange={(e) => setTrimHead(e.target.value)}
+                className="h-7 w-20 font-mono text-[0.8125rem]"
+              />
+            </label>
+            <label className="flex flex-col gap-0.5 text-[0.75rem] text-muted-foreground">
+              <span>{t('trajectory.editorTrimTail')}</span>
+              <Input
+                data-testid="trajectory-editor-trim-tail"
+                value={trimTail}
+                inputMode="numeric"
+                disabled={busy}
+                onChange={(e) => setTrimTail(e.target.value)}
+                className="h-7 w-20 font-mono text-[0.8125rem]"
+              />
+            </label>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              data-testid="trajectory-editor-trim-apply"
+              onClick={applyTrim}
+              disabled={busy}
+              className="h-7 cursor-pointer gap-1 px-2 py-1 text-[0.8125rem] disabled:cursor-not-allowed"
+            >
+              <Scissors className="size-3.5" />
+              {t('trajectory.editorTrimApply')}
+            </Button>
+          </div>
+
+          {errorText ? (
+            <div
+              role="alert"
+              data-testid="trajectory-editor-error"
+              className="rounded-[0.5rem] border border-danger-line bg-danger-soft px-2 py-1.5 text-[0.78125rem] leading-snug text-danger"
+            >
+              {errorText}
+            </div>
+          ) : null}
+
+          {confirmDiscard ? (
+            <div
+              role="alertdialog"
+              aria-labelledby="trajectory-editor-discard-title"
+              aria-describedby="trajectory-editor-discard-body"
+              data-testid="trajectory-editor-discard-dialog"
+              className="flex flex-col gap-2 rounded-[0.5625rem] border border-warn-line bg-warn-soft p-2.5"
+            >
+              <div
+                id="trajectory-editor-discard-title"
+                className="text-[0.8125rem] font-medium text-warn"
+              >
+                {t('trajectory.editorDiscardTitle')}
+              </div>
+              <div
+                id="trajectory-editor-discard-body"
+                className="text-[0.75rem] leading-snug text-warn"
+              >
+                {t('trajectory.editorDiscardBody')}
+              </div>
+              <div className="flex flex-wrap justify-end gap-1.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="trajectory-editor-discard-cancel"
+                  onClick={() => setConfirmDiscard(false)}
+                >
+                  {t('trajectory.editorKeepEditing')}
+                </Button>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="sm"
+                  data-testid="trajectory-editor-discard-confirm"
+                  onClick={onCancel}
+                >
+                  {t('trajectory.editorDiscardConfirm')}
+                </Button>
+              </div>
+            </div>
+          ) : null}
+        </DialogBody>
+
+        <DialogFooter className="mx-0 mb-0">
           <Button
             type="button"
             variant="outline"

@@ -16,6 +16,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import types
@@ -391,6 +392,30 @@ def test_ask_open_path_picks_a_json_from_the_directory_it_was_pointed_at(
     assert dialog["allow_multiple"] is False
     assert dialog["directory"] == str(calib_dir)
     assert any("json" in entry for entry in dialog["file_types"])
+
+
+def test_ask_open_path_filters_by_kind(tmp_path) -> None:
+    """`kind` 决定打开对话框的文件过滤器: 缺省 JSON, YAML 与预设各自能选到 `.yaml`。"""
+    handle = window.WindowHandle(_FakeWindow(chosen=str(tmp_path / "x")),
+                                 save_dialog=30, open_dialog=20)
+    for kind, expected in (
+        ("json", "JSON (*.json)"),
+        ("yaml", "YAML (*.yaml;*.yml)"),
+        ("data", "YAML JSON (*.yaml;*.yml;*.json)"),
+    ):
+        handle.ask_open_path(str(tmp_path), kind)
+        assert handle._window.dialogs[-1]["file_types"] == (expected,)
+
+
+def test_pick_filters_are_valid_for_pywebview() -> None:
+    """每个过滤器都要过 pywebview `parse_file_type` 的判据，否则原生对话框会抛 500。
+
+    判据与 `webview.util.parse_file_type` 一致；pywebview 是软依赖，CI 不装它。
+    """
+    valid = re.compile(r"^([\w ]+)\((\*(?:\.(?:\w+|\*))*(?:;\*(?:\.(?:\w+|\*))*)*)\)$")
+    for kind, filters in window.PICK_FILTERS.items():
+        for entry in filters:
+            assert valid.search(entry), f"{kind}: {entry!r} is not a valid pywebview filter"
 
 
 def test_ask_open_path_starts_from_a_directory_that_exists_when_not_pointed() -> None:

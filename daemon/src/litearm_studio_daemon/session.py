@@ -36,6 +36,7 @@ import struct
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import litearm
@@ -54,9 +55,13 @@ from .sdk_motion import sdk_motion_lock as _sdk_motion_lock
 from .errors import (NOT_CONNECTED_DFU_PRESENT, NOT_CONNECTED_NO_SESSION,
                      FirmwareUpgradeError, MotionBusyError,
                      NotConnectedCommandError, PortChangeWhileConnectedError,
-                     TrajectoryRecordError, TrajectoryReplayError,
+                     TrajectoryRecordError, TrajectoryReplayError, TuningError,
                      UpdateInProgressError, UpgradeBusyError,
                      UnknownCommandError)
+from .tuning import catalog as tuning_catalog
+from .tuning import hyy as tuning_hyy
+from .tuning import io as tuning_io
+from .tuning import model as tuning_model
 from .trajectory_replay import (TRAJECTORY_APPROACH_SPEED,
                                 TRAJECTORY_APPROACH_TOLERANCE_RAD,
                                 TRAJECTORY_HOLD_SPEED,
@@ -349,7 +354,9 @@ SESSION_FREE_COMMANDS = frozenset({"firmware_inspect", "firmware_status",
                                    # 选端口**发生在连接之前**: 连接判定在这里会
                                    # 把"这台机器上有哪些口"变成一句"请先连接设备",
                                    # 而那正是操作员此刻做不到的事。
-                                   "list_ports"})
+                                   "list_ports",
+                                   # 参数目录是静态数据, 没连机械臂也能看。
+                                   "tuning_catalog"})
 
 #: 等 `0483:DF11` 枚举出来的上限 (秒)。固件侧从登记到交棒的上界是 100ms, 但 USB
 #: **重枚举**要时间 —— 这里等的是枚举, 不是等固件。
@@ -369,6 +376,10 @@ UPGRADE_DISARM_TIMEOUT_S = 3.0
 #: 上传镜像的 base64 上限 (字节)。1MB Flash 的固件 base64 后约 1.4MB, 4MB 已是余量。
 #: 超限要**回一条可读的错误**, 不能让 WS 层直接掐断 —— 掐断的话界面只会看到断连。
 MAX_IMAGE_B64 = 4 * 1024 * 1024
+
+#: 调参预设 / HYY 配置文件的内联文本上限 (字节)。没有本地窗口时页面用浏览器选文件、
+#: 把文本发给 daemon 解析; 这类文件只有几 KB, 1MB 已是余量。
+MAX_TUNING_SOURCE_BYTES = 1024 * 1024
 
 #: 记住的已校验镜像份数 (按上传顺序淘汰)。升级只用最后一次上传, 但留几份便于
 #: 操作员在"选错了"之后退回去重试, 不必重新上传 (一个大文件 base64 要几 MB)。
@@ -405,8 +416,31 @@ COMMANDS: Dict[str, str] = {
     "get_joint_params": "读回全部关节参数: kp/kd/tau_max/软限位 (逐轴 N 次往返)",
     "set_joint_param": "改写单关节 MIT 刚度/阻尼/力矩钳幅 (RAM, 须 save_params 才持久化)",
     "set_joint_limits": "改写单关节软限位 (RAM, 须 save_params 才持久化)",
+    "get_joint_motion": "读回单关节运动限制 speed_limit/vel_max/acc_max/jerk (0x0E, RAM-only)",
+    "set_joint_motion": "改写单关节运动限制 (0x0D, RAM-only; 重启回固件默认)",
     "save_params": "把当前参数持久化到 flash (固件要求失能态)",
     "reset_factory_params": "恢复出厂参数 (固件要求失能态)",
+    # ---- 参数调参 (0x26/0x27/0x28 + 读回 0x2B/0x2C) ----
+    "tuning_catalog": "参数目录 (双语静态数据; 会话无关)",
+    "tuning_snapshot": "读回板子支持的整套参数 + 运动限制 + 模型导入能力 (0x24/0x2B/0x2C/0x0E/0x34)",
+    "get_ff_mask": "读回前馈使能位 (0x2C item 9)",
+    "set_ff_mask": "写前馈使能位 (0x27, 0..0x1FF)",
+    "set_ff_vec": "写 0x26 向量 (item + 7 值, 一次写满 7 关节)",
+    "set_ff_scalar": "写 0x28 标量 (item + sub + 值)",
+    "ff_preset": "前馈预设 (0x31: 0 全关 / 1 出厂 / 2 全开)",
+    "tuning_preset_preview": "解析 YAML/JSON 预设并与当前设备值做 diff (不写设备)",
+    "tuning_apply_snapshot": "下发整套参数快照 (只写与当前值不同的组; 可选固化 flash)",
+    "tuning_export": "把当前参数导出为 YAML 文本",
+    "tuning_hyy_preview": "解析 HYY DeviceConfig.yaml, 映射/校验并返回 diff 与未映射清单 (不写设备)",
+    "tuning_hyy_apply": "应用 HYY 辨识结果: 摩擦三元组 → 模型帧 → commit → 读回比对 → 可选固化",
+    # ---- 动力学模型在线导入 (0x30/0x32/0x33/0x34/0x37/0x38) ----
+    "model_probe": "探测固件是否支持模型在线导入 (0x34)",
+    "model_get": "读回生效模型 body[9] + jm[7] + 状态 (0x34/0x35/0x38)",
+    "model_set_body": "写模型暂存区 body (0x30, 不生效)",
+    "model_set_jm": "写模型暂存区 jm (0x33, 不生效)",
+    "model_commit": "提交模型暂存区 (0x32, 须失能态)",
+    "model_revert": "回退模型到出厂编译期常量 (0x37, 只动 RAM, 须失能态)",
+    "model_status": "读模型状态 override/staged_mask/dirty (0x38)",
     # ---- 载荷 / 前馈系数 / 固件自检 (计划第 5 节列为「有对应, 直接接线」) ----
     "set_payload": "设末端载荷质量与质心 (前馈 item 4/5)",
     "set_gravity_scale": "设重力前馈系数 (前馈 vec item 7, 7 值)",
@@ -499,10 +533,120 @@ def build_fake_transport_factory(*, activated: bool = True):
             (1.0, -1.0, 1.0),
         )
 
+        #: Firmware 1.14.3 supported readback items (probed via 0x2B / 0x2C).
+        _VEC_SUPPORTED = frozenset(range(1, 12)) | frozenset(range(15, 32))
+        _SCALAR_SUPPORTED = frozenset(range(1, 9)) | frozenset({9, 11, 17, 18, 32, 33, 34})
+
+        #: Firmware 1.14.3 defaults for the tuning page (template values).
+        _VEC_DEFAULTS = {
+            1: [0.0] * 7,
+            2: [40.0, 40.0, 25.0, 25.0, 10.0, 10.0, 10.0],
+            3: [20.0, 20.0, 6.0, 6.0, 4.0, 3.0, 3.0],
+            4: [200.0, 200.0, 150.0, 150.0, 100.0, 60.0, 20.0],
+            5: [2.0, 2.0, 2.0, 2.0, 2.0, 3.0, 1.0],
+            6: [19.5, 19.5, 5.25, 5.25, 1.0, 1.0, 1.0],
+            7: [1.0] * 7,
+            8: [1.0] * 7,
+            9: [0.7516675846, 0.6422411449, 0.198322635, 0.2568607392,
+                0.0291239433, 0.0843532073, 0.0420698459],
+            10: [1.2365977725, 2.2810411248, 0.3937211882, 0.5860973702,
+                 0.0939571985, 0.1179036092, 0.0771025486],
+            11: [-1.2027613259, -1.6098626827, -0.4179275663, -0.4929894835,
+                 -0.0984806607, -0.0867767902, -0.0788818003],
+            15: [6.0, 6.0, 6.0, 6.0, 0.0, 0.0, 0.0],
+            16: [0.6] * 7,
+            17: [100.0] * 7, 18: [5.0] * 7, 19: [8.0] * 7,
+            20: [0.05] * 7, 21: [0.3] * 7, 22: [1.5] * 7,
+            23: [5.0] * 7, 24: [5.0] * 7, 25: [5.0] * 7, 26: [20.0] * 7,
+            27: [0.6] * 7, 28: [1.0] * 7, 29: [0.1] * 7, 30: [2.0] * 7,
+            31: list(tuning_catalog.SPEED_HW_MAX),
+        }
+        _SCALAR_DEFAULTS = {
+            (1, 0): 0.02, (2, 0): 0.02, (3, 0): 60.0, (4, 0): 0.0,
+            (5, 0): 0.0, (5, 1): 0.0, (5, 2): 0.0,
+            (6, 0): 0.0, (6, 1): 0.0, (6, 2): -9.81,
+            (7, 0): 1.0, (8, 0): 0.05, (11, 0): 0.0, (17, 0): 0.8,
+            (18, 0): 2.0, (32, 0): 0.10, (33, 0): 0.08, (34, 0): 100.0,
+        }
+
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             super().__init__(*args, **kwargs)
-            for sub, value in enumerate(self._DEFAULT_GRAVITY):
-                self.ff_scalar.setdefault((6, sub), value)
+            for item, vals in self._VEC_DEFAULTS.items():
+                self.ff_vec.setdefault(item, list(vals))
+            for key, value in self._SCALAR_DEFAULTS.items():
+                self.ff_scalar.setdefault(key, value)
+            self.ff_mask = 0x1BF
+            #: 0x0D/0x0E per-joint RAM motion limits (firmware defaults).
+            self._motion = [dict(speed_limit=4.0, vel_max=4.0,
+                                 acc_max=16.0, jerk=320.0) for _ in range(9)]
+
+        def _ack(self, cmd: int) -> None:
+            self._push(P.pack_frame(P.RSP_ACK, bytes([cmd])))
+
+        def write_frame(self, cmd: int, payload: bytes = b"") -> None:
+            """Handle 0x0D/0x0E and reject unsupported readback items like the board."""
+            if self.dfu_gone or cmd in self.unknown_cmds or cmd in self.err_override:
+                super().write_frame(cmd, payload)
+                return
+            if cmd in (P.CMD_SET_JOINT_MOTION, P.CMD_GET_JOINT_MOTION):
+                with self._tx_lock:
+                    self.tx_log.append((cmd, bytes(payload)))
+                    self.tx_stamps.append(time.monotonic())
+                if cmd == P.CMD_SET_JOINT_MOTION:
+                    if len(payload) < 17:
+                        self._push(P.pack_frame(P.RSP_ERR, bytes([cmd, 0x01])))
+                        return
+                    idx = payload[0]
+                    sp, vm, am, jk = struct.unpack_from("<ffff", payload, 1)
+                    vals = (sp, vm, am, jk)
+                    bad = (idx >= self.n or not all(math.isfinite(v) and v > 0 for v in vals)
+                           or sp > vm or vm > tuning_catalog.SPEED_HW_MAX[min(idx, 6)]
+                           or am > 1000.0 or jk > 10000.0)
+                    if bad:
+                        self._push(P.pack_frame(P.RSP_ERR, bytes([cmd, 0x02])))
+                        return
+                    self._motion[idx].update(speed_limit=sp, vel_max=vm,
+                                             acc_max=am, jerk=jk)
+                    self._ack(cmd)
+                    return
+                if len(payload) < 1:
+                    self._push(P.pack_frame(P.RSP_ERR, bytes([cmd, 0x01])))
+                    return
+                idx = payload[0]
+                if idx >= self.n:
+                    self._push(P.pack_frame(P.RSP_ERR, bytes([cmd, 0x02])))
+                    return
+                m = self._motion[idx]
+                body = bytes([idx]) + struct.pack(
+                    "<ffff", m["speed_limit"], m["vel_max"], m["acc_max"], m["jerk"])
+                self._push(P.pack_frame(P.RSP_JOINT_MOTION, body))
+                return
+            if cmd in (P.CMD_GET_FF_VEC, P.CMD_SET_FF_VEC):
+                item = payload[0] if payload else -1
+                if item not in self._VEC_SUPPORTED:
+                    self._push(P.pack_frame(P.RSP_ERR, bytes([cmd, 0x02])))
+                    return
+                with self._tx_lock:
+                    self.tx_log.append((cmd, bytes(payload)))
+                    self.tx_stamps.append(time.monotonic())
+                if cmd == P.CMD_SET_FF_VEC:
+                    if len(payload) < 1 + 4 * 7:
+                        self._push(P.pack_frame(P.RSP_ERR, bytes([cmd, 0x01])))
+                        return
+                    self.ff_vec[item] = list(P.unpack_f32s(payload, 1, 7))
+                    self._ack(cmd)
+                    return
+                vals = self.ff_vec.get(item, [0.0] * 7)
+                vals = (list(vals) + [0.0] * 7)[:7]
+                self._push(P.pack_frame(P.RSP_FF_VEC,
+                                        bytes([P.RSP_FF_VEC, item]) + P.pack_f32s(vals)))
+                return
+            elif cmd in (P.CMD_GET_FF_SCALAR, P.CMD_SET_FF_SCALAR):
+                item = payload[0] if payload else -1
+                if item not in self._SCALAR_SUPPORTED:
+                    self._push(P.pack_frame(P.RSP_ERR, bytes([cmd, 0x02])))
+                    return
+            super().write_frame(cmd, payload)
 
         def _push(self, frame: bytes) -> None:
             parsed = P.unpack_frame(frame)
@@ -753,6 +897,10 @@ class Session:
         #: 最近一次**看到**的使能位。断链会清掉 `_state_dict`, 但更新安装的安全
         #: 确认不能因此以为"臂没使能": 退出不会主动失能, 重启后会带着能量回来。
         self._last_arm_enabled = False
+        #: 使能态的**同步提示**：enable/disable/estop 成功后立刻更新，状态帧只有在
+        #: 比提示更新时才覆盖它 —— 让紧随其后的 flash/模型命令不被旧缓存帧误判。
+        self._arm_enabled_hint: Optional[bool] = None
+        self._arm_enabled_hint_at = 0.0
         self._state_stamp = 0.0
         #: 这一次连接**建立**的时刻 —— 与状态帧无关的兜底参照 (见 `_poll_once`):
         #: 连上之后一直收不到任何状态帧, 也要能判成断线。
@@ -1913,6 +2061,9 @@ class Session:
         with self._lock:
             self._state = state
             self._state_stamp = now
+            ts = float(getattr(msg, "timestamp", 0.0) or 0.0)
+            if ts >= self._arm_enabled_hint_at:
+                self._arm_enabled_hint = bool(getattr(state, "enabled", False))
             # 先在旧 unknown 状态下观察这一帧是否静止; 清掉后下面的 state 串才会
             # 从 moving 回到 ready, 并且 `_last_emit_key=None` 会强制推这一拍。
             self._observe_motion_unknown_locked(state, now)
@@ -2482,12 +2633,16 @@ class Session:
         命令的结果/异常。`_note_zero_g` 自带 `self._lock`, 可在 `_safety_executor`
         线程上安全调用。
         """
+        ok = False
         try:
             if m == "disable":
                 arm.disable()
             else:
                 arm.emergency_stop()
+            ok = True
         finally:
+            if ok:
+                self._note_enabled_hint(False)
             try:
                 self._cancel_active_record()
             except Exception:  # noqa: BLE001 - 清理失败不能掩盖降能量结果
@@ -2497,6 +2652,367 @@ class Session:
             except Exception:  # noqa: BLE001 - 清理失败不能掩盖降能量结果
                 log.warning("命令 %s 后停止零重力保活失败", m, exc_info=True)
             self._note_zero_g(False, on_event)
+
+    # ------------------------------------------------------------------
+    # Parameter tuning (catalog / snapshot / HYY import / model)
+    # ------------------------------------------------------------------
+    def _note_enabled_hint(self, enabled: bool) -> None:
+        with self._lock:
+            self._arm_enabled_hint = bool(enabled)
+            self._arm_enabled_hint_at = time.monotonic()
+
+    def _require_disabled(self, cmd: int, what: str) -> None:
+        """Refuse a flash/model operation while the arm is known to be enabled.
+
+        The firmware enforces the same gate (``ERR{cmd,0x04}``); checking here
+        first keeps the refusal readable and avoids sending model frames that
+        would only be rejected at commit time.  When the state is unknown the
+        command goes through and the firmware remains the backstop.
+        """
+        with self._lock:
+            hint = self._arm_enabled_hint
+            state = self._state
+        enabled = hint if hint is not None else bool(
+            state is not None and getattr(state, "enabled", False))
+        if enabled:
+            raise litearm.CommandRejectedError(
+                f"{what} 需要失能态 (请先失能机械臂)", cmd=cmd, code=0x04)
+
+    @staticmethod
+    def _raise_tuning_validation(err: Dict[str, Any]) -> None:
+        raise TuningError(
+            "validation",
+            tuning_catalog.format_validation_error(err, "zh"),
+            message_en=tuning_catalog.format_validation_error(err, "en"),
+            detail={"error": err},
+        )
+
+    @staticmethod
+    def _restrict_supported(merged: Dict[str, Any], base: Dict[str, Any]) -> Dict[str, Any]:
+        """Drop overlay values the board does not support / the bench cannot read."""
+        sup_vec = set((base.get("supported") or {}).get("vec", []))
+        sup_scalar = set((base.get("supported") or {}).get("scalar", []))
+        n = sum(1 for row in base["joints"] if row.get("kp") is not None)
+        for j in range(tuning_catalog.NUM_JOINTS):
+            if j >= n:
+                merged["joints"][j] = dict(base["joints"][j])
+                continue
+            for p in tuning_catalog.JOINT_PARAMS:
+                if p["kind"] == "vec" and p["item"] not in sup_vec:
+                    merged["joints"][j][p["key"]] = base["joints"][j].get(p["key"])
+        for gp in tuning_catalog.GLOBAL_PARAMS:
+            if gp["item"] not in sup_scalar:
+                if gp["key"] in base["global"]:
+                    merged["global"][gp["key"]] = base["global"][gp["key"]]
+                else:
+                    merged["global"].pop(gp["key"], None)
+        return merged
+
+    def _tuning_snapshot(self, arm: Arm) -> Dict[str, Any]:
+        snap = tuning_io.read_snapshot(arm)
+        motion = tuning_io.read_motion(arm)
+        model_supported = tuning_model.probe(arm)
+        return {
+            "joints": snap["joints"],
+            "global": snap["global"],
+            "supported": snap["supported"],
+            "readableJoints": tuning_io.n_readable(arm),
+            "motion": motion,
+            "modelSupported": bool(model_supported),
+        }
+
+    def _tuning_preset_preview(self, arm: Arm, p: dict) -> Dict[str, Any]:
+        content, name, path = _tuning_file_source(p)
+        overlay = (tuning_io.load_preset_text(content) if content is not None
+                   else tuning_io.load_preset(path))
+        base = tuning_io.read_snapshot(arm)
+        merged = self._restrict_supported(
+            tuning_catalog.merge_snapshot(base, overlay), base)
+        diffs = [{"label": lab, "old": old, "new": new}
+                 for lab, old, new in tuning_catalog.diff_snapshots(base, merged)]
+        return {"path": path, "name": name,
+                "snapshot": merged, "diffs": diffs}
+
+    def _tuning_apply_snapshot(self, arm: Arm, p: dict) -> Dict[str, Any]:
+        try:
+            overlay = tuning_catalog.normalize_snapshot(p.get("snapshot"))
+        except tuning_catalog.SnapshotError as e:
+            raise TuningError(
+                "preset_invalid",
+                tuning_catalog.snapshot_error_message(e, "zh"),
+                message_en=tuning_catalog.snapshot_error_message(e, "en"),
+                detail={"error": e.code},
+            ) from e
+        base = tuning_io.read_snapshot(arm)
+        merged = self._restrict_supported(
+            tuning_catalog.merge_snapshot(base, overlay), base)
+        n = tuning_io.n_readable(arm)
+        with self._lock:
+            state = self._state
+        for j in range(n):
+            row = merged["joints"][j]
+            rel = tuning_catalog.check_joint_limits_relation(row)
+            if rel:
+                self._raise_tuning_validation(rel)
+            base_row = base["joints"][j]
+            limits_changed = (tuning_catalog.same_leaf("J.q_min", row.get("q_min"), base_row.get("q_min")) is False
+                              or tuning_catalog.same_leaf("J.q_max", row.get("q_max"), base_row.get("q_max")) is False)
+            if limits_changed and row.get("q_min") is not None and row.get("q_max") is not None:
+                if state is None or not getattr(state, "joints", None) or j >= len(state.joints):
+                    raise TuningError(
+                        "state_unknown",
+                        "拿不到当前关节角，无法校验新限位是否包含当前 q — 等一帧状态再试",
+                        message_en="Current joint angles are unavailable, so the new limits "
+                                   "cannot be checked against q — wait for a state frame and retry",
+                        detail={"joint": j + 1},
+                    )
+                q = float(state.joints[j].q)
+                qmin, qmax = float(row["q_min"]), float(row["q_max"])
+                if not (qmin <= q <= qmax):
+                    raise TuningError(
+                        "limits_exclude_q",
+                        f"J{j + 1} 当前 q={q:.4f} rad 不在新限位 [{qmin:.4f}, {qmax:.4f}] 内"
+                        " — 拒绝下发 (防即时 POS_VIOL/FAULT)",
+                        message_en=f"J{j + 1} current q={q:.4f} rad is outside the new limits "
+                                   f"[{qmin:.4f}, {qmax:.4f}] — refused (would trigger POS_VIOL/FAULT)",
+                        detail={"joint": j + 1, "q": q, "q_min": qmin, "q_max": qmax},
+                    )
+
+        flash_save = bool(p.get("flashSave"))
+        if flash_save:
+            self._require_disabled(0x25, "固化 Flash")
+
+        ops: List[Dict[str, Any]] = []
+        for j in range(n):
+            row, base_row = merged["joints"][j], base["joints"][j]
+            if row.get("kp") is None:
+                continue
+            if any(not tuning_catalog.same_leaf(f"J.{k}", row.get(k), base_row.get(k))
+                   for k in ("kp", "kd", "tau_max")):
+                vals = (float(row["kp"]), float(row["kd"]), float(row["tau_max"]))
+                ops.append({
+                    "cells": [(k, j, float(row[k])) for k in ("kp", "kd", "tau_max")],
+                    "run": lambda arm, jj=j, vv=vals: tuning_io.set_joint_param(arm, jj, *vv),
+                })
+            if any(not tuning_catalog.same_leaf(f"J.{k}", row.get(k), base_row.get(k))
+                   for k in ("q_min", "q_max")):
+                vals = (float(row["q_min"]), float(row["q_max"]))
+                ops.append({
+                    "cells": [(k, j, float(row[k])) for k in ("q_min", "q_max")],
+                    "run": lambda arm, jj=j, vv=vals: tuning_io.set_joint_limits(arm, jj, *vv),
+                })
+        sup_vec = set((base.get("supported") or {}).get("vec", []))
+        for param in tuning_catalog.JOINT_PARAMS:
+            if param["kind"] != "vec" or param["item"] not in sup_vec:
+                continue
+            key, item = param["key"], int(param["item"])
+            changed = any(
+                not tuning_catalog.same_leaf(f"J.{key}", merged["joints"][j].get(key),
+                                              base["joints"][j].get(key))
+                for j in range(n)
+            )
+            if not changed:
+                continue
+            vals = []
+            for j in range(tuning_catalog.NUM_JOINTS):
+                v = merged["joints"][j].get(key)
+                if v is None:
+                    v = base["joints"][j].get(key)
+                vals.append(float(v if v is not None else 0.0))
+            cells = [(key, j, float(merged["joints"][j][key]))
+                     for j in range(n) if merged["joints"][j].get(key) is not None]
+            ops.append({
+                "cells": cells,
+                "run": lambda arm, it=item, vv=vals: tuning_io.set_ff_vec(arm, it, vv),
+            })
+
+        sup_scalar = set((base.get("supported") or {}).get("scalar", []))
+        g_changed: Dict[str, Any] = {}
+        for gp in tuning_catalog.GLOBAL_PARAMS:
+            key = gp["key"]
+            if gp["item"] not in sup_scalar:
+                continue
+            ov = merged["global"].get(key)
+            bv = base["global"].get(key)
+            if ov is None:
+                continue
+            if gp["isArray"]:
+                if bv is None or any(
+                        not tuning_catalog.same_leaf(f"global.{key}", ov[k], bv[k])
+                        for k in range(len(ov))):
+                    g_changed[key] = [float(x) for x in ov]
+            elif gp["model"]:
+                if bv is None or int(ov) != int(bv):
+                    g_changed[key] = int(ov)
+            else:
+                if bv is None or not tuning_catalog.same_leaf(f"global.{key}", ov, bv):
+                    g_changed[key] = float(ov)
+        if (merged["global"].get("ff_mask") is not None
+                and (base["global"].get("ff_mask") is None
+                     or int(merged["global"]["ff_mask"]) != int(base["global"]["ff_mask"]))):
+            g_changed["ff_mask"] = int(merged["global"]["ff_mask"])
+
+        rowres = tuning_io.run_ops(arm, ops)
+        globalres: Dict[str, Any] = {"ok": {}, "fail": {}, "mask": None}
+        if g_changed:
+            globalres = tuning_io.send_global(arm, g_changed)
+        all_ok = (not rowres["fail"] and not globalres["fail"]
+                  and (globalres["mask"] is None or bool(globalres["mask"]["ok"])))
+        save = None
+        if flash_save and all_ok:
+            ok, code = tuning_io.save_params(arm)
+            save = {"ok": bool(ok), "code": code}
+        return {
+            "joints": {
+                "ok": [{"key": k, "joint": j, "value": v}
+                       for (k, j), v in rowres["ok"].items()],
+                "fail": [{"key": k, "joint": j, "code": c}
+                         for (k, j), c in rowres["fail"].items()],
+            },
+            "global": globalres,
+            "save": save,
+            "saveRequested": flash_save,
+        }
+
+    def _tuning_export(self, arm: Arm) -> Dict[str, Any]:
+        snap = tuning_io.read_snapshot(arm)
+        return {"yaml": tuning_io.dump_snapshot(snap),
+                "filename": "litearm_params.yaml"}
+
+    def _hyy_prepare(self, arm: Arm, p: dict
+                     ) -> Tuple[Any, dict, dict, dict, Optional[dict], List[str], str, str]:
+        content, name, path = _tuning_file_source(p)
+        if not tuning_model.probe(arm):
+            raise TuningError(
+                "model_unsupported",
+                "本固件的动力学模型是编译期常量, 没有在线导入能力 (0x34 不可用) —— 请升级固件",
+                message_en="This firmware's dynamics model is compile-time constants and has "
+                           "no online import (0x34 unavailable) — update the firmware",
+            )
+        try:
+            cfg = (tuning_hyy.parse_hyy_text(content) if content is not None
+                   else tuning_hyy.parse_hyy_config(path))
+        except tuning_hyy.HyyConfigError as e:
+            raise TuningError(e.code, str(e), message_en=e.message_en,
+                              detail=e.params) from e
+        base = tuning_io.read_snapshot(arm)
+        model_base = tuning_model.read_model_safe(arm)
+        try:
+            snap, model, notes = tuning_hyy.to_snapshot(cfg, base)
+        except tuning_hyy.HyyConfigError as e:
+            raise TuningError(e.code, str(e), message_en=e.message_en,
+                              detail=e.params) from e
+        errs = tuning_model.validate_model(model)
+        if errs:
+            zh = "; ".join(tuning_model.format_model_error(e, "zh") for e in errs)
+            en = "; ".join(tuning_model.format_model_error(e, "en") for e in errs)
+            raise TuningError(
+                "model_invalid",
+                f"模型参数非法: {zh}",
+                message_en=f"Invalid model values: {en}",
+                detail={"errors": errs},
+            )
+        return cfg, snap, model, base, model_base, notes, path, name
+
+    def _tuning_hyy_preview(self, arm: Arm, p: dict) -> Dict[str, Any]:
+        cfg, snap, model, base, model_base, notes, path, name = self._hyy_prepare(arm, p)
+        friction_diffs = [
+            {"label": lab, "old": old, "new": new}
+            for lab, old, new in tuning_catalog.diff_snapshots(base, snap)
+            if lab.startswith("J")
+        ]
+        model_diffs = tuning_model.model_diff(model_base, model)
+        asym = [x.wire() for x in tuning_hyy.friction_asymmetry(cfg)]
+        unmapped = [{"path": k, "reason": r}
+                    for k, r in tuning_hyy.unmapped_report(cfg)]
+        return {
+            "path": path,
+            "name": name,
+            "sha256_16": cfg.sha256_16,
+            "version": cfg.version,
+            "serial": cfg.serial,
+            "description": cfg.description,
+            "snapshot": snap,
+            "model": model,
+            "frictionDiffs": friction_diffs,
+            "modelDiffs": model_diffs,
+            "unmapped": unmapped,
+            "asymmetry": asym,
+            "suspicious": [x for x in asym if x["suspicious"]],
+            "notes": notes,
+        }
+
+    def _tuning_hyy_apply(self, arm: Arm, p: dict) -> Dict[str, Any]:
+        cfg, snap, model, base, model_base, notes, _path, _name = self._hyy_prepare(arm, p)
+        suspicious = [x.wire() for x in tuning_hyy.suspicious_joints(cfg)]
+        if suspicious and p.get("confirmAsymmetry") is not True:
+            raise TuningError(
+                "asymmetry_unacknowledged",
+                f"检测到 {len(suspicious)} 个关节正反库仑摩擦严重不对称 — 需明确确认后才能导入",
+                message_en=f"{len(suspicious)} joint(s) have strongly asymmetric forward/reverse "
+                           "Coulomb friction — explicit confirmation is required before import",
+                detail={"suspicious": suspicious},
+            )
+        self._require_disabled(0x32, "模型提交")
+
+        ops: List[Dict[str, Any]] = []
+        for key in ("friction_v", "friction_fc0", "friction_fc1"):
+            item = tuning_catalog.JOINT_VEC_ITEM_BY_KEY[key]
+            vals = []
+            for j in range(tuning_catalog.NUM_JOINTS):
+                v = snap["joints"][j].get(key)
+                if v is None:
+                    v = base["joints"][j].get(key)
+                vals.append(float(v if v is not None else 0.0))
+            cells = [(key, j, float(snap["joints"][j][key]))
+                     for j in range(tuning_catalog.NUM_JOINTS)
+                     if snap["joints"][j].get(key) is not None]
+            ops.append({
+                "cells": cells,
+                "run": lambda arm, it=item, vv=vals: tuning_io.set_ff_vec(arm, it, vv),
+            })
+        frow = tuning_io.run_ops(arm, ops)
+        result: Dict[str, Any] = {
+            "friction": {
+                "ok": [{"key": k, "joint": j, "value": v}
+                       for (k, j), v in frow["ok"].items()],
+                "fail": [{"key": k, "joint": j, "code": c}
+                         for (k, j), c in frow["fail"].items()],
+            },
+            "model": None,
+            "readbackDiffs": [],
+            "save": None,
+            "saveRequested": bool(p.get("flashSave")),
+            "modelNow": None,
+            "sha256_16": cfg.sha256_16,
+        }
+        if frow["fail"]:
+            result["aborted"] = {"stage": "friction"}
+            result["modelNow"] = tuning_model.read_model_safe(arm)
+            return result
+
+        mres = tuning_model.send_model(arm, model, tuning_model.MASK_WRITTEN)
+        frames = [{"kind": kind, "index": idx, "ok": ok, "code": code}
+                  for (kind, idx), (ok, code) in mres["frames"].items()]
+        result["model"] = {
+            "frames": frames,
+            "commit": {"ok": bool(mres["commit"][0]), "code": mres["commit"][1]},
+            "aborted": mres["aborted"],
+        }
+        commit_ok = bool(mres["commit"][0]) and mres["aborted"] is None
+        diffs: List[Dict[str, Any]] = []
+        if commit_ok:
+            try:
+                diffs = tuning_model.readback_compare(
+                    arm, model, tuning_model.MASK_WRITTEN)
+            except Exception as e:  # noqa: BLE001
+                diffs = [{"label": "readback_failed", "want": None, "got": str(e)}]
+        result["readbackDiffs"] = diffs
+        if p.get("flashSave") and commit_ok and not diffs:
+            ok, code = tuning_io.save_params(arm)
+            result["save"] = {"ok": bool(ok), "code": code}
+        result["modelNow"] = tuning_model.read_model_safe(arm)
+        return result
 
     def _run_command(self, arm: Arm, m: str, p: dict,
                      on_event: Optional[Callable[[dict], None]]) -> Any:
@@ -2518,6 +3034,7 @@ class Session:
                 return self._stop_trajectory_record()
             if m == "enable":
                 arm.enable()
+                self._note_enabled_hint(True)
                 return None
             if m in ENERGY_DOWN_COMMANDS:
                 self._run_energy_down(arm, m, on_event)
@@ -2637,21 +3154,200 @@ class Session:
                 # 在本执行器线程上串行, 不会与别的 SDK 调用交错。
                 return [_joint_param_dict(jp) for jp in arm.params.all_joint_params()]
             if m == "set_joint_param":
-                arm.params.set_joint_param(_idx(p), _num(p, "kp"), _num(p, "kd"),
-                                           _num(p, "tau_max"))
+                idx = _idx(p)
+                vals = {k: _num(p, k) for k in ("kp", "kd", "tau_max")}
+                for k, v in vals.items():
+                    err = tuning_catalog.check_joint(
+                        tuning_catalog.JOINT_BY_KEY[k], v, joint_idx=idx)
+                    if err:
+                        self._raise_tuning_validation(err)
+                arm.params.set_joint_param(idx, vals["kp"], vals["kd"], vals["tau_max"])
                 return None
             if m == "set_joint_limits":
-                arm.params.set_joint_limits(_idx(p), _num(p, "q_min"), _num(p, "q_max"))
+                idx = _idx(p)
+                q_min, q_max = _num(p, "q_min"), _num(p, "q_max")
+                for k, v in (("q_min", q_min), ("q_max", q_max)):
+                    err = tuning_catalog.check_joint(
+                        tuning_catalog.JOINT_BY_KEY[k], v, joint_idx=idx)
+                    if err:
+                        self._raise_tuning_validation(err)
+                rel = tuning_catalog.check_joint_limits_relation(
+                    {"q_min": q_min, "q_max": q_max})
+                if rel:
+                    self._raise_tuning_validation(rel)
+                with self._lock:
+                    state = self._state
+                if (state is not None and getattr(state, "joints", None)
+                        and idx < len(state.joints)):
+                    q = float(state.joints[idx].q)
+                    if not (q_min <= q <= q_max):
+                        raise TuningError(
+                            "limits_exclude_q",
+                            f"J{idx + 1} 当前 q={q:.4f} rad 不在新限位 [{q_min:.4f}, {q_max:.4f}] 内"
+                            " — 拒绝下发 (防即时 POS_VIOL/FAULT)",
+                            message_en=f"J{idx + 1} current q={q:.4f} rad is outside the new "
+                                       f"limits [{q_min:.4f}, {q_max:.4f}] — refused "
+                                       "(would trigger POS_VIOL/FAULT)",
+                            detail={"joint": idx + 1, "q": q, "q_min": q_min, "q_max": q_max},
+                        )
+                arm.params.set_joint_limits(idx, q_min, q_max)
+                return None
+            if m == "get_joint_motion":
+                idx = _idx(p)
+                mt = arm.params.get_joint_motion(idx).value
+                return {
+                    "idx": int(idx),
+                    "speed_limit": float(mt.speed_limit),
+                    "vel_max": float(mt.vel_max),
+                    "acc_max": float(mt.acc_max),
+                    "jerk": float(mt.jerk),
+                }
+            if m == "set_joint_motion":
+                idx = _idx(p)
+                vals = {k: _num(p, k)
+                        for k in ("speed_limit", "vel_max", "acc_max", "jerk")}
+                err = tuning_catalog.check_motion(idx, vals)
+                if err:
+                    self._raise_tuning_validation(err)
+                arm.params.set_joint_motion(
+                    idx, vals["speed_limit"], vals["vel_max"],
+                    vals["acc_max"], vals["jerk"])
                 return None
             if m == "save_params":
                 # 固件要求失能态才允许擦写 flash; 这里**不代劳** `disable()` —— 替调用方
                 # 决定"什么时候可以下电"是安全决策, 该由界面/操作员来做。
+                self._require_disabled(0x25, "固化 Flash")
                 arm.save_params()
                 return None
             if m == "reset_factory_params":
                 # 同上: 固件要求失能态 (擦写窗口 CPU 停顿, 电机不能无监督保持使能)。
+                self._require_disabled(0x36, "恢复出厂")
                 arm.params.reset_factory()
                 return None
+            if m == "tuning_snapshot":
+                return self._tuning_snapshot(arm)
+            if m == "get_ff_mask":
+                return int(arm.get_ff_mask(timeout=1.0)) & tuning_catalog.FF_ALL_MASK
+            if m == "set_ff_mask":
+                mask = _int(p, "mask")
+                if not 0 <= mask <= tuning_catalog.FF_ALL_MASK:
+                    raise TuningError(
+                        "validation",
+                        f"ff_mask={mask} 超出范围 [0, {tuning_catalog.FF_ALL_MASK}]",
+                        message_en=f"ff_mask={mask} is out of range "
+                                   f"[0, {tuning_catalog.FF_ALL_MASK}]",
+                    )
+                arm.set_ff_mask(mask)
+                return None
+            if m == "set_ff_vec":
+                item = _int(p, "item")
+                values = _vector(p.get("values"), 7, "values")
+                if not 1 <= item <= 255:
+                    raise ValueError("item 需为 1..255 的整数")
+                key = tuning_catalog.JOINT_VEC_KEY_BY_ITEM.get(item)
+                if key is not None:
+                    jp = tuning_catalog.JOINT_BY_KEY[key]
+                    for j, v in enumerate(values):
+                        err = tuning_catalog.check_joint(jp, v, joint_idx=j)
+                        if err:
+                            self._raise_tuning_validation(err)
+                elif any(not math.isfinite(v) for v in values):
+                    raise TuningError(
+                        "validation", "向量值须为有限数值",
+                        message_en="Vector values must be finite")
+                arm.set_ff_vec(item, values)
+                return None
+            if m == "set_ff_scalar":
+                item = _int(p, "item")
+                sub = _int_value(p.get("sub", 0), "sub")
+                value = _num(p, "value")
+                if not 1 <= item <= 255:
+                    raise ValueError("item 需为 1..255 的整数")
+                if not 0 <= sub <= 2:
+                    raise ValueError("sub 需为 0..2")
+                if not math.isfinite(value):
+                    raise TuningError(
+                        "validation", "值须为有限数值",
+                        message_en="Value must be finite")
+                for gp in tuning_catalog.GLOBAL_PARAMS:
+                    if gp["item"] != item:
+                        continue
+                    if sub in gp["subs"]:
+                        err = tuning_catalog.check_value(
+                            gp["lo"], gp["hi"], value, model=bool(gp["model"]),
+                            choices=tuple(gp.get("choices") or ()),
+                            label=f"global.{gp['key']}")
+                        if err:
+                            self._raise_tuning_validation(err)
+                    break
+                arm.set_ff_scalar(item, sub, value)
+                return None
+            if m == "ff_preset":
+                preset = _int(p, "preset")
+                if preset not in (0, 1, 2):
+                    raise ValueError("preset 需 0(全关)/1(出厂)/2(全开)")
+                arm.ff_preset(preset)
+                return None
+            if m == "tuning_preset_preview":
+                return self._tuning_preset_preview(arm, p)
+            if m == "tuning_apply_snapshot":
+                return self._tuning_apply_snapshot(arm, p)
+            if m == "tuning_export":
+                return self._tuning_export(arm)
+            if m == "tuning_hyy_preview":
+                return self._tuning_hyy_preview(arm, p)
+            if m == "tuning_hyy_apply":
+                return self._tuning_hyy_apply(arm, p)
+            if m == "model_probe":
+                return {"supported": bool(tuning_model.probe(arm))}
+            if m == "model_get":
+                supported = tuning_model.probe(arm)
+                if not supported:
+                    return {"supported": False, "model": None}
+                return {"supported": True, "model": tuning_model.read_model(arm)}
+            if m == "model_set_body":
+                idx = _int(p, "idx")
+                values = _vector(p.get("values"), tuning_catalog.MODEL_BODY_PARAMS, "values")
+                if not 0 <= idx < tuning_catalog.MODEL_NBODY:
+                    raise ValueError(f"idx 需为 0..{tuning_catalog.MODEL_NBODY - 1}")
+                if any(not math.isfinite(v) or abs(v) > tuning_catalog.MODEL_ABS_MAX
+                       for v in values):
+                    raise TuningError(
+                        "validation",
+                        f"模型值须有限且 |v| ≤ {tuning_catalog.MODEL_ABS_MAX:g}",
+                        message_en=f"Model values must be finite and |v| ≤ "
+                                   f"{tuning_catalog.MODEL_ABS_MAX:g}")
+                if idx == tuning_catalog.MODEL_NBODY - 1 and values[0] != 0.0:
+                    raise TuningError(
+                        "validation", "body8 (ee) 质量必须为 0",
+                        message_en="body8 (end effector) mass must be 0")
+                arm.model.set_body(idx, values)
+                return None
+            if m == "model_set_jm":
+                values = _vector(p.get("values"), tuning_catalog.MODEL_JM_N, "values")
+                if any(not math.isfinite(v) or abs(v) > tuning_catalog.MODEL_ABS_MAX
+                       for v in values):
+                    raise TuningError(
+                        "validation",
+                        f"模型值须有限且 |v| ≤ {tuning_catalog.MODEL_ABS_MAX:g}",
+                        message_en=f"Model values must be finite and |v| ≤ "
+                                   f"{tuning_catalog.MODEL_ABS_MAX:g}")
+                arm.model.set_jm(values)
+                return None
+            if m == "model_commit":
+                mask = _int_value(p.get("mask", tuning_catalog.MODEL_MASK_WRITTEN), "mask")
+                if mask != tuning_catalog.MODEL_MASK_WRITTEN:
+                    raise ValueError(
+                        f"mask 必须为 0x{tuning_catalog.MODEL_MASK_WRITTEN:X} (body1..7 + jm)")
+                self._require_disabled(0x32, "模型提交")
+                arm.model.commit(mask)
+                return None
+            if m == "model_revert":
+                self._require_disabled(0x37, "模型回退")
+                arm.model.revert()
+                return None
+            if m == "model_status":
+                return tuning_model.status_dict(arm.model.status().value)
             if m == "set_payload":
                 arm.set_payload(_num(p, "mass"),
                                 _vector(p.get("com") or [0.0, 0.0, 0.0], 3, "com"))
@@ -2804,6 +3500,8 @@ class Session:
         if m == "list_ports":
             # 列的是**这台机器**上可能是这台臂的串口, 与当前有没有连上无关。
             return self._port_lister()
+        if m == "tuning_catalog":
+            return tuning_catalog.catalog_wire()
         if m == "firmware_inspect":
             return self._inspect_image(p)
         if m == "firmware_status":
@@ -3306,6 +4004,32 @@ class _DfuHooks:
 # 三条"立刻拒"的本地预检 (长度/类型/范围) 与 SDK 侧重复 —— 这是**故意的**: SDK 那层
 # 的报错要等命令真被执行器取起来才发生 (慢), 而长度不对这类错根本没有下发价值。
 # 但值域判据以 SDK 为准 (这里只做 O(1) 能判的), 避免两处漂移出两套语义。
+
+
+def _tuning_file_source(p: dict) -> Tuple[Optional[str], str, str]:
+    """Return ``(content, name, path)`` for a tuning preset / HYY import request.
+
+    The desktop window picks a host path (``path``); a browser without a local
+    window sends the chosen file's text instead (``content`` + ``name``).
+    """
+    content = p.get("content")
+    if content is not None:
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("content 需为非空字符串")
+        if len(content.encode("utf-8")) > MAX_TUNING_SOURCE_BYTES:
+            raise TuningError(
+                "file_too_large",
+                f"文件过大 (上限 {MAX_TUNING_SOURCE_BYTES // 1024} KB)",
+                message_en=f"File is too large (limit {MAX_TUNING_SOURCE_BYTES // 1024} KB)",
+            )
+        name = p.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("name 需为非空字符串")
+        return content, name, ""
+    path = p.get("path")
+    if not isinstance(path, str) or not path.strip():
+        raise ValueError("path 需为非空字符串")
+    return None, Path(path).name, path
 
 
 def _q(p: dict) -> List[float]:

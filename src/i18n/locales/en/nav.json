@@ -13,5 +13,7 @@
   "gripper": "Gripper",
   "gripperTitle": "LiteGrip Gripper",
   "vr": "VR",
-  "vrTitle": "VR Teleop Console"
+  "vrTitle": "VR Teleop Console",
+  "tuning": "Tuning",
+  "tuningTitle": "Parameter tuning"
 }

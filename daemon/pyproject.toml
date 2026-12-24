@@ -48,6 +48,8 @@ dependencies = [
     # 在 PyPI 上（各平台都有预编译轮子），所以正常声明。运行时仍然容缺：
     # 没装就是不提供这条通道，而不是给出一个按下去只会失败的按钮。
     "eclipse-zenoh",
+    # Parameter presets (YAML/JSON) and HYY DeviceConfig.yaml import.
+    "pyyaml",
 ]
 
 [project.optional-dependencies]
@@ -88,4 +90,5 @@ where = ["src"]
 # must ship inside the wheel too, not only in the PyInstaller/deb artifacts, or a
 # plain `pip install` would silently fall back to litegrip's own copy — whose
 # numbers track the pinned SDK version rather than this console's choice.
-litearm_studio_daemon = ["py.typed", "gripper/factory_calibration.json"]
+litearm_studio_daemon = ["py.typed", "gripper/factory_calibration.json",
+                         "tuning/catalog_data.json"]

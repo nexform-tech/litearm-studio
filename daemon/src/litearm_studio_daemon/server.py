@@ -2029,21 +2029,22 @@ def _export_saver(handles: List[Any], *, window: bool
 
 
 def _open_picker(handles: List[Any], *, window: bool
-                 ) -> Optional[Callable[[Optional[str]], Optional[str]]]:
+                 ) -> Optional[Callable[[Optional[str], str], Optional[str]]]:
     """`/api/pick-file` 的"弹原生打开对话框"动作; 没有窗口的进程返回 `None` (接口回 `no-window`)。
 
-    与 `_export_saver` 同构, 差别只在语义: 这里要的是控制机上**已经存在**的一份 `*.json`
-    (设置页选标定文件), 所以弹的是打开对话框、回的是操作员挑中的那个路径。`None` 钩子仍然
-    表示"没有窗口", 闭包返回 `None` 才表示"操作员按了取消" —— 两者在页面那里是两种不同
-    的结局 (前者回退/告知, 后者什么都不做)。
+    与 `_export_saver` 同构, 差别只在语义: 这里要的是控制机上**已经存在**的一份文件
+    (标定 `*.json`、HYY `*.yaml` 或调参预设), 所以弹的是打开对话框、回的是操作员挑中的
+    那个路径。`kind` 决定文件过滤器 (见 `window.PICK_FILTERS`)。
+    `None` 钩子仍然表示"没有窗口", 闭包返回 `None` 才表示"操作员按了取消" —— 两者在页面
+    那里是两种不同的结局 (前者回退/告知, 后者什么都不做)。
     """
     if not window:
         return None
 
-    def _pick(initial_dir: Optional[str]) -> Optional[str]:
+    def _pick(initial_dir: Optional[str], kind: str = "json") -> Optional[str]:
         if not handles:            # 窗口还没建好, 或已经关掉了
             return None
-        return handles[0].ask_open_path(initial_dir)
+        return handles[0].ask_open_path(initial_dir, kind)
 
     return _pick
 
@@ -2055,7 +2056,7 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
                allow_origins: Iterable[str] = (),
                focus: Optional[Callable[[], bool]] = None,
                save_path: Optional[Callable[[str], Optional[str]]] = None,
-               pick_path: Optional[Callable[[Optional[str]], Optional[str]]] = None,
+               pick_path: Optional[Callable[[Optional[str], str], Optional[str]]] = None,
                system_languages: Optional[Sequence[str]] = None,
                updater: Optional[Any] = None,
                request_exit: Optional[Callable[[], None]] = None,
@@ -2079,7 +2080,8 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
     `save_path` 是"弹保存对话框并回答操作员选了哪里"的动作 (`WindowHandle.ask_save_path`),
     同样由 `serve` 注入; 无界面运行时它是 `None`, `/api/export` 如实回 `no-window`。
     `pick_path` 是"弹打开对话框并回答操作员挑了哪个文件"的动作
-    (`WindowHandle.ask_open_path`), 参数是从哪个目录开始 (`None` = 平台默认);
+    (`WindowHandle.ask_open_path`), 参数是从哪个目录开始 (`None` = 平台默认) 与文件
+    类型 `kind` (`json` / `yaml` / `data`, 缺省 `json`);
     无界面运行时它是 `None`, `/api/pick-file` 如实回 `no-window`。
     `system_languages` 是桌面自己的语言列表 (见 `ui_language`), 页面第一次打开时用它
     而不是 `navigator.language`; `None` = 按本进程环境算 (只有 Linux 需要, 见下)。
@@ -2347,16 +2349,18 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
     # 同源判据与 `/api/export`、`/ws` 同一套: 别的网页不该能把我们的对话框弹到操作员脸上。
     # 对话框本身可能开着很久, 那期间 WebSocket 与其它接口照常工作。
     @app.api_route("/api/pick-file", methods=["POST"])
-    async def _pick_file(request: Request, dir: str = "") -> JSONResponse:
+    async def _pick_file(request: Request, dir: str = "", kind: str = "json") -> JSONResponse:
         origin = request.headers.get("origin")
         if origin is not None and not origin_allowed(
                 origin, request.headers.get("host", ""), allow_origins):
             return JSONResponse({"ok": False, "error": "cross-origin"}, status_code=403)
+        if kind not in window.PICK_FILTERS:
+            return JSONResponse({"ok": False, "error": "bad-kind"}, status_code=400)
         if pick_path is None:
             # 无界面运行 (`--no-open`): 没有窗口可以弹对话框。页面据此如实告知操作员
             # 这里选不了文件 (而不是静默)—— 纯浏览器/服务端场景本就给不出主机路径。
             return JSONResponse({"ok": True, "picked": False, "reason": "no-window"})
-        chosen = await asyncio.to_thread(pick_path, dir or None)
+        chosen = await asyncio.to_thread(pick_path, dir or None, kind)
         if not chosen:
             return JSONResponse({"ok": True, "picked": False, "reason": "cancelled"})
         return JSONResponse({"ok": True, "picked": True, "path": str(chosen)})

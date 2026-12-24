@@ -1,0 +1,1457 @@
+{
+ "numJoints": 7,
+ "ffAllMask": 511,
+ "ffBits": [
+  {
+   "bit": 0,
+   "name": "MASTER",
+   "label": {
+    "zh": "主开关 (动力学总前馈)",
+    "en": "Master switch (total dynamics feedforward)"
+   },
+   "detail": {
+    "zh": "动力学前馈总开关；还需打开重力或惯量等子项才会生效。清除本项即可关闭全部前馈，只剩电机内部 PD。",
+    "en": "Master switch for dynamics feedforward. Requires the gravity or inertia sub-bits to be on. Clear it to disable all feedforward and leave only the motor's internal PD control."
+   }
+  },
+  {
+   "bit": 1,
+   "name": "G",
+   "label": {
+    "zh": "重力",
+    "en": "Gravity"
+   },
+   "detail": {
+    "zh": "开启后输出重力补偿。关闭时不做重力补偿，保持会变软。",
+    "en": "Enables gravity compensation. When off, no gravity compensation is applied and holding feels soft."
+   }
+  },
+  {
+   "bit": 2,
+   "name": "INERTIA",
+   "label": {
+    "zh": "惯量",
+    "en": "Inertia"
+   },
+   "detail": {
+    "zh": "开启后补偿惯量力矩（是否含科氏项由 CORIOLIS 控制）。大惯量轴启停或动态跟随吃力时使用。",
+    "en": "Compensates inertia torque (the Coriolis term is controlled by CORIOLIS). Useful when high-inertia joints lag during starts or dynamic motion."
+   }
+  },
+  {
+   "bit": 3,
+   "name": "CORIOLIS",
+   "label": {
+    "zh": "科氏",
+    "en": "Coriolis"
+   },
+   "detail": {
+    "zh": "在惯量补偿中叠加科氏力和离心力项，高速运动时更明显，低速时影响很小。",
+    "en": "Adds Coriolis and centrifugal terms to inertia compensation. Noticeable at high speed, negligible at low speed."
+   }
+  },
+  {
+   "bit": 4,
+   "name": "FRICTION",
+   "label": {
+    "zh": "摩擦 (v1/v2 共用此位, 由 friction_model 选择)",
+    "en": "Friction (v1/v2 share this bit, selected by friction_model)"
+   },
+   "detail": {
+    "zh": "开启摩擦前馈；使用 v1 还是 v2 模型由摩擦模型决定。",
+    "en": "Enables friction feedforward. The active model (v1 or v2) is selected by friction_model."
+   }
+  },
+  {
+   "bit": 5,
+   "name": "INTEGRAL",
+   "label": {
+    "zh": "积分",
+    "en": "Integral"
+   },
+   "detail": {
+    "zh": "开启积分项以消除稳态误差。关闭时调高 ki 不会生效。",
+    "en": "Enables the integral term to remove steady-state error. Raising ki has no effect while this is off."
+   }
+  },
+  {
+   "bit": 6,
+   "name": "WALL",
+   "label": {
+    "zh": "限位虚拟墙",
+    "en": "Limit virtual wall"
+   },
+   "detail": {
+    "zh": "开启后，关节接近软限位时虚拟墙会出力推回。默认关闭。",
+    "en": "When enabled, the virtual wall pushes back as a joint approaches its soft limit. Off by default."
+   }
+  },
+  {
+   "bit": 7,
+   "name": "QUANT",
+   "label": {
+    "zh": "MIT 量化补偿",
+    "en": "MIT quantization compensation"
+   },
+   "detail": {
+    "zh": "补偿电机 MIT 控制中位置和力矩的量化误差，可在意低速微动或贴合精度时开启。",
+    "en": "Compensates MIT position and torque quantization error. Enable when low-speed fine motion or contact accuracy matters."
+   }
+  },
+  {
+   "bit": 8,
+   "name": "VELREF",
+   "label": {
+    "zh": "速度参考",
+    "en": "Velocity reference"
+   },
+   "detail": {
+    "zh": "在 MIT 控制中叠加与期望速度成比例的阻尼力矩，默认开启；关闭会改变低速跟踪手感。",
+    "en": "Adds damping torque proportional to desired velocity in MIT mode. On by default; turning it off changes low-speed tracking feel."
+   }
+  }
+ ],
+ "tauHardMax": [
+  97.0,
+  97.0,
+  40.0,
+  40.0,
+  12.5,
+  12.5,
+  12.5
+ ],
+ "speedHwMax": [
+  6.283,
+  6.283,
+  5.864,
+  5.864,
+  20.944,
+  20.944,
+  20.944
+ ],
+ "joints": [
+  {
+   "key": "drag_gain",
+   "unit": "",
+   "lo": 0.0,
+   "hi": 5.0,
+   "decimals": 3,
+   "kind": "vec",
+   "item": 16,
+   "safety": false,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "拖动补偿比例",
+    "en": "Drag compensation gain"
+   },
+   "role": {
+    "zh": "零重力拖动模式下的摩擦补偿比例。",
+    "en": "Fraction of friction compensated in zero-gravity drag mode."
+   },
+   "hint": {
+    "zh": "拖动发涩就调大，拖动发飘或漂移就调小；只影响拖动模式。",
+    "en": "Increase if dragging feels sticky; decrease if it feels loose or drifts. Affects drag mode only."
+   },
+   "detail": {
+    "zh": "按该关节的摩擦参数计算拖动补偿力矩的比例，无量纲，范围 0–5，出厂 0.6。该关节的摩擦参数来自辨识值，本项只是补偿强度；明显大于 1 会过补偿并可能单向漂移。",
+    "en": "Scales friction compensation in zero-gravity drag mode, dimensionless, range 0–5, factory 0.6. The joint's friction values come from identification; this sets only how much of it is compensated. Well above 1 overcompensates and can cause drift in one direction."
+   }
+  },
+  {
+   "key": "kp",
+   "unit": "Nm/rad",
+   "lo": 0.0,
+   "hi": 500.0,
+   "decimals": 1,
+   "kind": "ctrl",
+   "item": 0,
+   "safety": false,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "关节刚度",
+    "en": "Joint stiffness"
+   },
+   "role": {
+    "zh": "位置环比例增益，决定到位刚度和抗下垂能力。",
+    "en": "Position-loop proportional gain; sets stiffness and droop resistance."
+   },
+   "hint": {
+    "zh": "到位发软或承重下垂时逐轴小幅提高；出现抖动、啸叫就回调。",
+    "en": "Raise in small steps if the joint sags or feels soft; lower if it vibrates or whines."
+   },
+   "detail": {
+    "zh": "MIT 控制的位置刚度，单位 Nm/rad，范围 0–500。数值越大跟随越紧，但过大会引起抖动或啸叫。建议从承重轴开始逐轴调整。",
+    "en": "MIT position gain in Nm/rad, range 0–500. Higher values track tighter but can cause vibration or whine. Tune one joint at a time, starting with the load-bearing axes."
+   }
+  },
+  {
+   "key": "kd",
+   "unit": "Nm·s/rad",
+   "lo": 0.0,
+   "hi": 5.0,
+   "decimals": 3,
+   "kind": "ctrl",
+   "item": 0,
+   "safety": false,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "关节阻尼",
+    "en": "Joint damping"
+   },
+   "role": {
+    "zh": "位置环微分增益，用来抑制振荡。",
+    "en": "Position-loop derivative gain; damps oscillation."
+   },
+   "hint": {
+    "zh": "出现抖动、啸叫或到位回弹时适当提高；过大动作会变僵、噪声变大。",
+    "en": "Raise if the joint buzzes or overshoots on arrival; too high feels stiff and amplifies noise."
+   },
+   "detail": {
+    "zh": "MIT 控制的阻尼，单位 Nm·s/rad，范围 0–5，常见值 2.5–5。用于抑制速度变化带来的振荡；如果振荡是 kp 过大引起的，应同时降低 kp。",
+    "en": "MIT damping in Nm·s/rad, range 0–5, typically 2.5–5. Damps velocity changes. If vibration is caused by high kp, lower kp as well."
+   }
+  },
+  {
+   "key": "tau_max",
+   "unit": "Nm",
+   "lo": 0.1,
+   "hi": 120.0,
+   "decimals": 2,
+   "kind": "ctrl",
+   "item": 0,
+   "safety": true,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "力矩上限",
+    "en": "Torque limit"
+   },
+   "role": {
+    "zh": "单轴输出力矩上限。",
+    "en": "Maximum output torque of each joint."
+   },
+   "hint": {
+    "zh": "力矩长期贴着上限（饱和）时应降低速度或负载，不要继续加 kp。",
+    "en": "If torque stays at the limit (saturated), reduce speed or payload instead of raising kp."
+   },
+   "detail": {
+    "zh": "该轴输出力矩的绝对值上限，单位 Nm。硬上限由硬件决定：J1/J2 为 97，J3/J4 为 40，J5–J7 为 12.5；超出会被固件拒绝。",
+    "en": "Absolute torque limit in Nm. Hardware caps: 97 (J1/J2), 40 (J3/J4), 12.5 (J5–J7). Larger values are rejected by the firmware."
+   }
+  },
+  {
+   "key": "q_min",
+   "unit": "rad",
+   "lo": -15.0,
+   "hi": 15.0,
+   "decimals": 4,
+   "kind": "limits",
+   "item": 0,
+   "safety": true,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "软限位下界",
+    "en": "Soft lower limit"
+   },
+   "role": {
+    "zh": "关节允许的最小角度。",
+    "en": "Minimum allowed joint angle."
+   },
+   "hint": {
+    "zh": "修改前确认当前位置在新限位内，否则会触发越限保护。",
+    "en": "Make sure the current position stays inside the new limit; otherwise the motion is rejected."
+   },
+   "detail": {
+    "zh": "软限位下界，单位 rad，范围 -15–15，必须小于 q_max。出厂值比机械限位内缩约 1°。",
+    "en": "Lower soft limit in rad, range -15–15, must be below q_max. Factory values sit about 1° inside the mechanical limits."
+   }
+  },
+  {
+   "key": "q_max",
+   "unit": "rad",
+   "lo": -15.0,
+   "hi": 15.0,
+   "decimals": 4,
+   "kind": "limits",
+   "item": 0,
+   "safety": true,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "软限位上界",
+    "en": "Soft upper limit"
+   },
+   "role": {
+    "zh": "关节允许的最大角度。",
+    "en": "Maximum allowed joint angle."
+   },
+   "hint": {
+    "zh": "修改前确认当前位置在新限位内；J4 上限接近 0，属于非对称限位。",
+    "en": "Make sure the current position stays inside the new limit. J4 is asymmetric, with its upper limit near 0."
+   },
+   "detail": {
+    "zh": "软限位上界，单位 rad，范围 -15–15，必须大于 q_min。越限运动触发 POS_VIOL/FAULT；不要用放宽限位来掩盖越界报警。",
+    "en": "Upper soft limit in rad, range -15–15, must be above q_min. Crossing it triggers POS_VIOL/FAULT. Do not widen limits just to silence the alarm."
+   }
+  },
+  {
+   "key": "friction",
+   "unit": "Nm",
+   "lo": 0.0,
+   "hi": 50.0,
+   "decimals": 4,
+   "kind": "vec",
+   "item": 1,
+   "safety": false,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "库仑摩擦 (v1)",
+    "en": "Coulomb friction (v1)"
+   },
+   "role": {
+    "zh": "第一代摩擦前馈幅值（按误差方向补偿）。",
+    "en": "Legacy friction feedforward amplitude (error direction)."
+   },
+   "hint": {
+    "zh": "仅在摩擦模型设为 v1（0）时生效；v2 模式下保持 0。",
+    "en": "Used only when the friction model is v1 (0). Keep at 0 under v2."
+   },
+   "detail": {
+    "zh": "v1 摩擦前馈幅值，单位 Nm，范围 0–50，出厂为 0。控制律为 friction·tanh(误差/fric_db)，需配合 fric_db 使用。",
+    "en": "v1 friction feedforward in Nm, range 0–50, factory 0. Applies as friction·tanh(error/fric_db) together with fric_db."
+   }
+  },
+  {
+   "key": "ki",
+   "unit": "Nm/(rad·s)",
+   "lo": 0.0,
+   "hi": 1000.0,
+   "decimals": 2,
+   "kind": "vec",
+   "item": 2,
+   "safety": false,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "积分增益",
+    "en": "Integral gain"
+   },
+   "role": {
+    "zh": "位置误差积分增益，用来消除静差。",
+    "en": "Integral gain on position error; removes steady-state error."
+   },
+   "hint": {
+    "zh": "到位后仍有偏差或缓慢下垂时适当提高；过大会振荡或超调。",
+    "en": "Raise slightly if the joint settles with an offset or slowly sags; too high causes oscillation or overshoot."
+   },
+   "detail": {
+    "zh": "积分增益，单位 Nm/(rad·s)，范围 0–1000，常见值 10–40。输出受 i_max 限制，每次运动开始时积分会清零。",
+    "en": "Integral gain in Nm/(rad·s), range 0–1000, typically 10–40. Output is limited by i_max; the integrator resets at the start of each motion."
+   }
+  },
+  {
+   "key": "i_max",
+   "unit": "Nm",
+   "lo": 0.0,
+   "hi": 100.0,
+   "decimals": 2,
+   "kind": "vec",
+   "item": 3,
+   "safety": false,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "积分输出上限",
+    "en": "Integral output limit"
+   },
+   "role": {
+    "zh": "积分项的最大输出力矩。",
+    "en": "Maximum torque from the integral term."
+   },
+   "hint": {
+    "zh": "越大抗下垂越强，但启停冲击也更明显。",
+    "en": "Higher values resist droop more but make starts and stops harsher."
+   },
+   "detail": {
+    "zh": "积分项输出限幅，单位 Nm，范围 0–100，常见值 3–20。防止积分饱和；不建议与 ki 同时调到很大。",
+    "en": "Integral output clamp in Nm, range 0–100, typically 3–20. Prevents windup. Avoid setting both ki and i_max very high."
+   }
+  },
+  {
+   "key": "wall_stiff",
+   "unit": "Nm/rad",
+   "lo": 0.0,
+   "hi": 2000.0,
+   "decimals": 1,
+   "kind": "vec",
+   "item": 4,
+   "safety": false,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "虚拟墙刚度",
+    "en": "Virtual wall stiffness"
+   },
+   "role": {
+    "zh": "接近软限位时虚拟墙的弹簧刚度。",
+    "en": "Spring stiffness of the virtual wall near the soft limit."
+   },
+   "hint": {
+    "zh": "仅在前馈使能位 WALL 打开时生效，默认关闭。",
+    "en": "Used only when feed-forward bit WALL is enabled; off by default."
+   },
+   "detail": {
+    "zh": "虚拟墙刚度，单位 Nm/rad，范围 0–2000。开启后，关节接近软限位时墙力会把它推回，作为越限兜底。",
+    "en": "Virtual wall stiffness in Nm/rad, range 0–2000. When enabled, the wall pushes the joint back as it approaches the soft limit."
+   }
+  },
+  {
+   "key": "wall_damp",
+   "unit": "Nm·s/rad",
+   "lo": 0.0,
+   "hi": 50.0,
+   "decimals": 3,
+   "kind": "vec",
+   "item": 5,
+   "safety": false,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "虚拟墙阻尼",
+    "en": "Virtual wall damping"
+   },
+   "role": {
+    "zh": "虚拟墙的速度阻尼。",
+    "en": "Velocity damping of the virtual wall."
+   },
+   "hint": {
+    "zh": "只阻碍继续向限位外运动，不阻碍回程。",
+    "en": "Dampens motion toward the limit only, not the return."
+   },
+   "detail": {
+    "zh": "虚拟墙阻尼，单位 Nm·s/rad，范围 0–50。用于吸收进入墙区时的冲击，防止回弹。",
+    "en": "Virtual wall damping in Nm·s/rad, range 0–50. Absorbs impact in the wall zone and prevents bounce."
+   }
+  },
+  {
+   "key": "wall_tau_max",
+   "unit": "Nm",
+   "lo": 0.0,
+   "hi": 50.0,
+   "decimals": 3,
+   "kind": "vec",
+   "item": 6,
+   "safety": false,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "虚拟墙力矩上限",
+    "en": "Virtual wall torque limit"
+   },
+   "role": {
+    "zh": "虚拟墙输出力矩上限。",
+    "en": "Maximum torque the virtual wall can apply."
+   },
+   "hint": {
+    "zh": "设得太小墙力不足，设得再大也受 tau_max 限制。",
+    "en": "Too low makes the wall ineffective; larger values are still capped by tau_max."
+   },
+   "detail": {
+    "zh": "虚拟墙力矩限幅，单位 Nm，范围 0–50。",
+    "en": "Clamp on virtual wall torque in Nm, range 0–50."
+   }
+  },
+  {
+   "key": "gravity_scale",
+   "unit": "",
+   "lo": 0.0,
+   "hi": 20.0,
+   "decimals": 3,
+   "kind": "vec",
+   "item": 7,
+   "safety": false,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "重力前馈缩放",
+    "en": "Gravity feedforward scale"
+   },
+   "role": {
+    "zh": "逐关节重力补偿倍率。",
+    "en": "Per-joint gravity compensation multiplier."
+   },
+   "hint": {
+    "zh": "某轴到位发软或下垂时小幅提高；往上顶或过冲时降低。",
+    "en": "Raise slightly if the joint sags; lower it if the joint is pushed upward or overshoots."
+   },
+   "detail": {
+    "zh": "缩放该关节的重力补偿项，无量纲，范围 0–20，出厂为 1。优先用它做逐轴微调，不要直接改重力向量。",
+    "en": "Scales gravity compensation for this joint, dimensionless, range 0–20, factory 1. Prefer this for per-joint fine adjustment instead of editing the gravity vector."
+   }
+  },
+  {
+   "key": "inertia_scale",
+   "unit": "",
+   "lo": 0.0,
+   "hi": 20.0,
+   "decimals": 3,
+   "kind": "vec",
+   "item": 8,
+   "safety": false,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "惯量前馈缩放",
+    "en": "Inertia feedforward scale"
+   },
+   "role": {
+    "zh": "逐关节惯量与科氏力补偿倍率。",
+    "en": "Per-joint inertia and Coriolis compensation multiplier."
+   },
+   "hint": {
+    "zh": "大惯量轴在启停、换向时跟随吃力可适当提高；过大会过冲或起振。",
+    "en": "Raise slightly if a high-inertia joint lags during starts, stops or reversals; too high causes overshoot or vibration."
+   },
+   "detail": {
+    "zh": "缩放该关节的惯量与科氏力前馈，无量纲，范围 0–20，出厂为 1。",
+    "en": "Scales inertia and Coriolis feedforward for this joint, dimensionless, range 0–20, factory 1."
+   }
+  },
+  {
+   "key": "friction_v",
+   "unit": "Nm·s/rad",
+   "lo": 0.0,
+   "hi": 20.0,
+   "decimals": 4,
+   "kind": "vec",
+   "item": 9,
+   "safety": false,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "粘滞摩擦 (v2)",
+    "en": "Viscous friction (v2)"
+   },
+   "role": {
+    "zh": "第二代摩擦模型中的粘滞摩擦系数。",
+    "en": "Viscous friction coefficient in the v2 model."
+   },
+   "hint": {
+    "zh": "低速时持续发涩或一顿一顿可适当提高；过大会在过零时产生顿挫。",
+    "en": "Raise slightly if low-speed motion feels sticky or jerky; too high causes a jolt when crossing zero speed."
+   },
+   "detail": {
+    "zh": "粘滞摩擦力矩与期望速度成正比，单位 Nm·s/rad，范围 0–20。使用辨识得到的出厂值即可。",
+    "en": "Viscous friction torque is proportional to desired velocity. Units Nm·s/rad, range 0–20. The identified factory value is usually best."
+   }
+  },
+  {
+   "key": "friction_fc0",
+   "unit": "Nm",
+   "lo": 0.0,
+   "hi": 50.0,
+   "decimals": 4,
+   "kind": "vec",
+   "item": 10,
+   "safety": false,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "正向库仑摩擦 (v2)",
+    "en": "Positive Coulomb friction (v2)"
+   },
+   "role": {
+    "zh": "正向速度时的库仑摩擦幅值。",
+    "en": "Coulomb friction amplitude for positive velocity."
+   },
+   "hint": {
+    "zh": "正方向起步无力或爬行时可小幅提高；过大启停会出现顿挫。",
+    "en": "Raise slightly if motion in the positive direction creeps or struggles to start; too high causes a jolt on start and stop."
+   },
+   "detail": {
+    "zh": "速度大于 0 时的库仑摩擦，单位 Nm，范围 0–50，要求非负。",
+    "en": "Coulomb friction for positive velocity, in Nm, range 0–50, must be non-negative."
+   }
+  },
+  {
+   "key": "friction_fc1",
+   "unit": "Nm",
+   "lo": -50.0,
+   "hi": 0.0,
+   "decimals": 4,
+   "kind": "vec",
+   "item": 11,
+   "safety": false,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "反向库仑摩擦 (v2)",
+    "en": "Negative Coulomb friction (v2)"
+   },
+   "role": {
+    "zh": "反向速度时的库仑摩擦幅值（存为负值）。",
+    "en": "Coulomb friction amplitude for negative velocity (stored negative)."
+   },
+   "hint": {
+    "zh": "负方向起步无力或爬行时可小幅调整（更负）；必须 ≤ 0。",
+    "en": "Adjust slightly if motion in the negative direction creeps or struggles to start; must be ≤ 0."
+   },
+   "detail": {
+    "zh": "速度小于 0 时的库仑摩擦，单位 Nm，范围 -50–0，符号必须为负，否则会被固件拒绝。",
+    "en": "Coulomb friction for negative velocity, in Nm, range -50–0. Must be non-positive; positive values are rejected by the firmware."
+   }
+  },
+  {
+   "key": "kd_extra",
+   "unit": "Nm·s/rad",
+   "lo": 0.0,
+   "hi": 50.0,
+   "decimals": 3,
+   "kind": "vec",
+   "item": 15,
+   "safety": false,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "力矩域附加阻尼",
+    "en": "Extra torque-domain damping"
+   },
+   "role": {
+    "zh": "叠加在力矩指令上的附加阻尼，用于抑制起步振铃。",
+    "en": "Extra damping added to the torque command; suppresses ringing at motion start."
+   },
+   "hint": {
+    "zh": "腕部关节（J5–J7）必须保持 0。",
+    "en": "Keep at 0 on the wrist joints (J5–J7)."
+   },
+   "detail": {
+    "zh": "按速度误差额外输出阻尼力矩，单位 Nm·s/rad，范围 0–50，出厂 [6,6,6,6,0,0,0]。J7 惯量很小，非零值可能引发反向振荡，因此腕部必须为 0。",
+    "en": "Adds damping torque from velocity error, in Nm·s/rad, range 0–50, factory [6,6,6,6,0,0,0]. J7 has very low inertia and can oscillate with nonzero values, so keep the wrist joints at 0."
+   }
+  },
+  {
+   "key": "temp_warning_c",
+   "unit": "°C",
+   "lo": 60.0,
+   "hi": 120.0,
+   "decimals": 1,
+   "kind": "vec",
+   "item": 17,
+   "safety": true,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "温度告警阈值",
+    "en": "Temperature warning threshold"
+   },
+   "role": {
+    "zh": "电机温度告警阈值，单位 °C。",
+    "en": "Motor temperature warning threshold, in °C."
+   },
+   "hint": {
+    "zh": "默认 100 °C；调低更保守，但更容易告警。",
+    "en": "Default 100 °C; lower is more conservative but triggers sooner."
+   },
+   "detail": {
+    "zh": "当电机 MOS 或线圈温度超过该值并持续若干个控制周期后，该轴锁存告警。范围 60–120。",
+    "en": "Latches a warning on the joint when MOS or coil temperature stays above this value for the debounce count. Range 60–120."
+   }
+  },
+  {
+   "key": "temp_warning_cycles",
+   "unit": "ticks",
+   "lo": 2.0,
+   "hi": 50.0,
+   "decimals": 0,
+   "kind": "vec",
+   "item": 18,
+   "safety": true,
+   "integer": true,
+   "hiByJoint": null,
+   "label": {
+    "zh": "温度告警去抖",
+    "en": "Temperature warning debounce"
+   },
+   "role": {
+    "zh": "温度超限后触发告警所需的连续周期数。",
+    "en": "Consecutive over-temperature cycles before the warning latches."
+   },
+   "hint": {
+    "zh": "默认 5 个周期（约 17 ms）；调大可滤除瞬时尖峰。",
+    "en": "Default 5 cycles (about 17 ms); raise to filter spikes."
+   },
+   "detail": {
+    "zh": "连续超温达到该周期数才锁存温度告警，范围 2–50，必须为整数。",
+    "en": "The temperature warning latches after this many consecutive over-limit cycles. Range 2–50, integer."
+   }
+  },
+  {
+   "key": "fb_stable_frames",
+   "unit": "frames",
+   "lo": 4.0,
+   "hi": 50.0,
+   "decimals": 0,
+   "kind": "vec",
+   "item": 19,
+   "safety": true,
+   "integer": true,
+   "hiByJoint": null,
+   "label": {
+    "zh": "反馈稳定帧数",
+    "en": "Feedback settle frames"
+   },
+   "role": {
+    "zh": "启动或重连后忽略保护判据的帧数。",
+    "en": "Initial frames ignored by protection checks after enable or reconnect."
+   },
+   "hint": {
+    "zh": "默认 8 帧；调大延迟保护生效，调小更早进入保护。",
+    "en": "Default 8 frames; larger delays protection, smaller enables it sooner."
+   },
+   "detail": {
+    "zh": "使能或反馈恢复初期反馈可能不稳定；收满该帧数前不判位置越限、超速、跟随误差和电机错误。范围 4–50，必须为整数。",
+    "en": "Feedback can be unreliable right after enable or reconnect. Position, overspeed, tracking-error and motor-error checks are skipped until this many frames arrive. Range 4–50, integer."
+   }
+  },
+  {
+   "key": "pos_margin_rad",
+   "unit": "rad",
+   "lo": 0.0,
+   "hi": 0.2,
+   "decimals": 4,
+   "kind": "vec",
+   "item": 20,
+   "safety": true,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "位置包络余量",
+    "en": "Position envelope margin"
+   },
+   "role": {
+    "zh": "允许超出软限位的余量，单位 rad。",
+    "en": "Margin allowed beyond the soft limit, in rad."
+   },
+   "hint": {
+    "zh": "默认 0.05 rad；调大更宽容，但真实越限发现更晚。",
+    "en": "Default 0.05 rad; larger is more tolerant but detects real violations later."
+   },
+   "detail": {
+    "zh": "位置越限判据为软限位加减该余量，超出后先报警，连续若干周期后锁存。范围 0–0.2。",
+    "en": "The position check triggers beyond the soft limit ± this margin. It warns first and latches after the debounce count. Range 0–0.2."
+   }
+  },
+  {
+   "key": "pos_recover_band_rad",
+   "unit": "rad",
+   "lo": 0.05,
+   "hi": 0.5,
+   "decimals": 4,
+   "kind": "vec",
+   "item": 21,
+   "safety": true,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "可回程带",
+    "en": "Recovery band"
+   },
+   "role": {
+    "zh": "未使能时允许越界但不锁存的回程范围。",
+    "en": "Out-of-limit band tolerated while disabled without latching."
+   },
+   "hint": {
+    "zh": "默认 0.30 rad；该范围用于使能后把关节拉回限位内。",
+    "en": "Default 0.30 rad; lets enable bring the joint back inside the limit."
+   },
+   "detail": {
+    "zh": "未使能且越界幅度不超过该带时不锁存位置故障，使能后由参考位置限制将其带回；超过该带仍会锁存。范围 0.05–0.5。",
+    "en": "While disabled, a violation within this band does not latch and is corrected when enabled. Beyond it the fault latches. Range 0.05–0.5."
+   }
+  },
+  {
+   "key": "overspeed_factor",
+   "unit": "×vel_max",
+   "lo": 1.1,
+   "hi": 2.0,
+   "decimals": 3,
+   "kind": "vec",
+   "item": 22,
+   "safety": true,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "超速判据倍率",
+    "en": "Overspeed ratio"
+   },
+   "role": {
+    "zh": "超速阈值相对 vel_max 的倍数。",
+    "en": "Overspeed threshold as a multiple of vel_max."
+   },
+   "hint": {
+    "zh": "默认 1.5；调大更宽容，调小更容易触发超速保护。",
+    "en": "Default 1.5; higher is more tolerant, lower triggers protection sooner."
+   },
+   "detail": {
+    "zh": "速度超过 vel_max 乘以该系数并持续若干周期后锁存超速故障，范围 1.1–2.0。注意腕部关节速度量程有限，默认值下实际可能不会触发。",
+    "en": "Overspeed latches when speed exceeds vel_max times this factor for the debounce count. Range 1.1–2.0. Wrist joints have a limited speed measurement range, so the default may not trigger there."
+   }
+  },
+  {
+   "key": "pos_debounce_cycles",
+   "unit": "ticks",
+   "lo": 3.0,
+   "hi": 20.0,
+   "decimals": 0,
+   "kind": "vec",
+   "item": 23,
+   "safety": true,
+   "integer": true,
+   "hiByJoint": null,
+   "label": {
+    "zh": "位置越界去抖",
+    "en": "Position debounce"
+   },
+   "role": {
+    "zh": "位置越限后锁存所需的连续周期数。",
+    "en": "Consecutive out-of-limit cycles before latching."
+   },
+   "hint": {
+    "zh": "默认 5 拍；首拍仍会上报预警，只是锁存延后。",
+    "en": "Default 5 cycles; the first cycle still reports a warning, only the latch is delayed."
+   },
+   "detail": {
+    "zh": "位置越限锁存去抖计数，范围 3–20，必须为整数。",
+    "en": "Debounce count for latching a position violation. Range 3–20, integer."
+   }
+  },
+  {
+   "key": "overspeed_debounce_cycles",
+   "unit": "ticks",
+   "lo": 3.0,
+   "hi": 20.0,
+   "decimals": 0,
+   "kind": "vec",
+   "item": 24,
+   "safety": true,
+   "integer": true,
+   "hiByJoint": null,
+   "label": {
+    "zh": "超速去抖",
+    "en": "Overspeed debounce"
+   },
+   "role": {
+    "zh": "超速后锁存所需的连续周期数。",
+    "en": "Consecutive overspeed cycles before latching."
+   },
+   "hint": {
+    "zh": "默认 5 拍；用于滤除单帧速度尖峰。",
+    "en": "Default 5 cycles; filters single-frame speed spikes."
+   },
+   "detail": {
+    "zh": "超速锁存去抖计数，范围 3–20，必须为整数。持续超速仍会锁存。",
+    "en": "Debounce count for latching overspeed. Range 3–20, integer. Sustained overspeed still latches."
+   }
+  },
+  {
+   "key": "follow_debounce_cycles",
+   "unit": "ticks",
+   "lo": 2.0,
+   "hi": 20.0,
+   "decimals": 0,
+   "kind": "vec",
+   "item": 25,
+   "safety": true,
+   "integer": true,
+   "hiByJoint": null,
+   "label": {
+    "zh": "跟随误差去抖",
+    "en": "Tracking-error debounce"
+   },
+   "role": {
+    "zh": "跟随误差超限后锁存所需的连续周期数。",
+    "en": "Consecutive tracking-error cycles before latching."
+   },
+   "hint": {
+    "zh": "默认 5 拍；仅在位置类运动模式下生效。",
+    "en": "Default 5 cycles; applies to position-based motion modes only."
+   },
+   "detail": {
+    "zh": "跟随误差锁存去抖计数，范围 2–20，必须为整数。零重力与 joint_follow 模式不检查跟随误差。",
+    "en": "Debounce count for latching tracking error. Range 2–20, integer. Not checked in zero-gravity or joint_follow mode."
+   }
+  },
+  {
+   "key": "motor_err_debounce_cycles",
+   "unit": "ticks",
+   "lo": 5.0,
+   "hi": 50.0,
+   "decimals": 0,
+   "kind": "vec",
+   "item": 26,
+   "safety": true,
+   "integer": true,
+   "hiByJoint": null,
+   "label": {
+    "zh": "电机错误去抖",
+    "en": "Motor-error debounce"
+   },
+   "role": {
+    "zh": "电机报错后锁存所需的连续周期数。",
+    "en": "Consecutive motor-error cycles before latching."
+   },
+   "hint": {
+    "zh": "默认 20 拍（约 67 ms）；用于滤除使能切换瞬态。",
+    "en": "Default 20 cycles (about 67 ms); filters transients during enable switching."
+   },
+   "detail": {
+    "zh": "电机持续报错达到该周期数后锁存该轴；若异常出现在原本正常的轴，会升级为整臂保持。范围 5–50，必须为整数。",
+    "en": "Latches the joint after this many consecutive motor-error cycles. If the fault appears on a healthy joint, the whole arm enters fail-soft hold. Range 5–50, integer."
+   }
+  },
+  {
+   "key": "hold_kp_scale",
+   "unit": "×mit_kp",
+   "lo": 0.2,
+   "hi": 2.0,
+   "decimals": 3,
+   "kind": "vec",
+   "item": 27,
+   "safety": true,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "失能持位刚度倍率",
+    "en": "Fail-soft hold stiffness scale"
+   },
+   "role": {
+    "zh": "失能保持时刚度相对正常值的倍率。",
+    "en": "Hold stiffness relative to normal stiffness in fail-soft hold."
+   },
+   "hint": {
+    "zh": "默认 0.6；声明停靠姿态时为 1.0。",
+    "en": "Default 0.6; 1.0 when a park pose is declared."
+   },
+   "detail": {
+    "zh": "看门狗超时或断链后进入失能保持时的刚度倍率，范围 0.2–2.0。注意部分关节正常刚度已接近驱动上限，倍率过大会被驱动层静默限幅。",
+    "en": "Stiffness scale in fail-soft hold after watchdog timeout or link loss, range 0.2–2.0. Some joints already run near the drive's stiffness limit, so a large scale is silently clamped."
+   }
+  },
+  {
+   "key": "hold_kd_scale",
+   "unit": "×mit_kd",
+   "lo": 0.2,
+   "hi": 2.0,
+   "decimals": 3,
+   "kind": "vec",
+   "item": 28,
+   "safety": true,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "失能持位阻尼倍率",
+    "en": "Fail-soft hold damping scale"
+   },
+   "role": {
+    "zh": "失能保持时阻尼相对正常值的倍率。",
+    "en": "Hold damping relative to normal damping in fail-soft hold."
+   },
+   "hint": {
+    "zh": "默认 1.0；过大可能被驱动阻尼上限静默截断。",
+    "en": "Default 1.0; too large may be silently capped by the drive damping limit."
+   },
+   "detail": {
+    "zh": "看门狗超时或断链后进入失能保持时的阻尼倍率，范围 0.2–2.0。",
+    "en": "Damping scale in fail-soft hold after watchdog timeout or link loss, range 0.2–2.0."
+   }
+  },
+  {
+   "key": "zg_drag_kd",
+   "unit": "Nm·s/rad",
+   "lo": 0.01,
+   "hi": 1.0,
+   "decimals": 3,
+   "kind": "vec",
+   "item": 29,
+   "safety": true,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "零重力拖动阻尼",
+    "en": "Zero-g drag damping"
+   },
+   "role": {
+    "zh": "零重力拖动模式下的阻尼系数。",
+    "en": "Damping in zero-gravity drag mode."
+   },
+   "hint": {
+    "zh": "默认 0.1；太小拖动发飘，太大拖动发涩。",
+    "en": "Default 0.1; too low feels floaty, too high feels sticky."
+   },
+   "detail": {
+    "zh": "零重力模式不输出刚度，仅输出阻尼，范围 0.01–1.0。",
+    "en": "Damping applied in zero-gravity mode (stiffness is zero). Range 0.01–1.0."
+   }
+  },
+  {
+   "key": "following_error",
+   "unit": "rad",
+   "lo": 0.05,
+   "hi": 2.0,
+   "decimals": 4,
+   "kind": "vec",
+   "item": 30,
+   "safety": true,
+   "integer": false,
+   "hiByJoint": null,
+   "label": {
+    "zh": "跟随误差上限",
+    "en": "Tracking-error limit"
+   },
+   "role": {
+    "zh": "位置类运动模式下的跟随误差阈值，单位 rad。",
+    "en": "Tracking-error threshold in position-based motion modes, in rad."
+   },
+   "hint": {
+    "zh": "默认 2.0 仅作占位；量产前需按关节实测设置。",
+    "en": "Default 2.0 is a placeholder; set a measured value per joint before production."
+   },
+   "detail": {
+    "zh": "位置类模式下实际位置与参考位置之差超过该值并持续若干周期后锁存故障，范围 0.05–2.0。默认值过大，实际几乎不会触发，不能替代防堵转保护。",
+    "en": "Fault latches when commanded and actual position differ by more than this value for the debounce count. Range 0.05–2.0. The default is too large to trigger in practice and does not replace stall protection."
+   }
+  },
+  {
+   "key": "jf_vel_max",
+   "unit": "rad/s",
+   "lo": 0.1,
+   "hi": 20.944,
+   "decimals": 3,
+   "kind": "vec",
+   "item": 31,
+   "safety": true,
+   "integer": false,
+   "hiByJoint": [
+    6.283,
+    6.283,
+    5.864,
+    5.864,
+    20.944,
+    20.944,
+    20.944
+   ],
+   "label": {
+    "zh": "关节跟随速度上限",
+    "en": "Joint-follow speed limit"
+   },
+   "role": {
+    "zh": "joint_follow 会话中的速度上限，单位 rad/s。",
+    "en": "Speed cap in joint_follow sessions, in rad/s."
+   },
+   "hint": {
+    "zh": "默认等于该关节硬件上限；不影响普通运动。",
+    "en": "Defaults to the joint's hardware limit; does not affect normal motion."
+   },
+   "detail": {
+    "zh": "仅限制 joint_follow 会话的速度，范围 0.1 至该关节硬件上限。joint_follow 不检查位置和超速故障，调大意味着允许从臂跟随更快。",
+    "en": "Limits speed only in joint_follow sessions, from 0.1 up to the joint hardware limit. joint_follow skips position and overspeed checks, so a higher value lets the follower move faster."
+   }
+  }
+ ],
+ "globals": [
+  {
+   "key": "fric_db",
+   "unit": "rad",
+   "lo": 0.0001,
+   "hi": 0.5,
+   "decimals": 4,
+   "item": 1,
+   "subs": [
+    0
+   ],
+   "isArray": false,
+   "model": false,
+   "choices": null,
+   "safety": false,
+   "label": {
+    "zh": "摩擦死区",
+    "en": "Friction deadband"
+   },
+   "role": {
+    "zh": "v1 摩擦前馈的平滑带宽，单位 rad。",
+    "en": "Smoothing bandwidth for v1 friction feedforward, in rad."
+   },
+   "hint": {
+    "zh": "仅在摩擦模型为 v1 时生效；v2 模式下保持默认即可。",
+    "en": "Active only in friction model v1; keep the default under v2."
+   },
+   "detail": {
+    "zh": "范围 0.0001–0.5，出厂 0.02。值越小摩擦切换越陡，越大过渡越平滑。",
+    "en": "Range 0.0001–0.5, factory 0.02. Smaller values switch friction more sharply; larger values smooth the transition."
+   }
+  },
+  {
+   "key": "wall_margin",
+   "unit": "rad",
+   "lo": 0.0,
+   "hi": 0.5,
+   "decimals": 4,
+   "item": 2,
+   "subs": [
+    0
+   ],
+   "isArray": false,
+   "model": false,
+   "choices": null,
+   "safety": false,
+   "label": {
+    "zh": "虚拟墙提前角",
+    "en": "Virtual wall lead angle"
+   },
+   "role": {
+    "zh": "距离软限位多远开始产生墙力，单位 rad。",
+    "en": "Distance before the soft limit where the virtual wall engages, in rad."
+   },
+   "hint": {
+    "zh": "范围 0–0.5，出厂约 0.052 rad（约 3°）；仅在 WALL 使能时生效。",
+    "en": "Range 0–0.5, factory about 0.052 rad (3°); only active when WALL is enabled."
+   },
+   "detail": {
+    "zh": "虚拟墙的起始位置距软限位的角度，值越大墙越早介入。",
+    "en": "Offset from the soft limit at which the virtual wall starts acting. Larger values engage earlier."
+   }
+  },
+  {
+   "key": "friction_slew",
+   "unit": "Nm/s",
+   "lo": 0.0,
+   "hi": 500.0,
+   "decimals": 2,
+   "item": 3,
+   "subs": [
+    0
+   ],
+   "isArray": false,
+   "model": false,
+   "choices": null,
+   "safety": false,
+   "label": {
+    "zh": "摩擦变化率限",
+    "en": "Friction slew limit"
+   },
+   "role": {
+    "zh": "摩擦和墙力矩的最大变化速率，单位 Nm/s。",
+    "en": "Maximum rate of change of friction and wall torque, in Nm/s."
+   },
+   "hint": {
+    "zh": "出厂 60；0 表示输出保持不变。过小补偿滞后，过大则起不到平滑作用。",
+    "en": "Factory 60; 0 freezes the output. Too low lags, too high removes the smoothing."
+   },
+   "detail": {
+    "zh": "对摩擦和虚拟墙输出做一阶限幅，用于减小启停时的阶跃和异响，范围 0–500。",
+    "en": "First-order slew limit on friction and virtual wall output; reduces steps and noise at start and stop. Range 0–500."
+   }
+  },
+  {
+   "key": "friction_model",
+   "unit": "",
+   "lo": 0.0,
+   "hi": 2.0,
+   "decimals": 0,
+   "item": 7,
+   "subs": [
+    0
+   ],
+   "isArray": false,
+   "model": true,
+   "choices": null,
+   "safety": false,
+   "label": {
+    "zh": "摩擦模型",
+    "en": "Friction model"
+   },
+   "role": {
+    "zh": "选择使用的摩擦模型。",
+    "en": "Selects the friction model."
+   },
+   "hint": {
+    "zh": "出厂为 v2；切换到 v1 前需先调好 friction 和 fric_db。",
+    "en": "Factory is v2; set friction and fric_db first if switching to v1."
+   },
+   "detail": {
+    "zh": "1 为 v2 速度方向模型（使用 friction_v、friction_fc0、friction_fc1）；0 为 v1 误差方向模型（使用 friction、fric_db）。两种模型共用摩擦前馈使能位。",
+    "en": "1 selects v2 (velocity based: friction_v, friction_fc0, friction_fc1). 0 selects v1 (error based: friction, fric_db). Both share the friction feedforward enable bit."
+   }
+  },
+  {
+   "key": "fric_v2_eps",
+   "unit": "rad/s",
+   "lo": 0.001,
+   "hi": 0.5,
+   "decimals": 4,
+   "item": 8,
+   "subs": [
+    0
+   ],
+   "isArray": false,
+   "model": false,
+   "choices": null,
+   "safety": false,
+   "label": {
+    "zh": "v2 平滑带宽",
+    "en": "v2 smoothing bandwidth"
+   },
+   "role": {
+    "zh": "v2 摩擦前馈的平滑带宽，单位 rad/s。",
+    "en": "Smoothing bandwidth for v2 friction feedforward, in rad/s."
+   },
+   "hint": {
+    "zh": "通常保持出厂 0.02；需要更硬的切换时再小幅减小。",
+    "en": "Usually keep the factory 0.02; reduce slightly only if a sharper transition is needed."
+   },
+   "detail": {
+    "zh": "范围 0.001–0.5。值越小速度方向切换越陡，过大则摩擦补偿被削弱。",
+    "en": "Range 0.001–0.5. Smaller values switch faster with velocity direction; too large weakens friction compensation."
+   }
+  },
+  {
+   "key": "drag_db",
+   "unit": "rad/s",
+   "lo": 0.0,
+   "hi": 0.5,
+   "decimals": 4,
+   "item": 11,
+   "subs": [
+    0
+   ],
+   "isArray": false,
+   "model": false,
+   "choices": null,
+   "safety": false,
+   "label": {
+    "zh": "拖动库仑死区",
+    "en": "Drag Coulomb deadband"
+   },
+   "role": {
+    "zh": "零重力拖动模式下库仑摩擦的死区带宽，单位 rad/s。",
+    "en": "Deadband for Coulomb friction in zero-gravity drag mode, in rad/s."
+   },
+   "hint": {
+    "zh": "出厂 0 表示硬切换；零速抖动时再试 0.02 或 0.05。",
+    "en": "Factory 0 is a hard switch; try 0.02 or 0.05 if it buzzes at zero speed."
+   },
+   "detail": {
+    "zh": "范围 0–0.5。0 时只要速度不为零就输出满幅库仑补偿；非零值使补偿在零速附近平滑过渡。",
+    "en": "Range 0–0.5. At 0, full Coulomb compensation applies at any nonzero speed; nonzero values smooth the transition near zero speed."
+   }
+  },
+  {
+   "key": "wall_fw_kd",
+   "unit": "Nm·s/rad",
+   "lo": 0.0,
+   "hi": 5.0,
+   "decimals": 3,
+   "item": 17,
+   "subs": [
+    0
+   ],
+   "isArray": false,
+   "model": false,
+   "choices": null,
+   "safety": false,
+   "label": {
+    "zh": "墙区附加固件阻尼",
+    "en": "Firmware kd in wall zone"
+   },
+   "role": {
+    "zh": "进入虚拟墙区域时额外叠加到电机阻尼值上的量。",
+    "en": "Extra damping added to the motor's damping in the virtual wall zone."
+   },
+   "hint": {
+    "zh": "出厂 0.8；用于抑制手、工具和墙面耦合产生的振荡。",
+    "en": "Factory 0.8; suppresses oscillation from hand, tool and wall coupling."
+   },
+   "detail": {
+    "zh": "单位 Nm·s/rad，范围 0–5，叠加后不超过 5。仅在零重力模式的墙区生效。",
+    "en": "In Nm·s/rad, range 0–5, capped at 5 after adding. Active only in the virtual wall zone during zero-gravity mode."
+   }
+  },
+  {
+   "key": "hold_kp_gain",
+   "unit": "",
+   "lo": 0.0,
+   "hi": 5.0,
+   "decimals": 3,
+   "item": 18,
+   "subs": [
+    0
+   ],
+   "isArray": false,
+   "model": false,
+   "choices": null,
+   "safety": false,
+   "label": {
+    "zh": "到位增刚倍率",
+    "en": "On-target stiffness multiplier"
+   },
+   "role": {
+    "zh": "运动到位后保持刚度的放大倍数。",
+    "en": "Stiffness multiplier applied after a motion reaches target."
+   },
+   "hint": {
+    "zh": "出厂 2.0；到位后仍下垂就调大，过冲或抖动就调小。",
+    "en": "Factory 2.0; raise if the arm still sags at target, lower if it overshoots or vibrates."
+   },
+   "detail": {
+    "zh": "到位后 0.2 秒内把刚度渐变到设定值乘以本参数（上限 500），无量纲，范围 0–5。注意它与失能持位刚度倍率是两个不同的参数。",
+    "en": "Over 0.2 s after arrival, stiffness ramps to the configured value times this factor (capped at 500). Dimensionless, range 0–5. Distinct from the fail-soft hold stiffness scale."
+   }
+  },
+  {
+   "key": "watchdog_timeout_s",
+   "unit": "s",
+   "lo": 0.05,
+   "hi": 2.0,
+   "decimals": 3,
+   "item": 32,
+   "subs": [
+    0
+   ],
+   "isArray": false,
+   "model": false,
+   "choices": null,
+   "safety": true,
+   "label": {
+    "zh": "命令看门狗超时",
+    "en": "Command watchdog timeout"
+   },
+   "role": {
+    "zh": "无有效命令的超时时间，单位 s。",
+    "en": "Timeout with no valid command, in s."
+   },
+   "hint": {
+    "zh": "默认 0.10；调大能容忍更长停顿，但失控窗口也变长。",
+    "en": "Default 0.10; larger tolerates longer pauses but widens the window without control."
+   },
+   "detail": {
+    "zh": "超过该时间未收到有效命令，看门狗触发并进入失能保持，范围 0.05–2.0。上位机发送频率必须高于 1/该值。",
+    "en": "Watchdog triggers fail-soft hold if no valid command arrives within this time. Range 0.05–2.0. The host command rate must exceed 1/value."
+   }
+  },
+  {
+   "key": "fb_stale_s",
+   "unit": "s",
+   "lo": 0.08,
+   "hi": 0.5,
+   "decimals": 3,
+   "item": 33,
+   "subs": [
+    0
+   ],
+   "isArray": false,
+   "model": false,
+   "choices": null,
+   "safety": true,
+   "label": {
+    "zh": "反馈陈旧超时",
+    "en": "Feedback stale timeout"
+   },
+   "role": {
+    "zh": "反馈数据停止更新的超时时间，单位 s。",
+    "en": "Timeout for stale feedback, in s."
+   },
+   "hint": {
+    "zh": "默认 0.08；不建议低于出厂值，过小会误报。",
+    "en": "Default 0.08; do not go below the factory value, smaller values cause false alarms."
+   },
+   "detail": {
+    "zh": "超过该时间没有新反馈帧即报反馈陈旧，范围 0.08–0.5。单轴超时进入该轴失能保持，全轴超时触发急停。",
+    "en": "Reports stale feedback when no new frame arrives within this time. Range 0.08–0.5. A single joint triggers fail-soft hold on that joint; all joints trigger emergency stop."
+   }
+  },
+  {
+   "key": "status_rate_hz",
+   "unit": "Hz",
+   "lo": 100.0,
+   "hi": 300.0,
+   "decimals": 0,
+   "item": 34,
+   "subs": [
+    0
+   ],
+   "isArray": false,
+   "model": false,
+   "choices": [
+    100.0,
+    300.0
+   ],
+   "safety": true,
+   "label": {
+    "zh": "状态帧速率",
+    "en": "Status frame rate"
+   },
+   "role": {
+    "zh": "状态数据发送频率，单位 Hz。",
+    "en": "Status telemetry send rate in Hz."
+   },
+   "hint": {
+    "zh": "默认 100；新 SDK 或遥操作可设为 300。",
+    "en": "Default 100; 300 is available for newer SDKs or teleoperation."
+   },
+   "detail": {
+    "zh": "只接受 100 或 300。300 Hz 时数据量约 46 KB/s，需确认 USB 链路和主机能承受；保存后对该设备长期生效。",
+    "en": "Accepts 100 or 300 only. At 300 Hz the stream is about 46 KB/s; verify USB and host capacity. The setting stays in effect on the device once saved."
+   }
+  }
+ ],
+ "model": {
+  "bodyKeys": [
+   "m",
+   "cmx",
+   "cmy",
+   "cmz",
+   "ixx",
+   "ixy",
+   "ixz",
+   "iyy",
+   "iyz",
+   "izz"
+  ],
+  "bodyLabels": {
+   "zh": [
+    "质量(辨识基)",
+    "质心x(辨识基)",
+    "质心y(辨识基)",
+    "质心z(辨识基)",
+    "惯量ixx",
+    "惯量ixy",
+    "惯量ixz",
+    "惯量iyy",
+    "惯量iyz",
+    "惯量izz"
+   ],
+   "en": [
+    "Mass (identification basis)",
+    "CoM x (identification basis)",
+    "CoM y (identification basis)",
+    "CoM z (identification basis)",
+    "Inertia ixx",
+    "Inertia ixy",
+    "Inertia ixz",
+    "Inertia iyy",
+    "Inertia iyz",
+    "Inertia izz"
+   ]
+  },
+  "bodyDecimals": 8,
+  "nbody": 9,
+  "jmN": 7,
+  "absMax": 1000000.0,
+  "maskWritten": 766
+ }
+}
