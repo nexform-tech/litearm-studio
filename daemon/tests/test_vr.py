@@ -562,3 +562,44 @@ def test_vr_release_waits_for_bridge_processes_to_free_the_gripper_can() -> None
         assert daemon._vr_reserved is False
     finally:
         session.close()
+
+
+def test_vr_release_probes_gripper_service_when_bridge_is_unreachable() -> None:
+    """桥不可达时不能直接把夹爪 CAN 当已释放：桥崩溃后 gripper_server 可能还在监听。"""
+    listener = socket.socket()
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(4)
+    port = listener.getsockname()[1]
+    vr = StubVr(error=VrBridgeUnreachableError(
+        "tcp/127.0.0.1:7447", "process.stop", "会话还没开起来"))
+    session = Session(port_finder=lambda: None)
+    app = create_app(session, vr=vr)
+    daemon = app.state.daemon
+    try:
+        gripper = ownership.gripper_device("can0", 0x08)
+        daemon._vr_lease = daemon.ownership.claim(
+            ownership.VR, ownership.EXCLUSIVE, [gripper])
+        daemon._vr_reserved = True
+        vr.snapshot_map = {"armA": {
+            "processes": {"teleop": "stopped", "gripper_server": "running"},
+            "effector": {"kind": "gripper", "remote": f"127.0.0.1:{port}",
+                         "status": "running"},
+        }}
+
+        def close_later() -> None:
+            time.sleep(0.15)
+            listener.close()
+
+        closer = threading.Thread(target=close_later)
+        closer.start()
+        started = time.monotonic()
+        try:
+            assert daemon._vr_release_devices([gripper.id]) is True
+        finally:
+            closer.join()
+            listener.close()
+        assert time.monotonic() - started >= 0.1
+        assert daemon._vr_reserved is False
+    finally:
+        session.close()

@@ -765,6 +765,65 @@ class Daemon:
                 return False
         return True
 
+    def _vr_bridge_process_state_known(self) -> bool:
+        """快照里有没有受管的进程状态（旧桥或还没收到快照时没有）。"""
+        if self.vr is None:
+            return False
+        for snap in self.vr.snapshots().values():
+            if isinstance(snap, dict) and isinstance(snap.get("processes"), dict) \
+                    and snap["processes"]:
+                return True
+        return False
+
+    def _vr_gripper_service_endpoints(self) -> List[Tuple[str, int]]:
+        """夹爪服务（gripper_server）可能监听的 host:port；没写地址时用桥主机的默认 9003。
+
+        桥在别的机器时，快照里的 127.0.0.1 指的是桥那台主机，所以用 `vr.endpoint`
+        的主机名顶替。
+        """
+        if self.vr is None:
+            return []
+        bridge_host = ""
+        _, slash, hostport = str(getattr(self.vr, "endpoint", "") or "").partition("/")
+        if slash:
+            vhost = hostport.rpartition(":")[0].strip("[]")
+            if vhost and vhost not in ("127.0.0.1", "localhost", "::1"):
+                bridge_host = vhost
+        endpoints: List[Tuple[str, int]] = []
+        for snap in self.vr.snapshots().values():
+            effector = snap.get("effector") if isinstance(snap, dict) else None
+            if not isinstance(effector, dict):
+                continue
+            kind = str(effector.get("kind") or "")
+            if kind and kind != "gripper":
+                continue
+            host, port = bridge_host or "127.0.0.1", 9003
+            remote = effector.get("remote")
+            if isinstance(remote, str) and remote.strip():
+                rhost, sep, port_text = remote.strip().rpartition(":")
+                if sep and port_text.isdigit():
+                    host = rhost.strip().strip("[]") or "127.0.0.1"
+                    if host in ("127.0.0.1", "localhost", "::1") and bridge_host:
+                        host = bridge_host
+                    port = int(port_text)
+            if (host, port) not in endpoints:
+                endpoints.append((host, port))
+        return endpoints or [(bridge_host or "127.0.0.1", 9003)]
+
+    def _vr_gripper_service_reachable(self) -> bool:
+        """夹爪服务是否还在监听 —— 在监听就说明它可能仍占着夹爪 CAN。
+
+        桥不可达时拿不到它托管的进程状态，CAN raw socket 又没有内核级独占、探不到
+        占用，只能按端点探活：9003 还在应答就说明 `gripper_server` 还活着，不能放。
+        """
+        for endpoint in self._vr_gripper_service_endpoints():
+            try:
+                with socket.create_connection(endpoint, timeout=0.25):
+                    return True
+            except OSError:
+                continue
+        return False
+
     def _vr_release_devices(self, devices: Sequence[str]) -> bool:
         """停掉桥托管的进程并等它们真正放下串口 / CAN; 返回设备是否已释放。"""
         bridge_unreachable = False
@@ -781,7 +840,7 @@ class Daemon:
                     self.vr.execute("vr.stop_processes", {"processes": names})
                 except VrBridgeUnreachableError:
                     bridge_unreachable = True
-                    log.info("释放 VR 设备时桥不可达 (设备应已释放)")
+                    log.info("释放 VR 设备时桥不可达 (按夹爪服务探活判断 CAN 是否已释放)")
                 except Exception:  # noqa: BLE001 - 停进程失败仍以设备可开为准
                     log.warning("停止 VR 桥托管的进程失败", exc_info=True)
         addresses: List[str] = []
@@ -802,8 +861,14 @@ class Daemon:
         deadline = time.monotonic() + ownership.CLOSE_TIMEOUT_S
         while time.monotonic() < deadline:
             serial_ready = all(_serial_claimable(addr) for addr in addresses)
-            can_ready = (not needs_can or bridge_unreachable
-                         or self._vr_bridge_processes_stopped())
+            if not needs_can:
+                can_ready = True
+            elif bridge_unreachable or not self._vr_bridge_process_state_known():
+                # 桥不可达时不能假设它托管的 gripper_server 也停了: 桥崩溃后子进程
+                # 可能还活在自己进程组里占着 CAN，探到服务还在监听就继续等。
+                can_ready = not self._vr_gripper_service_reachable()
+            else:
+                can_ready = self._vr_bridge_processes_stopped()
             if serial_ready and can_ready:
                 self._vr_reserved = False
                 return True
