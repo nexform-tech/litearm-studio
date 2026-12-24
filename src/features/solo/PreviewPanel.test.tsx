@@ -67,7 +67,7 @@ describe('PreviewPanel toolbar', () => {
     await screen.findByTestId('robot-viewport')
 
     for (const key of ['focus', 'topView', 'expand'] as const) {
-      const label = i18n.t(`solo:preview.${key}`)
+      const label = i18n.t(`common:preview.${key}`)
       const button = screen.getByRole('button', { name: label })
       expect(button.getAttribute('title')).toBe(label)
     }
@@ -80,14 +80,14 @@ describe('PreviewPanel toolbar', () => {
     expect(viewportProps.current.showAxes).toBe(true)
     expect(viewportProps.current.axesMode).toBe('base')
 
-    fireEvent.click(screen.getByRole('radio', { name: i18n.t('solo:preview.jointAxes') }))
+    fireEvent.click(screen.getByRole('radio', { name: i18n.t('common:preview.jointAxes') }))
     expect(viewportProps.current.showAxes).toBe(true)
     expect(viewportProps.current.axesMode).toBe('joint')
 
-    fireEvent.click(screen.getByRole('radio', { name: i18n.t('solo:preview.axesOff') }))
+    fireEvent.click(screen.getByRole('radio', { name: i18n.t('common:preview.axesOff') }))
     expect(viewportProps.current.showAxes).toBe(false)
 
-    fireEvent.click(screen.getByRole('radio', { name: i18n.t('solo:preview.baseAxes') }))
+    fireEvent.click(screen.getByRole('radio', { name: i18n.t('common:preview.baseAxes') }))
     expect(viewportProps.current.showAxes).toBe(true)
     expect(viewportProps.current.axesMode).toBe('base')
   })
@@ -99,7 +99,7 @@ describe('PreviewPanel toolbar', () => {
     expect(viewportProps.current.showAxes).toBe(true)
     expect(viewportProps.current.axesMode).toBe('joint')
 
-    fireEvent.click(screen.getByRole('radio', { name: i18n.t('solo:preview.axesOff') }))
+    fireEvent.click(screen.getByRole('radio', { name: i18n.t('common:preview.axesOff') }))
     expect(viewportProps.current.showAxes).toBe(false)
     expect(window.localStorage.getItem(PREVIEW_AXES_STORAGE_KEY)).toBe('off')
     first.unmount()

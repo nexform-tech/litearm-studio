@@ -5,7 +5,17 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import URDFLoader from 'urdf-loader'
 import type { URDFJoint, URDFRobot } from 'urdf-loader'
 import { defaultPreviewView, fitFrameDistance } from './previewCamera'
-import { END_EFFECTOR_LINK, JOINT_NAMES, MODEL_URL, WORKING_PATH } from './robotModel'
+import {
+  SINGLE_ARM_MODEL,
+  type RobotChain,
+  type RobotModel,
+} from './robotModel'
+
+/** 按 `chain` 找一条链；`chain` 省略或对不上时退回第一条（单臂模型就是唯一那条）。 */
+function chainOf(model: RobotModel, chain?: string): RobotChain {
+  if (chain === undefined) return model.chains[0]
+  return model.chains.find((entry) => entry.id === chain) ?? model.chains[0]
+}
 
 
 export interface RobotViewportHandle {
@@ -15,11 +25,18 @@ export interface RobotViewportHandle {
   focus: () => void
   /** 切换到俯视角度 */
   topView: () => void
-  /** 设置关节角度（单位：弧度，顺序与 joint1..joint7 一致） */
-  setJointPositions: (angles: number[]) => void
+  /**
+   * 设置关节角度（弧度，顺序与那条链的 `joints` 一致）。
+   *
+   * `chain` 省略时取模型的**第一条链**：单臂模型只有一条，调用方不必知道这件事；
+   * 双臂模型有两条，就得按链点名（见 `RobotChain.id`）。
+   */
+  setJointPositions: (angles: number[], chain?: string) => void
 }
 
 interface RobotViewportProps {
+  /** 加载哪一份模型；省略就是机械臂自己那份（见 `robotModel.ts`）。 */
+  model?: RobotModel
   /** 是否显示坐标轴辅助线 */
   showAxes?: boolean
   /** `base` = 基座 + 末端 XYZ；`joint` = J1–J7 各自的转轴与正负方向。 */
@@ -187,17 +204,18 @@ const disposeSceneResources = (root: THREE.Object3D) => {
   })
 }
 
-const findBaseLink = (object: THREE.Object3D): THREE.Object3D | null =>
-  (object as URDFRobot).links?.['base_link'] ?? object.getObjectByName('base_link') ?? null
+const findBaseLink = (object: THREE.Object3D, baseLink: string): THREE.Object3D | null =>
+  (object as URDFRobot).links?.[baseLink] ?? object.getObjectByName(baseLink) ?? null
 
 /**
  * 接触阴影贴着底座放：`frameRobot` 按整臂包围盒中心居中，姿态伸展后
  * `base_link` 的世界位置会离开场景原点；阴影若固定在原点就不再位于底座下方。
  * 只取底座的 x/z，y 仍贴着地面。
  */
-const placeContactShadow = (object: THREE.Object3D, shadow: THREE.Object3D) => {
+const placeContactShadow = (object: THREE.Object3D, shadow: THREE.Object3D,
+  baseLink = 'base_link') => {
   object.updateMatrixWorld(true)
-  const base = findBaseLink(object) ?? object
+  const base = findBaseLink(object, baseLink) ?? object
   const world = base.getWorldPosition(new THREE.Vector3())
   shadow.position.x = world.x
   shadow.position.z = world.z
@@ -220,6 +238,7 @@ const frameRobot = (
   camera: THREE.PerspectiveCamera | null,
   controls: OrbitControls | null,
   contactShadow?: THREE.Object3D | null,
+  baseLink = 'base_link',
 ) => {
   if (!camera || !controls) return
   // 网格是异步挂进场景的，此时 matrixWorld 可能还是旧值；先强制刷新整条
@@ -230,7 +249,7 @@ const frameRobot = (
 
   const size = box.getSize(new THREE.Vector3())
   const center = box.getCenter(new THREE.Vector3())
-  const base = findBaseLink(object)
+  const base = findBaseLink(object, baseLink)
   const baseBox = base ? getModelBox(base) : null
   const groundY = baseBox && !baseBox.isEmpty() ? baseBox.min.y : box.min.y
 
@@ -238,7 +257,7 @@ const frameRobot = (
   object.position.z -= center.z
   object.position.y -= groundY
   // 平移之后底座的 world position 才定下来，阴影必须跟着它。
-  if (contactShadow) placeContactShadow(object, contactShadow)
+  if (contactShadow) placeContactShadow(object, contactShadow, baseLink)
 
   // 底座贴地后，下垂的机械臂可能落到地面以下；包络下沿要如实告诉取景计算，
   // 否则相机会按 [0, size.y] 取景，把地面以下的部分切出画面。
@@ -257,7 +276,7 @@ const frameRobot = (
 }
 
 export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>(function RobotViewport(
-  { showAxes = true, axesMode = 'base', paused = false, className },
+  { model = SINGLE_ARM_MODEL, showAxes = true, axesMode = 'base', paused = false, className },
   ref,
 ) {
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -274,7 +293,7 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
   const controlsRef = useRef<OrbitControls | null>(null)
   const robotRef = useRef<URDFRobot | null>(null)
   const baseAxesRef = useRef<THREE.Group | null>(null)
-  const endEffectorAxesRef = useRef<THREE.Group | null>(null)
+  const endEffectorAxesRef = useRef<THREE.Group[]>([])
   const jointAxesRef = useRef<THREE.Group[]>([])
   const groundPlaneRef = useRef<THREE.Mesh | null>(null)
   const contactShadowRef = useRef<THREE.Mesh | null>(null)
@@ -302,7 +321,7 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
   useEffect(() => {
     const baseVisible = showAxes && axesMode === 'base'
     if (baseAxesRef.current) baseAxesRef.current.visible = baseVisible
-    if (endEffectorAxesRef.current) endEffectorAxesRef.current.visible = baseVisible
+    for (const group of endEffectorAxesRef.current) group.visible = baseVisible
     for (const group of jointAxesRef.current) {
       group.visible = showAxes && axesMode === 'joint'
     }
@@ -313,12 +332,14 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
     refresh: () => {
       const robot = robotRef.current
       if (!robot) return
-      frameRobot(robot, cameraRef.current, controlsRef.current, contactShadowRef.current)
+      frameRobot(robot, cameraRef.current, controlsRef.current,
+        contactShadowRef.current, model.baseLink)
     },
     focus: () => {
       const robot = robotRef.current
       if (!robot) return
-      frameRobot(robot, cameraRef.current, controlsRef.current, contactShadowRef.current)
+      frameRobot(robot, cameraRef.current, controlsRef.current,
+        contactShadowRef.current, model.baseLink)
     },
     topView: () => {
       const camera = cameraRef.current
@@ -329,11 +350,11 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
       controls.target.set(0, 0, 0)
       controls.update()
     },
-    setJointPositions: (angles: number[]) => {
+    setJointPositions: (angles: number[], chain?: string) => {
       const robot = robotRef.current
       if (!robot) return
       let changed = false
-      JOINT_NAMES.forEach((name, i) => {
+      chainOf(model, chain).joints.forEach((name, i) => {
         const joint = robot.joints?.[name]
         if (joint && typeof angles[i] === 'number') {
           // `setJointValue` 自己会判"角度没变"并返回 false。机械臂静止时 50Hz
@@ -608,7 +629,8 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
     }
 
     const addBaseAxes = (root: THREE.Object3D) => {
-      const target = (root as URDFRobot).links?.['base_link'] ?? root.getObjectByName('base_link') ?? root
+      const target = (root as URDFRobot).links?.[model.baseLink]
+        ?? root.getObjectByName(model.baseLink) ?? root
       if (!target || target.getObjectByName('__base_axes')) return
       const group = createLabeledAxes(0.12, '__base_axes')
       group.visible = showAxesRef.current && axesModeRef.current === 'base'
@@ -616,18 +638,23 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
       target.add(group)
     }
 
+    /** 每条链各挂一副末端坐标轴：双臂模型两组都画，单臂就是那一副。 */
     const addEndEffectorAxes = (root: URDFRobot) => {
-      const target = root.links?.[END_EFFECTOR_LINK] ?? root.getObjectByName(END_EFFECTOR_LINK)
-      if (!target || target.getObjectByName('__end_effector_axes')) return
-      const group = createLabeledAxes(0.08, '__end_effector_axes')
-      group.visible = showAxesRef.current && axesModeRef.current === 'base'
-      endEffectorAxesRef.current = group
-      target.add(group)
+      endEffectorAxesRef.current = []
+      for (const chain of model.chains) {
+        const target = root.links?.[chain.endEffector] ?? root.getObjectByName(chain.endEffector)
+        if (!target || target.getObjectByName('__end_effector_axes')) continue
+        const group = createLabeledAxes(0.08, '__end_effector_axes')
+        group.visible = showAxesRef.current && axesModeRef.current === 'base'
+        endEffectorAxesRef.current.push(group)
+        target.add(group)
+      }
     }
 
     /** 每个关节的转轴画成双向箭头，两端标 `J{n}+` / `J{n}−`；挂在关节上随姿态旋转。 */
     const addJointAxes = (root: URDFRobot) => {
-      JOINT_NAMES.forEach((name, i) => {
+      const jointNames = model.chains.flatMap((chain) => chain.joints)
+      jointNames.forEach((name, i) => {
         const joint = root.joints?.[name] as URDFJoint | undefined
         if (!joint || joint.jointType === 'fixed' || joint.getObjectByName('__joint_axes')) return
         const axis = joint.axis?.clone()
@@ -703,7 +730,7 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
     const frame = () => {
       const robot = robotRef.current
       if (!robot) return
-      frameRobot(robot, camera, controls, contactShadow)
+      frameRobot(robot, camera, controls, contactShadow, model.baseLink)
       scheduleRender()
     }
     const clearWatchdog = () => {
@@ -773,7 +800,7 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
       group.add(base)
       group.add(arm)
       group.rotation.x = -Math.PI / 2
-      frameRobot(group, camera, controls, contactShadow)
+      frameRobot(group, camera, controls, contactShadow, model.baseLink)
       addBaseAxes(group)
       scene.add(group)
       framed = true
@@ -787,8 +814,8 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
     // 每个网格都解析成 null (urdf-loader 只留一句 `not found in provided package
     // list`), 画面上只剩地面与底座坐标轴, 看着像"模型坏了" (issue #150)。
     // 这里只可能加载打包进来的那一份模型, 所以任何包名都指向它所在的目录即可。
-    loader.packages = () => WORKING_PATH.replace(/\/$/, '')
-    loader.workingPath = WORKING_PATH
+    loader.packages = () => model.workingPath.replace(/\/$/, '')
+    loader.workingPath = model.workingPath
     // 每个网格自己记账（见上方注释）：不依赖 LoadingManager 的 item 事件，
     // 同 URL 的并发请求被 FileLoader 合并时也不会漏掉渲染帧或提前取景。
     const loadMesh = loader.loadMeshCb
@@ -797,7 +824,8 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
       if (disposed) return
       meshesStarted += 1
       pending.add(path)
-      const cached = meshGeometryCache.get(path)
+      const cacheKey = `${model.workingPath}|${path}`
+      const cached = meshGeometryCache.get(cacheKey)
       if (cached) {
         // 几何体模板命中：同步建网格并挂上，不走网络、不重新解析 STL。
         pending.delete(path)
@@ -823,7 +851,7 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
           const mesh = obj as THREE.Mesh
           if (mesh.isMesh && mesh.geometry) {
             // 模板单独 clone 一份，原几何体随当前场景在卸载时正常释放。
-            meshGeometryCache.set(path, mesh.geometry.clone())
+            meshGeometryCache.set(cacheKey, mesh.geometry.clone())
           }
           tuneMaterials(obj)
         }
@@ -833,7 +861,7 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
         if (urdfLoaded && meshesFinished === meshesStarted) finalize()
       })
     }
-    loader.load(MODEL_URL, onModelLoad, undefined, onModelError)
+    loader.load(model.url, onModelLoad, undefined, onModelError)
 
     scheduleRender()
 
@@ -891,10 +919,10 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
       controlsRef.current = null
       robotRef.current = null
       baseAxesRef.current = null
-      endEffectorAxesRef.current = null
+      endEffectorAxesRef.current = []
       contactShadowRef.current = null
     }
-  }, [])
+  }, [model])
 
   if (webglError) {
     return (

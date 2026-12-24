@@ -14,11 +14,13 @@ from pathlib import Path
 from typing import List, Optional
 
 from . import __version__, activation, fatal, netports, obs, updates
+from .bridge import BridgeManager, BridgeStatus, keep_requested
 from .instance import find_running, focus as focus_running
 from .obs import handlers as obs_handlers
 from .obs import schema as obs_schema
 from .server import HTTP_PORT_TRIES, _is_loopback, serve
 from .session import Session
+from .vr import DEFAULT_ENDPOINT as VR_DEFAULT_ENDPOINT, FakeVrSession, VrSession
 from .window import WindowUnavailable
 
 
@@ -124,6 +126,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--log-stdout", action="store_true",
                    help="把同样的 JSONL 记录也写到 stderr —— 前台运行或交给 "
                         "Fluent Bit / 容器运行时采集时用; 不改变文件行为")
+    p.add_argument("--no-vr", action="store_true",
+                   help="不起 VR 通道 (默认会连 litearm-vr-bridge 的 zenoh 端点;"
+                        " --fake 下是本地假件, 不连桥)")
+    p.add_argument("--vr-endpoint", default=None, metavar="tcp/HOST:PORT",
+                   help=f"VR 桥的 zenoh 端点 (默认 {VR_DEFAULT_ENDPOINT}; --fake 下无意义)")
+    p.add_argument("--no-bridge", action="store_true",
+                   help="不起/不停 litearm-vr-bridge (默认启动时拉起已安装的桥、退出时"
+                        "只停本次自己拉起的那一份; 已在运行的桥不归本程序管)")
+    p.add_argument("--keep-bridge", action="store_true",
+                   help="退出时保留 VR 桥 (等价环境变量 LITEARM_KEEP_BRIDGE=1)")
+    p.add_argument("--bridge-cmd", default=os.environ.get("LITEARM_VR_BRIDGE_CMD"),
+                   metavar="CMD",
+                   help="用这条命令启动桥 (默认走 systemd 用户级单元 litearm-vr-bridge;"
+                        " 也可用环境变量 LITEARM_VR_BRIDGE_CMD)")
     return p
 
 
@@ -141,6 +157,7 @@ _SESSION_SHAPING = (
     "no_gripper", "can_channel", "no_can_setup", "activation_url", "allow_origin",
     "update_base_url", "no_update_check", "update_allow_insecure",
     "bridge_port", "teleop_arm_port", "teleop_gripper_port",
+    "no_vr", "vr_endpoint", "no_bridge", "keep_bridge", "bridge_cmd",
 )
 
 
@@ -173,6 +190,91 @@ def _reuse_the_running_instance(args: argparse.Namespace,
     else:
         print(f"[litearm-studio-daemon] 它没有窗口可抬起 (无界面运行?); 界面在 {url}")
     return 0
+
+
+def _normalize_port(value: Optional[str]) -> Optional[str]:
+    """空字符串 / 纯空白 = 没给 (`None`); 其它原样返回。"""
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+#: 视为"本机"的端点主机 (连接远端桥时不管理本地桥)。
+_LOOPBACK_HOSTS = frozenset({"", "127.0.0.1", "localhost", "::1", "0.0.0.0"})
+
+
+def _endpoint_is_remote(endpoint: Optional[str]) -> bool:
+    """`tcp/HOST:PORT` 中的 HOST 是否不在本机环回。"""
+    if not endpoint:
+        return False
+    text = str(endpoint).strip()
+    if "/" in text:
+        text = text.split("/", 1)[1]
+    host, sep, _ = text.rpartition(":")
+    if not sep:
+        host = text
+    host = host.strip().strip("[]").lower()
+    return host not in _LOOPBACK_HOSTS
+
+
+def _build_bridge_manager(args: argparse.Namespace) -> Optional[BridgeManager]:
+    """按本次启动形状决定要不要管理 VR 桥。"""
+    if args.fake or args.no_vr or args.no_bridge:
+        return None
+    if args.port:
+        logging.getLogger("litearm_studio_daemon").warning(
+            "已指定 --port %s: 本进程要独占机械臂串口, 与 VR 遥操互斥; "
+            "本次不拉起 litearm-vr-bridge", args.port)
+        return None
+    if _endpoint_is_remote(getattr(args, "vr_endpoint", None)):
+        logging.getLogger("litearm_studio_daemon").info(
+            "VR 桥在远端 (%s): 本进程不管理本地桥, 也不让出本地串口",
+            args.vr_endpoint)
+        return None
+    return BridgeManager(command=args.bridge_cmd,
+                         keep=args.keep_bridge or keep_requested(),
+                         port=getattr(args, "bridge_port", None))
+
+
+def _bridge_status(args: argparse.Namespace,
+                   bridge: Optional[BridgeManager]) -> dict:
+    """把"这次为什么没有/没有可用的桥"交给页面。"""
+    if bridge is not None:
+        status = getattr(bridge, "status", None)
+        return status.as_dict() if status is not None else {"state": "unknown"}
+    if args.no_vr:
+        return BridgeStatus("vr_disabled").as_dict()
+    if args.fake:
+        return BridgeStatus("fake").as_dict()
+    if args.no_bridge:
+        return BridgeStatus("not_managed").as_dict()
+    if args.port:
+        return BridgeStatus("console_owns_serial", mode="console",
+                            port=args.port).as_dict()
+    if _endpoint_is_remote(getattr(args, "vr_endpoint", None)):
+        return BridgeStatus("remote", mode="remote",
+                            endpoint=args.vr_endpoint).as_dict()
+    return BridgeStatus("unknown").as_dict()
+
+
+def build_vr_session(args: argparse.Namespace):
+    """起 VR 通道；没有 zenoh 时返回 ``None``（缺席，不是坏掉）。"""
+    if args.no_vr:
+        return None
+    if args.fake:
+        session = FakeVrSession()
+        session.start()
+        return session
+    try:
+        import zenoh  # noqa: F401 - 只问一句"这个构建有没有它"
+    except ImportError:
+        logging.getLogger("litearm_studio_daemon").warning(
+            "没有 zenoh（eclipse-zenoh），本次不提供 VR 通道")
+        return None
+    session = VrSession(endpoint=args.vr_endpoint or VR_DEFAULT_ENDPOINT)
+    session.start()
+    return session
 
 
 def build_gripper_session(args: argparse.Namespace):
@@ -226,6 +328,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     fatal.ensure_streams()
     parser = build_parser()
     args = parser.parse_args(argv)
+    args.port = _normalize_port(args.port)
     if args.apply_update:
         # ⚠ 必须在 `obs.configure` / 窗口 / 会话之前返回: helper 不启动任何服务,
         #   只等父进程退出、替换/重启, 然后把退出码交给调用者。它自己的日志写在
@@ -269,12 +372,26 @@ def main(argv: Optional[List[str]] = None) -> int:
     reused = _reuse_the_running_instance(args, defaults)
     if reused is not None:
         return reused
-    session = Session(port=args.port, fake=args.fake,
-                      fake_activated=args.fake_activated,
-                      reconnect=not args.no_reconnect,
-                      activation_url=args.activation_url)
-    gripper = build_gripper_session(args)
+    bridge = _build_bridge_manager(args)
+    vr_owns_serial = False
     try:
+        if bridge is not None:
+            if bridge.start():
+                vr_owns_serial = True
+                print("[litearm-studio-daemon] VR 桥可用: 机械臂串口归桥的 follow, "
+                      "手动连接需要显式接管")
+                obs.info(obs.DAEMON_STARTED,
+                         body="VR 桥模式: 机械臂串口预留给桥",
+                         fields={"reason": "vr_bridge_owns_serial"})
+            else:
+                logging.getLogger("litearm_studio_daemon").warning(
+                    "VR 桥不可用或未就绪: 本进程按普通模式连接机械臂")
+        session = Session(port=args.port, fake=args.fake,
+                          fake_activated=args.fake_activated,
+                          reconnect=not args.no_reconnect,
+                          activation_url=args.activation_url)
+        gripper = build_gripper_session(args)
+        vr_session = build_vr_session(args)
         asyncio.run(serve(session, gripper=gripper, host=args.host,
                           http_port=args.http_port, ui_dir=args.ui_dir,
                           open_browser=not args.no_open,
@@ -284,7 +401,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                           update_allow_insecure=args.update_allow_insecure,
                           bridge_port=args.bridge_port,
                           teleop_arm_port=args.teleop_arm_port,
-                          teleop_gripper_port=args.teleop_gripper_port))
+                          teleop_gripper_port=args.teleop_gripper_port,
+                          vr=vr_session,
+                          bridge_status=_bridge_status(args, bridge),
+                          vr_owns_serial=vr_owns_serial))
     except WindowUnavailable as exc:
         # ⚠ **不静默退回无界面**: 那正是"操作员以为程序关了、进程还握着串口"这个缺陷的
         # 形状。没有界面就说清楚为什么, 并且告诉他怎么显式地无界面运行。
@@ -297,6 +417,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     except KeyboardInterrupt:
         return 0
     finally:
+        # 先收桥再刷日志: "桥停了"这条记录要落进文件。只停本次自己拉起的。
+        if bridge is not None:
+            bridge.stop()
         # 进程退出前把缓冲刷出去: 少了这一步, 最后几条 (往往是"为什么退出") 会丢。
         obs.flush()
         obs.shutdown()

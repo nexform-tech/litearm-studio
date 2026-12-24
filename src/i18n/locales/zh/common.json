@@ -270,6 +270,19 @@
     "trajectoryReplayFailed": "轨迹回放失败：{{message}}",
     "mustDisableFirst": "该操作要求机械臂处于失能状态：请先按「失能」，再重试"
   },
+  "preview": {
+    "axes": "坐标系",
+    "baseAxes": "基座",
+    "baseAxesTitle": "显示基座坐标系",
+    "jointAxes": "关节",
+    "jointAxesTitle": "显示关节坐标系",
+    "axesOff": "关",
+    "axesOffTitle": "隐藏坐标系",
+    "focus": "聚焦",
+    "topView": "俯视",
+    "expand": "放大",
+    "loading": "3D 模型加载中…"
+  },
   "currentTime": "当前时间",
   "zero_gravity": "零重力"
 }

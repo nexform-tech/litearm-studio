@@ -45,9 +45,10 @@ from starlette.responses import Response
 from starlette.types import Scope
 
 from . import (__version__, display_settings_store, logread, netports, obs,
-               ownership, ready_pose_store, trajectory_store, ui_language, updates,
-               waypoint_store, window)
-from .errors import UpdateInProgressError, UpdateRequiredError, error_to_dict
+               ownership, ports, ready_pose_store, trajectory_store, ui_language,
+               updates, waypoint_store, window)
+from .errors import (UpdateInProgressError, UpdateRequiredError,
+                     VrBridgeUnreachableError, error_to_dict)
 from .statemap import jsonable
 from .session import (ENERGY_DOWN_COMMANDS, READ_COMMANDS, TAKEOVER_COMMANDS,
                       Session, is_gripper_command, joint_move_timeout_s)
@@ -82,6 +83,17 @@ MOVE_PATH_COMMAND_TIMEOUT_S = 180.0
 #: 预算按行程与倍率计算 (低速就绪姿态/回零可以远超 60s), 传输层必须先等到那条
 #: 预算结束, 否则界面会先收到 `CommandTimeoutError` 而机械臂还在正常运动。
 COMMAND_TIMEOUT_HEADROOM_S = 15.0
+
+#: 会**改变串口归属**的 VR 动作：`teleop_start` 把臂交给桥那边的 follow，`stop`/`estop`
+#: 把它还回来。
+VR_LINK_METHODS = frozenset({"vr.teleop_start", "vr.teleop_stop", "vr.estop"})
+
+#: `vr.*` 动作的应答上限。**跟着桥走**：桥的 `ZENOH_REPLY_TIMEOUT_S` 默认 20s
+#: （冷启动 `teleop.start` 要等端口 + 等上游，十几秒），这边别比它小。
+VR_ACTION_TIMEOUT_S = 32.0
+
+#: 多久重播一次 `vr_conn`（VR 通道的连接态 + 认到几条臂）。
+VR_CONN_INTERVAL_S = 2.0
 
 
 def command_timeout_s(method: str, params: Optional[dict] = None,
@@ -297,6 +309,42 @@ def ownership_frame(snapshot: Optional[dict] = None) -> dict:
     return {"t": "ownership", **body}
 
 
+def _serial_claimable(device: str) -> bool:
+    """串口现在能不能被独占打开 (桥的进程是否已经放开它)。"""
+    if os.name != "posix":
+        return True
+    try:
+        import fcntl
+    except ImportError:                                  # pragma: no cover
+        return True
+    path = os.path.realpath(device)
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return True
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def _vr_refusal_message(value: Any) -> str:
+    """桥拒绝/失败时给人看的一句话（桥的回执里已经有 `error.message` 就用它）。"""
+    if isinstance(value, dict):
+        error = value.get("error")
+        if isinstance(error, dict) and error.get("message"):
+            return str(error["message"])
+        if value.get("code"):
+            return f"桥拒绝了这次动作（{value['code']}）"
+    return "桥没有接受这次动作"
+
+
 def _is_gripper_frame(raw: str) -> bool:
     """这条上行帧是不是夹爪命令 —— 走夹爪自己的有序队列，不等臂运动。
 
@@ -401,7 +449,10 @@ class Daemon:
                  http_port: Optional[int] = None,
                  bridge_port: Optional[int] = None,
                  teleop_arm_port: Optional[int] = None,
-                 teleop_gripper_port: Optional[int] = None) -> None:
+                 teleop_gripper_port: Optional[int] = None,
+                 vr: Optional[Any] = None,
+                 bridge_status: Optional[dict] = None,
+                 vr_owns_serial: bool = False) -> None:
         self.session = session
         #: 网络端口登记表 (issue #334): HTTP 在这里登记, bridge 8765 与遥操
         #: zenoh 17447/17448 在 `PortRegistry.default()` 里登记 (可显式覆盖)。
@@ -425,12 +476,40 @@ class Daemon:
         self._manual_gripper_device: Optional[ownership.Device] = None
         self._manual_gripper_lease: Optional[ownership.Lease] = None
         self._gripper_connect_pending = False
+        #: VR 通道 —— 桥是**另一台进程**, 这条会话只订它的快照、发它的动作。
+        #: `None` = 本进程不带 VR（`--no-vr`, 或没有 zenoh）。
+        self.vr = vr
+        #: 本进程启动 VR 桥的结局（`BridgeStatus.as_dict()`）。
+        self.bridge_status = bridge_status
+        #: 本进程最后一次**下达成功**的 VR 链路动作（`"start"` / `"stop"` / `None`）。
+        self._vr_link_cmd: Optional[str] = None
+        #: VR 当前持有的设备租约（daemon 代表桥持有）。
+        self._vr_lease: Optional[ownership.Lease] = None
+        #: 桥可用且没被手动接管时, 机械臂串口归桥 —— 手动连接必须先显式接管。
+        self._vr_reserved = bool(vr_owns_serial)
+        self._vr_connected = False
+        #: zenoh 线程按快照补登记夹爪，与命令线程的 takeover 共用这把锁。
+        self._vr_claim_lock = threading.Lock()
+        #: 启动时本机枚举到的机械臂 —— 桥快照还没到的时候先按它预占。
+        self._vr_discovered_arms: List[ownership.Device] = []
+        #: VR 连接态的重播任务 (见 `_vr_conn_loop`) —— 只有起了 VR 通道才起。
+        self.vr_conn_task: Optional[asyncio.Task] = None
+        if vr is not None:
+            self.vr_owner = ownership.VrOwner(
+                stop_teleop=self._vr_stop_teleop,
+                release_devices=self._vr_release_devices,
+                status=self._vr_owner_status)
+            self.ownership.register_adapter(self.vr_owner)
         self.ownership.register_adapter(self.manual_owner)
         self.ownership.register_adapter(self.upgrade_owner)
         set_ownership = getattr(session, "set_ownership", None)
         if callable(set_ownership):
             set_ownership(self.ownership)
         self.ownership.add_listener(self._on_ownership_event)
+        if vr is not None:
+            vr.add_listener(self._on_vr_event)
+            if self._vr_reserved and not bool(getattr(session, "fake", False)):
+                self._preclaim_vr_devices()
         #: 桌面自己的语言列表 (`ui_language.desktop_languages`), 由
         #: `/api/ui-language.js` 交给页面, 也在 `/api/health` 里如实显示。
         #: 空 = 认不出来 (非 Linux, 或环境里没有可用的 locale), 页面退回 navigator。
@@ -531,6 +610,299 @@ class Daemon:
         """所有权变更监听器 —— 可能来自任何线程, 只做线程安全的投递。"""
         self.broadcast_threadsafe(ownership_frame(snapshot))
 
+    # ------------------------------------------------------------ VR 持有者与租约
+    def _desired_vr_devices(self) -> List[ownership.Device]:
+        """VR 应持有的设备：桥快照里的臂/夹爪 + 启动时本机枚举到的机械臂。"""
+        devices = self._vr_devices_from_snapshots()
+        seen = {dev.id for dev in devices}
+        for dev in self._vr_discovered_arms:
+            if dev.id not in seen:
+                seen.add(dev.id)
+                devices.append(dev)
+        return devices
+
+    def _preclaim_vr_devices(self) -> None:
+        """桥可用: 把本机枚举到的机械臂以及桥快照里认到的夹爪登记为 VR 持有。"""
+        self._vr_discovered_arms = self._discovered_arm_devices()
+        devices = self._desired_vr_devices()
+        if not devices:
+            return
+        try:
+            with self._vr_claim_lock:
+                self._vr_lease = self.ownership.claim(
+                    ownership.VR, ownership.EXCLUSIVE, devices)
+        except Exception:  # noqa: BLE001 - 已被别处占用就保持现状
+            log.warning("启动时登记 VR 设备租约失败", exc_info=True)
+
+    def _sync_vr_devices_from_snapshot(self) -> None:
+        """收到桥快照后把新认到的设备（尤其是夹爪 CAN 口）补进 VR 租约。
+
+        启动时 `_preclaim_vr_devices` 可能早于桥的首个快照，只能先占本机枚举到的
+        机械臂；夹爪 CAN 口只在桥快照的 `arm.gripper` 里。预占它才能让手动夹爪页在
+        遥操前就看到 VR 占用 —— CAN 没有内核级独占，不预占两边会静默抢同一只夹爪。
+        """
+        if self.vr is None or bool(getattr(self.session, "fake", False)):
+            return
+        devices = self._desired_vr_devices()
+        if not devices:
+            return
+        desired = {dev.id for dev in devices}
+        with self._vr_claim_lock:
+            if self._vr_lease is not None and set(self._vr_lease.devices) == desired:
+                return
+            try:
+                lease = self.ownership.claim(
+                    ownership.VR, ownership.EXCLUSIVE, devices)
+            except Exception as exc:  # noqa: BLE001 - 冲突由所有权帧呈现
+                log.debug("补登记 VR 设备租约失败: %s", exc)
+                return
+            old, self._vr_lease = self._vr_lease, lease
+            if old is not None and old.id != lease.id:
+                self.ownership.release(old)
+        self._vr_reserved = True
+
+    def _discovered_arm_devices(self) -> List[ownership.Device]:
+        found: List[ownership.Device] = []
+        seen = set()
+        try:
+            candidates = ports.list_serial_ports()
+        except Exception:  # noqa: BLE001 - 枚举失败就当没有
+            candidates = []
+        for path in candidates:
+            try:
+                if ports.serial_for_port(path) is None:
+                    continue
+            except Exception:  # noqa: BLE001
+                continue
+            dev = ownership.resolve_arm_device(path)
+            if dev.id not in seen:
+                seen.add(dev.id)
+                found.append(dev)
+        return found
+
+    def _vr_devices_from_snapshots(self) -> List[ownership.Device]:
+        devices: List[ownership.Device] = []
+        seen = set()
+        if self.vr is not None:
+            for snap in self.vr.snapshots().values():
+                arm = snap.get("arm") if isinstance(snap, dict) else None
+                if not isinstance(arm, dict):
+                    continue
+                raw_device = arm.get("device")
+                if isinstance(raw_device, str) and raw_device.strip():
+                    dev = ownership.resolve_arm_device(raw_device.strip())
+                    if dev.id not in seen:
+                        seen.add(dev.id)
+                        devices.append(dev)
+                raw_grip = arm.get("gripper")
+                if isinstance(raw_grip, str) and raw_grip.strip():
+                    dev = ownership.gripper_device(raw_grip.strip(), 0x08)
+                    if dev.id not in seen:
+                        seen.add(dev.id)
+                        devices.append(dev)
+        return devices
+
+    def _vr_claim_devices(self, *, takeover: bool) -> Optional[ownership.Lease]:
+        """为 VR 申请设备租约 (fake 会话用 `arm:fake` 走同一套所有权)。"""
+        if self.vr is None:
+            return None
+        if bool(getattr(self.session, "fake", False)):
+            devices = [ownership.arm_device("fake", "fake")]
+        else:
+            if not self._vr_discovered_arms:
+                self._vr_discovered_arms = self._discovered_arm_devices()
+            devices = self._desired_vr_devices()
+        if not devices:
+            return None
+        with self._vr_claim_lock:
+            lease = self.ownership.claim(
+                ownership.VR, ownership.EXCLUSIVE, devices, takeover=takeover)
+            old, self._vr_lease = self._vr_lease, lease
+            if old is not None and old.id != lease.id:
+                self.ownership.release(old)
+        self._vr_reserved = True
+        return lease
+
+    def _vr_stop_teleop(self) -> None:
+        """交棒时让桥停止转发并 latch 持位; 桥不可达视为已停。"""
+        if self.vr is None:
+            return
+        try:
+            self.vr.execute("vr.teleop_stop", {})
+        except VrBridgeUnreachableError:
+            log.info("交棒时 VR 桥不可达 (视为已停)")
+            return
+        self._vr_link_cmd = "stop"
+
+    def _vr_owner_status(self) -> dict:
+        status: dict = {"link": self._vr_link_cmd}
+        if self.vr is not None:
+            status["channel"] = self.vr.status
+        if self.bridge_status is not None:
+            status["bridge"] = self.bridge_status.get("state")
+        return status
+
+    def _vr_bridge_processes_stopped(self) -> bool:
+        """桥快照里的受管进程是否都已停下。
+
+        CAN raw socket 没有内核级独占（多个进程可以同时 bind），释放夹爪 CAN 时
+        不能像串口那样靠 flock 探测；以桥托管的进程（follow / gripper_server /
+        effector / teleop / status_aggregator）都退出为准，避免交接后桥的末端
+        节点或夹爪服务还在往总线上发帧。
+        """
+        if self.vr is None:
+            return True
+        for snap in self.vr.snapshots().values():
+            if not isinstance(snap, dict):
+                continue
+            processes = snap.get("processes")
+            if isinstance(processes, dict) and any(
+                    isinstance(state, str) and state == "running"
+                    for state in processes.values()):
+                return False
+            effector = snap.get("effector")
+            if isinstance(effector, dict) and effector.get("status") == "running":
+                return False
+        return True
+
+    def _vr_bridge_process_state_known(self) -> bool:
+        """快照里有没有受管的进程状态（旧桥或还没收到快照时没有）。"""
+        if self.vr is None:
+            return False
+        for snap in self.vr.snapshots().values():
+            if isinstance(snap, dict) and isinstance(snap.get("processes"), dict) \
+                    and snap["processes"]:
+                return True
+        return False
+
+    def _vr_gripper_service_endpoints(self) -> List[Tuple[str, int]]:
+        """夹爪服务（gripper_server）可能监听的 host:port；没写地址时用桥主机的默认 9003。
+
+        桥在别的机器时，快照里的 127.0.0.1 指的是桥那台主机，所以用 `vr.endpoint`
+        的主机名顶替。
+        """
+        if self.vr is None:
+            return []
+        bridge_host = ""
+        _, slash, hostport = str(getattr(self.vr, "endpoint", "") or "").partition("/")
+        if slash:
+            vhost = hostport.rpartition(":")[0].strip("[]")
+            if vhost and vhost not in ("127.0.0.1", "localhost", "::1"):
+                bridge_host = vhost
+        endpoints: List[Tuple[str, int]] = []
+        for snap in self.vr.snapshots().values():
+            effector = snap.get("effector") if isinstance(snap, dict) else None
+            if not isinstance(effector, dict):
+                continue
+            kind = str(effector.get("kind") or "")
+            if kind and kind != "gripper":
+                continue
+            host, port = bridge_host or "127.0.0.1", 9003
+            remote = effector.get("remote")
+            if isinstance(remote, str) and remote.strip():
+                rhost, sep, port_text = remote.strip().rpartition(":")
+                if sep and port_text.isdigit():
+                    host = rhost.strip().strip("[]") or "127.0.0.1"
+                    if host in ("127.0.0.1", "localhost", "::1") and bridge_host:
+                        host = bridge_host
+                    port = int(port_text)
+            if (host, port) not in endpoints:
+                endpoints.append((host, port))
+        return endpoints or [(bridge_host or "127.0.0.1", 9003)]
+
+    def _vr_gripper_service_reachable(self) -> bool:
+        """夹爪服务是否还在监听 —— 在监听就说明它可能仍占着夹爪 CAN。
+
+        桥不可达时拿不到它托管的进程状态，CAN raw socket 又没有内核级独占、探不到
+        占用，只能按端点探活：9003 还在应答就说明 `gripper_server` 还活着，不能放。
+        """
+        for endpoint in self._vr_gripper_service_endpoints():
+            try:
+                with socket.create_connection(endpoint, timeout=0.25):
+                    return True
+            except OSError:
+                continue
+        return False
+
+    def _vr_release_devices(self, devices: Sequence[str]) -> bool:
+        """停掉桥托管的进程并等它们真正放下串口 / CAN; 返回设备是否已释放。"""
+        bridge_unreachable = False
+        if self.vr is not None:
+            names: List[str] = []
+            for snap in self.vr.snapshots().values():
+                procs = snap.get("processes") if isinstance(snap, dict) else None
+                if isinstance(procs, dict):
+                    for name in procs:
+                        if isinstance(name, str) and name not in names:
+                            names.append(name)
+            if names:
+                try:
+                    self.vr.execute("vr.stop_processes", {"processes": names})
+                except VrBridgeUnreachableError:
+                    bridge_unreachable = True
+                    log.info("释放 VR 设备时桥不可达 (按夹爪服务探活判断 CAN 是否已释放)")
+                except Exception:  # noqa: BLE001 - 停进程失败仍以设备可开为准
+                    log.warning("停止 VR 桥托管的进程失败", exc_info=True)
+        addresses: List[str] = []
+        needs_can = False
+        for entry in self.ownership.snapshot().get("devices", []):
+            if entry.get("id") not in devices:
+                continue
+            kind = entry.get("kind")
+            if kind == ownership.ARM:
+                addr = entry.get("address")
+                if isinstance(addr, str) and addr:
+                    addresses.append(addr)
+            elif kind == ownership.GRIPPER:
+                needs_can = True
+        if not addresses and not needs_can:
+            self._vr_reserved = False
+            return True
+        deadline = time.monotonic() + ownership.CLOSE_TIMEOUT_S
+        while time.monotonic() < deadline:
+            serial_ready = all(_serial_claimable(addr) for addr in addresses)
+            if not needs_can:
+                can_ready = True
+            elif bridge_unreachable or not self._vr_bridge_process_state_known():
+                # 桥不可达时不能假设它托管的 gripper_server 也停了: 桥崩溃后子进程
+                # 可能还活在自己进程组里占着 CAN，探到服务还在监听就继续等。
+                can_ready = not self._vr_gripper_service_reachable()
+            else:
+                can_ready = self._vr_bridge_processes_stopped()
+            if serial_ready and can_ready:
+                self._vr_reserved = False
+                return True
+            time.sleep(0.1)
+        return False
+
+    def _on_vr_event(self, event: dict) -> None:
+        """VR 通道监听器 —— 回调来自 **zenoh 的线程**, 只做线程安全的投递。"""
+        kind = event.get("t")
+        if kind == "vr_conn":
+            status = event.get("status")
+            if status == "connected":
+                self._vr_connected = True
+            else:
+                was_connected, self._vr_connected = self._vr_connected, False
+                if was_connected and self._vr_lease is not None:
+                    with self._vr_claim_lock:
+                        lease, self._vr_lease = self._vr_lease, None
+                        self.ownership.release(
+                            lease, abnormal=("crash", "VR 桥连接中断, 设备状态未知"))
+                    self._vr_link_cmd = None
+        elif kind == "vr_state":
+            # 快照到得比预占晚时补登记夹爪 CAN；桥在别处被打开 (例如命令行 `--ctl up`)
+            # 时同样在这里补登记 VR 租约。
+            snap = event.get("state")
+            snap = snap if isinstance(snap, dict) else {}
+            link = snap.get("link") if isinstance(snap.get("link"), dict) else {}
+            if (self._vr_reserved
+                    or self._vr_lease is not None
+                    or link.get("forward_enabled")
+                    or snap.get("owner") == "vr"):
+                self._sync_vr_devices_from_snapshot()
+        self.broadcast_threadsafe(event)
+
     # ------------------------------------------------------------ 会话事件 → WS
     def _on_session_event(self, event: dict) -> None:
         """会话监听器 —— **可能在任何线程上被调用**, 故只做线程安全的投递。"""
@@ -619,6 +991,15 @@ class Daemon:
         异步握手/打开失败由 `_on_session_event` 的 `conn status=error` 收尾。
         """
         device = self._arm_device_for(raw_port)
+        if (self._vr_reserved and self.vr is not None
+                and not bool(getattr(self.session, "fake", False))
+                and self.ownership.owner_of(device.id) is None):
+            # 桥可用时串口归桥: 先以 VR 名义登记, 手动连接必须显式接管。
+            try:
+                self._vr_lease = self.ownership.claim(
+                    ownership.VR, ownership.EXCLUSIVE, [device])
+            except Exception:  # noqa: BLE001 - 冲突照常交给下面的 claim
+                log.debug("登记 VR 机械臂租约失败", exc_info=True)
         already = self.ownership.owner_of(device.id) == ownership.MANUAL
         lease = self.ownership.claim(
             ownership.MANUAL, ownership.EXCLUSIVE, [device], takeover=takeover)
@@ -725,6 +1106,19 @@ class Daemon:
                 self.broadcast({"t": "log_meta", **self._log_meta()})
 
     # ------------------------------------------------------------ 结构化记录 → WS
+    async def _vr_conn_loop(self,
+                            interval: float = VR_CONN_INTERVAL_S) -> None:  # pragma: no cover
+        """定期重播 VR 通道的连接态 —— 与 `log_meta` 同一条纪律。"""
+        while True:
+            await asyncio.sleep(interval)
+            if self.clients and self.vr is not None:
+                self.broadcast(self._vr_conn_payload())
+
+    def _vr_conn_payload(self) -> dict:
+        """`vr_conn` 的唯一构造点：连接态 + 本进程启动桥的结局。"""
+        return {"t": "vr_conn", **self.vr.conn_info(),
+                "bridge": self.bridge_status}
+
     def _on_log_record(self, record: dict) -> None:
         """一条结构化记录 → 每个客户端的 `log` 帧。
 
@@ -968,6 +1362,13 @@ class Daemon:
                 if self.gripper.connected() and gs is not None:
                     await self._send_direct(ws, client, {
                         "t": "gripper_state", "stamp": 0.0, "state": gs,
+                    })
+            if self.vr is not None:
+                # VR 的握手帧与夹爪同构: `vr_conn` 是这条通道连接态的唯一真相。
+                await self._send_direct(ws, client, self._vr_conn_payload())
+                for arm_id, snap in sorted(self.vr.snapshots().items()):
+                    await self._send_direct(ws, client, {
+                        "t": "vr_state", "stamp": 0.0, "arm": arm_id, "state": snap,
                     })
             # 所有权快照 (issue #334): 页面据此决定自动连接能不能发、哪些动作要禁用。
             await self._send_direct(ws, client, ownership_frame(self.ownership.snapshot()))
@@ -1295,6 +1696,11 @@ class Daemon:
             await self._run_gripper_command(ws, client, mid, method, params, trace_id)
             return
 
+        # VR 通道走同一条分流规矩: `vr.` 前缀是唯一判据。
+        if method.startswith("vr."):
+            await self._run_vr_command(ws, client, mid, method, params, trace_id)
+            return
+
         # `Session.execute` 是**阻塞**的 (它在单线程执行器上等 SDK 调用), 所以这里
         # 必须丢到线程里, 否则整个事件循环 (含状态推送/急停) 会被一条 movej 憋住。
         # `Session.execute` 内部先做准入判定 (白名单/运动互斥/连接态), 那几步在提交
@@ -1327,6 +1733,105 @@ class Daemon:
             return
         await self._send_direct(ws, client, {
             "t": "res", "id": mid, "ok": True, "v": jsonable(value),
+        })
+
+    async def _run_vr_command(self, ws: WebSocket, client: _Client, mid: Any,
+                              method: str, params: dict,
+                              trace_id: Optional[str] = None) -> None:
+        """`vr.*` → 桥的 `vr_rpc` → `res` 帧。
+
+        `vr.teleop_start` 之前先通过设备租约把机械臂交给 VR（`takeover: true` 才走
+        有序交棒）；桥拒绝时回 `ok: false`，`ok` 取自桥的回执。
+        """
+        if self.vr is None:
+            await self._send_direct(ws, client, {
+                "t": "res", "id": mid, "ok": False,
+                "err": {"kind": "VrNotAvailableError",
+                        "msg": "本进程没有 VR 通道（--no-vr，或没装 zenoh）",
+                        "method": method},
+            })
+            return
+
+        payload = dict(params)
+        takeover = payload.pop("takeover", False) is True
+        handover: dict = {}
+        previous_lease = self._vr_lease
+        claimed: Optional[ownership.Lease] = None
+        if method == "vr.teleop_start":
+            try:
+                claimed = await asyncio.to_thread(
+                    self._vr_claim_devices, takeover=takeover)
+            except Exception as e:  # noqa: BLE001 - 冲突按结构化错误应答
+                await self._send_direct(ws, client, {
+                    "t": "res", "id": mid, "ok": False,
+                    "err": error_to_dict(e, method=method),
+                })
+                return
+            if claimed is not None:
+                handover = {"released": True, "takeover": takeover,
+                            "devices": list(claimed.devices)}
+
+        def _release_failed_claim() -> None:
+            lease = self._vr_lease
+            if (claimed is not None and lease is claimed
+                    and lease is not previous_lease):
+                self._vr_lease = previous_lease
+                self.ownership.release(lease)
+
+        try:
+            value = await asyncio.wait_for(
+                asyncio.to_thread(self.vr.execute, method, payload),
+                timeout=VR_ACTION_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            if method == "vr.teleop_start":
+                _release_failed_claim()
+            obs.error(obs.COMMAND_TIMEOUT,
+                      body=f"{method} 超过 {VR_ACTION_TIMEOUT_S:.0f}s 未返回",
+                      fields={"method": method, "timeout_s": VR_ACTION_TIMEOUT_S,
+                              "scope": "vr"},
+                      trace_id=trace_id)
+            await self._send_direct(ws, client, {
+                "t": "res", "id": mid, "ok": False,
+                "err": {"kind": "CommandTimeoutError",
+                        "msg": f"{method} 超过 {VR_ACTION_TIMEOUT_S:.0f}s 未返回",
+                        "method": method},
+            })
+            return
+        except Exception as e:  # noqa: BLE001 - 任何失败都回一条结构化 err
+            if method == "vr.teleop_start":
+                _release_failed_claim()
+            await self._send_direct(ws, client, {
+                "t": "res", "id": mid, "ok": False,
+                "err": error_to_dict(e, method=method),
+            })
+            return
+
+        ok = bool(isinstance(value, dict) and value.get("ok"))
+        if method in VR_LINK_METHODS:
+            if method == "vr.teleop_start":
+                if ok:
+                    self._vr_link_cmd = "start"
+                else:
+                    _release_failed_claim()
+            else:
+                self._vr_link_cmd = "stop"
+        if not ok:
+            detail = value if isinstance(value, dict) else {"raw": value}
+            await self._send_direct(ws, client, {
+                "t": "res", "id": mid, "ok": False,
+                "err": {
+                    "kind": "VrActionRefused" if isinstance(value, dict)
+                            else "VrActionFailed",
+                    "msg": _vr_refusal_message(value),
+                    "method": method,
+                    "receipt": detail,
+                    "handover": handover,
+                },
+            })
+            return
+        await self._send_direct(ws, client, {
+            "t": "res", "id": mid, "ok": True,
+            "v": {"receipt": value, "handover": handover},
         })
 
     async def _run_gripper_command(self, ws: WebSocket, client: _Client, mid: Any,
@@ -1579,7 +2084,10 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
                http_port: Optional[int] = None,
                bridge_port: Optional[int] = None,
                teleop_arm_port: Optional[int] = None,
-               teleop_gripper_port: Optional[int] = None) -> FastAPI:
+               teleop_gripper_port: Optional[int] = None,
+               vr: Optional[Any] = None,
+               bridge_status: Optional[dict] = None,
+               vr_owns_serial: bool = False) -> FastAPI:
     """建 FastAPI 应用 (不含绑定/启动 —— 那是 `run()` 的事)。
 
     `/api/health` 返回版本与连接状态; 给了静态目录就把它挂在 `/` 上
@@ -1623,7 +2131,8 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
                     allow_origins=allow_origins, ui_languages=system_languages,
                     updater=updater, http_port=http_port, bridge_port=bridge_port,
                     teleop_arm_port=teleop_arm_port,
-                    teleop_gripper_port=teleop_gripper_port)
+                    teleop_gripper_port=teleop_gripper_port, vr=vr,
+                    bridge_status=bridge_status, vr_owns_serial=vr_owns_serial)
 
     @asynccontextmanager
     async def _lifespan(_app: FastAPI):     # pragma: no cover - 由 TestClient 覆盖
@@ -1636,6 +2145,8 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
         daemon.log_meta_task = asyncio.create_task(daemon._log_meta_loop())
         if daemon.gripper is not None:
             daemon.heartbeat_task = asyncio.create_task(daemon._gripper_heartbeat_loop())
+        if daemon.vr is not None:
+            daemon.vr_conn_task = asyncio.create_task(daemon._vr_conn_loop())
         if daemon.updater is not None:
             # 更新检查在后台线程里跑, 不占这个事件循环; 启动路径只发起, 不等结果。
             daemon.updater.start()
@@ -1644,7 +2155,7 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
         finally:
             if daemon.updater is not None:
                 daemon.updater.stop()
-            for name in ("heartbeat_task", "log_meta_task"):
+            for name in ("heartbeat_task", "log_meta_task", "vr_conn_task"):
                 task = getattr(daemon, name)
                 if task is not None:
                     task.cancel()
@@ -2125,6 +2636,10 @@ def _health(daemon: Daemon) -> dict:
         "ownership": daemon.ownership.snapshot(),
         "ports": daemon.net_ports.snapshot(),
     }
+    if daemon.vr is not None:
+        out["vr"] = {**daemon.vr.conn_info(), "bridge": daemon.bridge_status}
+    else:
+        out["vr"] = None
     # 夹爪与臂并列上报, 判据是"本进程有没有夹爪会话" —— 没有就如实说没有,
     # 而不是编一个 disconnected 出来 (那会让前端以为接上就能用)。
     if daemon.gripper is not None:
@@ -2134,12 +2649,18 @@ def _health(daemon: Daemon) -> dict:
     return out
 
 
-def _teardown(gripper: Optional[Any], session: Session) -> None:
+def _teardown(gripper: Optional[Any], session: Session,
+              vr: Optional[Any] = None) -> None:
     """进程退出前的收尾 —— **唯一一处**, 两条启动路径都走它。
 
     ⚠ 臂**不主动失能**: 退出只是关会话、释放串口, 驱动状态留在固件里 (见
     `Session.close()`)。夹爪则**总是**失能退出: 一个还夹着东西的夹爪不该留在原地。
     """
+    if vr is not None:
+        try:
+            vr.close()
+        except Exception:  # noqa: BLE001 - 收尾失败不该盖住真正的退出原因
+            log.warning("关闭 VR 通道时出错 (已忽略)", exc_info=True)
     if gripper is not None:
         try:
             gripper.close()
@@ -2195,6 +2716,9 @@ async def serve(session: Session, *, gripper: Optional[Any] = None,
                 bridge_port: Optional[int] = None,
                 teleop_arm_port: Optional[int] = None,
                 teleop_gripper_port: Optional[int] = None,
+                vr: Optional[Any] = None,
+                bridge_status: Optional[dict] = None,
+                vr_owns_serial: bool = False,
                 window_runner: Optional[Callable[..., None]] = None) -> None:
     """起 uvicorn, 并在需要时**拥有**应用窗口 (前台阻塞到该退出为止)。
 
@@ -2277,7 +2801,9 @@ async def serve(session: Session, *, gripper: Optional[Any] = None,
                      request_exit=_request_exit, http_port=port,
                      bridge_port=bridge_port,
                      teleop_arm_port=teleop_arm_port,
-                     teleop_gripper_port=teleop_gripper_port)
+                     teleop_gripper_port=teleop_gripper_port,
+                     vr=vr, bridge_status=bridge_status,
+                     vr_owns_serial=vr_owns_serial)
     config = uvicorn.Config(app, host=host, port=port, log_level="info",
                             ws_ping_interval=20.0, ws_ping_timeout=20.0)
     server = uvicorn.Server(config)
@@ -2331,4 +2857,4 @@ async def serve(session: Session, *, gripper: Optional[Any] = None,
             _stop_server(server, thread)
         obs.info(obs.DAEMON_WINDOW_CLOSED, body="应用窗口已关闭, 程序退出")
     finally:
-        _teardown(gripper, session)
+        _teardown(gripper, session, vr)

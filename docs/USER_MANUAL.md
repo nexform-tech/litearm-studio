@@ -276,6 +276,19 @@ The **Taught trajectories** card at the bottom of the control area, below the jo
 - Rename / delete: the pencil opens a rename dialog; the trash button asks for confirmation before deleting;
 - ⚠ Recording and replay need opposite zero-gravity states: clicking **Start recording** enters zero gravity automatically when needed and leaving zero gravity discards the current take; replay asks for confirmation and exits zero gravity first, and the next recording re-enters it automatically. Confirm the path is clear and keep STOP reachable before replaying.
 
+### 3.9 VR teleoperation (`/vr`)
+
+The VR page mirrors the VR control chain (headset → `litearm-vr-bridge` → IK teleop → follow service → arm). The daemon talks to the bridge over zenoh (`--vr-endpoint`, default `tcp/127.0.0.1:7447`), starts the installed bridge (`litearm-vr-bridge` user unit, or `--bridge-cmd`) on launch, and stops only the bridge it started (unless `--keep-bridge`).
+
+- **Layout**: left — status: VR link summary (full diagnostics in **Link details**) and a combined **Joint status** card with one row per motor showing joint angle, current torque and session peak (MOS/coil temperatures on hover); middle — the live 3D preview only; right — actions: the full-width **E-STOP** (sends `stop` to the follow service and stops forwarding), **Start / Stop**, the gripper card and **Arm Mapping**; the top bar shows the overall VR state, the current controller and **Link config**;
+- **Arm Mapping**: which serial port belongs to which arm and which CAN bus to its gripper, saved on the bridge and editable only while teleoperation is not running;
+- **VR Link**: the summary shows the five hops (headset → bridge → IK → follow → arm); full diagnostics (rates, latency, frames, bridge processes and recent events) open from **Link details**;
+- **Gripper**: open/close is driven by the **headset trigger** through the bridge (`effector` → `gripper_server`); this page has no open/close buttons. `gripper_server` (TCP 9003) is supervised by the bridge when its endpoint is local: it starts with Teleop, the bridge verifies it is enabled (sending one open target if limp), and the gripper card shows the service state, the unreachable reason and a **Retry / Recheck** button. Taking the gripper back to manual control stops it through the bridge before the CAN lease is released;
+- **Link configuration**: the bridge's editable settings (machine, mounting, following, bridge service, safety) with source and when each change takes effect;
+- **Device ownership**: while the bridge is available the arm serial and the gripper CAN port reported by the bridge belong to VR (the daemon holds the lease on the bridge's behalf; the gripper port is claimed as soon as a bridge snapshot reports it). Manual **Connect** is refused with the current holder and needs an explicit **Take over**; taking over stops VR teleoperation, releases the bridge processes and hands the device to manual control. Starting VR teleoperation while manual control holds the arm or the gripper likewise needs **Take over & start**. If the bridge is unavailable the daemon falls back to normal USB auto-discovery; `--no-vr` disables the VR channel and bridge management.
+
+---
+
 ## 4. Logs
 
 The Logs page carries two kinds of record, one tab each: **Log Records** (the daemon's structured event log) and **Samples** (motion telemetry).

@@ -4,7 +4,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import './styles/index.css'
 import './i18n'
 import { AppShell } from './layout/AppShell'
-import { LogsPage, SettingsPage, SoloConsole, TuningPage } from './routes'
+import { LogsPage, SettingsPage, SoloConsole, TuningPage, VrConsole } from './routes'
 import { telemetryRecorder } from './features/telemetry/telemetryRecorder'
 import { logStore } from './lib/log/logStore'
 import { armClient } from './lib/arm/client'
@@ -52,6 +52,7 @@ createRoot(document.getElementById('root')!).render(
               <Route path="/log" element={<LogsPage />} />
               <Route path="/telemetry" element={<Navigate to="/log" replace />} />
               <Route path="/settings" element={<SettingsPage />} />
+              <Route path="/vr" element={<VrConsole />} />
               <Route path="*" element={<Navigate to="/control" replace />} />
             </Route>
           </Routes>

@@ -16,6 +16,8 @@ import gripperZh from './locales/zh/gripper.json'
 import gripperEn from './locales/en/gripper.json'
 import updateZh from './locales/zh/update.json'
 import updateEn from './locales/en/update.json'
+import vrZh from './locales/zh/vr.json'
+import vrEn from './locales/en/vr.json'
 import tuningZh from './locales/zh/tuning.json'
 import tuningEn from './locales/en/tuning.json'
 
@@ -52,6 +54,7 @@ export const resources = {
     logs: logsZh,
     gripper: gripperZh,
     update: updateZh,
+    vr: vrZh,
     tuning: tuningZh,
   },
   en: {
@@ -62,6 +65,7 @@ export const resources = {
     logs: logsEn,
     gripper: gripperEn,
     update: updateEn,
+    vr: vrEn,
     tuning: tuningEn,
   },
 } as const
@@ -74,7 +78,7 @@ export const i18nReady = i18n
     resources,
     fallbackLng: 'zh',
     defaultNS,
-    ns: ['common', 'nav', 'solo', 'settings', 'logs', 'gripper', 'update', 'tuning'],
+    ns: ['common', 'nav', 'solo', 'settings', 'logs', 'gripper', 'update', 'vr', 'tuning'],
     interpolation: {
       escapeValue: false,
     },

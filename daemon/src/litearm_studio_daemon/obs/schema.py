@@ -287,6 +287,17 @@ EVENTS: Final[Tuple[Tuple[str, str, str, str], ...]] = (
      "机械臂状态采样 (1Hz 抽稀)"),
     ("daemon.startup_refused", KIND_SYSTEM, "ERROR",
      "启动参数非法, 进程拒绝启动"),
+    # -- VR bridge lifecycle
+    ("daemon.bridge.started", KIND_SYSTEM, "INFO",
+     "VR 桥已启动并就绪"),
+    ("daemon.bridge.start_failed", KIND_SYSTEM, "WARN",
+     "启动 VR 桥失败"),
+    ("daemon.bridge.stopped", KIND_SYSTEM, "INFO",
+     "已停止 VR 桥"),
+    ("daemon.bridge.stop_failed", KIND_SYSTEM, "WARN",
+     "停止 VR 桥失败"),
+    ("daemon.bridge.kept", KIND_SYSTEM, "INFO",
+     "按 LITEARM_KEEP_BRIDGE 保留 VR 桥"),
 )
 
 #: ``event`` → ``kind``. Built once; the table above is the only input.
@@ -352,6 +363,11 @@ DAEMON_WINDOW_CLOSED: Final[str] = "daemon.window.closed"
 WINDOW_RENDERER_TERMINATED: Final[str] = "daemon.window.renderer_terminated"
 WINDOW_RENDERER_RELOAD_FAILED: Final[str] = "daemon.window.renderer_reload_failed"
 STARTUP_REFUSED: Final[str] = "daemon.startup_refused"
+BRIDGE_STARTED: Final[str] = "daemon.bridge.started"
+BRIDGE_START_FAILED: Final[str] = "daemon.bridge.start_failed"
+BRIDGE_STOPPED: Final[str] = "daemon.bridge.stopped"
+BRIDGE_STOP_FAILED: Final[str] = "daemon.bridge.stop_failed"
+BRIDGE_KEPT: Final[str] = "daemon.bridge.kept"
 
 UPDATE_CHECK_SUCCEEDED: Final[str] = "update.check.succeeded"
 UPDATE_CHECK_FAILED: Final[str] = "update.check.failed"

@@ -270,6 +270,19 @@
     "trajectoryReplayFailed": "Trajectory replay failed: {{message}}",
     "mustDisableFirst": "This operation requires a disabled arm: press Disable first, then retry"
   },
+  "preview": {
+    "axes": "Axes",
+    "baseAxes": "Base",
+    "baseAxesTitle": "Show base frame axes",
+    "jointAxes": "Joint",
+    "jointAxesTitle": "Show joint axes",
+    "axesOff": "Off",
+    "axesOffTitle": "Hide axes",
+    "focus": "Focus",
+    "topView": "Top View",
+    "expand": "Expand",
+    "loading": "Loading 3D model…"
+  },
   "currentTime": "Current time",
   "zero_gravity": "Zero-gravity"
 }

@@ -333,6 +333,24 @@ def dfu_build_args() -> list[str]:
     return args
 
 
+def vr_build_args() -> list[str]:
+    """VR 通道（zenoh）的 PyInstaller 参数。
+
+    `zenoh` 是**原生扩展**（Rust 编出来的模块 + 一坨 .so/.dll），PyInstaller 的静态
+    分析看不见它内部的东西 —— 必须 `--collect-all`，否则冻结产物里 `import zenoh`
+    直接失败，而失败的样子是"VR 页面永远显示桥不在线"。
+
+    缺 zenoh 时判失败：没有它，产物里的 VR 通道永远是缺席的，而"缺席"在界面上
+    与"桥没开"长得一模一样 —— 一个静默残缺的能力比一次构建失败难查得多。
+    """
+    if not sdk_available("zenoh"):
+        raise SystemExit(
+            "找不到 zenoh（eclipse-zenoh），发布出来的产物**没有 VR 通道**。\n"
+            "    pip install eclipse-zenoh")
+    print("[package] 收集 zenoh（VR 通道：订桥的快照、发动作）")
+    return ["--collect-all", "zenoh"]
+
+
 def uvicorn_build_args() -> list[str]:
     """uvicorn 里那几个**运行时才选**的实现 —— 点名要的，不做整包收。
 
@@ -816,6 +834,7 @@ def main() -> int:
             *trajectory_tool_build_args(),
             *gripper_build_args(),
             *dfu_build_args(),
+            *vr_build_args(),
             *window_build_args(),
             *activation_build_args(activation_url),
             *update_build_args(update_base_url, update_public_key),
