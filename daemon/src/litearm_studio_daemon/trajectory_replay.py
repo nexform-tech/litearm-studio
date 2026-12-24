@@ -8,6 +8,12 @@
 * `trajectory_progress` / `trajectory_record_progress` 广播帧；
 * 接近/保持按行程的超时预算与稳态残差容忍（1.12.3 真机 J6 重力下垂会让 SDK
   0.03 rad 的到位门限稳定超时）；
+* 回放结束后留在 joint-follow 伺服环里：引擎以零速度 `joint_follow` 在末参考点
+  保持 `TRAJECTORY_FOLLOW_HOLD_S` 秒，之后由 `FollowHold` 线程继续按流式频率
+  重发同一组零速度 `joint_follow`，直到下一条命令接管。全程不切控制模式：
+  停发会让固件 0.1s 后进入 fail-soft（τ=0）而下垂，切到固件 `movej` 静止保持又
+  会因两种控制模式的增益/前馈差异产生一次可见的持位偏差（下坠/抖动）。流式中断
+  时的安全保持动作仍走 `movej_sync`；
 * 回放读取 daemon 的缓存状态，不额外占用串口；
 * 流式失败或故障后不发保持（避免掩盖故障或发不安全的目标）；
 * 录制由 daemon 侧 SDK 100Hz 状态帧驱动（不再由浏览器 50Hz 采样打时间戳）。
@@ -77,6 +83,9 @@ TRAJECTORY_APPROACH_TIMEOUT_MIN_S = 1.5
 TRAJECTORY_APPROACH_TIMEOUT_MARGIN_S = 1.5
 TRAJECTORY_HOLD_TIMEOUT_MIN_S = 2.0
 TRAJECTORY_HOLD_TIMEOUT_MARGIN_S = 1.5
+#: 引擎侧零速度 `joint_follow` 保持的时长 (秒): 让参考与速度收敛, 同时给前端
+#: 发一次 `hold` 进度帧。之后由 `FollowHold` 线程继续同一模式的保活。
+TRAJECTORY_FOLLOW_HOLD_S = 1.0
 
 
 @dataclass(frozen=True)
@@ -311,10 +320,13 @@ class _PlaybackArm(_ArmProxy):
     工具只看到普通 Arm 接口；本代理把 studio 的策略织进去:
 
     * 状态读取走 daemon 缓存 (`get_state`), 不额外读串口;
-    * `movej_sync` 首次调用是接近起点, 流式之后是结尾保持 (两者都优先
-      `movej_sync`, 与引擎 CLI 一致): 按行程设置 `arm.move_timeout`, 超时后
+    * `movej_sync` 首次调用是接近起点: 按行程设置 `arm.move_timeout`, 超时后
       按缓存状态容忍稳态残差;
-    * 流式失败或机械臂故障时拦下结尾保持;
+    * 正常回放的结尾保持由引擎以零速度 `joint_follow` 在末参考点上流式保持
+      (`hold_mode="follow"`), 不再调用 `movej_sync`; 这里的 `joint_follow` 在
+      流式节拍用完后的帧即保持帧: 发 `hold` 进度并转发给真臂;
+    * `movej_sync` 在流式之后被调用只剩「流式中断后的安全保持动作」这一条路:
+      仍按行程设超时预算并按缓存状态容忍稳态残差; 流式失败或故障时拦下它;
     * `joint_follow` 的节拍用来发 `trajectory_progress` 进度帧并记录失败位置。
     """
 
@@ -343,11 +355,14 @@ class _PlaybackArm(_ArmProxy):
         self._n_ticks = tick_count(self._duration, self._speed, self._rate_hz)
         self.phase: Optional[str] = None
         self.frames = 0
+        self.hold_frames = 0
         self.last_current = 1
         self.last_elapsed = 0
         self.last_traj_t = 0.0
         self.stream_failed = False
         self.hold_error: Optional[BaseException] = None
+        self.hold_target: Optional[List[float]] = None
+        self.hold_move_sent = False
 
     def get_state(self, refresh: bool = False, timeout: float = 0.5) -> Any:
         return _attr_state(_latest_state(self._get_state))
@@ -423,18 +438,23 @@ class _PlaybackArm(_ArmProxy):
             raise
 
     def _hold(self, target: List[float], speed: float) -> None:
+        """流式中断后的安全保持动作 (movej_sync/movej 接管伺服环)。
+
+        正常跑完的回放不走这里: 引擎以零速度 `joint_follow` 保持 (见
+        `joint_follow` / `_hold_frame`), 之后由 `FollowHold` 继续保活。
+        """
         state = _latest_state(self._get_state)
         if self.stream_failed or _faulted(state):
             # 流式失败或机械臂故障后不许发保持 (可能掩盖故障或发不安全的目标)。
             return
-        # 保持目标用工具给的末参考采样点 (与引擎 CLI 一致: 共同路径标量让
-        # 所有关节同时到位, 避免逐轴独立 S 曲线在结尾引起抖动); 读不到目标
-        # 时才退回最近实测关节角。
+        # 保持目标用工具给的末参考采样点 (共同路径标量让所有关节同时到位);
+        # 读不到目标时才退回最近实测关节角。
         if not target:
             target = state_q(state) or []
         hold_target = target
         self.phase = "hold"
         self._emit("hold", self._total, self._duration_ms)
+        self.hold_move_sent = True
         travel = self._travel(hold_target, fallback_estimate=False)
         budget = max(
             TRAJECTORY_HOLD_TIMEOUT_MIN_S,
@@ -455,10 +475,28 @@ class _PlaybackArm(_ArmProxy):
             self.hold_error = exc
             raise
 
+    def _hold_frame(self, q: Sequence[float], dq: Sequence[float],
+                    kp: Sequence[float], kd: Sequence[float]) -> None:
+        """引擎 follow 保持的一帧: 零速度 `joint_follow` 停在末参考点。"""
+        if self.hold_frames == 0:
+            self.phase = "hold"
+            self.hold_target = [float(v) for v in q]
+            self._emit("hold", self._total, self._duration_ms)
+        try:
+            self._arm.joint_follow(list(q), list(dq), list(kp), list(kd))
+        except Exception as exc:
+            self.hold_error = exc
+            raise
+        self.hold_frames += 1
+
     def joint_follow(self, q: Sequence[float], dq: Sequence[float],
                      kp: Sequence[float], kd: Sequence[float]) -> None:
-        self.phase = "stream"
         tick = self.frames
+        if tick >= self._n_ticks:
+            # 流式节拍已用完: 引擎在跑 hold_mode="follow" 的结尾保持。
+            self._hold_frame(q, dq, kp, kd)
+            return
+        self.phase = "stream"
         first = self._samples[0]
         last = self._samples[-1]
         if tick >= self._n_ticks - 1:
@@ -483,9 +521,118 @@ class _PlaybackArm(_ArmProxy):
             self._emit("stream", current, elapsed_ms)
 
 
+class FollowHold:
+    """回放结束后继续以零速度 `joint_follow` 保持的保活线程。
+
+    回放结束时机械臂停在 joint-follow (MIT_ALL) 伺服环里。只要继续按流式频率
+    重发零速度 `joint_follow`, 臂就停在末参考点; 一旦停发, 固件 0.1 s 看门狗进入
+    fail-soft (τ=0, 0.6×kp) 臂会下垂, 而切到固件 MOVE_J 静止保持又会因两种控制
+    模式的增益/前馈差异带来一次可见的持位偏差 (下坠/抖动)。所以这里保持同一模式、
+    同一组增益继续发, 直到下一条命令 (`stop()`) 接管。
+
+    `start()` 同步发第一帧再起线程, 与引擎最后一帧保持无缝; 线程只在
+    `joint_follow` 抛错 (链路断/故障/被拒) 时自己退出并把异常记在 `error`。
+    """
+
+    def __init__(self, arm: Any, q: Sequence[float], *,
+                 kp: float = TRAJECTORY_KP, kd: float = TRAJECTORY_KD,
+                 rate_hz: float = TRAJECTORY_STREAM_RATE_HZ,
+                 clock: Callable[[], float] = time.monotonic,
+                 sleep: Optional[Callable[[float], None]] = None) -> None:
+        self._arm = arm
+        self._q = [float(v) for v in q]
+        n = len(self._q)
+        self._zeros = [0.0] * n
+        self._kp = [float(kp)] * n
+        self._kd = [float(kd)] * n
+        self._period = 1.0 / float(rate_hz)
+        self._clock = clock
+        self._sleep = sleep
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self.frames = 0
+        self.error: Optional[BaseException] = None
+
+    def _send(self) -> None:
+        self._arm.joint_follow(
+            list(self._q), list(self._zeros), list(self._kp), list(self._kd))
+        self.frames += 1
+
+    def _wait(self, delay: float) -> None:
+        if self._sleep is not None:
+            self._sleep(delay)
+        else:
+            self._stop.wait(delay)
+
+    def _run(self) -> None:
+        deadline = self._clock()
+        while not self._stop.is_set():
+            deadline += self._period
+            delay = deadline - self._clock()
+            if delay > 0.0:
+                self._wait(delay)
+                if self._stop.is_set():
+                    break
+            else:
+                deadline = self._clock()
+            try:
+                self._send()
+            except Exception as exc:  # noqa: BLE001 - 保活失败只停线程并记下
+                self.error = exc
+                log.warning("follow 保持保活失败, 已停止: %s", exc)
+                return
+
+    def start(self) -> None:
+        """立刻发第一帧并起后台线程。"""
+        if self._thread is not None:
+            return
+        self._send()
+        th = threading.Thread(target=self._run, name="litearm-follow-hold",
+                              daemon=True)
+        self._thread = th
+        th.start()
+
+    def stop(self, timeout: float = 1.0) -> None:
+        """停保活并等线程退出 (幂等)。"""
+        self._stop.set()
+        th = self._thread
+        if (th is not None and th.is_alive()
+                and th is not threading.current_thread()):
+            th.join(timeout=timeout)
+            if th.is_alive():
+                log.warning("follow 保持保活线程未在 %.1f s 内停止", timeout)
+
+    @property
+    def alive(self) -> bool:
+        th = self._thread
+        return th is not None and th.is_alive()
+
+
+def _hold_error(exc: BaseException, proxy: _PlaybackArm,
+                *, with_type: bool) -> TrajectoryReplayError:
+    total = proxy._total
+    detail = f"{type(exc).__name__}: {exc}" if with_type else str(exc)
+    return TrajectoryReplayError(
+        f"轨迹回放结尾保持失败 (采样点 {total}/{total}): {detail}",
+        stage="hold", sample_index=total, sample_total=total,
+        elapsed_ms=proxy._duration_ms, cause=exc)
+
+
 def _map_tool_playback_error(exc: ToolPlaybackError,
                              proxy: _PlaybackArm) -> TrajectoryReplayError:
     total = proxy._total
+    if proxy.phase == "hold":
+        state = _latest_state(proxy._get_state)
+        detail = _field(state, "fault_detail", "") or ""
+        if _faulted(state) or detail:
+            message = (f"轨迹回放结尾保持失败 (采样点 {total}/{total}): "
+                       f"机械臂故障" + (f": {detail}" if detail else ""))
+        else:
+            message = (f"轨迹回放结尾保持失败 (采样点 {total}/{total}): "
+                       f"{exc}")
+        return TrajectoryReplayError(
+            message, stage="hold", sample_index=total, sample_total=total,
+            elapsed_ms=proxy._duration_ms, cause=exc)
     if proxy.frames > 0 or proxy.phase == "stream":
         current = proxy.last_current
         elapsed = proxy.last_elapsed
@@ -515,7 +662,9 @@ def _map_stream_error(exc: Exception, proxy: _PlaybackArm,
             f"{type(exc).__name__}: {exc}",
             stage="approach", sample_index=1, sample_total=total,
             elapsed_ms=0, cause=exc)
-    if proxy.phase in ("stream", "hold") or proxy.frames > 0:
+    if proxy.phase == "hold":
+        return _hold_error(exc, proxy, with_type=True)
+    if proxy.phase == "stream" or proxy.frames > 0:
         current = proxy.last_current
         elapsed = proxy.last_elapsed
         return TrajectoryReplayError(
@@ -548,11 +697,17 @@ def stream_trajectory(
     approach_tolerance_rad: float = TRAJECTORY_APPROACH_TOLERANCE_RAD,
     hold_tolerance_rad: float = TRAJECTORY_HOLD_TOLERANCE_RAD,
     fault_check_every: int = TRAJECTORY_FAULT_CHECK_EVERY,
+    on_follow_hold: Optional[Callable[[List[float]], None]] = None,
 ) -> dict:
     """按 `plan` 流式驱动机械臂; 返回线上 `res.v` 形状的结果字典。
 
     引擎是 `litearm_tool_trajectory.play()`; 接近/流式/保持的策略与进度由
     :class:`_PlaybackArm` 代理提供。`litearm.TransportError` 始终原样上抛。
+
+    正常跑完 (或 follow 保持中被停止) 时机械臂停在 joint-follow 伺服环里,
+    工具返回后不再有帧。调用方应通过 ``on_follow_hold(末参考点)`` 立刻接手
+    持续保活 (见 :class:`FollowHold`) —— 否则看门狗 0.1s 后进 fail-soft 下垂。
+    流式中断时引擎已发安全保持 movej_sync (进入 MOVE_J), 不调用该回调。
     """
     clock = time.monotonic if clock is None else clock
     sleep = time.sleep if sleep is None else sleep
@@ -571,6 +726,7 @@ def stream_trajectory(
             rate_hz=rate_hz, speed=plan.speed, kp=kp, kd=kd,
             approach=True, approach_speed=approach_speed,
             loops=1, hold=True, hold_speed=hold_speed,
+            hold_mode="follow", hold_s=TRAJECTORY_FOLLOW_HOLD_S,
             stop_event=stop_event, clock=clock, sleep=sleep,
             disable_after=False, fault_check_every=fault_check_every,
             gravity=None,
@@ -597,6 +753,18 @@ def stream_trajectory(
             f"{type(exc).__name__}: {exc}",
             stage="hold", sample_index=total, sample_total=total,
             elapsed_ms=duration_ms, cause=exc) from exc
+
+    # 臂还停在 joint-follow 伺服环里 (正常跑完, 或 follow 保持中被停止):
+    # 交给调用方持续重发零速度 joint_follow, 不切控制模式。
+    if (on_follow_hold is not None and proxy.hold_frames > 0
+            and not proxy.hold_move_sent and not proxy.stream_failed
+            and proxy.hold_target):
+        try:
+            on_follow_hold(list(proxy.hold_target))
+        except litearm.TransportError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 保活起不来只告警
+            log.warning("启动 follow 保持保活失败: %s", exc)
 
     return {
         "frames": int(stats.frames),
