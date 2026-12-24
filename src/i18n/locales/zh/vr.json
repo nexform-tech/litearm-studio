@@ -58,13 +58,14 @@
     "gripperTitle": "末端夹爪",
     "gripperNotConfigured": "桥未配置末端执行器：在「链路配置」里启用 machine.gripper 并重启桥。",
     "gripperOtherEffector": "桥配置的末端设备是 {{kind}} 而不是夹爪，没有夹爪遥测可显示。",
-    "gripperEffectorDown": "桥的末端进程状态为 {{status}}（它只把扳机边沿转给 gripper_server，不负责启动夹爪服务）；请查桥日志。",
+    "gripperEffectorDown": "桥的末端进程状态为 {{status}}（它把扳机边沿转给夹爪服务）；请查桥日志。",
     "gripperServiceDown": "夹爪服务 {{remote}} 不可达：{{reason}}。",
     "gripperNoReason": "无响应",
     "gripperServiceConnected": "夹爪服务已连接（{{device}}）。",
     "gripperServiceWaiting": "等待桥上报夹爪状态（开始遥操后由桥拉起汇总服务）。",
-    "gripperExternalHint": "gripper_server 是外部部署的服务：Studio 与桥都不启动它。请在桥主机运行 litearm-vr-follow/run_gripper_server.sh --can can0 --port 9003（或等价的常驻服务）；交棒回手动夹爪前需要先停掉它。",
-    "gripperControlledByHeadset": "夹爪由头显扳机经桥驱动；本页不提供开合按钮。"
+    "gripperControlledByHeadset": "夹爪开合由头显扳机控制（按下闭合 / 松开张开）。",
+    "detailOpen": "链路详情",
+    "detailTitle": "VR 链路详情"
   },
   "load": {
     "title": "电机负载",
@@ -77,12 +78,10 @@
     },
     "gripper": "夹爪",
     "colMotor": "电机",
-    "colBar": "实时负载条",
     "colNow": "当前",
     "colPeak": "本次峰值",
     "tempMos": "MOS",
-    "tempCoil": "线圈",
-    "noRated": "未读到额定值"
+    "tempCoil": "线圈"
   },
   "preview": {
     "title": "机械臂预览",
@@ -287,5 +286,21 @@
     "unit": "单位 · °",
     "empty": "等待机械臂姿态",
     "noPose": "未收到姿态"
+  },
+  "gripper": {
+    "title": "夹爪",
+    "serviceLabel": "夹爪服务",
+    "notConfiguredBadge": "未配置",
+    "connectedBadge": "已连接",
+    "downBadge": "未连接",
+    "waitingBadge": "启动中",
+    "start": "启动夹爪服务",
+    "retry": "重试启动",
+    "recheck": "重新确认夹爪",
+    "starting": "正在启动…",
+    "enabled": "已使能",
+    "notEnabled": "未使能",
+    "waitingBridge": "等待 VR 桥上线。",
+    "notManaged": "当前桥未托管本机夹爪服务（夹爪服务由桥随遥操拉起）。"
   }
 }

@@ -86,7 +86,7 @@ export function VrArmManifestPanel({ v }: { v: ArmManifestView }) {
   }
 
   return (
-    <Card className="gap-2.5 rounded-[0.875rem] px-3.5 py-3.5">
+    <Card className="flex-none gap-2.5 rounded-[0.875rem] px-3.5 py-3.5">
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <div className="text-[0.90625rem] font-semibold text-foreground">

@@ -88,8 +88,10 @@ ACTIONS = {
     "vr.get_config": "config.schema",
     "vr.set_config": "config.set",
     "vr.reset_config": "config.reset",
-    # 交棒给手动控制前停掉桥托管的进程 (follow / teleop / 夹爪), 放开串口与 CAN。
+    # 交棒给手动控制前停掉桥托管的进程 (follow / gripper_server / teleop), 放开串口与 CAN。
     "vr.stop_processes": "process.stop",
+    # 单独拉起桥托管的进程 —— 夹爪服务 / 末端进程失败后重试用。
+    "vr.start_processes": "process.start",
 }
 
 

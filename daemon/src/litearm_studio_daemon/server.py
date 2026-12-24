@@ -746,9 +746,9 @@ class Daemon:
         """桥快照里的受管进程是否都已停下。
 
         CAN raw socket 没有内核级独占（多个进程可以同时 bind），释放夹爪 CAN 时
-        不能像串口那样靠 flock 探测；以桥托管的进程（follow / effector / teleop /
-        status_aggregator）都退出为准，避免交接后桥的末端节点还在往总线上发帧。
-        外部的 gripper_server 由 `_vr_gripper_service_reachable` 单独检查。
+        不能像串口那样靠 flock 探测；以桥托管的进程（follow / gripper_server /
+        effector / teleop / status_aggregator）都退出为准，避免交接后桥的末端
+        节点或夹爪服务还在往总线上发帧。
         """
         if self.vr is None:
             return True
@@ -764,49 +764,6 @@ class Daemon:
             if isinstance(effector, dict) and effector.get("status") == "running":
                 return False
         return True
-
-    def _vr_gripper_service_endpoint(self) -> Optional[Tuple[str, int]]:
-        """桥快照里夹爪服务（gripper_server）的 host:port；未知返回 None。"""
-        if self.vr is None:
-            return None
-        for snap in self.vr.snapshots().values():
-            if not isinstance(snap, dict):
-                continue
-            effector = snap.get("effector")
-            if not isinstance(effector, dict) or str(effector.get("kind") or "") != "gripper":
-                continue
-            remote = effector.get("remote")
-            if not isinstance(remote, str) or not remote.strip():
-                continue
-            host, sep, port_text = remote.strip().rpartition(":")
-            if not sep or not port_text.isdigit():
-                continue
-            host = host.strip().strip("[]") or "127.0.0.1"
-            # 桥在别的机器时，快照里的 127.0.0.1 指的是那台桥所在的主机
-            if host in ("127.0.0.1", "localhost", "::1"):
-                endpoint = str(getattr(self.vr, "endpoint", "") or "")
-                _, slash, hostport = endpoint.partition("/")
-                if slash:
-                    vhost = hostport.rpartition(":")[0].strip("[]")
-                    if vhost and vhost not in ("127.0.0.1", "localhost", "::1"):
-                        host = vhost
-            return host, int(port_text)
-        return None
-
-    def _vr_gripper_service_reachable(self) -> bool:
-        """外部 gripper_server 是否还在监听 —— 在监听就说明它仍占着夹爪 CAN。
-
-        `gripper_server.py` 不由桥托管，也不由本进程管理；交棒给手动夹爪前只能
-        用可达性判断它是否还在。快照里没有地址（旧桥）时返回 False（无从判断）。
-        """
-        endpoint = self._vr_gripper_service_endpoint()
-        if endpoint is None:
-            return False
-        try:
-            with socket.create_connection(endpoint, timeout=0.25):
-                return True
-        except OSError:
-            return False
 
     def _vr_release_devices(self, devices: Sequence[str]) -> bool:
         """停掉桥托管的进程并等它们真正放下串口 / CAN; 返回设备是否已释放。"""
@@ -842,11 +799,6 @@ class Daemon:
         if not addresses and not needs_can:
             self._vr_reserved = False
             return True
-        # 桥不可达并不代表外部的 gripper_server 也停了，仍按快照地址探活
-        if needs_can and self._vr_gripper_service_reachable():
-            log.warning("外部夹爪服务 gripper_server 仍在运行: 无法确认夹爪 CAN 已释放, "
-                        "请先在桥主机停掉它再交棒")
-            return False
         deadline = time.monotonic() + ownership.CLOSE_TIMEOUT_S
         while time.monotonic() < deadline:
             serial_ready = all(_serial_claimable(addr) for addr in addresses)

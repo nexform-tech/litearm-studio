@@ -7,8 +7,8 @@ import { StatCard } from '@/components/StatCard'
 import type { VrLinkView } from './useVrLink'
 import { bridgeCompat, SUPPORTED_BRIDGE_VERSION } from './bridgeCompat'
 import { BRIDGE_LOG_DIR, bridgeHintOf } from './bridgeHint'
-import { formatArmFault, type VrArmView } from './vrLink'
-import type { VrLinkState, VrProcessInfo } from './vrTypes'
+import { formatArmFault, linkStateLabelKey, linkStateStyle, type VrArmView } from './vrLink'
+import type { VrProcessInfo } from './vrTypes'
 
 const OK = '#137a44'
 const WARN = '#b0740f'
@@ -16,148 +16,19 @@ const DANGER = '#c8323a'
 const IDLE = '#9aa6b6'
 
 /**
- * 链路状态 → 徽标配色。
+ * 链路告警：兜底、故障、重定位/重按提示、桥不在线的下一步。
  *
- * 兜底优先于"头显离线"：兜底**就是**因为没帧才触发的，此时头显必然判离线，
- * 但页面必须让操作员看到"兜底持位"这件事（红色），而不是一句"未连接"。
+ * 主页面（`VrLinkSummary`）与详情弹窗（`VrLinkPanel`）共用这一份 —— 告警必须一直
+ * 看得见，不能因为收进详情就藏起来。
  */
-function stateStyle(state: VrLinkState, live: boolean) {
-  if (state === 'fallback') {
-    return { dot: DANGER, bg: 'var(--danger-soft)', bd: 'var(--danger-line)', fg: 'var(--danger)' }
-  }
-  if (!live) return { dot: IDLE, bg: 'var(--line-soft)', bd: 'var(--line)', fg: 'var(--ink-subtle)' }
-  if (state === 'following') {
-    return { dot: OK, bg: 'var(--ok-soft)', bd: 'var(--ok-line)', fg: 'var(--ok)' }
-  }
-  return { dot: WARN, bg: 'var(--warn-soft)', bd: 'var(--warn-line)', fg: 'var(--warn)' }
-}
-
-/**
- * 链路卡：整条链路的通断与开销（头显 → 桥 → 逆解 → 跟随服务 → 机械臂），外加遥操
- * 状态机与兜底。
- *
- * 逐臂的画面在这里只出现一处：桥认到**两条以上**臂时的逐臂状态条（跟随态与故障是每条臂
- * 各自的，挤成一份会让人以为两条臂是一个状态）。其余字段（帧率、桥开销、归属）本来就是
- * 整机的，按一条臂画没有意义。
- */
-export function VrLinkPanel({ vm }: { vm: VrLinkView }) {
+export function VrLinkAlerts({ vm }: { vm: VrLinkView }) {
   const { t } = useTranslation('vr')
-
-  // 桥报的版本对不对得上这版页面（补丁号不算），见 bridgeCompat
-  const compat = bridgeCompat(vm.bridgeVersion)
   // 桥不在线时把 daemon 的启动结局说成下一步（issue #14）；在线时、以及还没收到
   // `vr_conn.bridge`（首帧未到 / 旧 daemon）时不出现 —— 不让页面先闪一句"桥不在线"。
   const bridgeHint =
     vm.bridgeOnline || vm.bridgeStatus === null ? null : bridgeHintOf(vm.bridgeStatus)
-
-  const live = vm.headsetOnline
-  const style = stateStyle(vm.linkState, live)
-  /**
-   * 徽标只报遥操状态机那一档（跟随中 / 持位 / 兜底），**不报通断**：
-   * 哪一跳没连上是流程条上那一格自己的事，同一个"未连接"在一张卡片里说两遍只会让人
-   * 怀疑它们不是一个意思。桥不在时没有状态可报，徽标整个不出现。
-   */
-  const stateLabel = !vm.bridgeOnline
-    ? null
-    : vm.linkState === 'fallback'
-      ? t('link.stateFallback')
-      : vm.following
-        ? t('link.stateFollowing')
-        : vm.linkState === 'latched'
-          ? t('link.stateLatched')
-          : t('link.stateReady')
-
-  // 转发耗时是这个服务自己的开销：正常应 < 1ms，变大说明桥卡了（DESIGN 6.2）
-  const costWarn = vm.forwardCostMs >= 1
-  const linkStats = [
-    { k: t('link.statFps'), v: live ? vm.fps.toFixed(0) : '—', u: live ? 'Hz' : '', c: live ? 'var(--ink)' : 'var(--ink-faint)' },
-    {
-      // 头显时钟与上位机不可比时（latency_estimated），桥报的是"相对窗口内最小值的增量"，
-      // 不是一个绝对延迟：口径得跟着数字一起换，否则会被读成"链路只有 3ms"
-      k: vm.latencyEstimated ? t('link.statLatencyEstimated') : t('link.statLatency'),
-      v: live ? vm.latencyMs.toFixed(0) : '—',
-      u: live ? 'ms' : '',
-      c: live ? 'var(--ink)' : 'var(--ink-faint)',
-    },
-    {
-      k: t('link.statSinceFrame'),
-      // 头显离线时桥照样报一个不断增长的年龄（桥是常驻进程），那不是一个可用的
-      // "帧龄"；从未收到帧时它是 null。两种都显示 "—"，而不是假的 0 或失控的计数器。
-      v: vm.sinceFrameMs !== null ? String(vm.sinceFrameMs) : '—',
-      u: vm.sinceFrameMs !== null ? 'ms' : '',
-      c: live ? 'var(--ink)' : 'var(--danger)',
-    },
-    { k: t('link.statFrames'), v: vm.framesForwarded.toLocaleString('en-US'), u: '', c: 'var(--ink)' },
-  ]
-  // 桥自身的开销与拦截情况（DESIGN 6.1/6.2）
-  const bridgeStats = [
-    {
-      k: t('link.statForwardCost'),
-      v: vm.bridgeOnline ? vm.forwardCostMs.toFixed(2) : '—',
-      u: vm.bridgeOnline ? 'ms' : '',
-      c: costWarn ? DANGER : 'var(--ink)',
-    },
-    { k: t('link.statDropped'), v: vm.framesDropped, u: '', c: vm.framesDropped > 0 ? WARN : 'var(--ink)' },
-    { k: t('link.statBlocked'), v: vm.framesBlocked, u: '', c: vm.framesBlocked > 0 ? WARN : 'var(--ink)' },
-  ]
-
-  /**
-   * 链路逐跳，按数据流方向排：头显 → 桥 → teleop（逆解）→ 跟随服务 → 机械臂。
-   * 每跳只报两件事：这一跳通没通、它自己的开销是多少 —— 端口与地址是各服务的配置，
-   * 不是这一页要看的状态。
-   */
-  const hops = [
-    { name: t('link.headsetName'), detail: live ? `${vm.fps.toFixed(0)} Hz` : t('link.diagOff'), active: live },
-    {
-      name: t('link.bridgeName'),
-      detail: vm.bridgeOnline ? `${vm.forwardCostMs.toFixed(2)} ms` : t('link.diagOff'),
-      active: vm.bridgeOnline,
-    },
-    {
-      name: t('link.relayName'),
-      detail: vm.teleopConnected ? t('link.diagOn') : t('link.diagOff'),
-      active: vm.teleopConnected,
-    },
-    {
-      name: t('link.followName'),
-      detail: vm.armConnected ? (vm.armState ?? t('link.diagOn')) : t('link.diagOff'),
-      active: vm.armConnected,
-    },
-    {
-      name: t('link.armName'),
-      // "仿真还是真机"这一格只说得出两种：真机（跟随服务正连着）与**不知道**。
-      // ⚠ 别把"不知道"写成"仿真姿态" —— 那是我们保不了的断言，而这正是以前的样子：
-      //   桥那份快照里的来源字段早就不发了，于是这一格无论现场在跑什么都说"仿真"。
-      //   （`sim` 这一档留着：哪天上游重新报仿真/真机，这里接上就行。）
-      detail: !vm.bridgeOnline
-        ? t('link.diagOff')
-        : vm.armSource === 'real'
-          ? t('link.armSubReal')
-          : vm.armSource === 'sim'
-            ? t('link.armSubSim')
-            : t('link.armSubUnknown'),
-      active: vm.bridgeOnline && vm.armSource === 'real' && vm.following,
-    },
-  ]
-
   return (
-    // 吃掉右列下半格：它和上面的遥操控制同宽同列，高度由格子给（见 VrConsole）。
-    // `min-h-0` 是必须的 —— 少了它，里面的长内容会把卡片顶出格子而不是自己滚。
-    // 吃掉右列余下的高度，并把内容**铺开**（`justify-between`）—— 只给 `flex-1`
-    // 的话，多出来的高度会整块堆在最后一行下面，看上去像少画了什么。
-    // `min-h` 是下限：窗口矮到装不下时让这一列自己滚，而不是把内容压扁。
-    <Card className="flex flex-col gap-2.5 rounded-[0.875rem] px-3.5 py-3.5">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2 text-[0.90625rem] font-semibold text-foreground">
-          <Glasses size="0.9375rem" /> {t('link.title')}
-        </div>
-        {stateLabel ? (
-          <Pill dot={style.dot} bg={style.bg} bd={style.bd} fg={style.fg} padding="0.1875rem 0.625rem" fontSize={11.5}>
-            {stateLabel}
-          </Pill>
-        ) : null}
-      </div>
-
+    <>
       {/* 桥不在线：说清是哪一种、下一步抄哪条命令。daemon 的 `vr_conn.bridge`
           带着启动结局（没装 / 起失败 / 等超时 / 本次不管理 / 远端），见 bridgeHint.ts */}
       {bridgeHint ? (
@@ -265,6 +136,116 @@ export function VrLinkPanel({ vm }: { vm: VrLinkView }) {
           {t('link.armErrorTitle')}: <span className="font-mono">{vm.armError}</span>
         </div>
       ) : null}
+    </>
+  )
+}
+
+/**
+ * 链路详情卡：整条链路的通断与开销（头显 → 桥 → 逆解 → 跟随服务 → 机械臂），外加遥操
+ * 状态机与兜底。主页面只放 `VrLinkSummary`，这张完整卡收在「链路详情」弹窗里。
+ *
+ * 逐臂的画面在这里只出现一处：桥认到**两条以上**臂时的逐臂状态条（跟随态与故障是每条臂
+ * 各自的，挤成一份会让人以为两条臂是一个状态）。其余字段（帧率、桥开销、归属）本来就是
+ * 整机的，按一条臂画没有意义。
+ */
+export function VrLinkPanel({ vm }: { vm: VrLinkView }) {
+  const { t } = useTranslation('vr')
+
+  // 桥报的版本对不对得上这版页面（补丁号不算），见 bridgeCompat
+  const compat = bridgeCompat(vm.bridgeVersion)
+
+  const live = vm.headsetOnline
+  const style = linkStateStyle(vm.linkState, live)
+  const stateKey = linkStateLabelKey(vm)
+  const stateLabel = stateKey ? t(stateKey) : null
+
+  // 转发耗时是这个服务自己的开销：正常应 < 1ms，变大说明桥卡了（DESIGN 6.2）
+  const costWarn = vm.forwardCostMs >= 1
+  const linkStats = [
+    { k: t('link.statFps'), v: live ? vm.fps.toFixed(0) : '—', u: live ? 'Hz' : '', c: live ? 'var(--ink)' : 'var(--ink-faint)' },
+    {
+      // 头显时钟与上位机不可比时（latency_estimated），桥报的是"相对窗口内最小值的增量"，
+      // 不是一个绝对延迟：口径得跟着数字一起换，否则会被读成"链路只有 3ms"
+      k: vm.latencyEstimated ? t('link.statLatencyEstimated') : t('link.statLatency'),
+      v: live ? vm.latencyMs.toFixed(0) : '—',
+      u: live ? 'ms' : '',
+      c: live ? 'var(--ink)' : 'var(--ink-faint)',
+    },
+    {
+      k: t('link.statSinceFrame'),
+      // 头显离线时桥照样报一个不断增长的年龄（桥是常驻进程），那不是一个可用的
+      // "帧龄"；从未收到帧时它是 null。两种都显示 "—"，而不是假的 0 或失控的计数器。
+      v: vm.sinceFrameMs !== null ? String(vm.sinceFrameMs) : '—',
+      u: vm.sinceFrameMs !== null ? 'ms' : '',
+      c: live ? 'var(--ink)' : 'var(--danger)',
+    },
+    { k: t('link.statFrames'), v: vm.framesForwarded.toLocaleString('en-US'), u: '', c: 'var(--ink)' },
+  ]
+  // 桥自身的开销与拦截情况（DESIGN 6.1/6.2）
+  const bridgeStats = [
+    {
+      k: t('link.statForwardCost'),
+      v: vm.bridgeOnline ? vm.forwardCostMs.toFixed(2) : '—',
+      u: vm.bridgeOnline ? 'ms' : '',
+      c: costWarn ? DANGER : 'var(--ink)',
+    },
+    { k: t('link.statDropped'), v: vm.framesDropped, u: '', c: vm.framesDropped > 0 ? WARN : 'var(--ink)' },
+    { k: t('link.statBlocked'), v: vm.framesBlocked, u: '', c: vm.framesBlocked > 0 ? WARN : 'var(--ink)' },
+  ]
+
+  /**
+   * 链路逐跳，按数据流方向排：头显 → 桥 → teleop（逆解）→ 跟随服务 → 机械臂。
+   * 每跳只报两件事：这一跳通没通、它自己的开销是多少 —— 端口与地址是各服务的配置，
+   * 不是这一页要看的状态。
+   */
+  const hops = [
+    { name: t('link.headsetName'), detail: live ? `${vm.fps.toFixed(0)} Hz` : t('link.diagOff'), active: live },
+    {
+      name: t('link.bridgeName'),
+      detail: vm.bridgeOnline ? `${vm.forwardCostMs.toFixed(2)} ms` : t('link.diagOff'),
+      active: vm.bridgeOnline,
+    },
+    {
+      name: t('link.relayName'),
+      detail: vm.teleopConnected ? t('link.diagOn') : t('link.diagOff'),
+      active: vm.teleopConnected,
+    },
+    {
+      name: t('link.followName'),
+      detail: vm.armConnected ? (vm.armState ?? t('link.diagOn')) : t('link.diagOff'),
+      active: vm.armConnected,
+    },
+    {
+      name: t('link.armName'),
+      // "仿真还是真机"这一格只说得出两种：真机（跟随服务正连着）与**不知道**。
+      // ⚠ 别把"不知道"写成"仿真姿态" —— 那是我们保不了的断言，而这正是以前的样子：
+      //   桥那份快照里的来源字段早就不发了，于是这一格无论现场在跑什么都说"仿真"。
+      //   （`sim` 这一档留着：哪天上游重新报仿真/真机，这里接上就行。）
+      detail: !vm.bridgeOnline
+        ? t('link.diagOff')
+        : vm.armSource === 'real'
+          ? t('link.armSubReal')
+          : vm.armSource === 'sim'
+            ? t('link.armSubSim')
+            : t('link.armSubUnknown'),
+      active: vm.bridgeOnline && vm.armSource === 'real' && vm.following,
+    },
+  ]
+
+  return (
+    <Card className="flex-none gap-2.5 rounded-[0.875rem] px-3.5 py-3.5">
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-2 text-[0.90625rem] font-semibold text-foreground">
+          <Glasses size="0.9375rem" /> {t('link.title')}
+        </div>
+        {stateLabel ? (
+          <Pill dot={style.dot} bg={style.bg} bd={style.bd} fg={style.fg} padding="0.1875rem 0.625rem" fontSize={11.5}>
+            {stateLabel}
+          </Pill>
+        ) : null}
+      </div>
+
+      <VrLinkAlerts vm={vm} />
 
       {/* 数据源：只有真实桥一路。这一行讲的是"哪一路、什么版本、跑了多久"，
           桥不在时那三样都没意义 —— 直接不显示，免得和上面那颗徽标各说一句"未连接" */}
@@ -374,96 +355,7 @@ export function VrLinkPanel({ vm }: { vm: VrLinkView }) {
           vm.processes.map((proc) => <ProcessRow key={proc.name} proc={proc} />)
         )}
       </div>
-
-      <GripperStatus vm={vm} />
     </Card>
-  )
-}
-
-/**
- * 末端执行器 / 夹爪状态：告诉操作员夹爪为什么没读数、下一步该做什么。
- *
- * VR 夹爪由桥侧链路驱动（头显扳机 → effector → gripper_server），本页只配置/映射
- * 和展示状态；这里把三种"没读数"分开说：桥没配末端、effector 进程异常、夹爪服务
- * gripper_server 不可达。gripper_server 是外部部署的服务，Studio 与桥都不启动它，
- * 页面上明确告知部署要求，不提供会误导的重试按钮。
- */
-function GripperStatus({ vm }: { vm: VrLinkView }) {
-  const { t } = useTranslation('vr')
-  const kind = vm.effectorKind
-  if (!vm.bridgeOnline || !kind) return null
-  const lines: Array<{ tone: 'ok' | 'warn' | 'muted'; text: string }> = []
-  if (kind === 'none') {
-    lines.push({ tone: 'muted', text: t('link.gripperNotConfigured') })
-  } else if (kind !== 'gripper') {
-    lines.push({ tone: 'muted', text: t('link.gripperOtherEffector', { kind }) })
-  } else {
-    const remote = vm.effectorRemote || '127.0.0.1:9003'
-    if (
-      vm.effectorManaged
-      && vm.upstreamRunning
-      && vm.effectorStatus !== ''
-      && vm.effectorStatus !== 'running'
-    ) {
-      lines.push({
-        tone: 'warn',
-        text: t('link.gripperEffectorDown', { status: vm.effectorStatus }),
-      })
-    }
-    if (vm.gripperServiceConnected === false) {
-      lines.push({
-        tone: 'warn',
-        text: t('link.gripperServiceDown', {
-          remote,
-          reason: vm.gripperServiceError || t('link.gripperNoReason'),
-        }),
-      })
-    } else if (vm.gripperServiceConnected === true) {
-      lines.push({
-        tone: 'ok',
-        text: t('link.gripperServiceConnected', {
-          device: vm.gripperServiceDevice || '—',
-        }),
-      })
-    } else if (lines.length === 0) {
-      lines.push({ tone: 'muted', text: t('link.gripperServiceWaiting') })
-    }
-  }
-  return (
-    <div
-      data-testid="vr-gripper-status"
-      className="flex flex-col gap-1.5 border-t border-line-soft pt-2"
-    >
-      <div className="text-[0.6875rem] font-semibold text-muted-foreground">
-        {t('link.gripperTitle')}
-      </div>
-      {lines.map((line) => {
-        const color = line.tone === 'ok' ? OK : line.tone === 'warn' ? WARN : 'var(--ink-subtle)'
-        return (
-          <div
-            key={line.text}
-            className="flex items-start gap-1.5 text-[0.6875rem] leading-relaxed"
-            style={{ color }}
-          >
-            <span
-              className="mt-[0.3rem] size-1.5 flex-none rounded-full"
-              style={{ background: color }}
-            />
-            <span className="min-w-0 break-words">{line.text}</span>
-          </div>
-        )
-      })}
-      {kind === 'gripper' ? (
-        <>
-          <div className="text-[0.65625rem] leading-relaxed text-muted-foreground">
-            {t('link.gripperExternalHint')}
-          </div>
-          <div className="text-[0.65625rem] leading-relaxed text-muted-foreground">
-            {t('link.gripperControlledByHeadset')}
-          </div>
-        </>
-      ) : null}
-    </div>
   )
 }
 

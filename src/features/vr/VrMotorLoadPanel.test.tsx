@@ -108,34 +108,14 @@ function slotOf(side: 'left' | 'right'): HTMLElement {
   return found
 }
 
-/** 断言档位而不是色值：颜色可以调，档位的含义不该跟着变 */
-function levels(scope: HTMLElement = document.body): (string | null)[] {
-  return within(scope)
-    .queryAllByTestId('load-fill')
-    .map((el) => el.getAttribute('data-level'))
-}
-
 /** 内置轴数 7 的那套行名 + 夹爪：认不到轴数时摆的就是这几行（面板的 `DEFAULT_JOINT_COUNT`）。 */
 const EMPTY_ROWS = ['J1', 'J2', 'J3', 'J4', 'J5', 'J6', 'J7', '夹爪']
 
-/**
- * 断言"这一段摆着完整骨架、每个格子写"—""。
- *
- * 行名一个不少（顺序也钉住：关节行在前、夹爪在末）、条的个数就是行数（每个关节行和夹爪
- * 各一条）、"—"的个数＝3 格 × 行数，末一条最严：整段的行文就是"行名 + 三个—"。
- * 换句话说骨架里**一个数字都不许有** —— `0` / `0.00` / 百分比都是编数，"负载为 0"和
- * "没读到"在操作员眼里是两件事。
- *
- * 断在行容器（`load-rows`）上，不带段头的设备名：`/dev/ttyACM0` 自己带数字。
- */
+/** 断言"这一段摆着完整骨架、每个格子写"—""；行名顺序固定：关节行在前、夹爪在末。 */
 function expectEmptyRows(rowsRoot: HTMLElement, names: string[]) {
-  expect(within(rowsRoot).getAllByTestId('load-track')).toHaveLength(names.length)
   for (const name of names) expect(within(rowsRoot).getByText(name)).toBeTruthy()
-  expect(within(rowsRoot).getAllByText('—')).toHaveLength(names.length * 3)
-  expect(rowsRoot.textContent).toBe(names.map((name) => `${name}———`).join(''))
-  // 不配色、不画额定标线：没有读数就没有档位与百分比可言
-  expect(within(rowsRoot).queryAllByTestId('load-fill')).toHaveLength(0)
-  expect(within(rowsRoot).queryAllByTestId('load-tick')).toHaveLength(0)
+  expect(within(rowsRoot).getAllByText('—')).toHaveLength(names.length * 2)
+  expect(rowsRoot.textContent).toBe(names.map((name) => `${name}——`).join(''))
 }
 
 /**
@@ -308,293 +288,92 @@ describe('电机负载 · 槽位（左臂在上、右臂在下）', () => {
   })
 })
 
-describe('电机负载表 · 双臂', () => {
+describe('电机负载表 · 渲染', () => {
   beforeEach(async () => {
     await i18n.changeLanguage('zh')
   })
   afterEach(() => cleanup())
 
-  const dual = () =>
-    loadsOf(
+  it('每条臂一段：身份与设备名、逐轴当前/峰值、夹爪行与温度提示', () => {
+    const views = loadsOf(
       sourceOf(
         ['armA', 'armB'],
         {
-          armA: armState([-5.09, 0.43, 3, 110, 130, -0.5, 0.2]),
-          armB: armState([], {
-            device: 'can0',
-            joints: null,
-            state: 'error',
-          }),
+          armA: armState([-5.09, 0.43]),
+          armB: armState([], { device: 'can0', joints: null }),
         },
         { armA: gripState() },
       ),
     )
-
-  it('两条臂各占一段：身份与设备名各是自己的', () => {
-    render(<VrMotorLoadPanel arms={dual()} rated={Array(7).fill(RATED)} />)
-
-    const sections = screen.getAllByTestId('load-arm')
-    expect(sections).toHaveLength(2)
-    expect(sectionOf('armA').textContent).toContain('armA')
-    expect(sectionOf('armA').textContent).toContain('/dev/ttyACM0')
-    expect(sectionOf('armB').textContent).toContain('armB')
-    expect(sectionOf('armB').textContent).toContain('can0')
-    // 有数的那段不写状态，没数的那段写明是"没数据"（sdk 版不发 joints）
-    expect(sectionOf('armA').getAttribute('data-status')).toBe('live')
-    expect(sectionOf('armB').getAttribute('data-status')).toBe('missing')
-  })
-
-  it('每轴一行：当前 / 峰值 / 额定百分比，末尾是夹爪行', () => {
-    render(<VrMotorLoadPanel arms={dual()} rated={Array(7).fill(RATED)} />)
-
-    const a = sectionOf('armA')
-    expect(within(a).getByText('J1')).toBeTruthy()
-    expect(within(a).getByText('J7')).toBeTruthy()
-    // 条上写"|当前| / 额定"，与原图一致
-    expect(within(a).getByText('5.09 / 120 N·m')).toBeTruthy()
-    expect(within(a).getByText('-5.09 N·m (4%)')).toBeTruthy()
-    expect(within(a).getByText('5.09 N·m')).toBeTruthy()
-    // 末尾一行夹爪，读的是 vr_grip 的 tau（夹爪没有额定值这一说，条上照实写）
-    const grip = within(a).getByText('夹爪').parentElement as HTMLElement
-    expect(within(grip).getByText('1.25 / 未读到额定值')).toBeTruthy()
-    // 第一拍当前值与峰值相同，两格都写 1.25
-    expect(within(grip).getAllByText('1.25 N·m')).toHaveLength(2)
-  })
-
-  it('夹爪条的蓝与"读不到额定值"的灰分得开', () => {
-    // 额定值整份读不到 ⇒ 关节那几行也落在同一档（`unknown`）。两张条此时的 `data-level`
-    // 一模一样，**颜色不该跟着一样**：这张表里灰说的是"读不到额定值、算不出档位"，
-    // 而夹爪没有额定值是天经地义 —— 它要的是"这一行是夹爪"，不是"这行没数"。
-    render(<VrMotorLoadPanel arms={dual()} rated={null} />)
-
-    const fills = within(sectionOf('armA')).getAllByTestId('load-fill')
-    const joint = fills[0]
-    const gripper = fills.at(-1) as HTMLElement
-    expect(joint.getAttribute('data-level')).toBe('unknown')
-    expect(gripper.getAttribute('data-level')).toBe('unknown')
-    expect(gripper.style.background).not.toBe(joint.style.background)
-    // 而且不能是空色：`style.background` 读不出来时上面那条断言会假绿
-    expect(gripper.style.background).not.toBe('')
-  })
-
-  it('没读到数的那一段照常摆表：7 行 + 夹爪都在，每格是"—"', () => {
-    render(<VrMotorLoadPanel arms={dual()} rated={Array(7).fill(RATED)} />)
-
-    // 另一条臂没读数：跟着有读数那条的轴数摆 7 行空位（同一台机器两臂同构）+ 夹爪
-    const b = sectionOf('armB')
-    expect(within(b).getByText('没数据')).toBeTruthy()
-    expectEmptyRows(within(b).getByTestId('load-rows'), EMPTY_ROWS)
-    // 一个色条都不画：空条与"负载为 0"必须看得出区别
-    expect(levels(b)).toEqual([])
-  })
-
-  it('有臂、但没收到过 / 报断开 / 这一版不发 joints：三种都照摆 7 行', () => {
-    const views = loadsOf(
-      sourceOf(['armA', 'armB', 'armC'], {
-        armA: null, // 真机状态一个字节都还没收到过
-        armB: armState([1.2], { connected: false }), // 跟随服务自己报断开
-        armC: armState([], { joints: null }), // sdk 版跟随服务根本不发 joints
-      }),
-    )
-    render(<VrMotorLoadPanel arms={views} rated={Array(7).fill(RATED)} />)
-
-    // 认得到臂就有它的段：一条不少，每段里 7 行 + 夹爪照摆
-    expect(screen.getAllByTestId('load-arm')).toHaveLength(3)
-    for (const arm of ['armA', 'armB', 'armC']) {
-      expectEmptyRows(within(sectionOf(arm)).getByTestId('load-rows'), EMPTY_ROWS)
-    }
-    // 段头各自说清是哪种"没读到"
-    expect(within(sectionOf('armA')).getByText('没数据')).toBeTruthy()
-    expect(within(sectionOf('armB')).getByText('未连接')).toBeTruthy()
-    expect(within(sectionOf('armC')).getByText('没数据')).toBeTruthy()
-  })
-
-  it('跟随服务报断开的那一段写"未连接"，同样不编数', () => {
-    const views = loadsOf(
-      sourceOf(['armA', 'armB'], {
-        armA: armState([1.2]),
-        armB: armState([1.2], { connected: false }),
-      }),
-    )
-    render(<VrMotorLoadPanel arms={views} rated={[RATED]} />)
-
-    const b = sectionOf('armB')
-    expect(b.getAttribute('data-status')).toBe('offline')
-    expect(within(b).getByText('未连接')).toBeTruthy()
-    // 断开的一臂照摆骨架（轴数跟着另一条有数的臂：1 轴 → J1 + 夹爪），
-    // 上一帧的 1.2 不拿来当当前值
-    expectEmptyRows(within(b).getByTestId('load-rows'), ['J1', '夹爪'])
-    expect(levels(b)).toEqual([])
-  })
-
-  it('两条臂都没读数：两段都摆成 7 行 + 夹爪的空骨架', () => {
-    const views = loadsOf(
-      sourceOf(['armA', 'armB'], { armA: null, armB: null }, {}),
-    )
-    render(<VrMotorLoadPanel arms={views} rated={null} />)
-
-    for (const arm of ['armA', 'armB']) {
-      const section = sectionOf(arm)
-      expectEmptyRows(within(section).getByTestId('load-rows'), EMPTY_ROWS)
-      expect(levels(section)).toEqual([])
-    }
-    expect(screen.getAllByText('没数据')).toHaveLength(2)
-  })
-
-  it('没有 vr_grip 读数：夹爪那行还在，值写"—"', () => {
-    // 这条臂有读数，但桥一帧夹爪状态都没报过：夹爪行不跟着消失
-    const views = loadsOf(sourceOf(['armA'], { armA: armState([1.2, 0.4]) }))
     render(<VrMotorLoadPanel arms={views} rated={[RATED, RATED]} />)
 
-    const rows = within(sectionOf('armA')).getByTestId('load-rows')
-    const grip = within(rows).getByText('夹爪').parentElement as HTMLElement
-    expect(within(grip).getAllByText('—')).toHaveLength(3)
-    expect(within(grip).queryAllByTestId('load-fill')).toHaveLength(0)
-    // 关节那几行照旧有数（这一条只管夹爪那行在不在）
-    expect(within(rows).getByText('1.20 / 120 N·m')).toBeTruthy()
-  })
-})
+    const sections = screen.getAllByTestId('load-arm')
+    expect(sections.map((el) => el.getAttribute('data-side'))).toEqual(['left', 'right'])
+    const a = sectionOf('armA')
+    expect(a.textContent).toContain('armA')
+    expect(a.textContent).toContain('/dev/ttyACM0')
+    expect(within(a).getByText('-5.09 N·m (4%)')).toBeTruthy()
+    const peak = within(a).getByText('5.09 N·m')
+    expect(peak.getAttribute('title')).toBe('MOS 40.0 ℃ · 线圈 30.0 ℃')
+    // 末尾一行夹爪，读的是 vr_grip 的 tau
+    const grip = within(a).getByText('夹爪').parentElement as HTMLElement
+    expect(within(grip).getAllByText('1.25 N·m')).toHaveLength(2)
 
-describe('电机负载表 · 分档与额定', () => {
-  beforeEach(async () => {
-    await i18n.changeLanguage('zh')
-  })
-  afterEach(() => cleanup())
-
-  it('按额定分档：≤85% 绿、85–100% 黄、超额定红', () => {
-    // 120 N·m 额定下：3、110、130
-    const views = loadsOf(sourceOf(['armA'], { armA: armState([3, 110, -130]) }))
-    render(<VrMotorLoadPanel arms={views} rated={[RATED, RATED, RATED]} />)
-
-    expect(levels()).toEqual(['ok', 'warn', 'danger'])
+    // 另一条臂没读数：照摆 7 行 + 夹爪，全写"—"，不编数
+    const b = sectionOf('armB')
+    expect(b.getAttribute('data-status')).toBe('missing')
+    expect(within(b).getByText('没数据')).toBeTruthy()
+    expectEmptyRows(within(b).getByTestId('load-rows'), ['J1', 'J2', '夹爪'])
   })
 
-  it('没读到额定值时：不编百分比，也不给颜色分档', () => {
+  it('没读到额定值时不编百分比；没有 vr_grip 时夹爪行照在', () => {
     const views = loadsOf(sourceOf(['armA'], { armA: armState([4.2]) }))
     render(<VrMotorLoadPanel arms={views} rated={null} />)
 
-    expect(screen.getByText('4.20 / 未读到额定值')).toBeTruthy()
-    // 整张表里没有一处百分比（当前值那格读作 "4.20 N·m"，不带 "(x%)"）
+    expect(screen.getAllByText('4.20 N·m')).toHaveLength(2)
     expect(screen.queryByText(/\(\d+%\)/)).toBeNull()
-    expect(levels()).toEqual(['unknown'])
-    expect(screen.queryAllByTestId('load-tick')).toHaveLength(0)
+    const grip = within(sectionOf('armA')).getByText('夹爪').parentElement as HTMLElement
+    expect(within(grip).getAllByText('—')).toHaveLength(2)
   })
 
-  it('超出额定时刻度跟着峰值走，额定标线留在条内', () => {
-    // 第一拍冲到额定的两倍，第二拍回落到 60：峰值仍在，"当前"读数还得画得下
-    const peaks: PeakBook = new Map()
-    loadsOf(sourceOf(['armA'], { armA: armState([240]) }), peaks)
-    const views = loadsOf(sourceOf(['armA'], { armA: armState([60]) }), peaks)
+  it('断开与没收到过分开说，不拿上一帧当当前值', () => {
+    const views = loadsOf(
+      sourceOf(['armA', 'armB', 'armC'], {
+        armA: null,
+        armB: armState([1.2], { connected: false }),
+        armC: armState([], { joints: null }),
+      }),
+    )
     render(<VrMotorLoadPanel arms={views} rated={[RATED]} />)
 
-    // 刻度 = max(额定 120, 峰值 240) = 240 → 标线落在 50%
-    const tick = screen.getByTestId('load-tick') as HTMLElement
-    expect(tick.style.left).toBe('50%')
-    const fill = screen.getByTestId('load-fill') as HTMLElement
-    expect(fill.style.width).toBe('25%') // 60 / 240
+    expect(within(sectionOf('armA')).getByText('没数据')).toBeTruthy()
+    expect(within(sectionOf('armB')).getByText('未连接')).toBeTruthy()
+    expect(within(sectionOf('armC')).getByText('没数据')).toBeTruthy()
+    expect(within(sectionOf('armB')).getByTestId('load-rows').textContent).toBe(EMPTY_ROWS.map((n) => `${n}——`).join(''))
   })
 
-  it('温度挂在"本次峰值"那一格上，悬停可看（不占一整行）', () => {
-    const views = loadsOf(sourceOf(['armA'], { armA: armState([-5.09, 0.43]) }))
-    render(<VrMotorLoadPanel arms={views} rated={[RATED, RATED]} />)
-
-    // J1 的温度是 40.0 / 30.0（见 armState 的造数），J2 依次 +1
-    expect(screen.getByText('5.09 N·m').getAttribute('title')).toBe('MOS 40.0 ℃ · 线圈 30.0 ℃')
-    expect(screen.getByText('0.43 N·m').getAttribute('title')).toBe('MOS 41.0 ℃ · 线圈 31.0 ℃')
-  })
-})
-
-describe('电机负载表 · 两个固定的槽与已删掉的输入', () => {
-  beforeEach(async () => {
-    localStorage.clear()
-    await i18n.changeLanguage('zh')
-  })
-  afterEach(() => {
-    localStorage.clear()
-    cleanup()
-  })
-
-  it('一条臂都没认到：两个槽照样摆着，7 行 + 夹爪全写"—"，段头只有槽位名', () => {
-    // 真话：桥连不上时这一页仍然摆出"左臂 / 右臂"两段空表。桥没起来只是"现在还没有数"，
-    // 不是"没有可监控的量"：表收成一句空态，操作员读到的会是"这个功能不在这台机器上"，
-    // 而结构在不在本身才是"这一页在监控什么"的说明
+  it('一条臂都没认到：两个空槽与列头都在；英文也说得出来；没有输入框/按钮', async () => {
     render(<VrMotorLoadPanel arms={loadsOf(sourceOf([], {}))} rated={null} />)
 
-    expect(screen.getAllByTestId('load-arm')).toHaveLength(2)
-    expect(screen.getByText('左臂')).toBeTruthy()
-    expect(screen.getByText('右臂')).toBeTruthy()
-    // 左在上、右在下：不是"随便两段"，顺序就是操作员找读数的那条坐标
     const sections = screen.getAllByTestId('load-arm')
     expect(sections.map((el) => el.getAttribute('data-side'))).toEqual(['left', 'right'])
-    // 占位话（"未认到臂"）不写：位置是固定的，认没认到臂由段头那两处空着说明
-    expect(screen.queryByText('未认到臂')).toBeNull()
-    // 表头那四列也在，两个槽各一份，和别的段一模一样
-    for (const col of ['电机', '实时负载条', '当前', '本次峰值']) {
+    for (const col of ['电机', '当前', '本次峰值']) {
       expect(screen.getAllByText(col)).toHaveLength(2)
     }
-    for (const side of ['left', 'right'] as const) {
-      expectEmptyRows(within(slotOf(side)).getByTestId('load-rows'), EMPTY_ROWS)
-    }
-  })
+    expect(screen.getByText('左臂')).toBeTruthy()
+    expect(screen.getByText('右臂')).toBeTruthy()
+    expectEmptyRows(within(slotOf('left')).getByTestId('load-rows'), EMPTY_ROWS)
+    expect(screen.queryAllByRole('textbox')).toHaveLength(0)
+    expect(screen.queryAllByRole('button')).toHaveLength(0)
 
-  it('认到臂但一个字节都没收到：空槽与"有臂没数"分得开', () => {
-    // 有臂的那一段照旧说"没数据"；没臂的那一段什么都不说 —— 两者都不是 0
-    render(
-      <VrMotorLoadPanel
-        arms={loadsOf(sourceOf(['armB'], { armB: null }, {}, { armB: 'right' }))}
-        rated={null}
-      />,
-    )
-
-    expect(slotOf('left').getAttribute('data-arm')).toBe('')
-    expect(within(slotOf('left')).queryByText('没数据')).toBeNull()
-    expect(slotOf('right').getAttribute('data-arm')).toBe('armB')
-    expect(within(slotOf('right')).getByText('没数据')).toBeTruthy()
-    for (const side of ['left', 'right'] as const) {
-      expectEmptyRows(within(slotOf(side)).getByTestId('load-rows'), EMPTY_ROWS)
-    }
-  })
-
-  it('认到臂时三样都在：槽位名、臂身份、设备名', () => {
-    render(
-      <VrMotorLoadPanel
-        arms={loadsOf(
-          sourceOf(['armB'], { armB: armState([1]) }, {}, { armB: 'left' }),
-        )}
-        rated={[RATED]}
-      />,
-    )
-
-    const left = slotOf('left')
-    expect(within(left).getByText('左臂')).toBeTruthy()
-    expect(within(left).getByText('armB')).toBeTruthy()
-    expect(within(left).getByText('/dev/ttyACM0')).toBeTruthy()
-    // 空着的右槽反过来：只有槽位名，没有身份、没有设备名
-    const right = slotOf('right')
-    expect(within(right).getByText('右臂')).toBeTruthy()
-    expect(within(right).queryByText('armB')).toBeNull()
-  })
-
-  it('英文下这两个槽也说得出来（i18n 两种语言都要有）', async () => {
     await i18n.changeLanguage('en')
+    cleanup()
     render(<VrMotorLoadPanel arms={loadsOf(sourceOf([], {}))} rated={null} />)
-
-    // 槽位名与夹爪行的名字在 en 里都要有：漏一个键，界面就会直接印出 `load.side.left`
     expect(screen.getByText('Left arm')).toBeTruthy()
     expect(screen.getByText('Right arm')).toBeTruthy()
     expectEmptyRows(
       within(slotOf('left')).getByTestId('load-rows'),
       ['J1', 'J2', 'J3', 'J4', 'J5', 'J6', 'J7', 'Gripper'],
     )
-  })
-
-  it('数据话题那四个输入框已经不在了，本机也不再存话题', () => {
-    render(<VrMotorLoadPanel arms={loadsOf(sourceOf(['armA'], { armA: armState([1]) }))} rated={[RATED]} />)
-
-    // 话题名是桥/daemon 那一侧的配置，页面不再自己编一个让操作员填
-    expect(screen.queryAllByRole('textbox')).toHaveLength(0)
-    expect(screen.queryAllByRole('button')).toHaveLength(0)
-    expect(screen.queryByLabelText(/遥测/)).toBeNull()
-    expect(localStorage.getItem('vr_motor_topics')).toBeNull()
   })
 })

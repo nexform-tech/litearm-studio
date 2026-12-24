@@ -58,13 +58,14 @@
     "gripperTitle": "End effector · gripper",
     "gripperNotConfigured": "No end effector is configured on the bridge. Set machine.gripper in Link configuration and restart the bridge.",
     "gripperOtherEffector": "The bridge is configured for {{kind}}, not a gripper; there is no gripper telemetry to show.",
-    "gripperEffectorDown": "The bridge effector process is {{status}} (it only forwards trigger edges to gripper_server; it does not start the service). Check the bridge log.",
+    "gripperEffectorDown": "The bridge effector process is {{status}} (it forwards trigger edges to the gripper service). Check the bridge log.",
     "gripperServiceDown": "Gripper service {{remote}} is not reachable: {{reason}}.",
     "gripperNoReason": "no response",
     "gripperServiceConnected": "Gripper service connected ({{device}}).",
     "gripperServiceWaiting": "Waiting for gripper status from the bridge (the status service starts with Teleop).",
-    "gripperExternalHint": "gripper_server is an externally deployed service: neither Studio nor the bridge starts it. Run litearm-vr-follow/run_gripper_server.sh --can can0 --port 9003 on the bridge host (or an equivalent service). Stop it before taking the gripper back to manual control.",
-    "gripperControlledByHeadset": "The gripper is driven by the headset trigger through the bridge; open/close buttons are not provided on this page."
+    "gripperControlledByHeadset": "Open/close is driven by the headset trigger (press to close / release to open).",
+    "detailOpen": "Link details",
+    "detailTitle": "VR link details"
   },
   "load": {
     "title": "Motor Load",
@@ -77,12 +78,10 @@
     },
     "gripper": "Gripper",
     "colMotor": "Motor",
-    "colBar": "Live load",
     "colNow": "Now",
     "colPeak": "Session peak",
     "tempMos": "MOS",
-    "tempCoil": "coil",
-    "noRated": "rated value unavailable"
+    "tempCoil": "coil"
   },
   "preview": {
     "title": "Arm Preview",
@@ -287,5 +286,21 @@
     "unit": "degrees (°)",
     "empty": "Waiting for arm pose",
     "noPose": "No pose yet"
+  },
+  "gripper": {
+    "title": "Gripper",
+    "serviceLabel": "Gripper service",
+    "notConfiguredBadge": "Not configured",
+    "connectedBadge": "Connected",
+    "downBadge": "Disconnected",
+    "waitingBadge": "Starting",
+    "start": "Start gripper service",
+    "retry": "Retry start",
+    "recheck": "Recheck gripper",
+    "starting": "Starting…",
+    "enabled": "enabled",
+    "notEnabled": "not enabled",
+    "waitingBridge": "Waiting for the VR bridge.",
+    "notManaged": "This bridge does not supervise the local gripper service."
   }
 }

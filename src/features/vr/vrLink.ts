@@ -129,12 +129,14 @@ export function armFieldsOf(state: Frame | null, bridgeReal?: boolean | null): P
 export function gripperFieldsOf(state: Frame | null): Pick<
   VrBridgeFields,
   'gripperServiceConnected' | 'gripperServiceError' | 'gripperServiceDevice'
+  | 'gripperServiceEnabled'
 > {
   if (state === null) {
     return {
       gripperServiceConnected: null,
       gripperServiceError: null,
       gripperServiceDevice: '',
+      gripperServiceEnabled: null,
     }
   }
   return {
@@ -142,6 +144,8 @@ export function gripperFieldsOf(state: Frame | null): Pick<
     gripperServiceError:
       typeof state.error === 'string' && state.error ? state.error : null,
     gripperServiceDevice: typeof state.device === 'string' ? state.device : '',
+    gripperServiceEnabled:
+      typeof state.enabled === 'boolean' ? state.enabled : null,
   }
 }
 
@@ -159,6 +163,34 @@ export function formatArmFault(entry: unknown): string {
     return `J${String(joint)}: ${String(err)}`
   }
   return String(entry)
+}
+
+const STATE_OK = '#137a44'
+const STATE_WARN = '#b0740f'
+const STATE_DANGER = '#c8323a'
+const STATE_IDLE = '#9aa6b6'
+
+/** 链路状态 → 徽标配色（兜底优先于"头显离线"）。 */
+export function linkStateStyle(state: VrLinkState, live: boolean) {
+  if (state === 'fallback') {
+    return { dot: STATE_DANGER, bg: 'var(--danger-soft)', bd: 'var(--danger-line)', fg: 'var(--danger)' }
+  }
+  if (!live) return { dot: STATE_IDLE, bg: 'var(--line-soft)', bd: 'var(--line)', fg: 'var(--ink-subtle)' }
+  if (state === 'following') {
+    return { dot: STATE_OK, bg: 'var(--ok-soft)', bd: 'var(--ok-line)', fg: 'var(--ok)' }
+  }
+  return { dot: STATE_WARN, bg: 'var(--warn-soft)', bd: 'var(--warn-line)', fg: 'var(--warn)' }
+}
+
+/** 状态机那一档的徽标文案 key；桥不在线时没有状态可报，返回 null。 */
+export function linkStateLabelKey(
+  vm: { bridgeOnline: boolean; linkState: VrLinkState; following: boolean },
+): string | null {
+  if (!vm.bridgeOnline) return null
+  if (vm.linkState === 'fallback') return 'vr:link.stateFallback'
+  if (vm.following) return 'vr:link.stateFollowing'
+  if (vm.linkState === 'latched') return 'vr:link.stateLatched'
+  return 'vr:link.stateReady'
 }
 
 const LINK_STATES: readonly VrLinkState[] = ['idle', 'following', 'latched', 'fallback']
@@ -214,9 +246,11 @@ export function emptyBridgeFields(): VrBridgeFields {
     effectorManaged: false,
     effectorStatus: '',
     effectorRemote: '',
+    effectorGripperManaged: false,
     gripperServiceConnected: null,
     gripperServiceError: null,
     gripperServiceDevice: '',
+    gripperServiceEnabled: null,
     owner: 'none',
     events: [],
     processes: [],
@@ -292,6 +326,7 @@ export function mapBridgeSnapshot(snapshot: VrBridgeSnapshot): VrBridgeFields {
     effectorManaged: Boolean(effector.managed),
     effectorStatus: asString(effector.status),
     effectorRemote: asString(effector.remote),
+    effectorGripperManaged: Boolean(effector.gripper_managed),
     // 夹爪链路来自 `vr_grip`，由 `readArm` 合进每条臂的视图（这里先给空态）
     ...gripperFieldsOf(null),
     owner: asString(snapshot.owner, 'none'),

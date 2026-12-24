@@ -256,6 +256,9 @@ class FakeVrSession:
         self._pending: set[str] = set()
         #: 跟随服务在不在跑（改映射的忙判据就是它，同桥的 `_link_busy`）。
         self._running = False
+        #: 独立末端进程（effector）与夹爪服务（gripper_server）的状态。
+        self._effector_running = False
+        self._gripper_running = False
         #: 手柄在不在跟随（`headset.following`）—— 映射卡的 `canEdit` 看这个。
         self._following = False
         self._rearm = False
@@ -374,11 +377,50 @@ class FakeVrSession:
         if method == "vr.reset_config":
             return self._reset_config(params.get("paths"))
         if method == "vr.stop_processes":
+            return self._stop_processes(params.get("processes"))
+        if method == "vr.start_processes":
             names = params.get("processes")
-            return _receipt("process_stopped", {}, {
-                "processes": [{"name": str(name), "ok": True}
-                              for name in (names if isinstance(names, list) else [])]})
+            if names is None:
+                names = params.get("name")
+            return self._start_processes(names)
         return self._set_arm_devices(params.get("devices"), params.get("grippers"))
+
+    def _start_processes(self, names: Any) -> dict[str, Any]:
+        if isinstance(names, str):
+            names = [names]
+        if not isinstance(names, list) or not names:
+            return _receipt_error("BadRequest", "process.start 需要 name/processes 参数")
+        results = []
+        with self._lock:
+            for raw in names:
+                name = str(raw)
+                if name == "gripper_server":
+                    self._gripper_running = True
+                elif name == "effector":
+                    self._effector_running = True
+                elif name in ("teleop", "follow_server", "status_aggregator"):
+                    self._running = True
+                results.append({"name": name, "ok": True})
+        self._publish_frames()
+        return _receipt("process_started", {"processes": results})
+
+    def _stop_processes(self, names: Any) -> dict[str, Any]:
+        if isinstance(names, str):
+            names = [names]
+        requested = [str(name) for name in names] if isinstance(names, list) else []
+        with self._lock:
+            if "gripper_server" in requested:
+                self._gripper_running = False
+            if "effector" in requested:
+                self._effector_running = False
+            if any(name in ("teleop", "follow_server", "status_aggregator")
+                   for name in requested):
+                self._running = False
+                self._following = False
+                self._rearm = True
+        self._publish_frames()
+        return _receipt("process_stopped", {
+            "processes": [{"name": name, "ok": True} for name in requested]})
 
     # ------------------------------------------------------------ 配置（通用面）
     def _config_entries(self) -> list[dict[str, Any]]:
@@ -516,6 +558,8 @@ class FakeVrSession:
             self._running = True
             self._following = True
             self._rearm = False
+            self._effector_running = True
+            self._gripper_running = True
             # 跟随服务起来时开的正是**现在这份映射**：真机那条路从此报的就是它。
             # 这一句就是"红字消失"的全部原因，也是它为什么只能在这一刻消失 ——
             # 桥落的盘要等 follow 重新起才生效（命令行里的串口是启动那一刻冻下来的）。
@@ -771,7 +815,8 @@ class FakeVrSession:
                 "driver": "gripper",
                 "remote": "127.0.0.1:9003",
                 "managed": True,
-                "status": "running" if running else "stopped",
+                "status": "running" if self._effector_running else "stopped",
+                "gripper_managed": True,
             },
             # 会话关节遥测自动录制（`up.sh --record` / `teleop.start record=true`）；
             # 假件不演录制，如实报 disabled。
@@ -787,7 +832,9 @@ class FakeVrSession:
             "processes": {
                 "teleop": "running" if running else "stopped",
                 "follow_server": "running" if running else "stopped",
-                "effector": "running" if running else "stopped",
+                "status_aggregator": "running" if running else "stopped",
+                "effector": "running" if self._effector_running else "stopped",
+                "gripper_server": "running" if self._gripper_running else "stopped",
             },
             "processes_detail": {},
             # 事件流这一版不演（页面也不展示，见 `vrTypes.ts` 的 `VrBridgeEvent`）

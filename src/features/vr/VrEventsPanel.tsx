@@ -26,7 +26,7 @@ export function VrEventsPanel({ events }: { events: VrBridgeEvent[] }) {
   const shown = events.slice(-10).reverse()
 
   return (
-    <Card className="gap-2 rounded-[0.875rem] px-3.5 py-3">
+    <Card className="flex-none gap-2 rounded-[0.875rem] px-3.5 py-3">
       <div className="flex items-center justify-between gap-2">
         <div className="text-sm font-semibold text-foreground">{t('events.title')}</div>
         <span className="font-mono text-xs text-muted-foreground">{shown.length}</span>

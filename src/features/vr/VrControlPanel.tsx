@@ -48,7 +48,7 @@ export function VrControlPanel({ vm }: { vm: VrLinkView }) {
           ? 'var(--danger)'
           : 'var(--ink-subtle)'
   return (
-    <Card className="gap-3 rounded-[0.875rem] px-3.5 py-3.5">
+    <Card className="flex-none gap-3 rounded-[0.875rem] px-3.5 py-3.5">
       <div className="flex items-center justify-between gap-2">
         <div className="text-[0.90625rem] font-semibold text-foreground">{t('control.title')}</div>
         <div className="flex items-center gap-1.5 text-[0.6875rem] text-muted-foreground">
@@ -116,42 +116,26 @@ export function VrControlPanel({ vm }: { vm: VrLinkView }) {
         </div>
       ) : null}
 
-      {/* 三颗按钮同高、位置常驻，不随状态挪动：急停在最上面占满一行，
-          开始 / 停止并列在它下面 */}
-      <div className="flex flex-col gap-2">
-        <button
+      {/* 两颗按钮同高、位置常驻，不随状态挪动；急停在右列通栏（与控制页 STOP 同位） */}
+      <div className="flex gap-2">
+        <Button
           type="button"
-          disabled={unavailable || offline}
-          title={t('control.estopHint')}
-          onClick={vm.emergencyStop}
-          className="h-11 w-full rounded-[0.625rem] text-[0.9375rem] font-extrabold tracking-[0.125rem] text-white disabled:cursor-not-allowed disabled:opacity-45"
-          style={{
-            background: 'linear-gradient(180deg,#f0424a,#d5262e)',
-            boxShadow: '0 0.125rem 0.375rem rgba(213,38,46,.3)',
-          }}
+          disabled={unavailable || offline || sessionStarted || blocked || heldByOther}
+          onClick={() => vm.startFollow()}
+          title={blocked ? t('control.consoleBusyHint') : undefined}
+          className="h-11 min-w-0 flex-1 rounded-[0.625rem] text-[0.84375rem] font-semibold"
         >
-          {t('control.estop')}
-        </button>
-        <div className="flex gap-2">
-          <Button
-            type="button"
-            disabled={unavailable || offline || sessionStarted || blocked || heldByOther}
-            onClick={() => vm.startFollow()}
-            title={blocked ? t('control.consoleBusyHint') : undefined}
-            className="h-11 min-w-0 flex-1 rounded-[0.625rem] text-[0.84375rem] font-semibold"
-          >
-            {t('control.start')}
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            disabled={unavailable || !sessionActive}
-            onClick={vm.stopFollow}
-            className="h-11 min-w-0 flex-1 rounded-[0.625rem] text-[0.84375rem] font-semibold"
-          >
-            {t('control.stop')}
-          </Button>
-        </div>
+          {t('control.start')}
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          disabled={unavailable || !sessionActive}
+          onClick={vm.stopFollow}
+          className="h-11 min-w-0 flex-1 rounded-[0.625rem] text-[0.84375rem] font-semibold"
+        >
+          {t('control.stop')}
+        </Button>
       </div>
 
       {/* 桥拒绝/失败的原话：不让"点了没反应"成为唯一现象（issue #27）。

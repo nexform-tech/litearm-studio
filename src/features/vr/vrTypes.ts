@@ -177,12 +177,16 @@ export type VrLinkSnapshot = {
   effectorStatus: string
   /** 末端设备远端地址（夹爪服务 host:port） */
   effectorRemote: string
+  /** 本机夹爪服务（gripper_server）是否由桥托管（远端端点不托管） */
+  effectorGripperManaged: boolean
   /** 最近一帧 vr_grip 是否 connected；null = 还没收到过 */
   gripperServiceConnected: boolean | null
   /** vr_grip 报的链路错误（如 gripper_server 未启动时的 Connection refused） */
   gripperServiceError: string | null
   /** vr_grip 报的设备口（can0） */
   gripperServiceDevice: string
+  /** vr_grip 报的夹爪使能态；null = 还没收到过 */
+  gripperServiceEnabled: boolean | null
 
   // ── 归属 ──
   /** 谁在控臂：vr / console / none（DESIGN 6.5） */
@@ -344,6 +348,8 @@ export type VrBridgeSnapshot = {
     remote?: string | null
     managed?: boolean
     status?: string
+    /** 本机夹爪服务（gripper_server）是否由桥托管 */
+    gripper_managed?: boolean
   }
   /** 会话关节遥测自动录制（`up.sh --record` / `teleop.start record=true`）的状态。 */
   recording?: {

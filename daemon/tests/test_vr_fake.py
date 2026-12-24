@@ -467,3 +467,18 @@ def _drain_until_res(ws: Any, frame: dict) -> Optional[dict]:
     raise AssertionError("没有等到 res 帧")
 
 
+def test_gripper_server_can_be_started_after_a_stop(fake: FakeVrSession) -> None:
+    """夹爪服务归桥托管：`teleop.start` 拉起它，`process.start` 是失败后的重试路径。"""
+    fake.execute("vr.teleop_start")
+    assert fake.state("armA")["processes"]["gripper_server"] == "running"
+    assert fake.state("armA")["effector"]["gripper_managed"] is True
+
+    stopped = fake.execute("vr.stop_processes", {"processes": ["gripper_server"]})
+    assert stopped["ok"] is True
+    assert fake.state("armA")["processes"]["gripper_server"] == "stopped"
+
+    restarted = fake.execute("vr.start_processes", {"processes": ["gripper_server"]})
+    assert restarted["ok"] is True
+    assert fake.state("armA")["processes"]["gripper_server"] == "running"
+
+

@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { cleanup, render, screen } from '@testing-library/react'
 import i18n from '@/i18n'
 import { VrControlPanel } from './VrControlPanel'
+import { VrGripperPanel } from './VrGripperPanel'
 import { VrLinkPanel } from './VrLinkPanel'
+import { VrStopButton } from './VrStopButton'
 import { armFieldsOf, gripperFieldsOf, mapBridgeSnapshot, type VrArmView } from './vrLink'
 import type { VrBridgeSnapshot } from './vrTypes'
 import type { VrLinkView } from './useVrLink'
@@ -409,40 +411,51 @@ describe('VR 面板 · 真实固件渲染', () => {
     expect(calls).toEqual([true])
   })
 
-  it('控制面板：夹爪服务未连接时说出原因与外部部署要求', () => {
+  it('夹爪卡片：服务不可达时说出原因，并提供重新确认按钮', () => {
     const vm: VrLinkView = {
       ...viewOf({
         ...SNAP_FOLLOWING,
-        effector: { kind: 'gripper', managed: true, status: 'running', remote: '127.0.0.1:9003' },
-        processes: { teleop: 'running', follow_server: 'running', effector: 'running' },
+        effector: {
+          kind: 'gripper', managed: true, status: 'running',
+          remote: '127.0.0.1:9003', gripper_managed: true,
+        },
+        processes: {
+          teleop: 'running', follow_server: 'running',
+          effector: 'running', gripper_server: 'running',
+        },
       }),
       gripperServiceConnected: false,
       gripperServiceError: 'connect: [Errno 111] Connection refused',
     }
-    render(<VrLinkPanel vm={vm} />)
+    render(<VrGripperPanel vm={vm} />)
 
-    const status = screen.getByTestId('vr-gripper-status')
-    expect(status.textContent).toContain('夹爪服务 127.0.0.1:9003 不可达')
-    expect(status.textContent).toContain('外部部署的服务')
-    expect(status.textContent).toContain('run_gripper_server.sh')
-    expect(status.textContent).toContain('头显扳机')
+    const panel = screen.getByTestId('vr-gripper-panel')
+    expect(panel.textContent).toContain('夹爪服务 127.0.0.1:9003 不可达')
+    expect(panel.textContent).toContain('头显扳机')
+    expect(screen.getByRole('button', { name: /重新确认夹爪/ })).toBeTruthy()
   })
 
-  it('控制面板：末端进程停了只报状态，不提供误导的重试按钮', () => {
+  it('夹爪卡片：夹爪服务崩溃时显示状态并提供重试启动', () => {
     const vm: VrLinkView = {
       ...viewOf({
         ...SNAP_FOLLOWING,
-        effector: { kind: 'gripper', managed: true, status: 'crashed', remote: '127.0.0.1:9003' },
-        processes: { teleop: 'running', follow_server: 'running', effector: 'crashed' },
+        effector: {
+          kind: 'gripper', managed: true, status: 'running',
+          remote: '127.0.0.1:9003', gripper_managed: true,
+        },
+        processes: {
+          teleop: 'running', follow_server: 'running',
+          effector: 'running', gripper_server: 'crashed',
+        },
       }),
       gripperServiceConnected: null,
     }
-    render(<VrLinkPanel vm={vm} />)
+    render(<VrGripperPanel vm={vm} />)
 
-    const status = screen.getByTestId('vr-gripper-status')
-    expect(status.textContent).toContain('crashed')
-    expect(status.textContent).toContain('不负责启动夹爪服务')
-    expect(screen.queryByRole('button')).toBeNull()
+    const panel = screen.getByTestId('vr-gripper-panel')
+    expect(panel.textContent).toContain('gripper_server')
+    expect(panel.textContent).toContain('已崩溃')
+    expect(screen.getByRole('button', { name: /重试启动/ })).toBeTruthy()
   })
 })
 
@@ -566,8 +579,13 @@ describe('VR 面板 · 桥连不上时（没有兜底数据）', () => {
     expect(since?.textContent).not.toContain('66')
   })
 
-  it('控制面板：三个按钮全禁用', () => {
-    render(<VrControlPanel vm={offlineView()} />)
+  it('桥连不上时：开始 / 停止 / 急停全禁用', () => {
+    render(
+      <>
+        <VrControlPanel vm={offlineView()} />
+        <VrStopButton vm={offlineView()} />
+      </>,
+    )
 
     for (const name of [/开始遥操/, /停止遥操/, /急停/]) {
       expect((screen.getByRole('button', { name }) as HTMLButtonElement).disabled).toBe(true)

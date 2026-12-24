@@ -259,6 +259,15 @@ export class VrDaemonClient {
   resetConfig = async (paths: string[]): Promise<Json | null> =>
     asObject(await this.socket.sendCmd('vr.reset_config', { paths }))
 
+  /**
+   * 启动桥托管的进程（夹爪服务失败后的重试路径）。
+   *
+   * 把 promise 交回调用方：失败时卡片要显示桥/daemon 拒绝的原话，不挤进开关按钮共用的
+   * `lastActionError` 槽位里。
+   */
+  startProcesses = async (processes: string[]): Promise<Json | null> =>
+    asObject(await this.socket.sendCmd('vr.start_processes', { processes }))
+
   private _applyDevice<T>(msg: Json, into: Map<string, T>) {
     const arm = typeof msg.arm === 'string' ? msg.arm : ''
     const state = asObject(msg.state)
