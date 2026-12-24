@@ -61,7 +61,6 @@ function viewOf(
     startFollow: () => {},
     stopFollow: () => {},
     emergencyStop: () => {},
-    startEffector: () => {},
   }
 }
 
@@ -410,8 +409,7 @@ describe('VR 面板 · 真实固件渲染', () => {
     expect(calls).toEqual([true])
   })
 
-  it('控制面板：夹爪服务未连接时说出原因与启动命令', () => {
-    const started: number[] = []
+  it('控制面板：夹爪服务未连接时说出原因与外部部署要求', () => {
     const vm: VrLinkView = {
       ...viewOf({
         ...SNAP_FOLLOWING,
@@ -420,18 +418,17 @@ describe('VR 面板 · 真实固件渲染', () => {
       }),
       gripperServiceConnected: false,
       gripperServiceError: 'connect: [Errno 111] Connection refused',
-      startEffector: () => started.push(1),
     }
     render(<VrLinkPanel vm={vm} />)
 
     const status = screen.getByTestId('vr-gripper-status')
     expect(status.textContent).toContain('夹爪服务 127.0.0.1:9003 不可达')
+    expect(status.textContent).toContain('外部部署的服务')
     expect(status.textContent).toContain('run_gripper_server.sh')
     expect(status.textContent).toContain('头显扳机')
   })
 
-  it('控制面板：末端进程停了时提供“启动末端进程”重试', () => {
-    const started: number[] = []
+  it('控制面板：末端进程停了只报状态，不提供误导的重试按钮', () => {
     const vm: VrLinkView = {
       ...viewOf({
         ...SNAP_FOLLOWING,
@@ -439,13 +436,13 @@ describe('VR 面板 · 真实固件渲染', () => {
         processes: { teleop: 'running', follow_server: 'running', effector: 'crashed' },
       }),
       gripperServiceConnected: null,
-      startEffector: () => started.push(1),
     }
     render(<VrLinkPanel vm={vm} />)
 
-    expect(screen.getByTestId('vr-gripper-status').textContent).toContain('crashed')
-    screen.getByRole('button', { name: '启动末端进程' }).click()
-    expect(started).toEqual([1])
+    const status = screen.getByTestId('vr-gripper-status')
+    expect(status.textContent).toContain('crashed')
+    expect(status.textContent).toContain('不负责启动夹爪服务')
+    expect(screen.queryByRole('button')).toBeNull()
   })
 })
 

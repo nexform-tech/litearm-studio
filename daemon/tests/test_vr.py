@@ -559,3 +559,35 @@ def test_vr_release_waits_for_bridge_processes_to_free_the_gripper_can() -> None
         assert daemon._vr_reserved is False
     finally:
         session.close()
+
+
+def test_vr_release_refuses_while_external_gripper_server_is_reachable() -> None:
+    """gripper_server 不归桥管：它还在监听就说明仍占着夹爪 CAN，不能交棒。"""
+    vr = StubVr()
+    session = Session(port_finder=lambda: None)
+    app = create_app(session, vr=vr)
+    daemon = app.state.daemon
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    port = listener.getsockname()[1]
+    try:
+        gripper = ownership.gripper_device("can0", 0x08)
+        daemon._vr_lease = daemon.ownership.claim(
+            ownership.VR, ownership.EXCLUSIVE, [gripper])
+        daemon._vr_reserved = True
+        vr.snapshot_map = {"armA": {
+            "processes": {"teleop": "stopped", "effector": "stopped"},
+            "effector": {"kind": "gripper", "status": "stopped",
+                         "remote": f"127.0.0.1:{port}"},
+        }}
+
+        assert daemon._vr_release_devices([gripper.id]) is False
+        assert daemon._vr_reserved is True
+
+        listener.close()
+        assert daemon._vr_release_devices([gripper.id]) is True
+        assert daemon._vr_reserved is False
+    finally:
+        listener.close()
+        session.close()

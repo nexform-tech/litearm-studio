@@ -384,76 +384,84 @@ export function VrLinkPanel({ vm }: { vm: VrLinkView }) {
  * 末端执行器 / 夹爪状态：告诉操作员夹爪为什么没读数、下一步该做什么。
  *
  * VR 夹爪由桥侧链路驱动（头显扳机 → effector → gripper_server），本页只配置/映射
- * 和展示状态；这里把三种"没读数"分开说：桥没配末端、effector 进程没起来（可重试
- * `process.start`）、夹爪服务 gripper_server 不可达（给出启动脚本）。
+ * 和展示状态；这里把三种"没读数"分开说：桥没配末端、effector 进程异常、夹爪服务
+ * gripper_server 不可达。gripper_server 是外部部署的服务，Studio 与桥都不启动它，
+ * 页面上明确告知部署要求，不提供会误导的重试按钮。
  */
 function GripperStatus({ vm }: { vm: VrLinkView }) {
   const { t } = useTranslation('vr')
   const kind = vm.effectorKind
   if (!vm.bridgeOnline || !kind) return null
-  const remote = vm.effectorRemote || '127.0.0.1:9003'
-  let tone: 'ok' | 'warn' | 'muted' = 'muted'
-  let text: string
-  let retry = false
+  const lines: Array<{ tone: 'ok' | 'warn' | 'muted'; text: string }> = []
   if (kind === 'none') {
-    text = t('link.gripperNotConfigured')
+    lines.push({ tone: 'muted', text: t('link.gripperNotConfigured') })
   } else if (kind !== 'gripper') {
-    text = t('link.gripperOtherEffector', { kind })
-  } else if (
-    vm.effectorManaged
-    && vm.upstreamRunning
-    && vm.effectorStatus !== ''
-    && vm.effectorStatus !== 'running'
-  ) {
-    tone = 'warn'
-    retry = true
-    text = t('link.gripperEffectorDown', { status: vm.effectorStatus })
-  } else if (vm.gripperServiceConnected === false) {
-    tone = 'warn'
-    text = t('link.gripperServiceDown', {
-      remote,
-      reason: vm.gripperServiceError || t('link.gripperNoReason'),
-    })
-  } else if (vm.gripperServiceConnected === true) {
-    tone = 'ok'
-    text = t('link.gripperServiceConnected', {
-      device: vm.gripperServiceDevice || '—',
-    })
+    lines.push({ tone: 'muted', text: t('link.gripperOtherEffector', { kind }) })
   } else {
-    text = t('link.gripperServiceWaiting')
+    const remote = vm.effectorRemote || '127.0.0.1:9003'
+    if (
+      vm.effectorManaged
+      && vm.upstreamRunning
+      && vm.effectorStatus !== ''
+      && vm.effectorStatus !== 'running'
+    ) {
+      lines.push({
+        tone: 'warn',
+        text: t('link.gripperEffectorDown', { status: vm.effectorStatus }),
+      })
+    }
+    if (vm.gripperServiceConnected === false) {
+      lines.push({
+        tone: 'warn',
+        text: t('link.gripperServiceDown', {
+          remote,
+          reason: vm.gripperServiceError || t('link.gripperNoReason'),
+        }),
+      })
+    } else if (vm.gripperServiceConnected === true) {
+      lines.push({
+        tone: 'ok',
+        text: t('link.gripperServiceConnected', {
+          device: vm.gripperServiceDevice || '—',
+        }),
+      })
+    } else if (lines.length === 0) {
+      lines.push({ tone: 'muted', text: t('link.gripperServiceWaiting') })
+    }
   }
-  const color = tone === 'ok' ? OK : tone === 'warn' ? WARN : 'var(--ink-subtle)'
   return (
     <div
       data-testid="vr-gripper-status"
       className="flex flex-col gap-1.5 border-t border-line-soft pt-2"
     >
-      <div className="flex items-center justify-between gap-2">
-        <div className="text-[0.6875rem] font-semibold text-muted-foreground">
-          {t('link.gripperTitle')}
-        </div>
-        {retry ? (
-          <button
-            type="button"
-            className="text-[0.6875rem] underline-offset-2 hover:underline"
-            style={{ color: WARN }}
-            onClick={vm.startEffector}
+      <div className="text-[0.6875rem] font-semibold text-muted-foreground">
+        {t('link.gripperTitle')}
+      </div>
+      {lines.map((line) => {
+        const color = line.tone === 'ok' ? OK : line.tone === 'warn' ? WARN : 'var(--ink-subtle)'
+        return (
+          <div
+            key={line.text}
+            className="flex items-start gap-1.5 text-[0.6875rem] leading-relaxed"
+            style={{ color }}
           >
-            {t('link.gripperRetryEffector')}
-          </button>
-        ) : null}
-      </div>
-      <div className="flex items-start gap-1.5 text-[0.6875rem] leading-relaxed" style={{ color }}>
-        <span
-          className="mt-[0.3rem] size-1.5 flex-none rounded-full"
-          style={{ background: color }}
-        />
-        <span className="min-w-0 break-words">{text}</span>
-      </div>
+            <span
+              className="mt-[0.3rem] size-1.5 flex-none rounded-full"
+              style={{ background: color }}
+            />
+            <span className="min-w-0 break-words">{line.text}</span>
+          </div>
+        )
+      })}
       {kind === 'gripper' ? (
-        <div className="text-[0.65625rem] leading-relaxed text-muted-foreground">
-          {t('link.gripperControlledByHeadset')}
-        </div>
+        <>
+          <div className="text-[0.65625rem] leading-relaxed text-muted-foreground">
+            {t('link.gripperExternalHint')}
+          </div>
+          <div className="text-[0.65625rem] leading-relaxed text-muted-foreground">
+            {t('link.gripperControlledByHeadset')}
+          </div>
+        </>
       ) : null}
     </div>
   )

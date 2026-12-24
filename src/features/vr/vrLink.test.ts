@@ -537,11 +537,4 @@ describe('vrLink · 遥操开关', () => {
     ])
   })
 
-  it('重试末端进程走桥的 process.start', () => {
-    fake.state.actions.length = 0
-    vrLink.startEffector()
-    expect(fake.state.actions).toEqual([
-      { action: 'process.start', payload: { processes: ['effector'] } },
-    ])
-  })
 })

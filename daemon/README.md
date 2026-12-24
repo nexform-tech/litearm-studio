@@ -200,9 +200,12 @@ $ litearm-studio-daemon
   `arm.gripper` 对应的夹爪 CAN 口一并预占，手动臂/夹爪连接都需显式接管；接管时
   `VrOwner.release` 先 `vr.teleop_stop` 再 `process.stop` 停掉桥托管进程，机械臂等
   串口可独占打开、夹爪等桥的受管进程（effector/teleop/follow）都退出（CAN 没有内核级
-  独占，只能这样确认交接安全）。VR 夹爪开合由桥侧头显扳机链路负责（`effector` →
-  `gripper_server`），daemon 只把状态透传给页面，并在 `effector` 未运行时提供
-  `vr.start_processes`（桥的 `process.start`）重试；VR 夹爪控制本身范围外、另行跟踪。
+  独占，只能这样确认交接安全）。释放夹爪 CAN 前还会按快照里的 `effector.remote`
+  探活外部 `gripper_server`（TCP 9003）：它不归桥托管，仍在监听就拒绝交棒。
+  VR 夹爪开合由桥侧头显扳机链路负责（`effector` → `gripper_server`），daemon 只把
+  状态（`vr_grip`）透传给页面，不提供末端进程重试；`gripper_server` 是外部部署服务，
+  Studio 与桥都不启动它（桥主机需运行 `litearm-vr-follow/run_gripper_server.sh`）。
+  VR 夹爪控制本身范围外、另行跟踪。
   桥连接中断时租约按异常释放上报。`--no-vr` 不建 VR 通道与 `VrOwner`，行为回到合并前。
 - **网络端口**（`netports.py`）：HTTP/WS 默认 `49321`；`--bridge-port` 显式登记 VR bridge
   端口（默认 `8765`）；`--teleop-arm-port` / `--teleop-gripper-port` 登记遥操 zenoh 端口

@@ -466,14 +466,6 @@ class VrLink {
     vrBridge.sendAction('estop')
   }
 
-  /**
-   * 重试桥托管的末端进程（`effector`）—— `teleop.start` 会随桥拉起它，失败后
-   * 可以用桥的 `process.start` 单独再拉一次。夹爪服务（gripper_server）不归桥托管。
-   */
-  startEffector = () => {
-    vrBridge.sendAction('process.start', { processes: ['effector'] })
-  }
-
   private handleBridgeChange = () => {
     this.update(performance.now())
   }

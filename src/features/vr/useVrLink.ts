@@ -26,8 +26,6 @@ export type VrLinkView = VrLinkSnapshot & {
   startFollow: (takeover?: boolean) => void
   stopFollow: () => void
   emergencyStop: () => void
-  /** 重试桥托管的末端进程（`process.start` effector）。 */
-  startEffector: () => void
 }
 
 /**
@@ -90,6 +88,5 @@ export function useVrLink(): VrLinkView {
     startFollow: vrLink.startFollow,
     stopFollow: vrLink.stopFollow,
     emergencyStop: vrLink.emergencyStop,
-    startEffector: vrLink.startEffector,
   }
 }
