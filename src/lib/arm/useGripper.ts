@@ -15,6 +15,7 @@ export function useGripperConnection(): {
   busy: GripperBusy
   connect: (params?: Parameters<typeof gripperClient.connect>[0]) => void
   disconnect: () => void
+  requestStop: () => void
 } {
   const conn = useSyncExternalStore(gripperClient.subscribeConn, () => gripperClient.conn)
   const status = useSyncExternalStore(gripperClient.subscribeConn, () => gripperClient.status)
@@ -32,8 +33,16 @@ export function useGripperConnection(): {
       toast.error(formatArmError(err) || String(err), { id: 'gripper-action-error' })
     })
   }, [])
+  // 急停失败必须让操作员看见（与 `useArmConnection.requestStop` 同一模式）；
+  // 用独立 toast id，机械臂与夹爪同时失败时两条提示都保留。
+  const requestStop = useCallback(() => {
+    void gripperClient.stop().catch((err) => {
+      const message = formatArmError(err) || String(err)
+      toast.error(i18n.t('common:errors.stopGripperFailed', { message }), { id: 'gripper-estop-failed' })
+    })
+  }, [])
 
-  return { conn, status, present, available, busy, connect, disconnect }
+  return { conn, status, present, available, busy, connect, disconnect, requestStop }
 }
 
 /** 夹爪的实时状态（`gripper_state`）。`null` = 还没有状态帧。 */
