@@ -37,7 +37,7 @@ import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import litearm
 from litearm import Arm
@@ -297,6 +297,18 @@ FLASH_STALL_GRACE_S = 12.0
 #: 这正是原则 4 要的 (急停不能因为"运动互斥"而被挡住)。
 MOTION_COMMANDS = frozenset({"home", "movej", "movej_sync", "movel", "move_path",
                              "trajectory_replay"})
+
+#: 回放后的 follow 保持保活期间**仍可执行**的命令 —— 只读查询与不切换控制模式的
+#: 参数写入 (固件对它们都不清 joint_follow 会话, 也不会与保活线程抢伺服环)。
+#: 其余命令 (运动/零重力/使能/故障/失能/录制/升级等) 执行前先停保活再下发。
+FOLLOW_HOLD_KEEP_COMMANDS = frozenset({
+    "list_ports", "get_tcp", "ik", "get_joint_params", "get_ff_vec",
+    "get_ff_scalar", "get_gravity", "kin_bench", "license",
+    "set_speed", "set_payload", "set_gravity_vector", "set_gravity_scale",
+    "set_inertia_scale", "set_joint_param", "set_joint_limits",
+    "trajectory_stop", "trajectory_record_stop",
+    "firmware_inspect", "firmware_status",
+})
 
 #: 只读、可运动并行的查询 —— 走 `_read_executor`, 不排在在途运动后面。
 #:
@@ -916,6 +928,9 @@ class Session:
         self._active_replay: Optional[_ActiveReplay] = None
         #: 在途的轨迹录制控制块 (见 `trajectory_record` / `trajectory_record_stop`)。
         self._active_record: Optional[_ActiveRecord] = None
+        #: 回放结束后的 joint-follow 保活线程 (见 `_start_follow_hold`): 同一模式
+        #: 继续零速度 `joint_follow`, 直到下一条命令接管 (不切 MOVE_J 避免持位偏差)。
+        self._follow_hold: Optional[trajectory_replay.FollowHold] = None
         #: 回放时钟/sleep 注入点 (单测用; `None` = 真实 `time.monotonic`/`time.sleep`)。
         self._trajectory_clock: Optional[Callable[[], float]] = None
         self._trajectory_sleep: Optional[Callable[[float], None]] = None
@@ -1645,6 +1660,7 @@ class Session:
                          fields={"cancelled": bool(was_busy)})
                 return was_busy
         self._stop_polling()
+        self._stop_follow_hold()
         arm = self._take_arm()
         if arm is not None:
             close_future = self._executor.submit(self._close_arm, arm)
@@ -1814,6 +1830,7 @@ class Session:
             self._retired_arm = arm
             gen = self._connect_gen
             reconnect = self._reconnect
+        self._stop_follow_hold()
         log.warning("链路已断开 (port=%s): %s", last_port, reason)
         obs.warning(obs.LINK_LOST,
                     body=f"链路已断开 ({last_port or '未知端口'}): {reason}",
@@ -1958,6 +1975,7 @@ class Session:
             if self._active_record is not None:
                 self._active_record.cancel.set()
         self._stop_polling()
+        self._stop_follow_hold()
         # 先等在途命令收尾, 免得关链路时还有命令在写。只读通道也一起等:
         # 一条在途的 `get_tcp` 同样会在链路关上之后报 NotConnected, 但它手里的
         # SDK 读线程/应答队列不该与 `Arm.close()` 抢同一个会话。
@@ -2469,6 +2487,27 @@ class Session:
             return float(TRAJECTORY_STOP_WAIT_S)
         return float(trajectory_replay.TRAJECTORY_STOP_WAIT_S)
 
+    def _start_follow_hold(self, arm: Arm, q: Sequence[float]) -> None:
+        """回放结束后接手 joint-follow 保活 (见 `trajectory_replay.FollowHold`)。
+
+        与引擎最后一帧同一模式、同一组增益 (kp/kd) 继续发零速度 `joint_follow`;
+        停发会让固件 0.1 s 后进 fail-soft 下垂, 切 MOVE_J 又会有持位偏差。
+        """
+        self._stop_follow_hold()
+        hold = trajectory_replay.FollowHold(
+            arm, q, kp=TRAJECTORY_KP, kd=TRAJECTORY_KD,
+            rate_hz=TRAJECTORY_STREAM_RATE_HZ)
+        hold.start()
+        with self._lock:
+            self._follow_hold = hold
+
+    def _stop_follow_hold(self) -> None:
+        """停掉 follow 保持保活并等线程退出 (幂等)。调用方随后接管伺服环。"""
+        with self._lock:
+            hold, self._follow_hold = self._follow_hold, None
+        if hold is not None:
+            hold.stop()
+
     def _run_trajectory_replay(self, arm: Arm, p: dict,
                                on_event: Optional[Callable[[dict], None]]) -> dict:
         """`trajectory_replay`: 校验 → 前置条件 → `joint_follow` 流式回放。"""
@@ -2523,6 +2562,7 @@ class Session:
             on_progress=on_progress,
             clock=self._trajectory_clock,
             sleep=self._trajectory_sleep,
+            on_follow_hold=lambda q: self._start_follow_hold(arm, q),
         )
 
     def _stop_trajectory(self) -> dict:
@@ -3021,6 +3061,10 @@ class Session:
             # ⚠ 派发**之前**也落一次让路窗口 (见 `FLASH_STALL_GRACE_S`): 擦写可能在命令
             # 还在途中就开始了, 而这一条命令本身可能一直不返回。
             self._note_flash_stall()
+        if m not in FOLLOW_HOLD_KEEP_COMMANDS:
+            # 回放后的 joint-follow 保活在跑: 先停掉再下发, 否则两个写者会同时驱动
+            # 伺服环 (运动/零重力/失能等命令本身就会结束 joint_follow 会话)。
+            self._stop_follow_hold()
         try:
             if m == "trajectory_replay":
                 # 流式回放: 100Hz joint_follow (无逐点到位门限), 自带接近/保持。

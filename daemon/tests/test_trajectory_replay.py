@@ -20,6 +20,7 @@ from litearm_studio_daemon.errors import (
 )
 from litearm_studio_daemon.session import (
     COMMANDS,
+    FOLLOW_HOLD_KEEP_COMMANDS,
     MOTION_COMMANDS,
     TAKEOVER_COMMANDS,
     Session,
@@ -54,25 +55,31 @@ class FakeArm:
         self.sync_calls: list = []
         self.follow_calls: list = []
         self.hold_calls: list = []
+        self.move_methods: list = []
         self.sync_timeout_seen: list = []
         self.hold_timeout_seen: list = []
         self.sync_hook = None
         self.follow_hook = None
         self.hold_hook = None
 
-    def movej_sync(self, q, speed=1.0):
-        self.sync_calls.append((list(q), speed))
-        self.sync_timeout_seen.append(self.move_timeout)
-        if self.sync_hook is not None:
-            return self.sync_hook(self, q, speed)
+    def _move(self, method, q, speed):
+        # 接近在流式之前, 保持在流式之后; 按是否已流式区分二者。
+        is_hold = bool(self.follow_calls)
+        self.move_methods.append(method)
+        (self.hold_calls if is_hold else self.sync_calls).append(
+            (list(q), speed))
+        (self.hold_timeout_seen if is_hold
+         else self.sync_timeout_seen).append(self.move_timeout)
+        hook = self.hold_hook if is_hold else self.sync_hook
+        if hook is not None:
+            return hook(self, q, speed)
         return None
 
+    def movej_sync(self, q, speed=1.0):
+        return self._move("movej_sync", q, speed)
+
     def movej(self, q, speed=1.0):
-        self.hold_calls.append((list(q), speed))
-        self.hold_timeout_seen.append(self.move_timeout)
-        if self.hold_hook is not None:
-            return self.hold_hook(self, q, speed)
-        return None
+        return self._move("movej", q, speed)
 
     def joint_follow(self, q, dq, kp, kd):
         self.follow_calls.append(
@@ -230,29 +237,38 @@ def test_sample_index_and_tick_count() -> None:
 
 
 def test_streaming_scales_dq_and_tick_count_for_speed() -> None:
+    hold_frames = int(round(
+        tr.TRAJECTORY_FOLLOW_HOLD_S * tr.TRAJECTORY_STREAM_RATE_HZ))
     for speed, expected_frames in ((1.0, 11), (0.5, 21)):
         arm = FakeArm(n=2)
         plan = _plan(_samples_basic(2), speed=speed)
         result = _stream(arm, plan)
-        assert len(arm.follow_calls) == expected_frames
+        assert len(arm.follow_calls) == expected_frames + hold_frames
+        assert arm.move_methods == ["movej_sync"]
+        stream_calls = arm.follow_calls[:expected_frames]
+        hold_calls = arm.follow_calls[expected_frames:]
         assert result["frames"] == expected_frames
         assert result["total"] == 2
         assert result["interrupted"] is False
         assert result["lateTicks"] == 0
-        first_q, first_dq, kp, kd = arm.follow_calls[0]
+        first_q, first_dq, kp, kd = stream_calls[0]
         assert first_q == pytest.approx([0.0, 0.0])
         assert first_dq == pytest.approx([0.0, 0.0])
         assert kp == [tr.TRAJECTORY_KP] * 2
         assert kd == [tr.TRAJECTORY_KD] * 2
-        last_q, last_dq, _, _ = arm.follow_calls[-1]
+        last_q, last_dq, _, _ = stream_calls[-1]
         assert last_q == pytest.approx([1.0, 1.0])
         assert last_dq == pytest.approx([2.0 * speed, 2.0 * speed])
         # 逐拍核对插值: traj_t = min(k * 0.01 * speed, 0.1), q = traj_t / 0.1
-        for k, (q, dq, _kp, _kd) in enumerate(arm.follow_calls):
+        for k, (q, dq, _kp, _kd) in enumerate(stream_calls):
             traj_t = min(k * 0.01 * speed, 0.1)
             frac = traj_t / 0.1
             assert q == pytest.approx([frac] * 2)
             assert dq == pytest.approx([2.0 * frac * speed] * 2)
+        # 结尾保持是零速度 joint_follow 停在末参考点
+        for q, dq, _kp, _kd in hold_calls:
+            assert q == pytest.approx([1.0, 1.0])
+            assert dq == pytest.approx([0.0, 0.0])
         assert arm.move_timeout == 15.0
 
 
@@ -308,7 +324,8 @@ def test_late_ticks_are_counted_when_clock_overruns() -> None:
     clock = FakeClock()
 
     def follow(_, idx, q, dq):
-        clock.now += 0.03          # 每拍耗时 30ms ≫ 10ms 周期
+        if idx <= 6:               # 只让流式节拍超时, 保持帧按节拍发
+            clock.now += 0.03      # 每拍耗时 30ms ≫ 10ms 周期
 
     arm.follow_hook = follow
     result = _stream(arm, plan, clock=clock, sleep=lambda _dt: None)
@@ -340,7 +357,8 @@ def test_approach_timeout_tolerates_small_steady_residual() -> None:
     assert arm.sync_timeout_seen == [pytest.approx(expected_budget)]
     assert arm.move_timeout == 15.0
     assert arm.follow_calls, "接近容忍后应继续流式回放"
-    assert arm.hold_calls, "正常结束必须发保持 movej"
+    assert arm.hold_calls == [], "正常结束留在 follow 保持, 不切 movej_sync"
+    assert arm.move_methods == ["movej_sync"]
 
 
 def test_approach_timeout_far_from_start_aborts_without_hold() -> None:
@@ -451,59 +469,154 @@ def test_stop_before_approach_makes_no_motion_at_all() -> None:
     assert progress == []
 
 
-def test_hold_targets_latest_measured_q_with_bounded_timeout() -> None:
+def test_follow_hold_targets_last_reference_sample_and_notifies_keepalive() -> None:
     arm = FakeArm(n=2)
-    state = SimpleNamespace(q=[0.7, -0.3], enabled=True, faulted=False)
+    state = SimpleNamespace(q=[0.9, 0.9], enabled=True, faulted=False)
     plan = _plan(_samples_basic(2))
     progress: list[dict] = []
-    arm.follow_hook = lambda a, i, q, dq: setattr(
-        state, "q", [0.7, -0.3]) if i == len(arm.follow_calls) else None
+    held: list[list[float]] = []
     result = _stream(arm, plan, get_state=lambda: state,
-                     on_progress=progress.append)
+                     on_progress=progress.append,
+                     on_follow_hold=held.append)
     assert result["frames"] == 11
-    assert len(arm.hold_calls) == 1
-    q, speed = arm.hold_calls[0]
-    assert q == pytest.approx([0.7, -0.3])
-    assert speed == tr.TRAJECTORY_HOLD_SPEED == 0.3
-    assert arm.hold_timeout_seen == [pytest.approx(2.0)]
-    assert arm.move_timeout == 15.0
+    assert arm.move_methods == ["movej_sync"]
+    assert arm.hold_calls == [], "正常结束不切 movej_sync"
+    hold_frames = int(round(
+        tr.TRAJECTORY_FOLLOW_HOLD_S * tr.TRAJECTORY_STREAM_RATE_HZ))
+    assert len(arm.follow_calls) == 11 + hold_frames
+    for q, dq, kp, kd in arm.follow_calls[11:]:
+        assert q == pytest.approx([1.0, 1.0])
+        assert dq == pytest.approx([0.0, 0.0])
+        assert kp == [tr.TRAJECTORY_KP] * 2
+        assert kd == [tr.TRAJECTORY_KD] * 2
+    assert held == [[1.0, 1.0]]
     hold_progress = [p for p in progress if p["phase"] == "hold"]
     assert len(hold_progress) == 1
     assert hold_progress[0]["current"] == 2
     assert hold_progress[0]["elapsedMs"] == 100
+    assert arm.move_timeout == 15.0
+
+
+def test_stop_during_follow_hold_notifies_keepalive() -> None:
+    arm = FakeArm(n=2)
+    plan = _plan(_samples_basic(2))
+    stop = threading.Event()
+    arm.follow_hook = lambda a, idx, q, dq: stop.set() if idx == 12 else None
+    held: list[list[float]] = []
+    result = _stream(arm, plan, stop_event=stop, on_follow_hold=held.append)
+    assert result["frames"] == 11
+    assert result["interrupted"] is True
+    assert len(arm.follow_calls) == 12
+    assert arm.hold_calls == [], "follow 保持中断不切 movej_sync"
+    assert held == [[1.0, 1.0]]
+
+
+def test_on_follow_hold_callback_transport_error_propagates_and_others_warn() -> None:
+    arm = FakeArm(n=2)
+    plan = _plan(_samples_basic(2))
+
+    def lost(_q):
+        raise litearm.TransportError("断了")
+
+    with pytest.raises(litearm.TransportError):
+        _stream(arm, plan, on_follow_hold=lost)
+
+    arm2 = FakeArm(n=2)
+
+    def rejected(_q):
+        raise RuntimeError("保活起不来")
+
+    result = _stream(arm2, plan, on_follow_hold=rejected)
+    assert result["frames"] == 11
+
+
+def test_fault_during_follow_hold_reports_hold_stage() -> None:
+    arm = FakeArm(n=2)
+    state = SimpleNamespace(q=[1.0, 1.0], enabled=True, faulted=False,
+                            fault_detail="J4 overcurrent")
+    plan = _plan(_samples_basic(2))
+    arm.follow_hook = lambda a, idx, q, dq: (
+        setattr(state, "faulted", True) if idx == 12 else None)
+    held: list[list[float]] = []
+    with pytest.raises(TrajectoryReplayError) as exc:
+        _stream(arm, plan, get_state=lambda: state,
+                on_follow_hold=held.append)
+    err = exc.value
+    assert err.stage == "hold"
+    assert err.sample_index == 2 and err.sample_total == 2
+    assert err.elapsed_ms == 100
+    assert "机械臂故障" in str(err) and "J4 overcurrent" in str(err)
+    assert held == []
+
+
+def test_hold_frame_error_reports_hold_stage() -> None:
+    arm = FakeArm(n=2)
+    plan = _plan(_samples_basic(2))
+
+    def follow(_arm, idx, q, dq):
+        if idx == 12:
+            raise litearm.CommandRejectedError("拒绝", cmd=1, code=6)
+
+    arm.follow_hook = follow
+    held: list[list[float]] = []
+    with pytest.raises(TrajectoryReplayError) as exc:
+        _stream(arm, plan, on_follow_hold=held.append)
+    err = exc.value
+    assert err.stage == "hold"
+    assert err.sample_index == 2 and err.sample_total == 2
+    assert err.elapsed_ms == 100
+    assert isinstance(err.cause, litearm.CommandRejectedError)
+    assert held == []
 
 
 def test_hold_timeout_tolerated_when_stationary_close() -> None:
     arm = FakeArm(n=2)
-    state = SimpleNamespace(q=[0.2, 0.1], enabled=True, faulted=False)
+    state = SimpleNamespace(q=[0.0, 0.0], enabled=True, faulted=False)
     plan = _plan(_samples_basic(2))
+    stop = threading.Event()
+    held: list[list[float]] = []
+
+    def follow(_arm, idx, q, dq):
+        if idx == 3:
+            stop.set()
 
     def hold(_arm, q, speed):
-        state.q = [0.23, 0.1]      # 残差 0.03 <= 0.10
+        state.q = [q[0], q[1] - 0.03]   # 距保持目标残差 0.03 <= 0.10
         raise litearm.MotionTimeoutError("未到位")
 
+    arm.follow_hook = follow
     arm.hold_hook = hold
-    result = _stream(arm, plan, get_state=lambda: state)
-    assert result["frames"] == 11
+    result = _stream(arm, plan, get_state=lambda: state, stop_event=stop,
+                     on_follow_hold=held.append)
+    assert result["frames"] == 3
+    assert result["interrupted"] is True
+    assert len(arm.hold_calls) == 1
+    assert held == []
     assert arm.move_timeout == 15.0
 
 
 @pytest.mark.parametrize("case", ["far", "faulted"])
 def test_hold_timeout_far_or_faulted_raises_hold_error(case: str) -> None:
     arm = FakeArm(n=2)
-    state = SimpleNamespace(q=[0.2, 0.1], enabled=True, faulted=False)
+    state = SimpleNamespace(q=[0.0, 0.0], enabled=True, faulted=False)
     plan = _plan(_samples_basic(2))
+    stop = threading.Event()
+
+    def follow(_arm, idx, q, dq):
+        if idx == 3:
+            stop.set()
 
     def hold(_arm, q, speed):
         if case == "far":
-            state.q = [0.4, 0.1]
+            state.q = [q[0] + 1.0, q[1]]
         else:
             state.faulted = True
         raise litearm.MotionTimeoutError("未到位")
 
+    arm.follow_hook = follow
     arm.hold_hook = hold
     with pytest.raises(TrajectoryReplayError) as exc:
-        _stream(arm, plan, get_state=lambda: state)
+        _stream(arm, plan, get_state=lambda: state, stop_event=stop)
     err = exc.value
     assert err.stage == "hold"
     assert err.sample_index == 2 and err.sample_total == 2
@@ -515,25 +628,33 @@ def test_hold_timeout_far_or_faulted_raises_hold_error(case: str) -> None:
 def test_hold_non_timeout_error_wraps_and_transport_propagates() -> None:
     arm = FakeArm(n=2)
     plan = _plan(_samples_basic(2))
+    stop = threading.Event()
+
+    def follow(_arm, idx, q, dq):
+        if idx == 2:
+            stop.set()
 
     def reject(_arm, q, speed):
         raise litearm.CommandRejectedError("拒绝", cmd=1, code=3)
 
+    arm.follow_hook = follow
     arm.hold_hook = reject
     with pytest.raises(TrajectoryReplayError) as exc:
-        _stream(arm, plan)
+        _stream(arm, plan, stop_event=stop)
     assert exc.value.stage == "hold"
     assert isinstance(exc.value.cause, litearm.CommandRejectedError)
     assert arm.move_timeout == 15.0
 
     arm2 = FakeArm(n=2)
+    stop2 = threading.Event()
+    arm2.follow_hook = lambda a, idx, q, dq: stop2.set() if idx == 2 else None
 
     def lost(_arm, q, speed):
         raise litearm.TransportError("断了")
 
     arm2.hold_hook = lost
     with pytest.raises(litearm.TransportError):
-        _stream(arm2, plan)
+        _stream(arm2, plan, stop_event=stop2)
     assert arm2.move_timeout == 15.0
 
 
@@ -547,8 +668,10 @@ def test_stream_error_skips_hold_and_reports_progress_failure() -> None:
             raise litearm.MotionTimeoutError("流式失败")
 
     arm.follow_hook = follow
+    held: list[list[float]] = []
     with pytest.raises(TrajectoryReplayError) as exc:
-        _stream(arm, plan, on_progress=progress.append)
+        _stream(arm, plan, on_progress=progress.append,
+                on_follow_hold=held.append)
     err = exc.value
     assert err.stage == "stream"
     assert err.sample_index >= 1
@@ -556,6 +679,7 @@ def test_stream_error_skips_hold_and_reports_progress_failure() -> None:
     assert isinstance(err.cause, litearm.MotionTimeoutError)
     assert "1/2" in str(err) or "2/2" in str(err)
     assert arm.hold_calls == [], "流式失败后不许发保持 (可能掩盖故障)"
+    assert held == []
     assert not any(p["phase"] == "hold" for p in progress)
 
 
@@ -608,13 +732,69 @@ def test_stop_mid_stream_breaks_promptly_and_sends_hold() -> None:
             stop.set()
 
     arm.follow_hook = follow
+    held: list[list[float]] = []
     result = _stream(arm, plan, stop_event=stop,
-                     on_progress=progress.append)
+                     on_progress=progress.append,
+                     on_follow_hold=held.append)
     assert result["frames"] == 5
     assert result["interrupted"] is True
     assert result["total"] == 2
     assert len(arm.hold_calls) == 1, "停止后必须发保持以接管伺服环"
+    assert arm.move_methods == ["movej_sync", "movej_sync"]
+    assert held == [], "流式中断已切 movej_sync, 不起 follow 保活"
     assert progress[-1]["phase"] == "hold"
+
+
+# ------------------------------------------------------------------ FollowHold
+
+def test_follow_hold_sends_zero_velocity_frames_until_stopped() -> None:
+    calls: list = []
+
+    def follow(q, dq, kp, kd):
+        calls.append((list(q), list(dq), list(kp), list(kd)))
+
+    hold = tr.FollowHold(SimpleNamespace(joint_follow=follow), [0.2, -0.3],
+                         kp=30.0, kd=1.0, rate_hz=200.0)
+    try:
+        hold.start()
+        # start() 同步发首帧, 与引擎最后一帧保持无缝
+        assert len(calls) == 1
+        assert calls[0] == ([0.2, -0.3], [0.0, 0.0], [30.0, 30.0], [1.0, 1.0])
+        assert _wait(lambda: len(calls) >= 3)
+        assert hold.alive
+    finally:
+        hold.stop()
+    hold.stop()  # 幂等
+    assert not hold.alive
+    n = len(calls)
+    time.sleep(0.05)
+    assert len(calls) == n
+    assert hold.frames == n
+    for q, dq, kp, kd in calls:
+        assert q == pytest.approx([0.2, -0.3])
+        assert dq == [0.0, 0.0]
+        assert kp == [30.0, 30.0] and kd == [1.0, 1.0]
+
+
+def test_follow_hold_records_error_and_exits_on_failure() -> None:
+    boom = litearm.CommandRejectedError("拒绝", cmd=1, code=6)
+    count = 0
+
+    def follow(q, dq, kp, kd):
+        nonlocal count
+        count += 1
+        if count >= 2:
+            raise boom
+
+    hold = tr.FollowHold(SimpleNamespace(joint_follow=follow), [0.0, 0.0],
+                         rate_hz=200.0)
+    hold.start()
+    try:
+        assert _wait(lambda: hold.error is not None)
+        assert hold.error is boom
+        assert _wait(lambda: not hold.alive)
+    finally:
+        hold.stop()
 
 
 # ------------------------------------------------------------------ Session 集成
@@ -650,13 +830,13 @@ def _install_session_arm(monkeypatch, s, *, on_follow=None):
     arm = s._arm
     calls = {"sync": [], "follow": [], "hold": []}
 
-    def sync(q, speed=1.0):
-        calls["sync"].append(
-            (list(q), speed, getattr(arm, "move_timeout", None)))
-
-    def hold(q, speed=1.0):
-        calls["hold"].append(
-            (list(q), speed, getattr(arm, "move_timeout", None)))
+    def move(method):
+        def fn(q, speed=1.0):
+            # 接近在流式之前, 保持在流式之后; 按是否已流式区分二者。
+            key = "hold" if calls["follow"] else "sync"
+            calls[key].append(
+                (list(q), speed, getattr(arm, "move_timeout", None), method))
+        return fn
 
     def follow(q, dq, kp, kd):
         calls["follow"].append(
@@ -664,8 +844,8 @@ def _install_session_arm(monkeypatch, s, *, on_follow=None):
         if on_follow is not None:
             on_follow(len(calls["follow"]), q, dq)
 
-    monkeypatch.setattr(arm, "movej_sync", sync)
-    monkeypatch.setattr(arm, "movej", hold)
+    monkeypatch.setattr(arm, "movej_sync", move("movej_sync"))
+    monkeypatch.setattr(arm, "movej", move("movej"))
     monkeypatch.setattr(arm, "joint_follow", follow)
     return arm, calls
 
@@ -687,6 +867,11 @@ def test_command_registrations() -> None:
     assert "trajectory_stop" in TAKEOVER_COMMANDS
     assert "trajectory_stop" not in MOTION_COMMANDS
     assert "trajectory_replay" not in TAKEOVER_COMMANDS
+    # 保活期间可并行的命令: 只读查询/参数写入/停止请求; 运动/失能/急停会先停保活
+    assert {"get_tcp", "get_joint_params", "set_payload",
+            "trajectory_stop"} <= FOLLOW_HOLD_KEEP_COMMANDS
+    assert "movej" not in FOLLOW_HOLD_KEEP_COMMANDS
+    assert "estop" not in FOLLOW_HOLD_KEEP_COMMANDS
 
 
 def test_session_replay_streams_and_broadcasts_progress(
@@ -699,8 +884,6 @@ def test_session_replay_streams_and_broadcasts_progress(
     s.add_listener(events.append)
     _, calls = _install_session_arm(monkeypatch, s)
     samples = _session_samples()
-    monkeypatch.setattr(s._arm, "movej", lambda q, speed=1.0: calls["hold"].append(
-        (list(q), speed, s._arm.move_timeout)))
 
     result = s.execute("trajectory_replay", {"samples": samples})
     assert set(result) == {"frames", "lateTicks", "elapsedMs",
@@ -713,16 +896,22 @@ def test_session_replay_streams_and_broadcasts_progress(
     assert len(calls["sync"]) == 1
     assert calls["sync"][0][0] == [0.0] * 7
     assert calls["sync"][0][1] == 0.5
-    assert len(calls["hold"]) == 1
-    assert calls["hold"][0][0] == [0.0] * 7
-    assert calls["hold"][0][1] == 0.3
-    assert calls["hold"][0][2] == pytest.approx(2.0)
-    assert len(calls["follow"]) == 3
+    assert calls["sync"][0][3] == "movej_sync"
+    assert calls["hold"] == [], "正常结束留在 follow 保持, 不切 movej_sync"
+    assert len(calls["follow"]) >= 4
     for idx, expected in enumerate((0.0, 0.1, 0.2)):
         q, dq, kp, kd = calls["follow"][idx]
         assert q == pytest.approx([expected] * 7)
         assert dq == pytest.approx([1.0] * 7)
         assert kp == [30.0] * 7 and kd == [1.0] * 7
+    # 引擎 follow 保持 + FollowHold 保活都在末参考点发零速度 joint_follow
+    engine_hold_frames = int(round(
+        tr.TRAJECTORY_FOLLOW_HOLD_S * tr.TRAJECTORY_STREAM_RATE_HZ))
+    for q, dq, kp, kd in calls["follow"][3:3 + engine_hold_frames]:
+        assert q == pytest.approx([0.2] * 7)
+        assert dq == pytest.approx([0.0] * 7)
+        assert kp == [30.0] * 7 and kd == [1.0] * 7
+    assert _wait(lambda: s._follow_hold is not None and s._follow_hold.alive)
     progress = [e for e in events if e.get("t") == "trajectory_progress"]
     assert progress
     assert progress[0]["phase"] == "approach"
@@ -739,6 +928,66 @@ def test_session_replay_streams_and_broadcasts_progress(
     assert s.motion_in_flight() is False
     assert s._arm.move_timeout == 15.0
     assert state.q == [0.0] * 7
+    s._stop_follow_hold()
+
+
+def test_session_follow_hold_survives_queries_and_stops_before_motion(
+        replay_session, monkeypatch) -> None:
+    s, _state = replay_session
+    clock = FakeClock()
+    s._trajectory_clock = clock
+    s._trajectory_sleep = clock.sleep
+    arm, calls = _install_session_arm(monkeypatch, s)
+    s.execute("trajectory_replay", {"samples": _session_samples()})
+    hold = s._follow_hold
+    assert hold is not None and hold.alive
+    engine_hold_frames = int(round(
+        tr.TRAJECTORY_FOLLOW_HOLD_S * tr.TRAJECTORY_STREAM_RATE_HZ))
+    assert len(calls["follow"]) >= 3 + engine_hold_frames
+
+    # 只读查询与不切模式的参数写入不打断保活; trajectory_stop 无在途回放时
+    # 返回 stopped=False 且保活继续
+    s.execute("get_tcp", {})
+    s.execute("set_payload", {"mass": 1.0, "com": [0.0, 0.0, 0.0]})
+    assert s.execute("trajectory_stop", {}) == {"stopped": False}
+    assert s._follow_hold is hold and hold.alive
+
+    # 运动命令下发前先停保活并等线程退出
+    seen: list = []
+    monkeypatch.setattr(
+        arm, "movej", lambda q, speed=1.0: seen.append(s._follow_hold))
+    s.execute("movej", {"q": [0.0] * 7})
+    assert seen == [None]
+    assert s._follow_hold is None
+    assert not hold.alive
+
+
+def test_session_estop_stops_follow_hold(replay_session, monkeypatch) -> None:
+    s, _state = replay_session
+    clock = FakeClock()
+    s._trajectory_clock = clock
+    s._trajectory_sleep = clock.sleep
+    _install_session_arm(monkeypatch, s)
+    s.execute("trajectory_replay", {"samples": _session_samples()})
+    hold = s._follow_hold
+    assert hold is not None and hold.alive
+    assert s.execute("estop", {}) is None
+    assert s._follow_hold is None
+    assert not hold.alive
+
+
+def test_disconnect_stops_follow_hold(replay_session, monkeypatch) -> None:
+    s, _state = replay_session
+    clock = FakeClock()
+    s._trajectory_clock = clock
+    s._trajectory_sleep = clock.sleep
+    _install_session_arm(monkeypatch, s)
+    s.execute("trajectory_replay", {"samples": _session_samples()})
+    hold = s._follow_hold
+    assert hold is not None and hold.alive
+    assert s.disconnect() is True
+    assert s._follow_hold is None
+    assert not hold.alive
 
 
 def test_session_replay_validates_before_any_hardware_call(
@@ -898,9 +1147,10 @@ def test_session_rejects_other_motions_while_replay_active_and_stops(
         assert replay_errors == []
         assert len(calls["sync"]) == 1
         assert len(calls["follow"]) == 1
-        assert len(calls["hold"]) == 1, "停止后必须发保持 movej"
+        assert len(calls["hold"]) == 1, "停止后必须发保持 movej_sync"
         assert replay_result and replay_result[0]["interrupted"] is True
         assert replay_result[0]["frames"] == 1
+        assert s._follow_hold is None, "流式中断已切 movej_sync, 不起 follow 保活"
         assert s.motion_in_flight() is False
     finally:
         release.set()
@@ -958,6 +1208,7 @@ def test_session_stop_before_approach_skips_all_motion(
         assert replay_result[0]["interrupted"] is True
         assert replay_result[0]["total"] == 3
         assert calls == {"sync": [], "follow": [], "hold": []}
+        assert s._follow_hold is None, "停止早于接近时不起 follow 保活"
         assert s.motion_in_flight() is False
     finally:
         blocker_release.set()
