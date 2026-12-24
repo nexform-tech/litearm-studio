@@ -1,38 +1,66 @@
 import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Activity, CircleDot, Grip, TriangleAlert } from 'lucide-react'
+import { Link } from 'react-router-dom'
+import {
+  Activity,
+  CircleDot,
+  Grip,
+  RefreshCw,
+  ScrollText,
+  TriangleAlert,
+} from 'lucide-react'
+import { PreviewPanel, type PreviewPoseSource } from '@/components/PreviewPanel'
+import { SegmentedControl, type SegItem } from '@/components/SegmentedControl'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { StatCard } from '@/components/StatCard'
 import { useArmPorts, useGripperChannels, useOwnership } from '@/lib/arm'
 import type { OwnershipDevice } from '@/lib/arm'
 import { formatArmError } from '@/lib/arm'
 import { ROW_OVERFLOW, SCROLL_COLUMN } from '@/lib/responsive'
+import { formatClock, useTimeDisplay } from '@/lib/timeDisplay'
 import { cn } from '@/lib/utils'
 import { teleopClient } from './teleopClient'
 import type {
   TeleopArmPort,
   TeleopArmSnapshot,
   TeleopGripSnapshot,
-  TeleopLogEntry,
 } from './teleopClient'
 import { loadTeleopConfig, saveTeleopConfig, type TeleopConfig } from './teleopConfig'
+import { useTeleopLogs } from './useTeleopLogs'
 import { useTeleopStatus } from './useTeleop'
+import { TeleopStopButton } from './TeleopStopButton'
 
+/**
+ * 三列，按职责分工（与 VR 页同一套骨架）：
+ *
+ *   左列 = 状态（只读）：主从链路、设备状态（机械臂 + 夹爪 + 健康告警）、最近日志
+ *   中列 = 3D 机械臂预览（单臂模型，主/从切换）
+ *   右列 = 操作：通栏急停（与控制页 STOP 同位）、机械臂遥操、夹爪遥操
+ */
 const GRID: CSSProperties = {
   flex: 1,
   display: 'grid',
-  gridTemplateColumns: 'minmax(22rem, 1.15fr) minmax(21rem, 1fr) minmax(18rem, 0.8fr)',
+  gridTemplateColumns: 'minmax(19rem, 0.95fr) minmax(24rem, 1.38fr) minmax(20.5rem, 1fr)',
+  gridTemplateRows: 'minmax(0, 1fr)',
   gap: '0.875rem',
   padding: '0.875rem',
   minHeight: '0rem',
   ...ROW_OVERFLOW,
 }
 const CELL: CSSProperties = { ...SCROLL_COLUMN, gap: '0.75rem' }
-const SELECT =
-  'h-8 w-full rounded-lg border border-line bg-card px-2 text-xs text-foreground outline-none disabled:opacity-50'
+
+/** Radix Select 拒绝 `value=""`（那是它的空值哨兵），空配置用显式哨兵表示。 */
+const NONE_VALUE = '__none__'
 
 function errorText(err: unknown): string {
   const formatted = formatArmError(err)
@@ -73,6 +101,7 @@ function PortSelect({
   disabled,
   testId,
   noneLabel,
+  ariaLabel,
 }: {
   value: string
   onChange: (v: string) => void
@@ -80,24 +109,33 @@ function PortSelect({
   disabled?: boolean
   testId?: string
   noneLabel: string
+  ariaLabel: string
 }) {
+  // 当前值可能不在枚举结果里（设备刚拔掉）：仍留一项，避免 Radix 退回占位符。
   const all = [...options]
   if (value && !all.some((o) => o.value === value)) all.unshift({ value, label: value })
   return (
-    <select
-      data-testid={testId}
-      className={SELECT}
-      value={value}
+    <Select
+      value={value || NONE_VALUE}
+      onValueChange={(next) => onChange(next === NONE_VALUE ? '' : next)}
       disabled={disabled}
-      onChange={(e) => onChange(e.target.value)}
     >
-      <option value="">{noneLabel}</option>
-      {all.map((opt) => (
-        <option key={opt.value} value={opt.value}>
-          {opt.label}
-        </option>
-      ))}
-    </select>
+      <SelectTrigger
+        data-testid={testId}
+        aria-label={ariaLabel}
+        className="h-8 w-full min-w-0 text-xs"
+      >
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value={NONE_VALUE}>{noneLabel}</SelectItem>
+        {all.map((opt) => (
+          <SelectItem key={opt.value} value={opt.value}>
+            {opt.label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   )
 }
 
@@ -107,18 +145,21 @@ function ChannelInput({
   options,
   disabled,
   testId,
+  ariaLabel,
 }: {
   value: string
   onChange: (v: string) => void
   options: string[]
   disabled?: boolean
   testId: string
+  ariaLabel: string
 }) {
   const listId = `${testId}-options`
   return (
     <>
       <Input
         data-testid={testId}
+        aria-label={ariaLabel}
         list={listId}
         placeholder="can0"
         value={value}
@@ -135,30 +176,43 @@ function ChannelInput({
   )
 }
 
-function Field({ label, children }: { label: string; children: ReactNode }) {
+function Field({
+  label,
+  children,
+  className,
+}: {
+  label: string
+  children: ReactNode
+  className?: string
+}) {
   return (
-    <label className="flex min-w-0 flex-1 flex-col gap-1 text-[0.6875rem] text-muted-foreground">
+    <div className={cn('flex min-w-0 flex-1 flex-col gap-1 text-[0.6875rem] text-muted-foreground', className)}>
       <span>{label}</span>
       {children}
-    </label>
+    </div>
   )
 }
 
 function ConflictBanner({
-  device,
+  title,
   text,
+  deviceLabel,
   buttonLabel,
   onTakeover,
   disabled,
   testId,
+  buttonTestId,
 }: {
-  device: OwnershipDevice
+  title: string
   text: string
+  deviceLabel: string
   buttonLabel: string
   onTakeover: () => void
   disabled?: boolean
   testId: string
+  buttonTestId: string
 }) {
+  const { t } = useTranslation(['common', 'teleop'])
   return (
     <div
       data-testid={testId}
@@ -166,11 +220,16 @@ function ConflictBanner({
     >
       <TriangleAlert size="0.9375rem" className="mt-[0.0625rem] flex-none text-warn" />
       <div className="min-w-0 flex-1">
-        <div className="text-[0.78125rem] font-semibold text-warn">{text}</div>
-        <div className="mt-1 flex flex-wrap items-center gap-2">
+        <div className="text-[0.78125rem] font-semibold text-warn">{title}</div>
+        <div className="text-[0.6875rem] leading-relaxed text-warn/85">
+          {text}
+          {deviceLabel ? ` · ${deviceLabel}` : ''}
+        </div>
+        <div className="mt-1.5 flex flex-wrap items-center gap-2">
           <Button
             type="button"
             size="sm"
+            data-testid={buttonTestId}
             disabled={disabled}
             onClick={onTakeover}
             className="rounded-[0.4375rem]"
@@ -178,10 +237,22 @@ function ConflictBanner({
             {buttonLabel}
           </Button>
           <span className="text-[0.6875rem] text-warn/85">
-            {device.label}
+            {t('common:ownership.needsTakeover')}
           </span>
         </div>
       </div>
+    </div>
+  )
+}
+
+function ErrorAlert({ message }: { message: string }) {
+  return (
+    <div
+      role="alert"
+      className="flex items-start gap-2 rounded-[0.625rem] border border-danger-line bg-danger-soft px-2.5 py-2 text-[0.71875rem] leading-relaxed text-danger"
+    >
+      <TriangleAlert className="mt-[0.0625rem] size-3.5 flex-none" />
+      <span className="min-w-0 break-words">{message}</span>
     </div>
   )
 }
@@ -190,19 +261,19 @@ function JointTable({ snapshot }: { snapshot: TeleopArmSnapshot }) {
   const { t } = useTranslation('teleop')
   const n = snapshot.q?.length ?? 0
   return (
-    <div className="overflow-hidden rounded-lg border border-line-soft">
-      <table className="w-full text-[0.6875rem]">
+    <div className="overflow-x-auto rounded-[0.5rem] border border-line-soft">
+      <table className="w-full font-mono text-[0.6875rem]">
         <thead className="bg-muted/40 text-muted-foreground">
           <tr>
             <th className="px-1.5 py-1 text-left font-medium">{t('joints.joint')}</th>
-            <th className="px-1.5 py-1 text-right font-medium">q</th>
-            <th className="px-1.5 py-1 text-right font-medium">dq</th>
-            <th className="px-1.5 py-1 text-right font-medium">τ</th>
-            <th className="px-1.5 py-1 text-right font-medium">MOS / coil</th>
-            <th className="px-1.5 py-1 text-right font-medium">err</th>
+            <th className="px-1.5 py-1 text-right font-medium">{t('joints.q')}</th>
+            <th className="px-1.5 py-1 text-right font-medium">{t('joints.dq')}</th>
+            <th className="px-1.5 py-1 text-right font-medium">{t('joints.tau')}</th>
+            <th className="px-1.5 py-1 text-right font-medium">{t('joints.temps')}</th>
+            <th className="px-1.5 py-1 text-right font-medium">{t('joints.err')}</th>
           </tr>
         </thead>
-        <tbody className="font-mono">
+        <tbody>
           {Array.from({ length: n }, (_, i) => {
             const err = snapshot.err?.[i] ?? 0
             const bad = err !== 1
@@ -227,7 +298,7 @@ function JointTable({ snapshot }: { snapshot: TeleopArmSnapshot }) {
   )
 }
 
-function ArmPanel({
+function ArmSection({
   title,
   role,
   snapshot,
@@ -260,13 +331,19 @@ function ArmPanel({
           : t('arm.idle')
 
   return (
-    <Card data-testid={`teleop-arm-${role}`} className="gap-2 rounded-[0.875rem] px-3.5 py-3">
+    <div
+      data-testid={`teleop-arm-${role}`}
+      className="flex flex-col gap-1.5 rounded-[0.625rem] border border-line-soft px-2.5 py-2"
+    >
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-[0.875rem] font-semibold text-foreground">
-          <CircleDot size="0.875rem" />
-          {title}
+        <div className="flex min-w-0 items-center gap-2">
+          <CircleDot size="0.875rem" className="flex-none text-muted-foreground" />
+          <span className="text-[0.875rem] font-semibold text-foreground">{title}</span>
         </div>
-        <Badge variant={connected ? 'success' : active ? 'outline' : 'outline'} className="text-[0.6875rem]">
+        <Badge
+          variant={connected ? 'success' : 'outline'}
+          className="h-auto flex-none rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold"
+        >
           {connected ? t('arm.connected') : active ? t('arm.connecting') : t('arm.disconnected')}
         </Badge>
       </div>
@@ -284,6 +361,221 @@ function ArmPanel({
         {stateText}
       </div>
       {snapshot && (snapshot.q?.length ?? 0) > 0 ? <JointTable snapshot={snapshot} /> : null}
+    </div>
+  )
+}
+
+type StatusAlert = { tone: 'danger' | 'warn'; text: string }
+
+function DeviceStatusCard() {
+  const { t } = useTranslation('teleop')
+  const status = useTeleopStatus()
+  const armActive = status?.arm.active === true
+  const gripActive = status?.gripper.active === true
+  const active = armActive || gripActive
+  const master = status?.arm.master ?? null
+  const slave = status?.arm.slave ?? null
+  const gripMaster = status?.gripper.master ?? null
+  const gripSlave = status?.gripper.slave ?? null
+  const armHasData = master !== null || slave !== null
+  const gripHasData = gripMaster !== null || gripSlave !== null
+  const showSections = active || armHasData || gripHasData
+
+  const alerts: StatusAlert[] = []
+  const armSides: Array<{ snap: TeleopArmSnapshot | null; side: string }> = [
+    { snap: master, side: t('arm.leaderTitle') },
+    { snap: slave, side: t('arm.followerTitle') },
+  ]
+  for (const { snap, side } of armSides) {
+    if (!snap) continue
+    if (snap.error) {
+      alerts.push({ tone: 'danger', text: t('device.alertArmError', { side, message: snap.error }) })
+    }
+    if (snap.faulted || snap.joint_fault) {
+      const flags = snap.flag_names?.join(' ') ?? ''
+      alerts.push({
+        tone: 'danger',
+        text: t('device.alertArmFault', { side, flags: flags ? ` (${flags})` : '' }),
+      })
+    }
+  }
+  const gripSides: Array<{
+    role: 'master' | 'slave'
+    snap: TeleopGripSnapshot | null
+    side: string
+  }> = [
+    { role: 'master', snap: gripMaster, side: t('gripper.leader') },
+    { role: 'slave', snap: gripSlave, side: t('gripper.follower') },
+  ]
+  for (const { snap, side } of gripSides) {
+    if (!snap) continue
+    if (snap.error) {
+      alerts.push({ tone: 'danger', text: t('device.alertGripError', { side, message: snap.error }) })
+    }
+    if (snap.fault) {
+      alerts.push({ tone: 'danger', text: t('device.alertGripFault', { side, message: snap.fault }) })
+    }
+  }
+  if (armActive && master && slave && !master.matching) {
+    alerts.push({ tone: 'warn', text: t('device.alertUnmatched') })
+  }
+  if (slave && slave.frame_age != null && slave.frame_age > 0.25) {
+    alerts.push({ tone: 'warn', text: t('device.alertFrameAge', { ms: Math.round(slave.frame_age * 1000) }) })
+  }
+  const watchdogTrips = (master?.watchdog_trips ?? 0) + (slave?.watchdog_trips ?? 0)
+  if (watchdogTrips > 0) {
+    alerts.push({ tone: 'warn', text: t('device.alertWatchdog', { n: watchdogTrips }) })
+  }
+  const rejects = (master?.rejects ?? 0) + (slave?.rejects ?? 0)
+  if (rejects > 0) {
+    alerts.push({ tone: 'warn', text: t('device.alertRejects', { n: rejects }) })
+  }
+  if (gripMaster?.stale || gripSlave?.stale) {
+    alerts.push({ tone: 'warn', text: t('device.alertGripStale') })
+  }
+  if (gripMaster?.over_torque || gripSlave?.over_torque) {
+    alerts.push({ tone: 'warn', text: t('device.alertGripOverTorque') })
+  }
+  const mismatches = new Set(
+    gripSides.map(({ snap }) => snap?.mismatch).filter((m): m is string => !!m),
+  )
+  for (const mismatch of mismatches) {
+    alerts.push({ tone: 'warn', text: mismatch })
+  }
+  const gripFailures =
+    (gripMaster?.rejected ?? 0) + (gripMaster?.send_failed ?? 0) +
+    (gripSlave?.rejected ?? 0) + (gripSlave?.send_failed ?? 0)
+  if (gripFailures > 0) {
+    alerts.push({ tone: 'warn', text: t('device.alertGripFailures', { n: gripFailures }) })
+  }
+  const hasDanger = alerts.some((alert) => alert.tone === 'danger')
+
+  return (
+    <Card data-testid="teleop-device-status" className="flex-none gap-2.5 rounded-[0.875rem] px-3.5 py-3.5">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-[0.9375rem] font-semibold text-foreground">
+          <CircleDot size="1rem" /> {t('device.title')}
+        </div>
+        {alerts.length > 0 ? (
+          <Badge
+            data-testid="teleop-device-alerts"
+            variant="outline"
+            className={cn(
+              'h-auto flex-none rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold',
+              hasDanger
+                ? 'border-danger-line bg-danger-soft text-danger'
+                : 'border-warn-line bg-warn-soft text-warn',
+            )}
+          >
+            {t('device.alerts', { count: alerts.length })}
+          </Badge>
+        ) : active ? (
+          <Badge
+            data-testid="teleop-device-alerts"
+            variant="success"
+            className="h-auto flex-none rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold"
+          >
+            {t('device.normal')}
+          </Badge>
+        ) : null}
+      </div>
+
+      {alerts.length > 0 ? (
+        <div className="flex flex-col gap-1">
+          {alerts.map((alert, index) => (
+            <div
+              key={`${alert.tone}-${index}`}
+              className={cn(
+                'flex items-start gap-1.5 rounded-[0.5rem] px-2 py-1 text-[0.71875rem] leading-snug',
+                alert.tone === 'danger' ? 'bg-danger-soft text-danger' : 'bg-warn-soft text-warn',
+              )}
+            >
+              <TriangleAlert className="mt-0.5 size-3.5 flex-none" />
+              <span className="min-w-0 break-words">{alert.text}</span>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {!showSections ? (
+        <div className="text-[0.75rem] text-muted-foreground">{t('device.notActive')}</div>
+      ) : (
+        <div className="flex flex-col gap-2">
+          {armHasData || armActive ? (
+            <div className="flex flex-col gap-1.5">
+              <ArmSection
+                role="master"
+                title={t('arm.leaderTitle')}
+                snapshot={master}
+                active={armActive}
+              />
+              <ArmSection
+                role="slave"
+                title={t('arm.followerTitle')}
+                snapshot={slave}
+                active={armActive}
+              />
+            </div>
+          ) : (
+            <div className="text-[0.75rem] text-muted-foreground">{t('device.armDisconnected')}</div>
+          )}
+
+          {gripHasData || gripActive ? (
+            <div
+              className={cn(
+                'flex flex-col gap-1.5',
+                (armHasData || armActive) && 'border-t border-line-soft pt-2',
+              )}
+            >
+              {gripSides.map(({ role, snap, side }) => (
+                <div
+                  key={role}
+                  data-testid={`teleop-grip-${role}`}
+                  className="rounded-[0.625rem] border border-line-soft px-2.5 py-2"
+                >
+                  <div className="flex items-center justify-between gap-2 text-[0.8125rem] font-semibold text-foreground">
+                    <span>{side}</span>
+                    <span className="text-[0.6875rem] font-normal text-muted-foreground">
+                      {snap?.connected
+                        ? snap.teleop_active
+                          ? t('gripper.followingState')
+                          : t('gripper.connectedIdle')
+                        : t('gripper.disconnected')}
+                    </span>
+                  </div>
+                  {snap?.error ? (
+                    <div className="mt-0.5 break-words text-[0.6875rem] text-danger">{snap.error}</div>
+                  ) : snap?.fault ? (
+                    <div className="mt-0.5 break-words text-[0.6875rem] text-danger">{snap.fault}</div>
+                  ) : null}
+                  {snap && snap.connected ? (
+                    <div className="mt-1 grid grid-cols-2 gap-x-2 gap-y-0.5 font-mono text-[0.65625rem] text-muted-foreground">
+                      <span>{t('gripper.openness')}: {snap.openness.toFixed(2)}</span>
+                      <span>{t('gripper.position')}: {snap.position_mm.toFixed(1)} mm</span>
+                      <span>{t('gripper.force')}: {snap.force_n.toFixed(1)} N</span>
+                      <span>{t('gripper.torque')}: {snap.torque_nm.toFixed(2)} Nm</span>
+                      <span>{t('gripper.loop')}: {snap.loop_hz.toFixed(0)} Hz</span>
+                      <span>{t('gripper.frames')}: {role === 'master' ? snap.frames_sent : snap.frames_received}</span>
+                      {snap.over_torque ? <span className="text-danger">{t('gripper.overTorque')}</span> : null}
+                      {snap.stale ? <span className="text-warn">{t('gripper.stale')}</span> : null}
+                      {snap.mismatch ? <span className="col-span-2 text-warn">{snap.mismatch}</span> : null}
+                    </div>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div
+              className={cn(
+                'text-[0.75rem] text-muted-foreground',
+                (armHasData || armActive) && 'border-t border-line-soft pt-2',
+              )}
+            >
+              {t('device.gripDisconnected')}
+            </div>
+          )}
+        </div>
+      )}
     </Card>
   )
 }
@@ -294,35 +586,23 @@ function LinkCard({ cfg }: { cfg: TeleopConfig }) {
   const master = status?.arm.master ?? null
   const slave = status?.arm.slave ?? null
   const port = status?.ports.arm
-  const active = status?.arm.active === true
   const masterHz = master?.link_hz ?? 0
   const slaveHz = slave?.link_hz ?? 0
   const age = slave?.frame_age == null ? '—' : `${(slave.frame_age * 1000).toFixed(0)}`
   return (
-    <Card className="gap-2.5 rounded-[0.875rem] px-3.5 py-3">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2 text-[0.90625rem] font-semibold text-foreground">
-          <Activity size="0.9375rem" /> {t('link.title')}
-        </div>
-        <Badge variant={active ? 'success' : 'outline'} className="text-[0.6875rem]">
-          {active ? t('link.running') : t('link.stopped')}
-        </Badge>
+    <Card className="flex-none gap-2.5 rounded-[0.875rem] px-3.5 py-3.5">
+      <div className="flex items-center gap-2 text-[0.9375rem] font-semibold text-foreground">
+        <Activity size="1rem" /> {t('link.title')}
       </div>
-      <div className="grid grid-cols-2 gap-2">
-        <div className="rounded-lg border border-line-soft bg-muted/20 px-2.5 py-1.5">
-          <div className="text-[0.71875rem] font-semibold text-foreground">{t('link.master')}</div>
-          <div className="font-mono text-[0.6875rem] text-muted-foreground">
-            {master ? `tcp/0.0.0.0:${port ?? '—'}` : '—'}
-          </div>
-          <div className="text-[0.65625rem] text-muted-foreground">{t('link.masterDesc')}</div>
-        </div>
-        <div className="rounded-lg border border-line-soft bg-muted/20 px-2.5 py-1.5">
-          <div className="text-[0.71875rem] font-semibold text-foreground">{t('link.slave')}</div>
-          <div className="font-mono text-[0.6875rem] text-muted-foreground">
-            {slave ? `${cfg.peer}:${port ?? '—'}` : '—'}
-          </div>
-          <div className="text-[0.65625rem] text-muted-foreground">{t('link.slaveDesc')}</div>
-        </div>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-[0.625rem] border border-line-soft bg-muted/20 px-2.5 py-1.5 font-mono text-[0.6875rem]">
+        <span className="flex items-center gap-1.5">
+          <span className="font-sans text-muted-foreground">{t('link.master')}</span>
+          <span className="text-foreground">{master ? `tcp/0.0.0.0:${port ?? '—'}` : '—'}</span>
+        </span>
+        <span className="flex items-center gap-1.5">
+          <span className="font-sans text-muted-foreground">{t('link.slave')}</span>
+          <span className="text-foreground">{slave ? `${cfg.peer}:${port ?? '—'}` : '—'}</span>
+        </span>
       </div>
       <div className="grid grid-cols-3 gap-2">
         <StatCard k={t('link.publishHz')} v={masterHz ? masterHz.toFixed(1) : '—'} u="Hz" valueFontSize={14} />
@@ -336,8 +616,9 @@ function LinkCard({ cfg }: { cfg: TeleopConfig }) {
         />
         <StatCard k={t('link.frameAge')} v={age} u={age === '—' ? '' : 'ms'} valueFontSize={14} />
       </div>
-      <div className="font-mono text-[0.6875rem] text-muted-foreground">
-        {t('link.topic', { armId: cfg.armId || 'armA' })} · {t('link.watchdog', {
+      <div className="truncate font-mono text-[0.6875rem] text-muted-foreground">
+        {t('link.topic', { armId: cfg.armId || 'armA' })} ·{' '}
+        {t('link.watchdog', {
           trips: (slave?.watchdog_trips ?? 0) + (master?.watchdog_trips ?? 0),
         })}
       </div>
@@ -345,97 +626,479 @@ function LinkCard({ cfg }: { cfg: TeleopConfig }) {
   )
 }
 
-function GripperMonitorPanel() {
-  const { t } = useTranslation('teleop')
-  const status = useTeleopStatus()
-  const sides: Array<{ role: 'master' | 'slave'; title: string; snap: TeleopGripSnapshot | null }> = [
-    { role: 'master', title: t('gripper.leader'), snap: status?.gripper.master ?? null },
-    { role: 'slave', title: t('gripper.follower'), snap: status?.gripper.slave ?? null },
-  ]
-  const active = status?.gripper.active === true
+function RecentLogsCard() {
+  const { t, i18n } = useTranslation('teleop')
+  const logs = useTeleopLogs(50)
+  const { settings: timeDisplay } = useTimeDisplay()
   return (
-    <Card className="gap-2.5 rounded-[0.875rem] px-3.5 py-3">
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2 text-[0.90625rem] font-semibold text-foreground">
-          <Grip size="0.9375rem" /> {t('gripper.monitorTitle')}
+    <Card
+      data-testid="teleop-logs-card"
+      className="flex min-h-[10rem] flex-1 flex-col gap-2 rounded-[0.875rem] px-3.5 py-3.5"
+    >
+      <div className="flex flex-none items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-[0.9375rem] font-semibold text-foreground">
+          <ScrollText size="1rem" /> {t('logs.title')}
         </div>
-        <Badge variant={active ? 'success' : 'outline'} className="text-[0.6875rem]">
-          {active ? t('gripper.running') : t('gripper.stopped')}
-        </Badge>
+        <Link
+          to="/log?kind=teleop"
+          data-testid="teleop-open-logs"
+          title={t('logs.openHint')}
+          className="flex h-8 flex-none items-center rounded-[0.5rem] px-2.5 text-[0.75rem] font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+        >
+          {t('logs.open')}
+        </Link>
       </div>
-      {sides.map(({ role, title, snap }) => (
-        <div key={role} data-testid={`teleop-grip-${role}`} className="rounded-lg border border-line-soft bg-muted/20 px-2.5 py-1.5">
-          <div className="flex items-center justify-between text-[0.75rem] font-semibold text-foreground">
-            <span>{title}</span>
-            <span className="text-[0.65625rem] font-normal text-muted-foreground">
-              {snap?.connected
-                ? snap.teleop_active
-                  ? t('gripper.followingState')
-                  : t('gripper.connectedIdle')
-                : t('gripper.disconnected')}
-            </span>
-          </div>
-          {snap?.error ? (
-            <div className="text-[0.6875rem] text-danger">{snap.error}</div>
-          ) : snap?.fault ? (
-            <div className="text-[0.6875rem] text-danger">{snap.fault}</div>
-          ) : null}
-          {snap && snap.connected ? (
-            <div className="mt-1 grid grid-cols-2 gap-x-2 gap-y-0.5 font-mono text-[0.65625rem] text-muted-foreground">
-              <span>{t('gripper.openness')}: {snap.openness.toFixed(2)}</span>
-              <span>{t('gripper.position')}: {snap.position_mm.toFixed(1)} mm</span>
-              <span>{t('gripper.force')}: {snap.force_n.toFixed(1)} N</span>
-              <span>{t('gripper.torque')}: {snap.torque_nm.toFixed(2)} Nm</span>
-              <span>{t('gripper.loop')}: {snap.loop_hz.toFixed(0)} Hz</span>
-              <span>{t('gripper.frames')}: {role === 'master' ? snap.frames_sent : snap.frames_received}</span>
-              {snap.over_torque ? <span className="text-danger">{t('gripper.overTorque')}</span> : null}
-              {snap.stale ? <span className="text-warn">{t('gripper.stale')}</span> : null}
-              {snap.mismatch ? <span className="col-span-2 text-warn">{snap.mismatch}</span> : null}
-            </div>
-          ) : null}
+      {logs.length === 0 ? (
+        <div className="flex min-h-0 flex-1 items-start rounded-[0.625rem] border border-line-soft bg-muted/20 px-2.5 py-2 text-[0.75rem] text-muted-foreground">
+          {t('logs.empty')}
         </div>
-      ))}
+      ) : (
+        <ol
+          data-testid="teleop-logs-list"
+          className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto rounded-[0.625rem] border border-line-soft bg-muted/20 p-1.5"
+        >
+          {logs.map((entry) => {
+            const worker = typeof entry.fields.worker === 'string' ? entry.fields.worker : ''
+            const tone =
+              entry.severity === 'ERROR' || entry.severity === 'FATAL'
+                ? 'text-danger'
+                : entry.severity === 'WARN'
+                  ? 'text-warn'
+                  : 'text-foreground'
+            return (
+              <li
+                key={entry.id ?? `${entry.seq}-${entry.tsNs}-${entry.event}`}
+                data-testid="teleop-log-row"
+                className="flex items-start gap-2 rounded-[0.4375rem] px-1.5 py-1 odd:bg-muted/40"
+              >
+                <span className="flex-none font-mono text-[0.65625rem] leading-relaxed text-muted-foreground tabular-nums">
+                  {formatClock(entry.tsNs / 1e6, timeDisplay, i18n.language)}
+                </span>
+                {worker ? (
+                  <span className="flex-none font-mono text-[0.65625rem] leading-relaxed text-ink-muted">
+                    [{worker}]
+                  </span>
+                ) : null}
+                <span className={cn('min-w-0 flex-1 font-mono text-[0.65625rem] leading-relaxed break-words', tone)}>
+                  {entry.body}
+                </span>
+              </li>
+            )
+          })}
+        </ol>
+      )}
     </Card>
   )
 }
 
-function EventsPanel() {
+type ArmPreviewSide = 'master' | 'slave'
+
+const ZERO_JOINTS = [0, 0, 0, 0, 0, 0, 0]
+
+/** 预览卡的臂切换沿用控制页/VR 页同一套紧凑分段样式。 */
+const PREVIEW_SEG_CONTAINER: CSSProperties = {
+  display: 'flex',
+  gap: '0.125rem',
+  background: 'var(--line-soft)',
+  borderRadius: '0.5rem',
+  padding: '0.125rem',
+}
+const PREVIEW_SEG_ITEM: CSSProperties = {
+  padding: '0.1875rem 0.5rem',
+  borderRadius: '0.375rem',
+  fontSize: '0.71875rem',
+  lineHeight: 1.25,
+  color: 'var(--ink-subtle)',
+  fontWeight: 500,
+  whiteSpace: 'nowrap',
+}
+const PREVIEW_SEG_ACTIVE: CSSProperties = {
+  background: 'var(--seg-active)',
+  color: 'var(--ink)',
+  fontWeight: 650,
+  boxShadow: '0 0.0625rem 0.125rem rgba(16,24,40,.1)',
+}
+
+/**
+ * 预览姿态来源：按当前选中的主/从臂订阅 teleop 状态，直接推给视口，不经过 React 渲染。
+ * 切换臂时 key 变了会重新订阅；选中的一侧没有快照就推零位，避免残留另一条臂的姿态。
+ */
+function useTeleopPreviewPoses(side: ArmPreviewSide): PreviewPoseSource {
+  return useMemo<PreviewPoseSource>(
+    () => ({
+      key: side,
+      subscribe(apply) {
+        const push = () => {
+          const q = teleopClient.status?.arm[side]?.q
+          if (q && q.length > 0) apply(q)
+          else apply(ZERO_JOINTS)
+        }
+        push()
+        return teleopClient.subscribe(push)
+      },
+    }),
+    [side],
+  )
+}
+
+function TeleopPreviewCard() {
   const { t } = useTranslation('teleop')
   const status = useTeleopStatus()
-  const logs: TeleopLogEntry[] = useMemo(
-    () => [...(status?.logs ?? [])].reverse(),
-    [status?.logs],
-  )
+  const [side, setSide] = useState<ArmPreviewSide>('slave')
+  const poses = useTeleopPreviewPoses(side)
+  const snapshot = status?.arm[side] ?? null
+  const sideLabel = side === 'master' ? t('arm.leaderTitle') : t('arm.followerTitle')
+  const hasPose = snapshot?.connected === true && (snapshot.q?.length ?? 0) > 0
+  const tabs: SegItem[] = [
+    {
+      key: 'master',
+      label: t('arm.leaderTitle'),
+      active: side === 'master',
+      onClick: () => setSide('master'),
+    },
+    {
+      key: 'slave',
+      label: t('arm.followerTitle'),
+      active: side === 'slave',
+      onClick: () => setSide('slave'),
+    },
+  ]
   return (
-    <Card className="min-h-[18rem] flex-1 gap-2 rounded-[0.875rem] px-3.5 py-3">
-      <div className="flex items-center justify-between">
-        <div className="text-[0.90625rem] font-semibold text-foreground">{t('events.title')}</div>
-        <span className="font-mono text-[0.65625rem] text-muted-foreground">{logs.length}</span>
+    <PreviewPanel
+      title={t('preview.title')}
+      headerExtra={
+        <SegmentedControl
+          items={tabs}
+          ariaLabel={t('preview.pickerLabel')}
+          containerStyle={PREVIEW_SEG_CONTAINER}
+          itemStyle={PREVIEW_SEG_ITEM}
+          activeItemStyle={PREVIEW_SEG_ACTIVE}
+        />
+      }
+      poses={poses}
+      badge={
+        <span data-testid="teleop-preview-badge">
+          {hasPose ? t('preview.source', { side: sideLabel }) : t('preview.disconnected')}
+        </span>
+      }
+      moving={snapshot?.teleop_active === true}
+    />
+  )
+}
+
+type UpdateConfig = <K extends keyof TeleopConfig>(key: K, value: TeleopConfig[K]) => void
+
+function ArmControlCard({
+  cfg,
+  update,
+  options,
+  active,
+  fake,
+  busy,
+  error,
+  deviceError,
+  conflict,
+  conflictText,
+  refreshing,
+  onRefresh,
+  onStart,
+  onStop,
+  onTakeover,
+}: {
+  cfg: TeleopConfig
+  update: UpdateConfig
+  options: Array<{ value: string; label: string }>
+  active: boolean
+  fake: boolean
+  busy: 'start' | 'stop' | null
+  error: string | null
+  deviceError: string | null | undefined
+  conflict: OwnershipDevice | null
+  conflictText: string
+  refreshing: boolean
+  onRefresh: () => void
+  onStart: () => void
+  onStop: () => void
+  onTakeover: () => void
+}) {
+  const { t } = useTranslation(['common', 'teleop'])
+  const message = error || deviceError || ''
+  return (
+    <Card data-testid="teleop-arm-control" className="flex-none gap-2.5 rounded-[0.875rem] px-3.5 py-3.5">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2 text-[0.9375rem] font-semibold text-foreground">
+          <Activity size="1rem" className="flex-none" /> {t('teleop:arm.title')}
+        </div>
+        <div className="flex flex-none items-center gap-1.5">
+          <Badge
+            variant={active ? 'success' : 'outline'}
+            className="h-auto rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold"
+          >
+            {active ? t('teleop:arm.running') : t('teleop:arm.stopped')}
+          </Badge>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            data-testid="teleop-refresh-devices"
+            disabled={refreshing}
+            onClick={onRefresh}
+            title={t('teleop:arm.refreshHint')}
+            aria-label={t('teleop:arm.refreshHint')}
+            className="rounded-[0.375rem] text-muted-foreground"
+          >
+            <RefreshCw className={cn('size-3.5', refreshing && 'animate-spin')} />
+          </Button>
+        </div>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto rounded-lg border border-line-soft bg-muted/20 p-2 font-mono text-[0.65625rem] leading-relaxed">
-        {logs.length === 0 ? (
-          <div className="text-muted-foreground">{t('events.empty')}</div>
-        ) : (
-          logs.map((entry, i) => (
-            <div key={`${entry.ts}-${i}`} className="break-words">
-              <span className="text-muted-foreground">
-                {new Date(entry.ts * 1000).toLocaleTimeString('en-GB', { hour12: false })}
-              </span>{' '}
-              <span className="text-ink-soft">[{entry.worker}]</span>{' '}
-              <span
-                className={cn(
-                  entry.level === 'ERROR'
-                    ? 'text-danger'
-                    : entry.level === 'WARN'
-                      ? 'text-warn'
-                      : 'text-foreground',
-                )}
-              >
-                {entry.text}
-              </span>
-            </div>
-          ))
-        )}
+      {conflict ? (
+        <ConflictBanner
+          testId="teleop-arm-ownership"
+          buttonTestId="teleop-arm-takeover"
+          title={t('teleop:arm.takeoverTitle')}
+          text={conflictText}
+          deviceLabel={conflict.label}
+          buttonLabel={t('teleop:actions.takeoverStart')}
+          onTakeover={onTakeover}
+          disabled={busy !== null}
+        />
+      ) : null}
+      <div className="flex gap-2">
+        <Field label={t('teleop:arm.leaderPort')}>
+          <PortSelect
+            testId="teleop-leader-port"
+            ariaLabel={t('teleop:arm.leaderPort')}
+            value={cfg.leaderPort}
+            onChange={(v) => update('leaderPort', v)}
+            options={options}
+            disabled={active}
+            noneLabel={t('teleop:arm.portNone')}
+          />
+        </Field>
+        <Field label={t('teleop:arm.followerPort')}>
+          <PortSelect
+            testId="teleop-follower-port"
+            ariaLabel={t('teleop:arm.followerPort')}
+            value={cfg.followerPort}
+            onChange={(v) => update('followerPort', v)}
+            options={options}
+            disabled={active}
+            noneLabel={t('teleop:arm.portNone')}
+          />
+        </Field>
+      </div>
+      <div className="flex gap-2">
+        <Field label={t('teleop:arm.peer')}>
+          <Input
+            data-testid="teleop-arm-peer"
+            aria-label={t('teleop:arm.peer')}
+            value={cfg.peer}
+            onChange={(e) => update('peer', e.target.value)}
+            disabled={active}
+            className="h-8 text-xs"
+          />
+        </Field>
+        <Field label={t('teleop:arm.armId')}>
+          <Input
+            data-testid="teleop-arm-id"
+            aria-label={t('teleop:arm.armId')}
+            value={cfg.armId}
+            onChange={(e) => update('armId', e.target.value)}
+            disabled={active}
+            className="h-8 text-xs"
+          />
+        </Field>
+      </div>
+      <div className={cn('text-[0.65625rem] leading-snug', fake ? 'text-warn' : 'text-muted-foreground')}>
+        {fake ? t('teleop:arm.fakeHint') : t('teleop:arm.hint')}
+      </div>
+      {message ? <ErrorAlert message={message} /> : null}
+      <div className="flex gap-2">
+        <Button
+          type="button"
+          data-testid="teleop-start-arm"
+          disabled={busy !== null || conflict !== null || active}
+          onClick={onStart}
+          className="h-11 min-w-0 flex-1 rounded-[0.625rem] text-[0.84375rem] font-semibold"
+        >
+          {busy === 'start' ? t('teleop:actions.starting') : t('teleop:actions.start')}
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          data-testid="teleop-stop-arm"
+          disabled={busy !== null || !active}
+          onClick={onStop}
+          className="h-11 min-w-0 flex-1 rounded-[0.625rem] text-[0.84375rem] font-semibold"
+        >
+          {busy === 'stop' ? t('teleop:actions.stopping') : t('teleop:actions.stop')}
+        </Button>
+      </div>
+    </Card>
+  )
+}
+
+function GripperControlCard({
+  cfg,
+  update,
+  channels,
+  active,
+  fake,
+  busy,
+  error,
+  deviceError,
+  conflict,
+  conflictText,
+  onStart,
+  onStop,
+  onTakeover,
+}: {
+  cfg: TeleopConfig
+  update: UpdateConfig
+  channels: string[]
+  active: boolean
+  fake: boolean
+  busy: 'start' | 'stop' | null
+  error: string | null
+  deviceError: string | null | undefined
+  conflict: OwnershipDevice | null
+  conflictText: string
+  onStart: () => void
+  onStop: () => void
+  onTakeover: () => void
+}) {
+  const { t } = useTranslation(['common', 'teleop'])
+  const message = error || deviceError || ''
+  return (
+    <Card data-testid="teleop-grip-control" className="flex-none gap-2.5 rounded-[0.875rem] px-3.5 py-3.5">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2 text-[0.9375rem] font-semibold text-foreground">
+          <Grip size="1rem" className="flex-none" /> {t('teleop:gripper.title')}
+        </div>
+        <Badge
+          variant={active ? 'success' : 'outline'}
+          className="h-auto flex-none rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold"
+        >
+          {active ? t('teleop:gripper.running') : t('teleop:gripper.stopped')}
+        </Badge>
+      </div>
+      {conflict ? (
+        <ConflictBanner
+          testId="teleop-grip-ownership"
+          buttonTestId="teleop-grip-takeover"
+          title={t('teleop:gripper.takeoverTitle')}
+          text={conflictText}
+          deviceLabel={conflict.label}
+          buttonLabel={t('teleop:actions.takeoverStart')}
+          onTakeover={onTakeover}
+          disabled={busy !== null}
+        />
+      ) : null}
+      <div className="flex gap-2">
+        <Field label={t('teleop:gripper.leaderChannel')}>
+          <ChannelInput
+            testId="teleop-leader-channel"
+            ariaLabel={t('teleop:gripper.leaderChannel')}
+            value={cfg.leaderChannel}
+            onChange={(v) => update('leaderChannel', v)}
+            options={channels}
+            disabled={active}
+          />
+        </Field>
+        <Field label={t('teleop:gripper.followerChannel')}>
+          <ChannelInput
+            testId="teleop-follower-channel"
+            ariaLabel={t('teleop:gripper.followerChannel')}
+            value={cfg.followerChannel}
+            onChange={(v) => update('followerChannel', v)}
+            options={channels}
+            disabled={active}
+          />
+        </Field>
+      </div>
+      <div className="flex gap-2">
+        <Field label={t('teleop:gripper.peer')}>
+          <Input
+            data-testid="teleop-grip-peer"
+            aria-label={t('teleop:gripper.peer')}
+            value={cfg.gripperPeer}
+            onChange={(e) => update('gripperPeer', e.target.value)}
+            disabled={active}
+            className="h-8 text-xs"
+          />
+        </Field>
+        <Field label={t('teleop:gripper.gripId')}>
+          <Input
+            data-testid="teleop-grip-id"
+            aria-label={t('teleop:gripper.gripId')}
+            value={cfg.gripId}
+            onChange={(e) => update('gripId', e.target.value)}
+            disabled={active}
+            className="h-8 text-xs"
+          />
+        </Field>
+      </div>
+      <div className="flex items-end gap-3">
+        <Field label={t('teleop:gripper.torqueLimit')} className="max-w-[10.5rem]">
+          <Input
+            type="number"
+            min={0}
+            step={0.1}
+            data-testid="teleop-toggle-torque"
+            aria-label={t('teleop:gripper.torqueLimit')}
+            value={cfg.torqueLimitNm}
+            onChange={(e) => {
+              const v = Number(e.target.value)
+              update('torqueLimitNm', Number.isFinite(v) && v >= 0 ? v : 0)
+            }}
+            disabled={active}
+            className="h-8 w-full text-xs"
+          />
+        </Field>
+        <label
+          className={cn(
+            'flex h-8 items-center gap-2 text-[0.75rem] text-foreground',
+            active ? 'cursor-not-allowed opacity-60' : 'cursor-pointer',
+          )}
+        >
+          <input
+            type="checkbox"
+            data-testid="teleop-align"
+            checked={cfg.align}
+            disabled={active}
+            onChange={(e) => update('align', e.target.checked)}
+            className="size-3.5 flex-none accent-primary"
+          />
+          {t('teleop:gripper.align')}
+        </label>
+      </div>
+      <div className="text-[0.65625rem] leading-snug text-muted-foreground">
+        {t('teleop:gripper.torqueHint')}
+      </div>
+      <div className={cn('text-[0.65625rem] leading-snug', fake ? 'text-warn' : 'text-muted-foreground')}>
+        {fake ? t('teleop:gripper.fakeHint') : t('teleop:gripper.hint')}
+      </div>
+      {message ? <ErrorAlert message={message} /> : null}
+      <div className="flex gap-2">
+        <Button
+          type="button"
+          data-testid="teleop-start-grip"
+          disabled={busy !== null || conflict !== null || active}
+          onClick={onStart}
+          className="h-11 min-w-0 flex-1 rounded-[0.625rem] text-[0.84375rem] font-semibold"
+        >
+          {busy === 'start' ? t('teleop:actions.starting') : t('teleop:actions.start')}
+        </Button>
+        <Button
+          type="button"
+          variant="outline"
+          data-testid="teleop-stop-grip"
+          disabled={busy !== null || !active}
+          onClick={onStop}
+          className="h-11 min-w-0 flex-1 rounded-[0.625rem] text-[0.84375rem] font-semibold"
+        >
+          {busy === 'stop' ? t('teleop:actions.stopping') : t('teleop:actions.stop')}
+        </Button>
       </div>
     </Card>
   )
@@ -448,12 +1111,12 @@ export function TeleopConsole() {
   const armPorts = useArmPorts()
   const { channels } = useGripperChannels()
   const [cfg, setCfg] = useState<TeleopConfig>(() => loadTeleopConfig())
-  const [confirm, setConfirm] = useState(false)
-  const [armBusy, setArmBusy] = useState(false)
-  const [gripBusy, setGripBusy] = useState(false)
+  const [armAction, setArmAction] = useState<'start' | 'stop' | null>(null)
+  const [gripAction, setGripAction] = useState<'start' | 'stop' | null>(null)
   const [armError, setArmError] = useState<string | null>(null)
   const [gripError, setGripError] = useState<string | null>(null)
   const [armList, setArmList] = useState<TeleopArmPort[]>([])
+  const [refreshing, setRefreshing] = useState(false)
 
   useEffect(() => {
     let alive = true
@@ -470,18 +1133,26 @@ export function TeleopConsole() {
     }
   }, [])
 
-  const armPortOptions = (armList.length > 0
-    ? armList.map((a) => ({ value: a.device, label: a.label }))
-    : armPorts.ports.map((p) => ({ value: p, label: p })))
+  const armPortOptions = armList.length > 0
+    ? armList.map((a) => ({ value: a.device, label: a.label || a.device }))
+    : armPorts.ports.map((p) => ({ value: p, label: p }))
   const armActive = status?.arm.active === true
   const gripActive = status?.gripper.active === true
   const armConflict = deviceConflict(ownership?.devices, 'arm')
   const gripperConflict = deviceConflict(ownership?.devices, 'gripper')
   const fake = status?.fake === true
 
-  useEffect(() => {
-    if (!armActive) setConfirm(false)
-  }, [armActive])
+  const refreshDevices = () => {
+    setRefreshing(true)
+    armPorts.reload()
+    teleopClient
+      .listArms()
+      .then((arms) => setArmList(arms))
+      .catch(() => {
+        /* 保持上一次枚举结果 */
+      })
+      .finally(() => setRefreshing(false))
+  }
 
   const update = <K extends keyof TeleopConfig>(key: K, value: TeleopConfig[K]) => {
     setCfg((prev) => {
@@ -492,7 +1163,7 @@ export function TeleopConsole() {
   }
 
   const startArm = async (takeover = false) => {
-    setArmBusy(true)
+    setArmAction('start')
     setArmError(null)
     try {
       await teleopClient.startArm({
@@ -500,30 +1171,30 @@ export function TeleopConsole() {
         followerPort: cfg.followerPort,
         peer: cfg.peer,
         armId: cfg.armId,
-        confirm,
+        confirm: true,
         ...(takeover ? { takeover: true } : {}),
       })
     } catch (err) {
       setArmError(errorText(err))
     } finally {
-      setArmBusy(false)
+      setArmAction(null)
     }
   }
 
   const stopArm = async () => {
-    setArmBusy(true)
+    setArmAction('stop')
     setArmError(null)
     try {
       await teleopClient.stopArm()
     } catch (err) {
       setArmError(errorText(err))
     } finally {
-      setArmBusy(false)
+      setArmAction(null)
     }
   }
 
   const startGripper = async (takeover = false) => {
-    setGripBusy(true)
+    setGripAction('start')
     setGripError(null)
     try {
       await teleopClient.startGripper({
@@ -538,276 +1209,71 @@ export function TeleopConsole() {
     } catch (err) {
       setGripError(errorText(err))
     } finally {
-      setGripBusy(false)
+      setGripAction(null)
     }
   }
 
   const stopGripper = async () => {
-    setGripBusy(true)
+    setGripAction('stop')
     setGripError(null)
     try {
       await teleopClient.stopGripper()
     } catch (err) {
       setGripError(errorText(err))
     } finally {
-      setGripBusy(false)
+      setGripAction(null)
     }
   }
 
   return (
     <div style={GRID}>
-      {/* 左列：链路与两侧机械臂 / 夹爪状态 */}
+      {/* 左列：状态（只读） */}
       <div style={{ ...CELL, gridColumn: '1', gridRow: '1' }}>
         <LinkCard cfg={cfg} />
-        <ArmPanel
-          title={t('teleop:arm.leaderTitle')}
-          role="master"
-          snapshot={status?.arm.master ?? null}
-          active={armActive}
-        />
-        <ArmPanel
-          title={t('teleop:arm.followerTitle')}
-          role="slave"
-          snapshot={status?.arm.slave ?? null}
-          active={armActive}
-        />
-        <GripperMonitorPanel />
+        <DeviceStatusCard />
+        <RecentLogsCard />
       </div>
 
-      {/* 中列：机械臂与夹爪遥操配置 / 启停 */}
-      <div style={{ ...CELL, gridColumn: '2', gridRow: '1' }}>
-        <Card className="gap-2.5 rounded-[0.875rem] px-3.5 py-3">
-          <div className="flex items-center justify-between">
-            <div className="text-[0.90625rem] font-semibold text-foreground">
-              {t('teleop:arm.title')}
-            </div>
-            <span className="font-mono text-[0.6875rem] text-muted-foreground">
-              {t('teleop:arm.portLabel', { port: status?.ports.arm ?? '—' })}
-            </span>
-          </div>
-          {armConflict ? (
-            <ConflictBanner
-              device={armConflict}
-              text={conflictLabel(armConflict, t)}
-              buttonLabel={t('teleop:arm.takeoverStart')}
-              onTakeover={() => void startArm(true)}
-              disabled={armBusy || !confirm}
-              testId="teleop-arm-ownership"
-            />
-          ) : null}
-          <div className="flex gap-2">
-            <Field label={t('teleop:arm.leaderPort')}>
-              <PortSelect
-                testId="teleop-leader-port"
-                value={cfg.leaderPort}
-                onChange={(v) => update('leaderPort', v)}
-                options={armPortOptions}
-                disabled={armActive}
-                noneLabel={t('teleop:arm.portNone')}
-              />
-            </Field>
-            <Field label={t('teleop:arm.followerPort')}>
-              <PortSelect
-                testId="teleop-follower-port"
-                value={cfg.followerPort}
-                onChange={(v) => update('followerPort', v)}
-                options={armPortOptions}
-                disabled={armActive}
-                noneLabel={t('teleop:arm.portNone')}
-              />
-            </Field>
-          </div>
-          <div className="flex gap-2">
-            <Field label={t('teleop:arm.peer')}>
-              <Input
-                data-testid="teleop-arm-peer"
-                value={cfg.peer}
-                onChange={(e) => update('peer', e.target.value)}
-                disabled={armActive}
-                className="h-8 text-xs"
-              />
-            </Field>
-            <Field label={t('teleop:arm.armId')}>
-              <Input
-                data-testid="teleop-arm-id"
-                value={cfg.armId}
-                onChange={(e) => update('armId', e.target.value)}
-                disabled={armActive}
-                className="h-8 text-xs"
-              />
-            </Field>
-          </div>
-          <div className="text-[0.6875rem] leading-relaxed text-muted-foreground">
-            {t('teleop:arm.hint')}
-            {fake ? ` ${t('teleop:arm.fakeHint')}` : ''}
-          </div>
-          <label className="flex cursor-pointer items-center gap-2 text-[0.75rem] text-foreground">
-            <input
-              type="checkbox"
-              data-testid="teleop-confirm"
-              checked={confirm}
-              disabled={armActive}
-              onChange={(e) => setConfirm(e.target.checked)}
-            />
-            {t('teleop:arm.confirm')}
-          </label>
-          {armError || status?.arm.error ? (
-            <div role="alert" className="flex items-start gap-2 rounded-lg border border-danger-line bg-danger-soft px-2.5 py-2 text-[0.71875rem] text-danger">
-              <TriangleAlert size="0.875rem" className="mt-[0.0625rem] flex-none" />
-              <span className="break-words">{armError || status?.arm.error}</span>
-            </div>
-          ) : null}
-          <div className="flex justify-end gap-2">
-            {armActive ? (
-              <Button
-                type="button"
-                data-testid="teleop-stop-arm"
-                variant="outline"
-                disabled={armBusy}
-                onClick={() => void stopArm()}
-              >
-                {t('teleop:arm.stop')}
-              </Button>
-            ) : (
-              <Button
-                type="button"
-                data-testid="teleop-start-arm"
-                disabled={armBusy || !confirm || armConflict !== null}
-                onClick={() => void startArm()}
-              >
-                {armBusy ? t('teleop:arm.starting') : t('teleop:arm.start')}
-              </Button>
-            )}
-          </div>
-        </Card>
-
-        <Card className="gap-2.5 rounded-[0.875rem] px-3.5 py-3">
-          <div className="flex items-center justify-between">
-            <div className="text-[0.90625rem] font-semibold text-foreground">
-              {t('teleop:gripper.title')}
-            </div>
-            <span className="font-mono text-[0.6875rem] text-muted-foreground">
-              {t('teleop:gripper.portLabel', { port: status?.ports.gripper ?? '—' })}
-            </span>
-          </div>
-          {gripperConflict ? (
-            <ConflictBanner
-              device={gripperConflict}
-              text={conflictLabel(gripperConflict, t)}
-              buttonLabel={t('teleop:gripper.takeoverStart')}
-              onTakeover={() => void startGripper(true)}
-              disabled={gripBusy}
-              testId="teleop-grip-ownership"
-            />
-          ) : null}
-          <div className="text-[0.6875rem] leading-relaxed text-muted-foreground">
-            {t('teleop:gripper.hint')}
-            {fake ? ` ${t('teleop:gripper.fakeHint')}` : ''}
-          </div>
-          <div className="flex gap-2">
-            <Field label={t('teleop:gripper.leaderChannel')}>
-              <ChannelInput
-                testId="teleop-leader-channel"
-                value={cfg.leaderChannel}
-                onChange={(v) => update('leaderChannel', v)}
-                options={channels}
-                disabled={gripActive}
-              />
-            </Field>
-            <Field label={t('teleop:gripper.followerChannel')}>
-              <ChannelInput
-                testId="teleop-follower-channel"
-                value={cfg.followerChannel}
-                onChange={(v) => update('followerChannel', v)}
-                options={channels}
-                disabled={gripActive}
-              />
-            </Field>
-          </div>
-          <div className="flex gap-2">
-            <Field label={t('teleop:gripper.peer')}>
-              <Input
-                data-testid="teleop-grip-peer"
-                value={cfg.gripperPeer}
-                onChange={(e) => update('gripperPeer', e.target.value)}
-                disabled={gripActive}
-                className="h-8 text-xs"
-              />
-            </Field>
-            <Field label={t('teleop:gripper.gripId')}>
-              <Input
-                data-testid="teleop-grip-id"
-                value={cfg.gripId}
-                onChange={(e) => update('gripId', e.target.value)}
-                disabled={gripActive}
-                className="h-8 text-xs"
-              />
-            </Field>
-          </div>
-          <div className="flex items-end gap-3">
-            <Field label={t('teleop:gripper.torqueLimit')}>
-              <Input
-                type="number"
-                min={0}
-                step={0.1}
-                data-testid="teleop-toggle-torque"
-                value={cfg.torqueLimitNm}
-                onChange={(e) => {
-                  const v = Number(e.target.value)
-                  update('torqueLimitNm', Number.isFinite(v) && v >= 0 ? v : 0)
-                }}
-                disabled={gripActive}
-                className="h-8 w-24 text-xs"
-              />
-            </Field>
-            <label className="flex cursor-pointer items-center gap-2 pb-1.5 text-[0.75rem] text-foreground">
-              <input
-                type="checkbox"
-                data-testid="teleop-align"
-                checked={cfg.align}
-                disabled={gripActive}
-                onChange={(e) => update('align', e.target.checked)}
-              />
-              {t('teleop:gripper.align')}
-            </label>
-          </div>
-          <div className="text-[0.6875rem] leading-relaxed text-muted-foreground">
-            {t('teleop:gripper.torqueHint')}
-          </div>
-          {gripError || status?.gripper.error ? (
-            <div role="alert" className="flex items-start gap-2 rounded-lg border border-danger-line bg-danger-soft px-2.5 py-2 text-[0.71875rem] text-danger">
-              <TriangleAlert size="0.875rem" className="mt-[0.0625rem] flex-none" />
-              <span className="break-words">{gripError || status?.gripper.error}</span>
-            </div>
-          ) : null}
-          <div className="flex justify-end gap-2">
-            {gripActive ? (
-              <Button
-                type="button"
-                data-testid="teleop-stop-grip"
-                variant="outline"
-                disabled={gripBusy}
-                onClick={() => void stopGripper()}
-              >
-                {t('teleop:gripper.stop')}
-              </Button>
-            ) : (
-              <Button
-                type="button"
-                data-testid="teleop-start-grip"
-                disabled={gripBusy || gripperConflict !== null}
-                onClick={() => void startGripper()}
-              >
-                {gripBusy ? t('teleop:gripper.starting') : t('teleop:gripper.start')}
-              </Button>
-            )}
-          </div>
-        </Card>
+      {/* 中列：3D 预览只此一张，占满整列 */}
+      <div style={{ ...CELL, gridColumn: '2', gridRow: '1' }} aria-label={t('teleop:preview.title')}>
+        <TeleopPreviewCard />
       </div>
 
-      {/* 右列：节点事件 */}
+      {/* 右列：操作 —— 急停常驻顶部，下面依次是机械臂遥操、夹爪遥操（连接参数并入卡片） */}
       <div style={{ ...CELL, gridColumn: '3', gridRow: '1' }}>
-        <EventsPanel />
+        <TeleopStopButton />
+        <ArmControlCard
+          cfg={cfg}
+          update={update}
+          options={armPortOptions}
+          active={armActive}
+          fake={fake}
+          busy={armAction}
+          error={armError}
+          deviceError={status?.arm.error}
+          conflict={armConflict}
+          conflictText={armConflict ? conflictLabel(armConflict, t) : ''}
+          refreshing={refreshing}
+          onRefresh={refreshDevices}
+          onStart={() => void startArm()}
+          onStop={() => void stopArm()}
+          onTakeover={() => void startArm(true)}
+        />
+        <GripperControlCard
+          cfg={cfg}
+          update={update}
+          channels={channels}
+          active={gripActive}
+          fake={fake}
+          busy={gripAction}
+          error={gripError}
+          deviceError={status?.gripper.error}
+          conflict={gripperConflict}
+          conflictText={gripperConflict ? conflictLabel(gripperConflict, t) : ''}
+          onStart={() => void startGripper()}
+          onStop={() => void stopGripper()}
+          onTakeover={() => void startGripper(true)}
+        />
       </div>
     </div>
   )

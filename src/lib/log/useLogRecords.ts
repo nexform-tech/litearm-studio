@@ -30,12 +30,12 @@ const EMPTY_FILTERS: LogFilters = { level: 'ALL', kind: 'ALL', query: '' }
  * 过滤都在**内存里**做: 页面保留的是最近 5000 条, 这个量级下每次 render 扫一遍比往返
  * 一次 IndexedDB 便宜得多, 而且拖动搜索框时不会有异步空窗。
  */
-export function useLogRecords() {
+export function useLogRecords(initial?: Partial<LogFilters>) {
   const { t, i18n } = useTranslation('logs')
   const [entries, setEntries] = useState<LogEntry[]>(() => logStore.getEntries())
   const [samples, setSamples] = useState<LogEntry[]>(() => logStore.getSamples())
   const [status, setStatus] = useState<LogStreamStatus>(() => logStore.getStatus())
-  const [filters, setFilters] = useState<LogFilters>(EMPTY_FILTERS)
+  const [filters, setFilters] = useState<LogFilters>(() => ({ ...EMPTY_FILTERS, ...initial }))
   const [cacheCount, setCacheCount] = useState(0)
   const [cacheBytes, setCacheBytes] = useState(0)
   const [cacheError, setCacheError] = useState<string | null>(null)

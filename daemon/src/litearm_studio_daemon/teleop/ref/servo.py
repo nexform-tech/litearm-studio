@@ -684,7 +684,8 @@ def follow(arm, target_provider: Callable[[], Optional[Sequence[float]]],
            duration_s: Optional[float] = None, wall=None,
            on_tick: Optional[Callable] = None,
            filter_mode: Optional[str] = None,
-           catchup_speed: Optional[float] = CATCHUP_SPEED) -> bool:
+           catchup_speed: Optional[float] = CATCHUP_SPEED,
+           is_estopped: Optional[Callable[[], bool]] = None) -> bool:
     """从臂跟随环 —— 执行器与增益照搬 `joint_follow`，**参考生成改为直通 + 硬限速**。
 
     `target_provider()` 返回 7 个关节角，或 `(q, dq)` 二元组（`dq` 作为速度前馈）；
@@ -734,7 +735,13 @@ def follow(arm, target_provider: Callable[[], Optional[Sequence[float]]],
     `catchup_speed`：对齐后的起步追赶限速（默认 `CATCHUP_SPEED`=0.5 rad/s）。
     主臂在对齐期间移动过、导致从臂落后时，先用这个速度追到 `CATCHUP_TOL`（0.02 rad），
     再切回正常 `speed_limit`；`None` 关闭。
+
+    `is_estopped`：可选守卫（默认 `None`，保持既有行为）—— 急停锁存后跳过
+    prime/持位/movej，不把刚下发的急停抵消掉。
     """
+    def _estopped() -> bool:
+        return bool(is_estopped is not None and is_estopped())
+
     try:
         sp = list(speed_limit or DEFAULT_SPEED_LIMIT)
         dt_nom = 1.0 / max(hz, 1.0)
@@ -759,6 +766,10 @@ def follow(arm, target_provider: Callable[[], Optional[Sequence[float]]],
         kp = [float(x) for x in (K if K is not None else SETUP_K)]
         kd = [float(x) for x in (B if B is not None else SETUP_B)]
 
+        # 急停已锁存 ⇒ 未开始跟随就退出，不补发 prime 帧。
+        if _estopped():
+            return False
+
         # ── prime：托住实测位姿（`joint_follow.prime`）──
         q_cmd = _q_meas(arm)
         dq_cmd = [0.0] * N_JOINTS
@@ -771,7 +782,8 @@ def follow(arm, target_provider: Callable[[], Optional[Sequence[float]]],
             kp_e = [ENGAGE_KP] * N_JOINTS
             kd_e = [ENGAGE_KD] * N_JOINTS
             t_end = time.monotonic() + engage_sec
-            while time.monotonic() < t_end and not should_stop():
+            while (time.monotonic() < t_end and not should_stop()
+                   and not _estopped()):
                 _send_joint_follow(arm, q_ref, [0.0] * N_JOINTS, kp_e, kd_e, wall)
                 time.sleep(dt_nom)
 
@@ -811,6 +823,8 @@ def follow(arm, target_provider: Callable[[], Optional[Sequence[float]]],
         _err_lo = [0.0] * N_JOINTS
 
         while not should_stop():
+            if _estopped():
+                return False
             _t_work0 = time.monotonic()
             if duration_s is not None and time.monotonic() - base >= duration_s:
                 break
@@ -822,6 +836,9 @@ def follow(arm, target_provider: Callable[[], Optional[Sequence[float]]],
                     last_target_t = time.monotonic()
                     have_target = True
             except Exception:                        # noqa: BLE001 - 照搬：先持位再上抛
+                if _estopped():
+                    log.info("target_provider 异常（遥操已急停，跳过持位）")
+                    return False
                 log.exception("target_provider 异常，受控接管")
                 hold_at_current(arm)
                 return False
@@ -884,6 +901,11 @@ def follow(arm, target_provider: Callable[[], Optional[Sequence[float]]],
                 # ⚠ 本通道**没有** `move_js` 那条「目标 ≠ 实测位姿且 `dq == 0` 就拒帧」
                 #   的限制（`move_js` 路线因此才需要「托住实测位姿」的退路）。
                 #   走到这里就是链路/帧本身出问题 ⇒ **直接受控接管并上抛**，不再硬撑。
+                if _estopped():
+                    # 急停后固件拒掉在途 joint_follow (ERR{0x08,0x03}) 是预期结果：
+                    # 不能再用 hold_at_current(movej) 把急停抵消掉。
+                    log.info("joint_follow 下发失败（遥操已急停，跳过持位）")
+                    return False
                 log.exception("joint_follow 下发失败，受控接管")
                 hold_at_current(arm)
                 raise
@@ -978,7 +1000,8 @@ def follow(arm, target_provider: Callable[[], Optional[Sequence[float]]],
 
 def align_to_master(arm, take_frame, limits, *, speed: float = ALIGN_SPEED,
                     timeout: float = ALIGN_TIMEOUT,
-                    max_delta: float = ALIGN_WARN_DELTA):
+                    max_delta: float = ALIGN_WARN_DELTA,
+                    is_estopped: Optional[Callable[[], bool]] = None):
     """等首帧（带超时）→ 钳位 → **低速 `movej` 对齐** → 返回对齐到的位姿。
 
     逐条照搬 `teleop_manager._do_align()`：
@@ -993,10 +1016,19 @@ def align_to_master(arm, take_frame, limits, *, speed: float = ALIGN_SPEED,
     ⚠ **本函数会阻塞到 `arm.move_timeout`** —— 用户裁决把它设成 **30 s**，
     但 `movej` **一旦到位就立刻返回**（`_arrive` 是"到位/超时/故障"三者先到为准）
     ⇒ 这只是上限，不是固定等待。
+
+    `is_estopped`：可选守卫（默认 `None`，保持既有行为）—— 急停锁存后不再
+    等待/发起对齐 `movej`。
     """
+    def _estopped() -> bool:
+        return bool(is_estopped is not None and is_estopped())
+
     deadline = time.monotonic() + float(timeout)
     master_q = None
     while time.monotonic() < deadline:
+        if _estopped():
+            log.info("对齐：遥操已急停，跳过对齐")
+            return None
         payload, _ts = take_frame()
         if payload is not None:
             try:
@@ -1026,6 +1058,9 @@ def align_to_master(arm, take_frame, limits, *, speed: float = ALIGN_SPEED,
             "按 speed=%.2f 估计约需 %.1f s（上限 %.0f s，到位即提前返回）。"
             "⚠ 确认从臂周围清空、且不会撞到主臂。",
             delta, max_delta, speed, est, arm.move_timeout)
+    if _estopped():
+        log.info("对齐：遥操已急停，跳过对齐 movej")
+        return None
     try:
         arm.movej(clamped, speed=speed)
     except Exception as e:                                # noqa: BLE001

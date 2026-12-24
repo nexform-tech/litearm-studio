@@ -781,31 +781,52 @@ class TeleopSession:
     def emergency_stop(self) -> dict:
         with self._lock:
             arms = list(self._arms.values())
+            grips = list(self._grips.values())
+        workers = [*arms, *grips]
+        if not workers:
+            return {"ok": False, "error": "同构遥操未启动"}
         errors: Dict[str, str] = {}
-        if not arms:
-            return {"ok": False, "error": "机械臂遥操未启动"}
-        threads: List[threading.Thread] = []
 
         def run(name: str, proxy: WorkerProcess) -> None:
             err = proxy.emergency_stop()
             if err:
                 errors[name] = err
 
-        for proxy in arms:
+        threads: List[threading.Thread] = []
+        for proxy in workers:
             t = threading.Thread(target=run, args=(proxy.name, proxy), daemon=True)
             t.start()
             threads.append(t)
         for t in threads:
             t.join(timeout=6.0)
+        # 急停后一定要拆干净：worker 停掉、租约放掉，否则界面会卡在已连接/运行中。
+        with self._lock:
+            arm_lease, self._arm_lease = self._arm_lease, None
+            grip_lease, self._grip_lease = self._grip_lease, None
+        if arms:
+            self._stop_workers(arms, arm_lease, "arm")
+        if grips:
+            self._stop_workers(grips, grip_lease, "gripper")
+        with self._lock:
+            self._arms.clear()
+            self._grips.clear()
+            self._arm_error = None
+            self._grip_error = None
+        self._refresh_owner_adapter()
         ok = not errors
-        self._obs("teleop.estop", "遥操急停已下发" if ok else f"遥操急停失败: {errors}",
+        error_text = "; ".join(f"{name}: {err}"
+                               for name, err in sorted(errors.items()))
+        self._obs("teleop.estop",
+                  "遥操急停已下发（全部停止）" if ok
+                  else f"遥操急停失败: {error_text}",
                   level="INFO" if ok else "ERROR")
         self._emit_log("session", "INFO" if ok else "ERROR",
-                       "急停已下发（全失能）" if ok else f"急停失败: {errors}")
+                       "急停已下发（全停并释放设备）" if ok
+                       else f"急停失败: {error_text}")
         self._mark_dirty()
         self._emit_state_now()
         if not ok:
-            return {"ok": False, "errors": errors}
+            return {"ok": False, "error": error_text, "errors": errors}
         return {"ok": True}
 
     def arm_action(self, action: str, side: str = "both") -> dict:

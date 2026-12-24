@@ -346,6 +346,21 @@ def _vr_refusal_message(value: Any) -> str:
             return f"桥拒绝了这次动作（{value['code']}）"
     return "桥没有接受这次动作"
 
+
+def _teleop_estop_error(value: Any) -> str:
+    """遥操急停失败时给人看的一句话（`error` 优先，否则拼接各 worker 的错误）。"""
+    if isinstance(value, dict):
+        error = value.get("error")
+        if isinstance(error, str) and error:
+            return error
+        errors = value.get("errors")
+        if isinstance(errors, dict) and errors:
+            return "; ".join(f"{name}: {err}" for name, err in errors.items())
+        if errors:
+            return str(errors)
+    return str(value)
+
+
 def _teleop_list_arms() -> List[Dict[str, str]]:
     """候选 CDC 臂口 (带 USB 序列号 —— 同型号两条臂必须按序列号区分)。"""
     out: List[Dict[str, str]] = []
@@ -1727,21 +1742,13 @@ class Daemon:
             await self._run_teleop_command(ws, client, mid, method, params, trace_id)
             return
 
-        # 同构遥操占着机械臂时, 全局 STOP/estop 走遥操的急停旁路 (全失能) ——
+        # 同构遥操占着机械臂或夹爪时, 全局 STOP/estop 走遥操的急停旁路 ——
         # 它和手动会话不是同一个进程, 不能落到「未连接」上。
-        if method == "estop" and self.teleop.arm_running():
-            value = await asyncio.to_thread(self.teleop.emergency_stop)
-            if isinstance(value, dict) and value.get("ok") is False:
-                await self._send_direct(ws, client, {
-                    "t": "res", "id": mid, "ok": False,
-                    "err": {"kind": "TeleopEstopFailed",
-                            "msg": f"急停失败: {value.get('error') or value.get('errors')}",
-                            "method": method},
-                })
-                return
-            await self._send_direct(ws, client, {
-                "t": "res", "id": mid, "ok": True, "v": jsonable(value),
-            })
+        # 但它可能和手动臂同时存在 (例: 手动臂 + 夹爪遥操) ⇒ 两边都要停。
+        if method == "estop" and (self.teleop.arm_running()
+                                  or self.teleop.gripper_running()):
+            await self._run_global_estop(ws, client, mid, method, params,
+                                         trace_id, execute)
             return
 
         # 夹爪与臂共用同一个命令 id 空间, 但**不共用**命令表 (§4.2): `gripper.`
@@ -1787,6 +1794,100 @@ class Daemon:
             return
         await self._send_direct(ws, client, {
             "t": "res", "id": mid, "ok": True, "v": jsonable(value),
+        })
+
+    async def _run_global_estop(self, ws: WebSocket, client: _Client, mid: Any,
+                                method: str, params: dict,
+                                trace_id: Optional[str] = None,
+                                execute: Optional[Callable[..., Any]] = None) -> None:
+        """全局 `estop`：停掉所有活跃持有者（同构遥操 + 手动臂），错误合并上报。
+
+        同构遥操与手动臂可能同时存在（例：手动臂 + 夹爪遥操）；只停一边就早退会留下
+        另一边的设备仍在运动。若检查“遥操在跑”之后遥操恰好自行结束（返回
+        `同构遥操未启动`），不算失败：有手动臂时继续走手动急停路径。
+        """
+        teleop_error: Optional[str] = None
+        if self.teleop.arm_running() or self.teleop.gripper_running():
+            try:
+                value = await asyncio.wait_for(
+                    asyncio.to_thread(self.teleop.emergency_stop), timeout=30.0)
+            except asyncio.TimeoutError:
+                obs.error(obs.COMMAND_TIMEOUT,
+                          body=f"{method} 超过 30s 未返回（同构遥操）",
+                          fields={"method": method, "timeout_s": 30.0,
+                                  "scope": "teleop"},
+                          trace_id=trace_id)
+                teleop_error = "同构遥操急停在 30s 内未返回"
+            except Exception as exc:  # noqa: BLE001 - 失败也继续停手动臂
+                teleop_error = str(exc) or type(exc).__name__
+            else:
+                if isinstance(value, dict) and value.get("ok") is False:
+                    err = _teleop_estop_error(value)
+                    # 检查-执行竞态：遥操已自行停止 ⇒ 不算失败。
+                    if err != "同构遥操未启动":
+                        teleop_error = err
+
+        manual_connected = bool(getattr(self.session, "connected", False))
+        if not manual_connected:
+            if teleop_error is not None:
+                await self._send_direct(ws, client, {
+                    "t": "res", "id": mid, "ok": False,
+                    "err": {"kind": "TeleopEstopFailed",
+                            "msg": f"急停失败: {teleop_error}",
+                            "method": method},
+                })
+            else:
+                # 遥操已停（含竞态下它自己刚停完）⇒ 急停目标已达成。
+                await self._send_direct(ws, client, {
+                    "t": "res", "id": mid, "ok": True, "v": {"ok": True},
+                })
+            return
+
+        # 手动臂也在连着 ⇒ 同一条急停继续下发到普通手动会话。
+        run = execute if execute is not None else self.session.execute
+        timeout = command_timeout_s(method, params, self.session.state())
+        manual_error: Optional[dict] = None
+        try:
+            await asyncio.wait_for(
+                asyncio.to_thread(run, method, params,
+                                  on_event=self.broadcast_threadsafe),
+                timeout=timeout)
+        except asyncio.TimeoutError:
+            obs.error(obs.COMMAND_TIMEOUT,
+                      body=f"{method} 超过 {timeout:.0f}s 未返回",
+                      fields={"method": method, "timeout_s": timeout,
+                              "scope": "arm"},
+                      trace_id=trace_id)
+            manual_error = {"kind": "CommandTimeoutError",
+                            "msg": f"{method} 超过 {timeout:.0f}s 未返回",
+                            "method": method}
+        except Exception as exc:  # noqa: BLE001 - 合并到最终错误里上报
+            manual_error = error_to_dict(exc, method=method)
+
+        if manual_error is None:
+            if teleop_error is not None:
+                await self._send_direct(ws, client, {
+                    "t": "res", "id": mid, "ok": False,
+                    "err": {"kind": "TeleopEstopFailed",
+                            "msg": f"急停失败: {teleop_error}",
+                            "method": method},
+                })
+            else:
+                await self._send_direct(ws, client, {
+                    "t": "res", "id": mid, "ok": True, "v": {"ok": True},
+                })
+            return
+        if teleop_error is None:
+            await self._send_direct(ws, client, {
+                "t": "res", "id": mid, "ok": False, "err": manual_error,
+            })
+            return
+        await self._send_direct(ws, client, {
+            "t": "res", "id": mid, "ok": False,
+            "err": {"kind": "EstopFailed",
+                    "msg": (f"急停失败: 同构遥操: {teleop_error}; "
+                            f"手动臂: {manual_error.get('msg', '')}"),
+                    "method": method},
         })
 
     async def _run_vr_command(self, ws: WebSocket, client: _Client, mid: Any,
@@ -1913,12 +2014,12 @@ class Daemon:
             elif method == "teleop.stop_gripper":
                 value = await run(self.teleop.stop_gripper, timeout=60.0)
             elif method == "teleop.estop":
-                value = await run(self.teleop.emergency_stop, timeout=10.0)
+                value = await run(self.teleop.emergency_stop, timeout=30.0)
                 if isinstance(value, dict) and value.get("ok") is False:
                     await self._send_direct(ws, client, {
                         "t": "res", "id": mid, "ok": False,
                         "err": {"kind": "TeleopEstopFailed",
-                                "msg": f"急停失败: {value.get('error') or value.get('errors')}",
+                                "msg": f"急停失败: {_teleop_estop_error(value)}",
                                 "method": method},
                     })
                     return

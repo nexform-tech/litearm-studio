@@ -124,16 +124,18 @@ export class TeleopClient {
 
   /** 合并进日志缓冲；返回是否真的新增了条目（去重不算变化）。 */
   private mergeLogs(entries: TeleopLogEntry[]): boolean {
+    const merged = [...this.logs]
     let changed = false
     for (const entry of entries) {
       if (!entry || typeof entry.text !== 'string') continue
-      const dup = this.logs.some((e) => e.ts === entry.ts && e.text === entry.text && e.worker === entry.worker)
+      const dup = merged.some((e) => e.ts === entry.ts && e.text === entry.text && e.worker === entry.worker)
       if (dup) continue
-      this.logs.push(entry)
+      merged.push(entry)
       changed = true
     }
-    if (this.logs.length > 200) this.logs = this.logs.slice(-200)
-    return changed
+    if (!changed) return false
+    this.logs = merged.length > 200 ? merged.slice(-200) : merged
+    return true
   }
 
   /** logs 变了就换一份新快照 → `useSyncExternalStore` 才会重渲染。 */
@@ -175,7 +177,7 @@ export class TeleopClient {
   }
 
   estop() {
-    return this.socket.sendCmd('teleop.estop', {}, 15_000)
+    return this.socket.sendCmd('teleop.estop', {}, 30_000)
   }
 
   armAction(action: string, side = 'both') {

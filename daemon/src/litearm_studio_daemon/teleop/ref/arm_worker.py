@@ -231,6 +231,7 @@ class ArmWorker:
         self._cmds: "queue.Queue[Callable[[], None]]" = queue.Queue()
         self._stop = threading.Event()
         self._teleop_want = False
+        self._estop_latched = False
         self._thread: Optional[threading.Thread] = None
         self._frames_sent = 0
         self._frames_received = 0
@@ -302,6 +303,9 @@ class ArmWorker:
         def _do() -> None:
             if on and params is not None:
                 self._params = params
+            if on:
+                # 显式重新启动遥操 ⇒ 解除急停锁存（允许收尾重新持位）
+                self._estop_latched = False
             self._teleop_want = bool(on)
 
         # ⚠ `_do` 在 **worker 线程**上执行（`_drain`），而 `_run_teleop` 也在那条
@@ -383,6 +387,9 @@ class ArmWorker:
           而那正是用户接下来要勾的东西。状态位（flags/joint_fault）已经把
           "为什么没使能"说清楚了。
         """
+        if self._estop_latched:
+            self._log("急停已锁存，不使能")
+            return
         try:
             self._enable_with_recovery(arm)
             st = arm.get_state(refresh=True).value
@@ -506,6 +513,11 @@ class ArmWorker:
 
         ⚠ **急停 = 全失能 ⇒ 臂自由落体**，与"停止遥操"是**两件事**。
         """
+        # ⚠ 锁存必须是**第一件事**：先置 `_teleop_want=False` 会让 worker 线程
+        #   抢先退出 `_run_teleop` 并看到锁存还是 False ⇒ 收尾 `hold_at_current`。
+        #   未连接时也要锁存：若连接恰好随后完成，`_enable_at_connect` 不使能，
+        #   收尾也不发 movej。
+        self._estop_latched = True
         arm = self._arm
         if arm is None:
             self._estop_outcome = (False, "未连接")
@@ -525,6 +537,10 @@ class ArmWorker:
 
     def emergency_outcome(self):
         return self._estop_outcome
+
+    def _is_estopped(self) -> bool:
+        """急停锁存是否生效 —— 供 servo 的错误/对齐路径守卫判断。"""
+        return self._estop_latched
 
     # ────────────────────────── worker 线程 ──────────────────────────
     def _log(self, msg: str) -> None:
@@ -665,10 +681,11 @@ class ArmWorker:
         finally:
             self._teleop_want = False
         if self._arm is not None:
-            try:
-                servo.hold_at_current(self._arm)         # ⛔ 绝不 disable
-            except Exception as e:                       # noqa: BLE001
-                self._log(f"⚠ 收尾 movej 失败: {e}")
+            if not self._estop_latched:
+                try:
+                    servo.hold_at_current(self._arm)     # ⛔ 绝不 disable；急停后不持位
+                except Exception as e:                   # noqa: BLE001
+                    self._log(f"⚠ 收尾 movej 失败: {e}")
         self._close_sub()
         self._close_pub()                                # ⛔ 不 close ⇒ 进程永久挂死
         if self._arm is not None:
@@ -754,9 +771,11 @@ class ArmWorker:
             else:
                 self._run_slave(p)
         except Exception as e:                           # noqa: BLE001
-            self._log(f"⛔ 遥操异常退出: {e}")
-            with self._lock:
-                self._snap.error = str(e)
+            # 急停后固件拒掉在途 joint_follow 是预期结果，不当成遥操异常。
+            if not self._estop_latched:
+                self._log(f"⛔ 遥操异常退出: {e}")
+                with self._lock:
+                    self._snap.error = str(e)
         finally:
             self._teleop_want = False
             self._link_reset()                           # 停了就该显示 `—`，不留旧数
@@ -766,14 +785,17 @@ class ArmWorker:
             #     另一边的窗口想当主臂只能先断开臂再连（2026-11-18 用户报的坑）。
             self._close_sub()
             self._close_pub()
-            try:
-                servo.hold_at_current(self._arm)         # 受控接管
-            except Exception as e:                       # noqa: BLE001
-                self._log(f"⚠ 收尾 movej 失败: {e}")
+            if not self._estop_latched:
+                try:
+                    servo.hold_at_current(self._arm)     # 受控接管（急停后跳过）
+                except Exception as e:                   # noqa: BLE001
+                    self._log(f"⚠ 收尾 movej 失败: {e}")
 
 
     def _run_master(self, p: TeleopParams) -> None:
         """主臂：零重力拖动 → 定频采样 → 发布（spec §6）。**主臂不做任何钳位。**"""
+        if self._estop_latched:
+            return
         arm = self._arm
         pub = self._ensure_pub(p)                        # ⚠ 常驻，不每轮重建（见 docstring）
         self._link_reset()                               # 新会话 ⇒ 速率从 0 起算
@@ -860,6 +882,8 @@ class ArmWorker:
 
     def _run_slave(self, p: TeleopParams) -> None:
         """从臂：订阅 → 钳位 → 直通 + 每拍硬限速 → `joint_follow`（0x08）（spec §5）。"""
+        if self._estop_latched:
+            return
         arm = self._arm
         self._limits = read_safe_limits(arm)             # 读不到会抛 ⇒ 拒启动
         self._log(f"软限位 {list(zip(self._limits.lo, self._limits.hi))}")
@@ -870,7 +894,10 @@ class ArmWorker:
         #    （J1 到 2.8 rad/s），比 `align_speed=0.15` 快近 20 倍 —— 那是**大幅甩动**。
         #
         self._log("等待主臂首帧并对齐 …")
-        aligned = servo.align_to_master(arm, self._slot.take, self._limits)
+        aligned = servo.align_to_master(arm, self._slot.take, self._limits,
+                                        is_estopped=self._is_estopped)
+        if self._estop_latched:
+            return
 
         # ⚠ **不改任何固件参数** —— K/B 走 `CMD_JOINT_FOLLOW(0x08)` **随帧下发**，
         #    而不是写固件的全局 `mit_kp`/`mit_kd`（后者会连带改坏 `movej`，真机踩过两次）。
@@ -951,7 +978,7 @@ class ArmWorker:
                 rec_loop.row([*q_cmd, *dq_cmd, *q_meas, *dq_meas], t=t)
 
         servo.follow(arm, provider, should_stop=should_stop, hz=SLAVE_HZ, wall=wall,
-                     speed_limit=sl, on_tick=on_tick)
+                     speed_limit=sl, on_tick=on_tick, is_estopped=self._is_estopped)
 
     def _peer_host(self) -> str:
         # 保留给测试/调试：真源已挪到 `TeleopParams.peer_host()`

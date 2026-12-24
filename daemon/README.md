@@ -224,7 +224,10 @@ $ litearm-studio-daemon
   序列号（夹爪按 `通道 + 0x08`）申请 `teleop` 租约，`takeover: true` 才从手动/升级
   有序交棒（`TeleopOwner` 按 停遥操 → `movej` 持位 → 关 zenoh → 关设备 → 等进程退出）。
   显式停止会走同一顺序后释放租约；worker 意外退出时终止同组进程并以异常释放上报。
-  `--fake` 下主/从 worker 用假臂传输与假夹爪，经真实回环 zenoh 端口跑通完整会话。
+  `teleop.estop` 是统一急停：停止机械臂与夹爪遥操、使所有机械臂轴失能、结束遥操会话
+  并释放设备租约（daemon 侧等待上限 30s）；遥操持有机械臂或夹爪时，全局 `estop`
+  （Studio STOP）也路由到同构急停。`--fake` 下主/从 worker 用假臂传输与假夹爪，经
+  真实回环 zenoh 端口跑通完整会话。
 
 ### 退出行为
 

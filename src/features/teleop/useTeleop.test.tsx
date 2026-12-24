@@ -27,6 +27,8 @@ const fake = vi.hoisted(() => {
 
 vi.mock('@/lib/arm/client', () => ({ armClient: { socket: fake.socket } }))
 
+vi.mock('@/lib/arm', () => ({ useOwnership: () => null }))
+
 const { useTeleopStatus } = await import('./useTeleop')
 const { TeleopTopBar } = await import('@/layout/TeleopTopBar')
 

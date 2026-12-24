@@ -53,6 +53,7 @@ describe('TeleopClient', () => {
     expect(client.status?.arm.active).toBe(true)
     expect(client.status?.fake).toBe(false)
     expect(client.status?.logs.map((l) => l.text)).toEqual(['hello'])
+    const firstLogs = client.status?.logs
     // useSyncExternalStore 靠引用比较：没变化时 getter 必须返回同一份快照。
     const settled = client.status
     expect(client.status).toBe(settled)
@@ -61,6 +62,8 @@ describe('TeleopClient', () => {
     expect(client.status).toBe(settled)
     fake.emit('teleop_log', { t: 'teleop_log', worker: 'master', level: 'WARN', text: 'watch out', ts: 2 })
     expect(client.status?.logs.map((l) => l.text)).toEqual(['hello', 'watch out'])
+    // logs 必须是新数组引用，不能原地 mutate —— 否则 useMemo 按引用比较看不到更新。
+    expect(client.status?.logs).not.toBe(firstLogs)
     expect(client.status).not.toBe(settled)
     const withLog = client.status
     expect(client.status).toBe(withLog)
@@ -76,6 +79,6 @@ describe('TeleopClient', () => {
     await client.startArm({ confirm: true })
     expect(fake.sendCmd).toHaveBeenCalledWith('teleop.start_arm', { confirm: true }, 120_000)
     await client.estop()
-    expect(fake.sendCmd).toHaveBeenLastCalledWith('teleop.estop', {}, 15_000)
+    expect(fake.sendCmd).toHaveBeenLastCalledWith('teleop.estop', {}, 30_000)
   })
 })

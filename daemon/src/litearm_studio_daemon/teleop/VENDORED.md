@@ -19,6 +19,20 @@ Only the worker child processes (`worker.py`) import these modules. The daemon p
 using the SDK copies installed from Studio's own `sdk/` submodules, so the two never share a
 `sys.path` or replace each other's loaded `litearm` / `litegrip`.
 
+## Local divergence
+
+- `ref/arm_worker.py`: `emergency_stop()` sets an `_estop_latched` flag first (also when
+  not connected) that makes `_run_teleop()`'s `finally` and `_teardown()` skip
+  `servo.hold_at_current()` (`movej`), suppresses the expected post-E-STOP teleop-error
+  log, and passes an `is_estopped` guard to `servo.align_to_master()` /
+  `servo.follow()`. An explicit `set_teleop(True, ...)` clears the latch.
+- `ref/servo.py`: `follow()` and `align_to_master()` accept an optional
+  `is_estopped` callable (default `None`, preserving upstream behavior). When it returns
+  true, post-E-STOP error paths skip `hold_at_current()` (`movej`) and alignment skips
+  `arm.movej`, so teardown/errors cannot undo the E-STOP / re-enable axes.
+
+Re-apply these changes when re-vendoring.
+
 ## Re-vendoring
 
 Update the commit above and copy the same files from that commit. Check `ref/_vendor/litearm/VENDORED.md`

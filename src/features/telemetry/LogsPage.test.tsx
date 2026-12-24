@@ -1,5 +1,6 @@
 import 'fake-indexeddb/auto'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { Link, MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LogsPage } from './LogsPage'
 import { setTimeDisplay } from '@/lib/timeDisplay'
@@ -343,6 +344,60 @@ describe('LogsPage — records tab', () => {
       expect(screen.queryByText('arm.command.succeeded')).toBeNull()
     })
     expect(screen.getByText('arm.command.failed')).toBeTruthy()
+  })
+
+  it('opens filtered to a kind from the URL and clears back to all', async () => {
+    const original = window.location.pathname + window.location.search
+    window.history.replaceState({}, '', '/log?kind=teleop')
+    try {
+      mock.state.entries = [
+        record({ seq: 1, event: 'arm.command.failed' }),
+        record({
+          seq: 2,
+          kind: 'teleop',
+          event: 'teleop.arm.started',
+          body: '机械臂遥操已启动',
+          severity: 'INFO',
+        }),
+      ]
+      mock.state.status = { ...mock.state.status, seq: 2, metaAt: Date.now(), buffered: 2 }
+      render(<LogsPage />)
+
+      expect(await screen.findByText('teleop.arm.started')).toBeTruthy()
+      expect(screen.queryByText('arm.command.failed')).toBeNull()
+
+      fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
+      expect(await screen.findByText('arm.command.failed')).toBeTruthy()
+      expect(window.location.search).toBe('')
+    } finally {
+      window.history.replaceState({}, '', original)
+    }
+  })
+
+  it('follows route changes between filtered and unfiltered logs', async () => {
+    mock.state.entries = [
+      record({ seq: 1, event: 'arm.command.failed' }),
+      record({
+        seq: 2,
+        kind: 'teleop',
+        event: 'teleop.arm.started',
+        body: '机械臂遥操已启动',
+        severity: 'INFO',
+      }),
+    ]
+    mock.state.status = { ...mock.state.status, seq: 2, metaAt: Date.now(), buffered: 2 }
+    render(
+      <MemoryRouter initialEntries={['/log?kind=teleop']}>
+        <LogsPage />
+        <Link to="/log">to-all</Link>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('teleop.arm.started')).toBeTruthy()
+    expect(screen.queryByText('arm.command.failed')).toBeNull()
+
+    fireEvent.click(screen.getByText('to-all'))
+    expect(await screen.findByText('arm.command.failed')).toBeTruthy()
   })
 
   it('says so when there is nothing yet, instead of showing an empty box', async () => {
