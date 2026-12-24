@@ -1,4 +1,13 @@
-import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useSyncExternalStore,
+  type CSSProperties,
+  type ReactNode,
+} from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link } from 'react-router-dom'
 import {
@@ -367,7 +376,7 @@ function ArmSection({
 
 type StatusAlert = { tone: 'danger' | 'warn'; text: string }
 
-function DeviceStatusCard() {
+const DeviceStatusCard = memo(function DeviceStatusCard() {
   const { t } = useTranslation('teleop')
   const status = useTeleopStatus()
   const armActive = status?.arm.active === true
@@ -451,8 +460,11 @@ function DeviceStatusCard() {
   const hasDanger = alerts.some((alert) => alert.tone === 'danger')
 
   return (
-    <Card data-testid="teleop-device-status" className="flex-none gap-2.5 rounded-[0.875rem] px-3.5 py-3.5">
-      <div className="flex items-center justify-between gap-2">
+    <Card
+      data-testid="teleop-device-status"
+      className="flex max-h-[24rem] min-h-0 flex-none flex-col gap-2.5 rounded-[0.875rem] px-3.5 py-3.5"
+    >
+      <div className="flex flex-none items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-[0.9375rem] font-semibold text-foreground">
           <CircleDot size="1rem" /> {t('device.title')}
         </div>
@@ -481,7 +493,7 @@ function DeviceStatusCard() {
       </div>
 
       {alerts.length > 0 ? (
-        <div className="flex flex-col gap-1">
+        <div className="flex flex-none flex-col gap-1">
           {alerts.map((alert, index) => (
             <div
               key={`${alert.tone}-${index}`}
@@ -498,9 +510,9 @@ function DeviceStatusCard() {
       ) : null}
 
       {!showSections ? (
-        <div className="text-[0.75rem] text-muted-foreground">{t('device.notActive')}</div>
+        <div className="flex-none text-[0.75rem] text-muted-foreground">{t('device.notActive')}</div>
       ) : (
-        <div className="flex flex-col gap-2">
+        <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto">
           {armHasData || armActive ? (
             <div className="flex flex-col gap-1.5">
               <ArmSection
@@ -578,9 +590,9 @@ function DeviceStatusCard() {
       )}
     </Card>
   )
-}
+})
 
-function LinkCard({ cfg }: { cfg: TeleopConfig }) {
+const LinkCard = memo(function LinkCard({ cfg }: { cfg: TeleopConfig }) {
   const { t } = useTranslation('teleop')
   const status = useTeleopStatus()
   const master = status?.arm.master ?? null
@@ -624,16 +636,38 @@ function LinkCard({ cfg }: { cfg: TeleopConfig }) {
       </div>
     </Card>
   )
-}
+})
 
-function RecentLogsCard() {
+/**
+ * 最近日志叶子卡：memo 隔离父级 teleop 状态帧触发的重渲染；时间只在日志/时区/语言变化时
+ * 预计算，避免每帧对 50 行重复调用 formatClock。
+ */
+const RecentLogsCard = memo(function RecentLogsCard() {
   const { t, i18n } = useTranslation('teleop')
   const logs = useTeleopLogs(50)
   const { settings: timeDisplay } = useTimeDisplay()
+  const rows = useMemo(() => {
+    return logs.map((entry) => {
+      const worker = typeof entry.fields.worker === 'string' ? entry.fields.worker : ''
+      const tone =
+        entry.severity === 'ERROR' || entry.severity === 'FATAL'
+          ? 'text-danger'
+          : entry.severity === 'WARN'
+            ? 'text-warn'
+            : 'text-foreground'
+      return {
+        key: entry.id ?? `${entry.seq}-${entry.tsNs}-${entry.event}`,
+        time: formatClock(entry.tsNs / 1e6, timeDisplay, i18n.language),
+        worker,
+        body: entry.body,
+        tone,
+      }
+    })
+  }, [logs, timeDisplay, i18n.language])
   return (
     <Card
       data-testid="teleop-logs-card"
-      className="flex min-h-[10rem] flex-1 flex-col gap-2 rounded-[0.875rem] px-3.5 py-3.5"
+      className="flex min-h-[8rem] flex-1 flex-col gap-2 rounded-[0.875rem] px-3.5 py-3.5"
     >
       <div className="flex flex-none items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-[0.9375rem] font-semibold text-foreground">
@@ -648,7 +682,7 @@ function RecentLogsCard() {
           {t('logs.open')}
         </Link>
       </div>
-      {logs.length === 0 ? (
+      {rows.length === 0 ? (
         <div className="flex min-h-0 flex-1 items-start rounded-[0.625rem] border border-line-soft bg-muted/20 px-2.5 py-2 text-[0.75rem] text-muted-foreground">
           {t('logs.empty')}
         </div>
@@ -657,39 +691,30 @@ function RecentLogsCard() {
           data-testid="teleop-logs-list"
           className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto rounded-[0.625rem] border border-line-soft bg-muted/20 p-1.5"
         >
-          {logs.map((entry) => {
-            const worker = typeof entry.fields.worker === 'string' ? entry.fields.worker : ''
-            const tone =
-              entry.severity === 'ERROR' || entry.severity === 'FATAL'
-                ? 'text-danger'
-                : entry.severity === 'WARN'
-                  ? 'text-warn'
-                  : 'text-foreground'
-            return (
-              <li
-                key={entry.id ?? `${entry.seq}-${entry.tsNs}-${entry.event}`}
-                data-testid="teleop-log-row"
-                className="flex items-start gap-2 rounded-[0.4375rem] px-1.5 py-1 odd:bg-muted/40"
-              >
-                <span className="flex-none font-mono text-[0.65625rem] leading-relaxed text-muted-foreground tabular-nums">
-                  {formatClock(entry.tsNs / 1e6, timeDisplay, i18n.language)}
+          {rows.map((row) => (
+            <li
+              key={row.key}
+              data-testid="teleop-log-row"
+              className="flex items-start gap-2 rounded-[0.4375rem] px-1.5 py-1 odd:bg-muted/40"
+            >
+              <span className="flex-none font-mono text-[0.65625rem] leading-relaxed text-muted-foreground tabular-nums">
+                {row.time}
+              </span>
+              {row.worker ? (
+                <span className="flex-none font-mono text-[0.65625rem] leading-relaxed text-ink-muted">
+                  [{row.worker}]
                 </span>
-                {worker ? (
-                  <span className="flex-none font-mono text-[0.65625rem] leading-relaxed text-ink-muted">
-                    [{worker}]
-                  </span>
-                ) : null}
-                <span className={cn('min-w-0 flex-1 font-mono text-[0.65625rem] leading-relaxed break-words', tone)}>
-                  {entry.body}
-                </span>
-              </li>
-            )
-          })}
+              ) : null}
+              <span className={cn('min-w-0 flex-1 font-mono text-[0.65625rem] leading-relaxed break-words', row.tone)}>
+                {row.body}
+              </span>
+            </li>
+          ))}
         </ol>
       )}
     </Card>
   )
-}
+})
 
 type ArmPreviewSide = 'master' | 'slave'
 
@@ -741,14 +766,24 @@ function useTeleopPreviewPoses(side: ArmPreviewSide): PreviewPoseSource {
   )
 }
 
-function TeleopPreviewCard() {
+const TeleopPreviewCard = memo(function TeleopPreviewCard() {
   const { t } = useTranslation('teleop')
-  const status = useTeleopStatus()
   const [side, setSide] = useState<ArmPreviewSide>('slave')
   const poses = useTeleopPreviewPoses(side)
-  const snapshot = status?.arm[side] ?? null
+  // 只订阅角标/运动态真正用到的两个布尔值：姿态走命令式通道，状态帧不触发 React 重渲染。
+  const stateKey = useSyncExternalStore(
+    teleopClient.subscribe,
+    () => {
+      const snap = teleopClient.status?.arm[side]
+      const hasPose = snap?.connected === true && (snap.q?.length ?? 0) > 0
+      const moving = snap?.teleop_active === true
+      return `${hasPose ? 1 : 0}${moving ? 1 : 0}`
+    },
+    () => '00',
+  )
+  const hasPose = stateKey[0] === '1'
+  const moving = stateKey[1] === '1'
   const sideLabel = side === 'master' ? t('arm.leaderTitle') : t('arm.followerTitle')
-  const hasPose = snapshot?.connected === true && (snapshot.q?.length ?? 0) > 0
   const tabs: SegItem[] = [
     {
       key: 'master',
@@ -781,14 +816,14 @@ function TeleopPreviewCard() {
           {hasPose ? t('preview.source', { side: sideLabel }) : t('preview.disconnected')}
         </span>
       }
-      moving={snapshot?.teleop_active === true}
+      moving={moving}
     />
   )
-}
+})
 
 type UpdateConfig = <K extends keyof TeleopConfig>(key: K, value: TeleopConfig[K]) => void
 
-function ArmControlCard({
+const ArmControlCard = memo(function ArmControlCard({
   cfg,
   update,
   options,
@@ -936,9 +971,9 @@ function ArmControlCard({
       </div>
     </Card>
   )
-}
+})
 
-function GripperControlCard({
+const GripperControlCard = memo(function GripperControlCard({
   cfg,
   update,
   channels,
@@ -1102,13 +1137,13 @@ function GripperControlCard({
       </div>
     </Card>
   )
-}
+})
 
 export function TeleopConsole() {
   const { t } = useTranslation(['common', 'teleop'])
   const status = useTeleopStatus()
   const ownership = useOwnership()
-  const armPorts = useArmPorts()
+  const { ports: armPortList, reload: reloadArmPorts } = useArmPorts()
   const { channels } = useGripperChannels()
   const [cfg, setCfg] = useState<TeleopConfig>(() => loadTeleopConfig())
   const [armAction, setArmAction] = useState<'start' | 'stop' | null>(null)
@@ -1133,18 +1168,22 @@ export function TeleopConsole() {
     }
   }, [])
 
-  const armPortOptions = armList.length > 0
-    ? armList.map((a) => ({ value: a.device, label: a.label || a.device }))
-    : armPorts.ports.map((p) => ({ value: p, label: p }))
+  const armPortOptions = useMemo(
+    () =>
+      armList.length > 0
+        ? armList.map((a) => ({ value: a.device, label: a.label || a.device }))
+        : armPortList.map((p) => ({ value: p, label: p })),
+    [armList, armPortList],
+  )
   const armActive = status?.arm.active === true
   const gripActive = status?.gripper.active === true
   const armConflict = deviceConflict(ownership?.devices, 'arm')
   const gripperConflict = deviceConflict(ownership?.devices, 'gripper')
   const fake = status?.fake === true
 
-  const refreshDevices = () => {
+  const refreshDevices = useCallback(() => {
     setRefreshing(true)
-    armPorts.reload()
+    reloadArmPorts()
     teleopClient
       .listArms()
       .then((arms) => setArmList(arms))
@@ -1152,17 +1191,20 @@ export function TeleopConsole() {
         /* 保持上一次枚举结果 */
       })
       .finally(() => setRefreshing(false))
-  }
+  }, [reloadArmPorts])
 
-  const update = <K extends keyof TeleopConfig>(key: K, value: TeleopConfig[K]) => {
+  const update = useCallback(function update<K extends keyof TeleopConfig>(
+    key: K,
+    value: TeleopConfig[K],
+  ) {
     setCfg((prev) => {
       const next = { ...prev, [key]: value }
       saveTeleopConfig(next)
       return next
     })
-  }
+  }, [])
 
-  const startArm = async (takeover = false) => {
+  const startArm = useCallback(async (takeover = false) => {
     setArmAction('start')
     setArmError(null)
     try {
@@ -1179,9 +1221,9 @@ export function TeleopConsole() {
     } finally {
       setArmAction(null)
     }
-  }
+  }, [cfg])
 
-  const stopArm = async () => {
+  const stopArm = useCallback(async () => {
     setArmAction('stop')
     setArmError(null)
     try {
@@ -1191,9 +1233,9 @@ export function TeleopConsole() {
     } finally {
       setArmAction(null)
     }
-  }
+  }, [])
 
-  const startGripper = async (takeover = false) => {
+  const startGripper = useCallback(async (takeover = false) => {
     setGripAction('start')
     setGripError(null)
     try {
@@ -1211,9 +1253,9 @@ export function TeleopConsole() {
     } finally {
       setGripAction(null)
     }
-  }
+  }, [cfg])
 
-  const stopGripper = async () => {
+  const stopGripper = useCallback(async () => {
     setGripAction('stop')
     setGripError(null)
     try {
@@ -1223,7 +1265,14 @@ export function TeleopConsole() {
     } finally {
       setGripAction(null)
     }
-  }
+  }, [])
+
+  const onStartArm = useCallback(() => void startArm(), [startArm])
+  const onStopArm = useCallback(() => void stopArm(), [stopArm])
+  const onTakeoverArm = useCallback(() => void startArm(true), [startArm])
+  const onStartGripper = useCallback(() => void startGripper(), [startGripper])
+  const onStopGripper = useCallback(() => void stopGripper(), [stopGripper])
+  const onTakeoverGripper = useCallback(() => void startGripper(true), [startGripper])
 
   return (
     <div style={GRID}>
@@ -1255,9 +1304,9 @@ export function TeleopConsole() {
           conflictText={armConflict ? conflictLabel(armConflict, t) : ''}
           refreshing={refreshing}
           onRefresh={refreshDevices}
-          onStart={() => void startArm()}
-          onStop={() => void stopArm()}
-          onTakeover={() => void startArm(true)}
+          onStart={onStartArm}
+          onStop={onStopArm}
+          onTakeover={onTakeoverArm}
         />
         <GripperControlCard
           cfg={cfg}
@@ -1270,9 +1319,9 @@ export function TeleopConsole() {
           deviceError={status?.gripper.error}
           conflict={gripperConflict}
           conflictText={gripperConflict ? conflictLabel(gripperConflict, t) : ''}
-          onStart={() => void startGripper()}
-          onStop={() => void stopGripper()}
-          onTakeover={() => void startGripper(true)}
+          onStart={onStartGripper}
+          onStop={onStopGripper}
+          onTakeover={onTakeoverGripper}
         />
       </div>
     </div>

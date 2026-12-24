@@ -74,6 +74,10 @@ vi.mock('./useTeleopLogs', () => ({
 
 vi.mock('./teleopClient', () => ({
   teleopClient: {
+    get status() {
+      return mocks.status.current
+    },
+    subscribe: () => () => {},
     startArm: (params?: Record<string, unknown>) => mocks.startArm(params),
     stopArm: () => mocks.stopArm(),
     startGripper: (params?: Record<string, unknown>) => mocks.startGripper(params),

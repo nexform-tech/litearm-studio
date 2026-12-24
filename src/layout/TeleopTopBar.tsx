@@ -1,8 +1,8 @@
+import { useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Badge } from '@/components/ui/badge'
 import { useOwnership } from '@/lib/arm'
-import { useTeleopStatus } from '@/features/teleop/useTeleop'
-import type { TeleopStatus } from '@/features/teleop/teleopClient'
+import { teleopClient } from '@/features/teleop/teleopClient'
 import { TopBarClock } from './TopBarClock'
 
 const STATE_IDLE = '#9aa6b6'
@@ -28,27 +28,38 @@ const STYLE_ACTIVE = {
   fg: 'var(--ok)',
 }
 
-function statusView(status: TeleopStatus | null, t: (key: string) => string) {
-  if (!status) {
-    return { label: t('teleop:status.disconnected'), ...STYLE_DISCONNECTED }
-  }
+type TeleopStatusKey = 'none' | 'idle' | 'arm' | 'grip' | 'both'
+
+function readStatusKey(): TeleopStatusKey {
+  const status = teleopClient.status
+  if (!status) return 'none'
   const armActive = status.arm.active === true
   const gripActive = status.gripper.active === true
-  if (armActive && gripActive) {
+  if (armActive && gripActive) return 'both'
+  if (armActive) return 'arm'
+  if (gripActive) return 'grip'
+  return 'idle'
+}
+
+function statusView(key: TeleopStatusKey, t: (key: string) => string) {
+  if (key === 'none') {
+    return { label: t('teleop:status.disconnected'), ...STYLE_DISCONNECTED }
+  }
+  if (key === 'both') {
     return { label: t('teleop:status.bothActive'), ...STYLE_ACTIVE }
   }
-  if (armActive) return { label: t('teleop:status.armActive'), ...STYLE_ACTIVE }
-  if (gripActive) return { label: t('teleop:status.gripActive'), ...STYLE_ACTIVE }
+  if (key === 'arm') return { label: t('teleop:status.armActive'), ...STYLE_ACTIVE }
+  if (key === 'grip') return { label: t('teleop:status.gripActive'), ...STYLE_ACTIVE }
   return { label: t('teleop:status.idle'), ...STYLE_IDLE }
 }
 
-/** 同构遥操页顶栏：标题、整页遥操状态、当前控制方、模拟徽标与时钟（急停在右列顶部）。 */
+/** 同构遥操页顶栏：标题、整页遥操状态、当前控制方与时钟（急停在右列顶部）。 */
 export function TeleopTopBar() {
   const { t } = useTranslation(['common', 'nav', 'teleop'])
-  const status = useTeleopStatus()
+  const key = useSyncExternalStore(teleopClient.subscribe, readStatusKey, () => 'none' as const)
   const ownership = useOwnership()
-  const view = statusView(status, t)
-  const active = status?.arm.active === true || status?.gripper.active === true
+  const view = statusView(key, t)
+  const active = key === 'arm' || key === 'grip' || key === 'both'
   const foreignOwner =
     ownership?.devices.find((device) => device.owner !== null && device.owner !== 'teleop') ?? null
   const teleopOwns = ownership?.devices.some((device) => device.owner === 'teleop') ?? false

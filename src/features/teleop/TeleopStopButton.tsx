@@ -1,9 +1,8 @@
-import { useState } from 'react'
+import { memo, useState, useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import { formatArmError } from '@/lib/arm'
 import { teleopClient } from './teleopClient'
-import { useTeleopStatus } from './useTeleop'
 
 function errorText(err: unknown): string {
   const formatted = formatArmError(err)
@@ -15,11 +14,15 @@ function errorText(err: unknown): string {
  * 同构遥操页的急停 —— 与控制页 STOP、VR 页急停同一位置、同一造型（右列最上方）。
  * 停止机械臂与夹爪遥操，并使所有轴失能；任一侧在遥操时可用。
  */
-export function TeleopStopButton() {
+export const TeleopStopButton = memo(function TeleopStopButton() {
   const { t } = useTranslation('teleop')
-  const status = useTeleopStatus()
   const [busy, setBusy] = useState(false)
-  const active = status?.arm.active === true || status?.gripper.active === true
+  // 只订阅"是否有任一链在遥操"这个布尔值：状态帧不会让这颗按钮重渲染。
+  const active = useSyncExternalStore(
+    teleopClient.subscribe,
+    () => teleopClient.status?.arm.active === true || teleopClient.status?.gripper.active === true,
+    () => false,
+  )
   const disabled = !active || busy
 
   const estop = () => {
@@ -56,4 +59,4 @@ export function TeleopStopButton() {
       </div>
     </button>
   )
-}
+})

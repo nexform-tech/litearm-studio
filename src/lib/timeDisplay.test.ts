@@ -116,6 +116,25 @@ describe('formatting in the chosen zone', () => {
     expect(formatZonedIsoFromNs(0, SHANGHAI)).toBe('')
   })
 
+  it('builds an Intl.DateTimeFormat only once per zone, locale and hour cycle', () => {
+    const spy = vi.spyOn(Intl, 'DateTimeFormat')
+    const settings: TimeDisplaySettings = { timeZone: 'Pacific/Auckland', hour12: true }
+    const first = formatClock(EPOCH_MS, settings, 'zh', { milliseconds: true })
+    for (let i = 1; i <= 20; i++) {
+      expect(formatClock(EPOCH_MS + i, settings, 'zh', { milliseconds: true })).toMatch(
+        /^\d{2}:\d{2}:\d{2}\.\d{3} 上午$/,
+      )
+    }
+    expect(first).toBe(formatClock(EPOCH_MS, settings, 'zh', { milliseconds: true }))
+    const built = spy.mock.calls.filter(
+      (args) =>
+        typeof args[1] === 'object' &&
+        args[1]?.timeZone === 'Pacific/Auckland' &&
+        args[1]?.hourCycle === 'h12',
+    )
+    expect(built).toHaveLength(1)
+  })
+
   it('reports the UTC offset of a zone at the given instant', () => {
     expect(timeZoneOffsetLabel('Asia/Shanghai', EPOCH_MS)).toBe('UTC+08:00')
     expect(timeZoneOffsetLabel('UTC', EPOCH_MS)).toBe('UTC+00:00')
