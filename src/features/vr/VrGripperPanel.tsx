@@ -44,13 +44,15 @@ export function VrGripperPanel({ vm }: { vm: VrLinkView }) {
       ? t('gripper.notConfiguredBadge')
       : kind !== 'gripper'
         ? kind
-        : procStatus !== ''
+        : procFailed
           ? t(`processes.status.${procStatus}`, { defaultValue: procStatus })
           : connected === true
             ? t('gripper.connectedBadge')
             : connected === false
               ? t('gripper.downBadge')
-              : t('gripper.waitingBadge')
+              : procStatus !== ''
+                ? t(`processes.status.${procStatus}`, { defaultValue: procStatus })
+                : t('gripper.waitingBadge')
 
   const canStart = vm.bridgeOnline && kind === 'gripper' && managed
   const needsRecheck =
@@ -119,9 +121,6 @@ export function VrGripperPanel({ vm }: { vm: VrLinkView }) {
                   }}
                 />
                 {GRIPPER_PROCESS}
-                <span className="font-sans">
-                  {t(`processes.status.${procStatus || 'stopped'}`, { defaultValue: procStatus })}
-                </span>
               </span>
             ) : (
               <span className="font-mono text-[0.6875rem] text-ink-muted">{remote}</span>
@@ -148,9 +147,7 @@ export function VrGripperPanel({ vm }: { vm: VrLinkView }) {
 
           {ok ? (
             <div className="text-[0.75rem] leading-relaxed text-ok">
-              {t('link.gripperServiceConnected', {
-                device: vm.gripperServiceDevice || '—',
-              })}
+              {t('gripper.deviceLine', { device: vm.gripperServiceDevice || '—' })}
               {enabled === false ? ` · ${t('gripper.notEnabled')}` : ''}
               {enabled === true ? ` · ${t('gripper.enabled')}` : ''}
             </div>

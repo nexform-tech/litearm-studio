@@ -1,79 +1,122 @@
 import { useSyncExternalStore } from 'react'
 import { useTranslation } from 'react-i18next'
-import { armClient, useArmConflict, useArmConnection } from '@/lib/arm'
-import { consoleActivityLabel, consoleActivityOf } from '@/features/vr/vrOwnership'
+import { Badge } from '@/components/ui/badge'
+import { armClient, useArmConnection } from '@/lib/arm'
 import { VrConfigButton } from '@/features/vr/VrConfigDialog'
-import { ArmConnectionStatus } from './ArmConnectionStatus'
+import { linkStateLabelKey, linkStateStyle, vrLink } from '@/features/vr/vrLink'
+import type { VrLinkSnapshot } from '@/features/vr/vrTypes'
+import { consoleActivityLabel, synthesizeOwnership } from '@/features/vr/vrOwnership'
+import { TopBarClock } from './TopBarClock'
 
 /**
- * VR 页的顶栏。
+ * VR 页的顶栏 —— 只放整页层面的状态，不重复下面卡片逐项说的东西：
  *
- * 它只放**页面别处说不了的那一件事**，不做任何"总览"：
+ *   * **VR 链路总体状态**（桥未连接 / 头显未连接 / 待机 / 跟随中 / 持位 / 兜底持位）：
+ *     这是操作员在任何页面位置都要一眼看见的主状态；逐跳细节在左列「VR 链路」卡里。
+ *   * **当前控制方**：机械臂是在 VR 头显手里还是被上位机占用（互斥判定的结果），
+ *     沿用控制卡原来那句口径，但搬到页面级；冲突时标红。
+ *   * **链路配置**（右上角那颗按钮，见 `VrConfigDialog`）与**时钟**（与控制页同一份）。
  *
- *   * **上位机正在驱动机械臂**：这是 VR 与上位机互斥判定的输入，也是操作员在按下
- *     "开始遥操"之前必须知道的事。
- *   * **桥的配置面**（右上角那颗按钮，见 `VrConfigDialog`）：真机/仿真、装法、
- *     控制律这些改一次就不用再看的，收进弹窗，不占下面那六格。
- *
- * ⚠ 桥地址**不再是输入项**（2026-10-15）：页面不再自己连桥 —— 桥说的是 zenoh，
- * 浏览器说不了，替它说的是 daemon（`vrDaemonClient`），而 daemon 与页面同源、
- * 端点属于那台机器的配置（同机默认 `tcp/127.0.0.1:7447`）。"连上了没有"由链路卡
- * 按事实说，不需要操作员填一个字。
- *
- * ⚠ 桥的在线状态与版本**故意不在这里**：链路卡的数据源那一行与它自己那颗徽标已经把
- * 这两样说全了，顶栏再说一遍就成了"同一句话在一张页面里说两遍"——那正是这一页
- * 一直避免的（见 `VrLinkPanel` 里关于"未连接"只由流程条说的那段）。
- * 上位机连没连同理：电机负载卡与控制卡各自会说。
- *
- * 与控制页那条顶栏（选串口、连/断设备）分开的理由，见 `TopBar.tsx` 的分派。
+ * ⚠ 这里**不显示**上位机串口链路的"已连接 / 未连接"与端口 · 固件：VR 遥操时串口归桥的
+ *   跟随服务，那条链路的连接状态不是这一页的控制路径；把它摆在顶栏只会让人以为 VR
+ *   没连上（同一个"已连接"还会和下面的链路状态打两遍）。
  */
+function statusView(snapshot: VrLinkSnapshot, t: (key: string) => string) {
+  if (snapshot.bridgeOnline && snapshot.linkState === 'fallback') {
+    return { label: t('vr:link.stateFallback'), ...linkStateStyle('fallback', true) }
+  }
+  if (!snapshot.bridgeOnline) {
+    return {
+      label: t('vr:topbar.bridgeOffline'),
+      dot: '#9aa6b6',
+      bg: 'var(--line-soft)',
+      bd: 'var(--line)',
+      fg: 'var(--ink-subtle)',
+    }
+  }
+  if (!snapshot.headsetOnline) {
+    return {
+      label: t('vr:topbar.headsetOffline'),
+      dot: '#b0740f',
+      bg: 'var(--warn-soft)',
+      bd: 'var(--warn-line)',
+      fg: 'var(--warn)',
+    }
+  }
+  const key = linkStateLabelKey(snapshot)
+  return { label: key ? t(key) : '', ...linkStateStyle(snapshot.linkState, true) }
+}
+
 export function VrTopBar() {
   const { t } = useTranslation(['common', 'nav', 'vr'])
-
-  // 上位机链路：与 VR 页自己读的是同一批字段（`useVrLink.ts` 的口径），
-  // 这样顶栏说的"在动"和页面里那条互斥告警永远是同一件事。
-  const { status, conn, motionBusy, lastError } = useArmConnection()
-  const armConflict = useArmConflict()
+  const snapshot = useSyncExternalStore(vrLink.subscribe, () => vrLink.snapshot)
+  const { status, conn, motionBusy } = useArmConnection()
   const robotState = useSyncExternalStore(
     armClient.subscribeState,
     () => armClient.state?.state ?? null,
   )
-  const activity = consoleActivityOf({
-    connected: status === 'connected',
-    endpoint: conn?.port ?? '',
-    motionBusy,
-    robotState,
+
+  // 与控制页同口径的归属合成：桥（VR 侧）+ 上位机自己的观测。
+  const ownership = synthesizeOwnership({
+    bridgeOwner: snapshot.owner,
+    bridgeFollowing: snapshot.following,
+    bridgeArmState: snapshot.armState,
+    console: {
+      connected: status === 'connected',
+      endpoint: conn?.port ?? '',
+      motionBusy,
+      robotState,
+    },
   })
+  const ownerLabel = t(`vr:control.owner_${ownership.owner}`)
+  const ownerColor =
+    ownership.owner === 'vr'
+      ? 'var(--ok)'
+      : ownership.owner === 'console'
+        ? 'var(--warn)'
+        : ownership.owner === 'conflict'
+          ? 'var(--danger)'
+          : 'var(--ink-subtle)'
+  const state = statusView(snapshot, t)
 
   return (
     <div className="flex h-14 flex-none basis-14 items-center justify-between border-b bg-card px-[1.125rem]">
       <div className="flex min-w-0 flex-1 items-center gap-3.5">
         <div className="flex-none text-base font-bold text-foreground">{t('nav:vrTitle')}</div>
 
-        {/* 上位机链路的只读连接信息（与控制页共用）：VR 遥操时间只显示状态，不提供连接控制 */}
-        <ArmConnectionStatus
-          status={status}
-          conn={conn}
-          lastError={lastError ?? null}
-          armConflict={armConflict}
-        />
-
-        {/* 只在真在动的时候出现：空闲是常态，写成常驻标签只会让人不再看它 */}
-        {activity ? (
-          <span
-            data-testid="vr-topbar-console-activity"
-            className="flex-none rounded-full bg-warn-soft px-2 py-0.5 text-[0.6875rem] font-medium text-warn"
-            title={consoleActivityLabel(t, activity)}
-          >
-            {t('vr:topbar.consoleBusy')}
+        <Badge
+          data-testid="vr-topbar-status"
+          variant="outline"
+          className="h-auto flex-none gap-[0.4375rem] rounded-full px-[0.6875rem] py-1 whitespace-nowrap"
+          style={{ background: state.bg, borderColor: state.bd }}
+        >
+          <span className="size-[0.4375rem] flex-none rounded-full" style={{ background: state.dot }} />
+          <span className="text-[0.84375rem] font-semibold" style={{ color: state.fg }}>
+            {state.label}
           </span>
-        ) : null}
+        </Badge>
+
+        <div
+          data-testid="vr-topbar-owner"
+          title={
+            ownership.console.activity
+              ? consoleActivityLabel(t, ownership.console.activity)
+              : undefined
+          }
+          className="flex flex-none items-center gap-1.5 whitespace-nowrap text-[0.75rem] text-muted-foreground"
+        >
+          {t('vr:control.ownerLabel')}
+          <span className="font-semibold" style={{ color: ownerColor }}>
+            {ownerLabel}
+          </span>
+        </div>
       </div>
 
-      {/* 右上角：桥的配置面收成一颗按钮（点开是表单）。这一页的六格留给**遥操时要
-          一直盯着**的东西，配置是开机改一次、之后不看的 —— 但它又必须在这一页上，
-          改的是同一台桥。 */}
-      <VrConfigButton />
+      <div className="flex flex-none items-center gap-[0.875rem]">
+        <VrConfigButton />
+        <span aria-hidden="true" className="h-[1.375rem] w-px flex-none bg-line" />
+        <TopBarClock />
+      </div>
     </div>
   )
 }

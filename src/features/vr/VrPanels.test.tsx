@@ -125,14 +125,14 @@ describe('VR 面板 · 真实固件渲染', () => {
     expect(screen.getByText(/no_frame>500ms/)).toBeTruthy()
     // 兜底时头显必然判离线，但徽标要说兜底
     expect(screen.getByText('兜底持位')).toBeTruthy()
-    // 逐跳里头显那一跳仍然是"未连接"（如实反映它确实不推帧了）
-    expect(screen.getAllByText('未连接').length).toBeGreaterThan(0)
+    // 逐跳里头显那一跳仍然是"离线"（如实反映它确实不推帧了）
+    expect(screen.getAllByText('离线').length).toBeGreaterThan(0)
   })
 
   it('停止遥操后：拦截计数与重按提示可见', () => {
     render(<VrLinkPanel vm={viewOf(SNAP_STOPPED)} />)
 
-    expect(screen.getByText('已连接 · 持位')).toBeTruthy()
+    expect(screen.getByText('持位')).toBeTruthy()
     expect(screen.getAllByText('拦截').length).toBeGreaterThan(0)
     expect(screen.getByText(/需重新按一次右手 grip/)).toBeTruthy()
   })
@@ -321,8 +321,6 @@ describe('VR 面板 · 真实固件渲染', () => {
 
     expect(screen.getByText('上位机正在控制机械臂')).toBeTruthy()
     expect(screen.getByText(/正在执行运动指令/)).toBeTruthy()
-    // 合成后的归属是"上位机"，而不是照抄桥的 none
-    expect(screen.getByText('上位机')).toBeTruthy()
     expect(vm.following).toBe(false)
     expect(vm.headsetOnline).toBe(true)
     expect((screen.getByRole('button', { name: /开始遥操/ }) as HTMLButtonElement).disabled).toBe(true)
@@ -338,7 +336,6 @@ describe('VR 面板 · 真实固件渲染', () => {
     render(<VrControlPanel vm={vm} />)
 
     expect(screen.getByText('两条链路同时在控机械臂')).toBeTruthy()
-    expect(screen.getByText('两条链路同时在控')).toBeTruthy()
     expect(vm.ownership.conflict).toBe(true)
     expect((screen.getByRole('button', { name: /开始遥操/ }) as HTMLButtonElement).disabled).toBe(true)
   })
@@ -470,11 +467,11 @@ describe('VR 面板 · 桥连不上时（没有兜底数据）', () => {
 
     // 徽标只报状态机那一档；通断由流程条上每一格自己说，不再重复一句"桥未连接"
     expect(screen.queryByText('跟随中')).toBeNull()
-    expect(screen.queryByText('已连接 · 待机')).toBeNull()
+    expect(screen.queryByText('待机')).toBeNull()
     // 数据源那一行讲的是"哪一路、什么版本、跑了多久"，桥不在时这三样都没意义
     expect(screen.queryByText(/^数据源 · /)).toBeNull()
-    // 五跳逐跳如实报未连接，机械臂那一跳也不能写"仿真"（无从判断，见 useVrLink）
-    expect(screen.getAllByText('未连接')).toHaveLength(5)
+    // 五跳逐跳如实报离线，机械臂那一跳也不能写"仿真"（无从判断，见 useVrLink）
+    expect(screen.getAllByText('离线')).toHaveLength(5)
     // 转发耗时/丢弃/拦截都得是空，不然会被当成链路在跑
     expect(screen.queryByText(/^v0\./)).toBeNull()
     // 还没收到 `vr_conn.bridge`：不抢先说"桥起不来"（首帧未到 / 旧 daemon）
@@ -553,12 +550,12 @@ describe('VR 面板 · 桥连不上时（没有兜底数据）', () => {
     expect(screen.queryByTestId('vr-bridge-hint')).toBeNull()
   })
 
-  it('桥在、头显不推帧时：徽标报状态机的"待机"，头显那一格自己说未连接', () => {
+  it('桥在、头显不推帧时：徽标报状态机的"待机"，头显那一格自己说离线', () => {
     render(<VrLinkPanel vm={viewOf(SNAP_NO_HEADSET)} />)
 
-    expect(screen.getByText('已连接 · 待机')).toBeTruthy()
-    // 头显那一跳如实报未连接 —— 通断只在流程条上说
-    expect(screen.getByText('未连接')).toBeTruthy()
+    expect(screen.getByText('待机')).toBeTruthy()
+    // 头显那一跳如实报离线 —— 通断只在流程条上说
+    expect(screen.getByText('离线')).toBeTruthy()
     // 数据源那一行照常：桥是连着的
     expect(screen.getByText('数据源 · litearm-vr-bridge')).toBeTruthy()
     // 桥从未收到过帧：距上一帧写"—"，而不是假的 0 ms

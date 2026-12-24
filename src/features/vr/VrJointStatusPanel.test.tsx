@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { cleanup, render, screen, within } from '@testing-library/react'
 import i18n from '@/i18n'
-import { VrMotorLoadPanel } from './VrMotorLoadPanel'
+import { VrJointStatusPanel } from './VrJointStatusPanel'
 import { readArmLoads, type ArmLoadView, type ArmReadoutSource, type PeakBook } from './useArmLoads'
 
 /**
@@ -114,8 +114,8 @@ const EMPTY_ROWS = ['J1', 'J2', 'J3', 'J4', 'J5', 'J6', 'J7', '夹爪']
 /** 断言"这一段摆着完整骨架、每个格子写"—""；行名顺序固定：关节行在前、夹爪在末。 */
 function expectEmptyRows(rowsRoot: HTMLElement, names: string[]) {
   for (const name of names) expect(within(rowsRoot).getByText(name)).toBeTruthy()
-  expect(within(rowsRoot).getAllByText('—')).toHaveLength(names.length * 2)
-  expect(rowsRoot.textContent).toBe(names.map((name) => `${name}——`).join(''))
+  expect(within(rowsRoot).getAllByText('—')).toHaveLength(names.length * 3)
+  expect(rowsRoot.textContent).toBe(names.map((name) => `${name}———`).join(''))
 }
 
 /**
@@ -288,7 +288,7 @@ describe('电机负载 · 槽位（左臂在上、右臂在下）', () => {
   })
 })
 
-describe('电机负载表 · 渲染', () => {
+describe('关节状态表 · 渲染', () => {
   beforeEach(async () => {
     await i18n.changeLanguage('zh')
   })
@@ -305,19 +305,19 @@ describe('电机负载表 · 渲染', () => {
         { armA: gripState() },
       ),
     )
-    render(<VrMotorLoadPanel arms={views} rated={[RATED, RATED]} />)
+    render(<VrJointStatusPanel arms={views} rated={[RATED, RATED]} />)
 
     const sections = screen.getAllByTestId('load-arm')
     expect(sections.map((el) => el.getAttribute('data-side'))).toEqual(['left', 'right'])
     const a = sectionOf('armA')
     expect(a.textContent).toContain('armA')
     expect(a.textContent).toContain('/dev/ttyACM0')
-    expect(within(a).getByText('-5.09 N·m (4%)')).toBeTruthy()
-    const peak = within(a).getByText('5.09 N·m')
+    expect(within(a).getByText('-5.09 (4%)')).toBeTruthy()
+    const peak = within(a).getByText('5.09')
     expect(peak.getAttribute('title')).toBe('MOS 40.0 ℃ · 线圈 30.0 ℃')
     // 末尾一行夹爪，读的是 vr_grip 的 tau
     const grip = within(a).getByText('夹爪').parentElement as HTMLElement
-    expect(within(grip).getAllByText('1.25 N·m')).toHaveLength(2)
+    expect(within(grip).getAllByText('1.25')).toHaveLength(2)
 
     // 另一条臂没读数：照摆 7 行 + 夹爪，全写"—"，不编数
     const b = sectionOf('armB')
@@ -328,12 +328,12 @@ describe('电机负载表 · 渲染', () => {
 
   it('没读到额定值时不编百分比；没有 vr_grip 时夹爪行照在', () => {
     const views = loadsOf(sourceOf(['armA'], { armA: armState([4.2]) }))
-    render(<VrMotorLoadPanel arms={views} rated={null} />)
+    render(<VrJointStatusPanel arms={views} rated={null} />)
 
-    expect(screen.getAllByText('4.20 N·m')).toHaveLength(2)
+    expect(screen.getAllByText('4.20')).toHaveLength(2)
     expect(screen.queryByText(/\(\d+%\)/)).toBeNull()
     const grip = within(sectionOf('armA')).getByText('夹爪').parentElement as HTMLElement
-    expect(within(grip).getAllByText('—')).toHaveLength(2)
+    expect(within(grip).getAllByText('—')).toHaveLength(3)
   })
 
   it('断开与没收到过分开说，不拿上一帧当当前值', () => {
@@ -344,20 +344,20 @@ describe('电机负载表 · 渲染', () => {
         armC: armState([], { joints: null }),
       }),
     )
-    render(<VrMotorLoadPanel arms={views} rated={[RATED]} />)
+    render(<VrJointStatusPanel arms={views} rated={[RATED]} />)
 
     expect(within(sectionOf('armA')).getByText('没数据')).toBeTruthy()
     expect(within(sectionOf('armB')).getByText('未连接')).toBeTruthy()
     expect(within(sectionOf('armC')).getByText('没数据')).toBeTruthy()
-    expect(within(sectionOf('armB')).getByTestId('load-rows').textContent).toBe(EMPTY_ROWS.map((n) => `${n}——`).join(''))
+    expect(within(sectionOf('armB')).getByTestId('load-rows').textContent).toBe(EMPTY_ROWS.map((n) => `${n}———`).join(''))
   })
 
   it('一条臂都没认到：两个空槽与列头都在；英文也说得出来；没有输入框/按钮', async () => {
-    render(<VrMotorLoadPanel arms={loadsOf(sourceOf([], {}))} rated={null} />)
+    render(<VrJointStatusPanel arms={loadsOf(sourceOf([], {}))} rated={null} />)
 
     const sections = screen.getAllByTestId('load-arm')
     expect(sections.map((el) => el.getAttribute('data-side'))).toEqual(['left', 'right'])
-    for (const col of ['电机', '当前', '本次峰值']) {
+    for (const col of ['电机', '关节角 (°)', '当前力矩 (N·m)', '本次峰值 (N·m)']) {
       expect(screen.getAllByText(col)).toHaveLength(2)
     }
     expect(screen.getByText('左臂')).toBeTruthy()
@@ -368,7 +368,7 @@ describe('电机负载表 · 渲染', () => {
 
     await i18n.changeLanguage('en')
     cleanup()
-    render(<VrMotorLoadPanel arms={loadsOf(sourceOf([], {}))} rated={null} />)
+    render(<VrJointStatusPanel arms={loadsOf(sourceOf([], {}))} rated={null} />)
     expect(screen.getByText('Left arm')).toBeTruthy()
     expect(screen.getByText('Right arm')).toBeTruthy()
     expectEmptyRows(

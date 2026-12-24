@@ -4,13 +4,15 @@
     "addressLabel": "Bridge URL",
     "addressApply": "Apply",
     "addressPlaceholder": "ws://192.168.31.139:8765/ws/status",
-    "consoleBusy": "Console active"
+    "consoleBusy": "Console active",
+    "bridgeOffline": "Bridge offline",
+    "headsetOffline": "Headset offline"
   },
   "link": {
     "title": "VR Link",
-    "stateReady": "Connected · Idle",
+    "stateReady": "Idle",
     "stateFollowing": "Following",
-    "stateLatched": "Connected · Holding",
+    "stateLatched": "Holding",
     "stateFallback": "Safe Hold",
     "headsetName": "Headset",
     "bridgeName": "Bridge",
@@ -29,8 +31,8 @@
     "statForwardCost": "Bridge Forward Cost",
     "statDropped": "Dropped",
     "statBlocked": "Blocked",
-    "diagOn": "connected",
-    "diagOff": "not connected",
+    "diagOn": "online",
+    "diagOff": "offline",
     "bridgeHintTitle": "VR bridge offline",
     "bridgeHintNotInstalled": "The console did not find litearm-vr-bridge. Install the latest litearm-vr bundle first; after installing, start the service with:",
     "bridgeHintStartFailed": "The console tried to start the VR bridge but it failed. Retry it, then read the bridge logs:",
@@ -61,7 +63,6 @@
     "gripperEffectorDown": "The bridge effector process is {{status}} (it forwards trigger edges to the gripper service). Check the bridge log.",
     "gripperServiceDown": "Gripper service {{remote}} is not reachable: {{reason}}.",
     "gripperNoReason": "no response",
-    "gripperServiceConnected": "Gripper service connected ({{device}}).",
     "gripperServiceWaiting": "Waiting for gripper status from the bridge (the status service starts with Teleop).",
     "gripperControlledByHeadset": "Open/close is driven by the headset trigger (press to close / release to open).",
     "detailOpen": "Link details",
@@ -78,8 +79,8 @@
     },
     "gripper": "Gripper",
     "colMotor": "Motor",
-    "colNow": "Now",
-    "colPeak": "Session peak",
+    "colNow": "Torque (N·m)",
+    "colPeak": "Peak (N·m)",
     "tempMos": "MOS",
     "tempCoil": "coil"
   },
@@ -291,8 +292,8 @@
     "title": "Gripper",
     "serviceLabel": "Gripper service",
     "notConfiguredBadge": "Not configured",
-    "connectedBadge": "Connected",
-    "downBadge": "Disconnected",
+    "connectedBadge": "Ready",
+    "downBadge": "No response",
     "waitingBadge": "Starting",
     "start": "Start gripper service",
     "retry": "Retry start",
@@ -301,6 +302,11 @@
     "enabled": "enabled",
     "notEnabled": "not enabled",
     "waitingBridge": "Waiting for the VR bridge.",
-    "notManaged": "This bridge does not supervise the local gripper service."
+    "notManaged": "This bridge does not supervise the local gripper service.",
+    "deviceLine": "Device {{device}}"
+  },
+  "jointStatus": {
+    "title": "Joint status",
+    "angle": "Angle (°)"
   }
 }

@@ -3,36 +3,29 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
 
 /**
- * VR 页的顶栏只放页面别处说不了的那一件事：上位机正在驱动机械臂。
+ * VR 页顶栏只放整页层面的状态：VR 链路总体状态、当前控制方、链路配置与时钟。
  *
- * 所以这里既钉"有什么"（在动会亮），也钉"没有什么"——控制页那几个控制、桥的在线状态
- * 与版本（那些归下面链路卡说，说两遍会让人怀疑它们不是一个意思），以及**桥地址输入框**
- * （2026-10-15 起页面不再自己连桥：地址归 daemon 那台机器的配置，操作员没有可填的东西）。
+ * 它不显示上位机串口链路的连接状态 / 端口 / 固件 —— VR 遥操时串口归桥的跟随服务，
+ * 那条链路不是这一页的控制路径，显示它既误导又会和页面状态重复。
  */
 afterEach(cleanup)
 
 const mocks = vi.hoisted(() => ({
-  pathname: { current: '/vr' as string },
   status: { current: 'disconnected' as string },
   conn: { current: null as Record<string, unknown> | null },
   motionBusy: { current: false },
-  lastError: { current: null as string | null },
-  armConflict: { current: null as Record<string, unknown> | null },
   robotState: { current: null as string | null },
+  snapshot: { current: null as Record<string, unknown> | null },
 }))
-
-vi.mock('react-router-dom', () => ({ useLocation: () => ({ pathname: mocks.pathname.current }) }))
 
 vi.mock('@/lib/arm', () => ({
   useArmConnection: () => ({
     status: mocks.status.current,
     conn: mocks.conn.current,
     motionBusy: mocks.motionBusy.current,
-    lastError: mocks.lastError.current,
+    lastError: null,
   }),
-  useArmConflict: () => mocks.armConflict.current,
-  useArmPorts: () => ({ ports: [], loading: false, error: null, reload: vi.fn() }),
-  useArmState: () => null,
+  useArmConflict: () => null,
   armClient: {
     subscribeState: () => () => {},
     get state() {
@@ -41,84 +34,112 @@ vi.mock('@/lib/arm', () => ({
   },
 }))
 
+vi.mock('@/features/vr/vrLink', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/features/vr/vrLink')>()
+  return {
+    ...actual,
+    vrLink: {
+      subscribe: () => () => {},
+      get snapshot() {
+        return mocks.snapshot.current ?? actual.emptyBridgeFields()
+      },
+    },
+  }
+})
+
+const { emptyBridgeFields } = await import('@/features/vr/vrLink')
 const { VrTopBar } = await import('./VrTopBar')
 
-const activityChip = () => screen.queryByTestId('vr-topbar-console-activity')
+function setVr(over: Partial<ReturnType<typeof emptyBridgeFields>> = {}) {
+  mocks.snapshot.current = { ...emptyBridgeFields(), ...over }
+}
 
 beforeEach(async () => {
-  mocks.pathname.current = '/vr'
   mocks.status.current = 'disconnected'
   mocks.conn.current = null
   mocks.motionBusy.current = false
-  mocks.lastError.current = null
-  mocks.armConflict.current = null
   mocks.robotState.current = null
+  setVr()
   await i18n.changeLanguage('zh')
 })
 
 describe('VR 页顶栏', () => {
-  it('写的是 VR 页的标题，控制页那几个控制一个都不在', () => {
-    render(<VrTopBar />)
-
-    expect(screen.getByText('VR 遥操控制台')).toBeTruthy()
-    // 串口下拉、连接、断开：这些是"本控制台驱动哪台设备"，与 VR 链路无关
-    expect(document.getElementById('topbar-port')).toBeNull()
-    expect(document.getElementById('topbar-connect-btn')).toBeNull()
-    expect(document.getElementById('topbar-disconnect-btn')).toBeNull()
-    // 顶栏上**只有一颗**按钮：链路配置（`VrConfigDialog`，点开是表单）。它不依赖桥在不在，
-    // 所以这一页的顶栏恒有且仅有它。地址仍然不填（归 daemon），动作按钮仍然在控制卡上
-    // —— 这一条守的就是那两件事。
-    const buttons = screen.queryAllByRole('button')
-    expect(buttons).toHaveLength(1)
-    expect(buttons[0]?.getAttribute('data-testid')).toBe('vr-topbar-config')
-  })
-
-  it('桥地址不再是个输入项（页面不自己连桥）', () => {
-    render(<VrTopBar />)
-
-    expect(screen.queryByLabelText('桥地址')).toBeNull()
-    expect(screen.queryByText('应用')).toBeNull()
-  })
-
-  it('桥的在线状态与版本不在这里说（那是链路卡的事）', () => {
-    render(<VrTopBar />)
-
-    // 链路卡的说法（跟随中 / 兜底持位 / 已连接 · 待机…）不在顶栏出现
-    for (const word of ['跟随中', '兜底持位', '已连接 · 待机', '已连接 · 持位']) {
-      expect(screen.queryByText(word)).toBeNull()
-    }
-    expect(screen.queryByText(/^v\d/)).toBeNull()
-  })
-
-  it('左上角只读显示上位机链路的连接信息（与控制页共用），但没有连接控制', () => {
+  it('写的是 VR 页的标题；不显示上位机串口连接状态与端口/固件', () => {
     mocks.status.current = 'connected'
     mocks.conn.current = { port: '/dev/ttyACM0', firmware: '1.2.3' }
     render(<VrTopBar />)
 
-    expect(document.getElementById('topbar-connection-status')?.textContent).toBe('已连接')
-    expect(document.getElementById('topbar-port-firmware')?.textContent).toBe('/dev/ttyACM0 · 1.2.3')
-    // 串口选择、连接/断开仍然只在控制页
+    expect(screen.getByText('VR 遥操控制台')).toBeTruthy()
+    expect(screen.getByTestId('vr-topbar-status')).toBeTruthy()
+    expect(screen.getByTestId('vr-topbar-owner')).toBeTruthy()
+    // 控制页那一套串口连接信息不在 VR 顶栏出现
+    expect(document.getElementById('topbar-connection-status')).toBeNull()
+    expect(document.getElementById('topbar-port-firmware')).toBeNull()
     expect(document.getElementById('topbar-port')).toBeNull()
     expect(document.getElementById('topbar-connect-btn')).toBeNull()
     expect(document.getElementById('topbar-disconnect-btn')).toBeNull()
+    expect(screen.queryByText('已连接')).toBeNull()
+    // 顶栏上只有一颗按钮：链路配置；时钟与控制页共用
+    const buttons = screen.queryAllByRole('button')
+    expect(buttons).toHaveLength(1)
+    expect(buttons[0]?.getAttribute('data-testid')).toBe('vr-topbar-config')
+    expect(screen.getByTestId('topbar-clock')).toBeTruthy()
   })
 
-  it('上位机闲着的时候不挂任何标签', () => {
-    mocks.status.current = 'connected'
-    mocks.conn.current = { port: '/dev/ttyACM0' }
+  it('桥连不上：状态报"桥未连接"，控制方为无', () => {
     render(<VrTopBar />)
 
-    expect(activityChip()).toBeNull()
+    expect(screen.getByTestId('vr-topbar-status').textContent).toContain('桥未连接')
+    expect(screen.getByTestId('vr-topbar-owner').textContent).toContain('无')
+    expect(screen.queryByLabelText('桥地址')).toBeNull()
+    expect(screen.queryByText('应用')).toBeNull()
   })
 
-  it('上位机在动的时候才亮一颗，且写明是谁在动', () => {
-    mocks.status.current = 'connected'
-    mocks.conn.current = { port: '/dev/ttyACM0' }
-    mocks.robotState.current = 'moving'
+  it('桥在线但头显离线：状态报"头显未连接"', () => {
+    setVr({ bridgeOnline: true, headsetOnline: false, linkState: 'idle' })
     render(<VrTopBar />)
 
-    expect(activityChip()?.textContent).toBe('上位机在动')
-    // 悬停里说明具体在干什么（复用控制卡那套文案）
-    expect(activityChip()?.getAttribute('title')).toBe('正在执行运动指令')
+    expect(screen.getByTestId('vr-topbar-status').textContent).toContain('头显未连接')
+  })
+
+  it('跟随中：状态报"跟随中"，控制方是 VR 头显', () => {
+    setVr({
+      bridgeOnline: true, headsetOnline: true, linkState: 'following',
+      following: true, owner: 'vr',
+    })
+    render(<VrTopBar />)
+
+    expect(screen.getByTestId('vr-topbar-status').textContent).toContain('跟随中')
+    expect(screen.getByTestId('vr-topbar-owner').textContent).toContain('VR 头显')
+  })
+
+  it('兜底持位优先于"头显未连接"', () => {
+    setVr({
+      bridgeOnline: true, headsetOnline: false, linkState: 'fallback',
+      fallbackActive: true, owner: 'vr',
+    })
+    render(<VrTopBar />)
+
+    expect(screen.getByTestId('vr-topbar-status').textContent).toContain('兜底持位')
+  })
+
+  it('上位机正在驱动机械臂时控制方是上位机；两条链路同时在控时报冲突', () => {
+    mocks.status.current = 'connected'
+    mocks.conn.current = { port: '/dev/ttyACM0' }
+    mocks.motionBusy.current = true
+    setVr({ bridgeOnline: true, headsetOnline: true, linkState: 'idle' })
+    const { cleanup: c1 } = { cleanup }
+    render(<VrTopBar />)
+    expect(screen.getByTestId('vr-topbar-owner').textContent).toContain('上位机')
+    c1()
+
+    mocks.motionBusy.current = false
+    mocks.robotState.current = 'zero_gravity'
+    setVr({
+      bridgeOnline: true, headsetOnline: true, linkState: 'following',
+      following: true, owner: 'vr',
+    })
+    render(<VrTopBar />)
+    expect(screen.getByTestId('vr-topbar-owner').textContent).toContain('两条链路同时在控')
   })
 })

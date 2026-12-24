@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react'
-import { ROW_OVERFLOW, SCROLL_COLUMN, SIDE_COL_WIDE } from '../../lib/responsive'
+import { ROW_OVERFLOW, SCROLL_COLUMN } from '../../lib/responsive'
 import { useVrLink } from './useVrLink'
 import { useArmLoads } from './useArmLoads'
 import { useArmManifest } from './useArmManifest'
@@ -7,42 +7,31 @@ import { VrArmManifestPanel } from './VrArmManifestPanel'
 import { VrControlPanel } from './VrControlPanel'
 import { VrGripperPanel } from './VrGripperPanel'
 import { VrLinkSummary } from './VrLinkSummary'
-import { VrMotorLoadPanel } from './VrMotorLoadPanel'
-import { VrPosePanel } from './VrPosePanel'
+import { VrJointStatusPanel } from './VrJointStatusPanel'
 import { VrPreviewPanel } from './VrPreviewPanel'
 import { VrStopButton } from './VrStopButton'
 
 /**
- * 三列职责与控制页（`SoloConsole`）一一对应：
+ * 三列，按职责分工：
  *
- *   左列 = 状态（看）：3D 预览、VR 链路概要、关节角、电机负载
- *   中列 = 操作（控）：开始 / 停止与归属告警、臂映射
- *   右列 = 任务（停 / 末端）：通栏急停（与控制页 STOP 同位）、夹爪
+ *   左列 = 状态（看）：VR 链路概要、关节状态（关节角 + 电机负载小表）
+ *   中列 = 3D 预览（只此一张，占满整列）
+ *   右列 = 操作（控）：通栏急停（与控制页 STOP 同位）、遥操控制、夹爪、臂映射
  *
- * 完整链路诊断（指标、进程、事件）收进「链路详情」弹窗，不占操作台的主视线。
+ * 完整链路诊断（指标、进程、事件）收进「链路详情」弹窗。
  */
-const ROW: CSSProperties = {
+const GRID: CSSProperties = {
   flex: 1,
-  display: 'flex',
+  display: 'grid',
+  gridTemplateColumns: 'minmax(19rem, 0.95fr) minmax(24rem, 1.38fr) minmax(20.5rem, 1fr)',
+  gridTemplateRows: 'minmax(0, 1fr)',
   gap: '0.875rem',
   padding: '0.875rem',
   minHeight: '0rem',
   ...ROW_OVERFLOW,
 }
 
-const MIDDLE: CSSProperties = {
-  ...SCROLL_COLUMN,
-  flex: '1 1 24rem',
-  minWidth: '21rem',
-  gap: '0.75rem',
-}
-
-const RIGHT: CSSProperties = {
-  ...SCROLL_COLUMN,
-  flex: '0 1 clamp(20.5rem, 25vw, 28rem)',
-  minWidth: '20.5rem',
-  gap: '0.75rem',
-}
+const CELL: CSSProperties = { ...SCROLL_COLUMN, gap: '0.75rem' }
 
 /**
  * VR 遥操控制台。
@@ -59,25 +48,24 @@ export function VrConsole() {
   const manifest = useArmManifest()
 
   return (
-    <div style={ROW}>
-      {/* 左列：状态 —— 3D 预览占主导，下面依次是链路、关节角、电机负载 */}
-      <div style={{ ...SCROLL_COLUMN, ...SIDE_COL_WIDE, gap: '0.75rem' }}>
-        <VrPreviewPanel armSource={vm.bridgeOnline ? vm.armSource : null} arms={vm.arms} />
+    <div style={GRID}>
+      {/* 左列：状态（只读） */}
+      <div style={{ ...CELL, gridColumn: '1', gridRow: '1' }}>
         <VrLinkSummary vm={vm} />
-        <VrPosePanel arms={vm.arms} />
-        <VrMotorLoadPanel arms={loads.arms} rated={loads.rated} />
+        <VrJointStatusPanel arms={loads.arms} rated={loads.rated} />
       </div>
 
-      {/* 中列：操作。起停 / 归属与接线确认（臂映射） */}
-      <div style={MIDDLE}>
-        <VrControlPanel vm={vm} />
-        <VrArmManifestPanel v={manifest} />
+      {/* 中列：3D 预览只此一张，占满整列 */}
+      <div style={{ ...CELL, gridColumn: '2', gridRow: '1' }}>
+        <VrPreviewPanel armSource={vm.bridgeOnline ? vm.armSource : null} arms={vm.arms} />
       </div>
 
-      {/* 右列：急停常驻顶部，下面是夹爪（服务状态 + 失败重试） */}
-      <div style={RIGHT}>
+      {/* 右列：操作 —— 急停常驻顶部，下面依次是遥操控制、夹爪、臂映射 */}
+      <div style={{ ...CELL, gridColumn: '3', gridRow: '1' }}>
         <VrStopButton vm={vm} />
+        <VrControlPanel vm={vm} />
         <VrGripperPanel vm={vm} />
+        <VrArmManifestPanel v={manifest} />
       </div>
     </div>
   )

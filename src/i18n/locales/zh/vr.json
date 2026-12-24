@@ -4,13 +4,15 @@
     "addressLabel": "桥地址",
     "addressApply": "应用",
     "addressPlaceholder": "ws://192.168.31.139:8765/ws/status",
-    "consoleBusy": "上位机在动"
+    "consoleBusy": "上位机在动",
+    "bridgeOffline": "桥未连接",
+    "headsetOffline": "头显未连接"
   },
   "link": {
     "title": "VR 链路",
-    "stateReady": "已连接 · 待机",
+    "stateReady": "待机",
     "stateFollowing": "跟随中",
-    "stateLatched": "已连接 · 持位",
+    "stateLatched": "持位",
     "stateFallback": "兜底持位",
     "headsetName": "VR 头显",
     "bridgeName": "桥接服务",
@@ -29,8 +31,8 @@
     "statForwardCost": "桥转发耗时",
     "statDropped": "丢弃",
     "statBlocked": "拦截",
-    "diagOn": "已连接",
-    "diagOff": "未连接",
+    "diagOn": "在线",
+    "diagOff": "离线",
     "bridgeHintTitle": "VR 桥不在线",
     "bridgeHintNotInstalled": "本机没找到 litearm-vr-bridge。请先安装最新的 litearm-vr bundle；安装后用下面的命令启动服务：",
     "bridgeHintStartFailed": "本程序尝试启动 VR 桥但失败了。重试后看桥日志：",
@@ -61,7 +63,6 @@
     "gripperEffectorDown": "桥的末端进程状态为 {{status}}（它把扳机边沿转给夹爪服务）；请查桥日志。",
     "gripperServiceDown": "夹爪服务 {{remote}} 不可达：{{reason}}。",
     "gripperNoReason": "无响应",
-    "gripperServiceConnected": "夹爪服务已连接（{{device}}）。",
     "gripperServiceWaiting": "等待桥上报夹爪状态（开始遥操后由桥拉起汇总服务）。",
     "gripperControlledByHeadset": "夹爪开合由头显扳机控制（按下闭合 / 松开张开）。",
     "detailOpen": "链路详情",
@@ -78,8 +79,8 @@
     },
     "gripper": "夹爪",
     "colMotor": "电机",
-    "colNow": "当前",
-    "colPeak": "本次峰值",
+    "colNow": "当前力矩 (N·m)",
+    "colPeak": "本次峰值 (N·m)",
     "tempMos": "MOS",
     "tempCoil": "线圈"
   },
@@ -291,8 +292,8 @@
     "title": "夹爪",
     "serviceLabel": "夹爪服务",
     "notConfiguredBadge": "未配置",
-    "connectedBadge": "已连接",
-    "downBadge": "未连接",
+    "connectedBadge": "已就绪",
+    "downBadge": "未响应",
     "waitingBadge": "启动中",
     "start": "启动夹爪服务",
     "retry": "重试启动",
@@ -301,6 +302,11 @@
     "enabled": "已使能",
     "notEnabled": "未使能",
     "waitingBridge": "等待 VR 桥上线。",
-    "notManaged": "当前桥未托管本机夹爪服务（夹爪服务由桥随遥操拉起）。"
+    "notManaged": "当前桥未托管本机夹爪服务（夹爪服务由桥随遥操拉起）。",
+    "deviceLine": "设备 {{device}}"
+  },
+  "jointStatus": {
+    "title": "关节状态",
+    "angle": "关节角 (°)"
   }
 }

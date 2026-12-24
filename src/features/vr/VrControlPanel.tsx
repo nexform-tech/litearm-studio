@@ -38,26 +38,9 @@ export function VrControlPanel({ vm }: { vm: VrLinkView }) {
   const sessionActive = sessionStarted || (vm.linkEnabled && vm.following)
   // 桥在线、头显在线、遥操却还没开始：把这件事说出来，别让操作员对着灰按钮猜。
   const notStarted = !unavailable && !offline && !sessionStarted && !blocked && !heldByOther
-  const ownerLabel = t(`control.owner_${ownership.owner}`)
-  const ownerColor =
-    ownership.owner === 'vr'
-      ? 'var(--ok)'
-      : ownership.owner === 'console'
-        ? 'var(--warn)'
-        : ownership.owner === 'conflict'
-          ? 'var(--danger)'
-          : 'var(--ink-subtle)'
   return (
     <Card className="flex-none gap-3 rounded-[0.875rem] px-3.5 py-3.5">
-      <div className="flex items-center justify-between gap-2">
-        <div className="text-[0.90625rem] font-semibold text-foreground">{t('control.title')}</div>
-        <div className="flex items-center gap-1.5 text-[0.6875rem] text-muted-foreground">
-          {t('control.ownerLabel')}
-          <span className="font-semibold" style={{ color: ownerColor }}>
-            {ownerLabel}
-          </span>
-        </div>
-      </div>
+      <div className="text-[0.90625rem] font-semibold text-foreground">{t('control.title')}</div>
 
       {/* 设备所有权：机械臂被手动/升级/遥操占用或上次异常释放时, 只有显式「接管」才交棒 */}
       {heldByOther ? (
