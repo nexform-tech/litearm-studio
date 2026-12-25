@@ -318,6 +318,22 @@ def build_gripper_session(args: argparse.Namespace):
         return None
 
 
+def build_handeye_session():
+    """Build the offline hand-eye calibration session, or ``None`` without the library."""
+    try:
+        from .handeye import HandeyeSession
+
+        return HandeyeSession()
+    except ImportError:
+        logging.getLogger("litearm_studio_daemon").warning(
+            "没有手眼标定库 (handeye_studio)，本次不提供标定页；见 daemon/README 的「依赖」一节")
+        return None
+    except Exception:  # noqa: BLE001 - keep the daemon up without calibration
+        logging.getLogger("litearm_studio_daemon").warning(
+            "无法加载手眼标定模块；本次不提供标定页", exc_info=True)
+        return None
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     # ⚠ 这两件必须最先做, 且排在 `obs.configure` / `logging.basicConfig` **之前**:
     # 打出来的 Windows 产物是 GUI 子系统的 exe (见 `packaging/build.py` 的
@@ -392,7 +408,8 @@ def main(argv: Optional[List[str]] = None) -> int:
                           activation_url=args.activation_url)
         gripper = build_gripper_session(args)
         vr_session = build_vr_session(args)
-        asyncio.run(serve(session, gripper=gripper, host=args.host,
+        handeye = build_handeye_session()
+        asyncio.run(serve(session, gripper=gripper, handeye=handeye, host=args.host,
                           http_port=args.http_port, ui_dir=args.ui_dir,
                           open_browser=not args.no_open,
                           allow_origins=args.allow_origin,

@@ -15,5 +15,7 @@
   "vr": "VR",
   "vrTitle": "VR 遥操控制台",
   "tuning": "调参",
-  "tuningTitle": "参数调参"
+  "tuningTitle": "参数调参",
+  "handeye": "标定",
+  "handeyeTitle": "手眼标定"
 }
