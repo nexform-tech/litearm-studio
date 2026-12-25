@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import time
 from argparse import Namespace
@@ -315,6 +316,45 @@ def test_real_switch_waits_for_the_bridge_restart(fake: FakeVrSession) -> None:
     # 退回默认（清掉覆盖层）后同样回到生效值
     fake.execute("vr.reset_config", {"paths": ["machine.real"]})
     assert fake.snapshots()["armA"]["bridge"]["real"] is True
+
+
+def test_home_pose_config_saves_per_mount_and_shows_in_the_snapshot(
+        fake: FakeVrSession) -> None:
+    teleop = fake.snapshots()["armA"]["teleop"]
+    assert teleop["mount"] == "dual_side"
+    assert teleop["home_key"] == "q_home"
+    assert teleop["home_pose_source"] == "default"
+    upright_before = list(teleop["single_q_home"])
+    pose = [0.2] * 7
+    receipt = fake.execute("vr.set_config",
+                           {"config": {"teleop": {"q_home": json.dumps(pose)}}})
+    assert receipt["ok"] is True
+    assert receipt["result"]["applied"] == ["teleop.q_home"]
+    assert wait_until(
+        lambda: fake.snapshots()["armA"]["teleop"]["home_pose_source"] == "override")
+    teleop = fake.snapshots()["armA"]["teleop"]
+    assert teleop["home_pose"] == pose
+    # 两套 home 分开存：改侧装不影响正装
+    assert teleop["single_q_home"] == upright_before
+
+    bad = fake.execute("vr.set_config",
+                       {"config": {"teleop": {"q_home": [0.1, 0.2]}}})
+    assert bad["ok"] is False and bad["code"] == "BadRequest"
+
+
+def test_gripper_tcp_offset_config_saves_and_shows_in_the_snapshot(
+        fake: FakeVrSession) -> None:
+    receipt = fake.execute("vr.set_config",
+                           {"config": {"effector": {"gripper_tcp_offset": "[0.01, 0.02, 0.03]"}}})
+    assert receipt["ok"] is True
+    assert receipt["result"]["applied"] == ["effector.gripper_tcp_offset"]
+    assert wait_until(
+        lambda: fake.snapshots()["armA"]["effector"]["tcp_offset_source"] == "override")
+    effector = fake.snapshots()["armA"]["effector"]
+    assert effector["tcp_offset"] == [0.01, 0.02, 0.03]
+    bad = fake.execute("vr.set_config",
+                       {"config": {"effector": {"gripper_tcp_offset": [0.1, 0.2]}}})
+    assert bad["ok"] is False and bad["code"] == "BadRequest"
 
 
 # ── 那张红字：桥认的口与真机回的口不符 ──────────────────────────────────────

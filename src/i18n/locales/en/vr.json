@@ -211,7 +211,10 @@
       "safety.fallback_enabled": "Automatic fallback hold",
       "safety.frame_warn_ms": "Frame warning threshold (ms)",
       "safety.frame_fallback_ms": "Fallback hold threshold (ms)",
-      "upstream.manage": "Managed processes"
+      "upstream.manage": "Managed processes",
+      "effector.gripper_tcp_offset": "Gripper TCP offset (x / y / z, metres)",
+      "teleop.q_home": "Home pose · side mount (q_home)",
+      "teleop.single_q_home": "Home pose · upright mount (single_q_home)"
     },
     "bool": {
       "machine.real": [
@@ -263,8 +266,17 @@
       "safety": "Safety",
       "teleop": "Teleop home",
       "arms.A": "Left arm",
-      "arms.B": "Right arm"
-    }
+      "arms.B": "Right arm",
+      "effector": "Gripper effector"
+    },
+    "tcpHint": "x / y / z in the flange frame (metres); applied immediately on save",
+    "tcpInvalid": "TCP offset needs three finite numbers (metres)",
+    "homeHint": "J1–J7 angles (degrees); applied immediately on save, no bridge restart",
+    "homeHintActive": "J1–J7 angles (degrees); saving hot-applies to the running teleop (current mount: {{mount}})",
+    "homeHintInactive": "J1–J7 angles (degrees); this is not the running mount ({{key}}); saving applies after switching machine.mount and restarting the bridge",
+    "homeInvalid": "Home pose needs seven finite numbers (degrees)",
+    "homePendingMount": "machine.mount has a pending change ({{current}} → {{pending}}): this home applies to the running {{current}} mount; after the restart {{pending}} uses its own home.",
+    "homeOutOfLimits": "Joint {{joint}} angle {{value}}° is outside the soft limits [{{min}}°, {{max}}°]"
   },
   "processes": {
     "title": "Bridge processes",

@@ -188,6 +188,19 @@ export type VrLinkSnapshot = {
   /** vr_grip 报的夹爪使能态；null = 还没收到过 */
   gripperServiceEnabled: boolean | null
 
+  // ── 遥操参数（桥快照的 effector.tcp_offset 与 teleop 段；旧桥没有 → 空态）──
+  /** 当前运行构型（single_side / single_upright / dual_side / dual_upright）；空串 = 旧桥没报 */
+  teleopMount: string
+  /** machine.mount 待重启的新构型；null = 没有待重启更改 */
+  teleopPendingMount: string | null
+  /** 当前构型的 home 键名（q_home / single_q_home）；空串 = 旧桥没报 */
+  teleopHomeKey: string
+  /** 当前生效的 TCP 偏置（m）；null = 旧桥没报 */
+  teleopTcpOffset: number[] | null
+  /** 侧装 / 正装当前生效的 A 键回零 home 位姿（rad）；null = 旧桥没报 */
+  teleopQHome: number[] | null
+  teleopSingleQHome: number[] | null
+
   // ── 归属 ──
   /** 谁在控臂：vr / console / none（DESIGN 6.5） */
   owner: string
@@ -350,6 +363,29 @@ export type VrBridgeSnapshot = {
     status?: string
     /** 本机夹爪服务（gripper_server）是否由桥托管 */
     gripper_managed?: boolean
+    /** 当前生效的 TCP 偏置 [x, y, z]（米）及来源（runtime / override / env / yaml / default） */
+    tcp_offset?: number[]
+    tcp_offset_source?: string
+    /** 夹爪专用 TCP 偏置（未设置时为 null） */
+    gripper_tcp_offset?: number[] | null
+  }
+  /**
+   * 遥操参数（litearm-vr#72 起）：当前构型、A 键回零 home 位姿与两套 home 的最新值。
+   * 旧桥不发这一段 —— 页面按缺省处理，不假装有值。
+   */
+  teleop?: {
+    mount?: string
+    pending_mount?: string | null
+    home_key?: string
+    home_setting?: string
+    home_pose?: number[]
+    home_pose_source?: string
+    home_pose_default?: number[]
+    q_home?: number[]
+    q_home_source?: string
+    single_q_home?: number[]
+    single_q_home_source?: string
+    tcp_offset?: number[]
   }
   /** 会话关节遥测自动录制（`up.sh --record` / `teleop.start record=true`）的状态。 */
   recording?: {

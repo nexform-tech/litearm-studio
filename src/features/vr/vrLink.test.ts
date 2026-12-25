@@ -528,6 +528,40 @@ describe('vrLink · 逐臂视图', () => {
   })
 })
 
+describe('mapBridgeSnapshot · 遥操参数 (#345)', () => {
+  it('映射 TCP 生效值与侧装/正装两套 home 位姿；旧桥缺字段时为空态', () => {
+    const side = [0, 0.5, 0, -1.7, 0, 0, 0]
+    const upright = [0.1, 0, 0, -2, 0, 0, 0]
+    const fields = mapBridgeSnapshot({
+      ...SNAP_FOLLOWING,
+      effector: { ...SNAP_FOLLOWING.effector, tcp_offset: [0.01, 0.02, 0.03],
+                  tcp_offset_source: 'override' },
+      teleop: {
+        mount: 'dual_side',
+        pending_mount: 'dual_upright',
+        home_key: 'q_home',
+        home_pose: side,
+        q_home: side,
+        single_q_home: upright,
+      },
+    })
+    expect(fields.teleopTcpOffset).toEqual([0.01, 0.02, 0.03])
+    expect(fields.teleopMount).toBe('dual_side')
+    expect(fields.teleopPendingMount).toBe('dual_upright')
+    expect(fields.teleopHomeKey).toBe('q_home')
+    expect(fields.teleopQHome).toEqual(side)
+    expect(fields.teleopSingleQHome).toEqual(upright)
+
+    // 旧桥：没有 teleop 段与 tcp_offset → 不编造数值
+    const old = mapBridgeSnapshot(SNAP_FOLLOWING)
+    expect(old.teleopTcpOffset).toBeNull()
+    expect(old.teleopQHome).toBeNull()
+    expect(old.teleopSingleQHome).toBeNull()
+    expect(old.teleopMount).toBe('')
+    expect(old.teleopPendingMount).toBeNull()
+  })
+})
+
 describe('vrLink · 遥操开关', () => {
   it('开始遥操带上 viewer=none：Studio 自己就是那个视图，桥别再弹窗口', () => {
     fake.state.actions.length = 0

@@ -42,6 +42,7 @@ VR 是第三条设备通道，同样要能被 `--fake` 覆盖。否则**臂映�
 """
 from __future__ import annotations
 
+import json
 import math
 import threading
 import time
@@ -116,6 +117,12 @@ FAKE_CONFIG: tuple[dict[str, Any], ...] = (
                   doc="灵巧手开关（经远端 hand_server）"),
     _config_entry("machine.gripper", "bool", "restart", True,
                   doc="夹爪开关（经远端 gripper_server；CAN 口在臂映射卡里改）"),
+    _config_entry("effector.gripper_tcp_offset", "text", "live", "",
+                  doc="夹爪法兰系 TCP 偏置 [x, y, z]（米）；留空 = 回落默认"),
+    _config_entry("teleop.q_home", "text", "live", "",
+                  doc="侧装七关节 A 键回零 home 位姿（弧度）；保存立即生效，无需重启桥"),
+    _config_entry("teleop.single_q_home", "text", "live", "",
+                  doc="正装七关节 A 键回零 home 位姿（弧度）；保存立即生效，无需重启桥"),
     _config_entry("follow.mode", "enum", "restart", "stm32", values=("stm32", "sdk"),
                   doc="stm32 = 串口 + 固件控制律；sdk = CAN + 主机控制律"),
     _config_entry("follow.ctrl_mode", "text", "restart", "jf",
@@ -153,6 +160,15 @@ FAKE_CONFIG: tuple[dict[str, Any], ...] = (
 #: 臂清单里那份"这台机器认哪几条臂"的顺序（照身份排序，与 `conn_info().arms` 一致）。
 _ARM_IDS: tuple[str, ...] = tuple(arm for arm, _ in FAKE_ARMS)
 _SIDES: dict[str, str] = dict(FAKE_ARMS)
+
+#: 假件的运行构型与两套 home 出厂默认（照桥的 DEFAULT_Q_HOME / DEFAULT_SINGLE_Q_HOME 抄）。
+_FAKE_MOUNT = "dual_side"
+_FAKE_Q_HOME: tuple[float, ...] = (-1.5708, 0.6, 0.0, -1.7, 0.0, 0.0, 0.0)
+_FAKE_SINGLE_Q_HOME: tuple[float, ...] = (0.0, -0.5, 0.0, -2.1, 0.0, 0.0, 0.0)
+
+
+def _home_key_for_mount(mount: str) -> str:
+    return "single_q_home" if mount in ("single_upright", "dual_upright") else "q_home"
 
 #: 就地持位时的关节角（rad，7 轴）。照 `__fixtures__/armStatus.ts` 里那份真抓的抄。
 _HOLD_Q: tuple[float, ...] = (0.0, -0.07, -0.09, -1.7, -1.46, -0.03, -0.79)
@@ -218,7 +234,47 @@ def _coerce_config(spec: dict[str, Any], value: Any) -> tuple[Any, Optional[str]
             if text.lower() == option.lower():
                 return option, None
         return None, f"{spec['path']} 只认 {' / '.join(spec['values'])}，拿到 {value!r}"
+    if spec["path"] in ("teleop.q_home", "teleop.single_q_home",
+                        "effector.gripper_tcp_offset"):
+        length = 3 if spec["path"] == "effector.gripper_tcp_offset" else 7
+        numbers, error = _parse_float_vector(spec["path"], value, length)
+        if error is not None:
+            return None, error
+        return ("" if not numbers else json.dumps(numbers)), None
     return str(value), None
+
+
+def _parse_float_vector(path: str, value: Any,
+                        length: int) -> tuple[list[float], Optional[str]]:
+    """照桥的 `settings._parse_float_vector` 解析定长数值列表；空值 = 清空覆盖。"""
+    if value is None:
+        return [], None
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return [], None
+        try:
+            raw: Any = json.loads(text)
+        except ValueError:
+            raw = [part for part in text.replace(",", " ").split() if part]
+    else:
+        raw = value
+    if not isinstance(raw, (list, tuple)):
+        return [], f"{path} 得是 {length} 个数字，拿到 {value!r}"
+    numbers: list[float] = []
+    for item in raw:
+        if isinstance(item, bool):
+            return [], f"{path} 得是 {length} 个数字，拿到 {value!r}"
+        try:
+            num = float(item)
+        except (TypeError, ValueError):
+            return [], f"{path} 得是 {length} 个数字，拿到 {value!r}"
+        if not math.isfinite(num):
+            return [], f"{path} 不能包含 NaN / inf"
+        numbers.append(0.0 if num == 0.0 else num)
+    if len(numbers) != length:
+        return [], f"{path} 需要 {length} 个数字，拿到 {len(numbers)} 个"
+    return numbers, None
 
 
 class FakeVrSession:
@@ -553,6 +609,53 @@ class FakeVrSession:
             "config": self._config_entries(),
         })
 
+    def _home_setting_locked(self, key: str) -> tuple[list[float], str]:
+        """某个 home 键（q_home / single_q_home）的当前生效值（rad）与来源。"""
+        path = f"teleop.{key}"
+        raw = self._config_value(path)
+        if raw:
+            numbers, _ = _parse_float_vector(path, raw, 7)
+            if numbers:
+                return numbers, "override"
+        default = _FAKE_Q_HOME if key == "q_home" else _FAKE_SINGLE_Q_HOME
+        return list(default), "default"
+
+    def _tcp_offset_locked(self) -> tuple[list[float], str]:
+        raw = self._config_value("effector.gripper_tcp_offset")
+        if raw:
+            numbers, _ = _parse_float_vector("effector.gripper_tcp_offset", raw, 3)
+            if numbers:
+                return numbers, "override"
+        return [0.0, 0.0, 0.0], "default"
+
+    def _pending_mount_locked(self) -> Optional[str]:
+        if "machine.mount" not in self._pending:
+            return None
+        pending = self._overrides.get("machine.mount")
+        return None if pending in (None, _FAKE_MOUNT) else str(pending)
+
+    def _teleop_section_locked(self) -> dict[str, Any]:
+        key = _home_key_for_mount(_FAKE_MOUNT)
+        home, home_source = self._home_setting_locked(key)
+        q_home, q_source = self._home_setting_locked("q_home")
+        single, single_source = self._home_setting_locked("single_q_home")
+        tcp, tcp_source = self._tcp_offset_locked()
+        default = _FAKE_Q_HOME if key == "q_home" else _FAKE_SINGLE_Q_HOME
+        return {
+            "mount": _FAKE_MOUNT,
+            "pending_mount": self._pending_mount_locked(),
+            "home_key": key,
+            "home_setting": f"teleop.{key}",
+            "home_pose": home,
+            "home_pose_source": home_source,
+            "home_pose_default": list(default),
+            "q_home": q_home,
+            "q_home_source": q_source,
+            "single_q_home": single,
+            "single_q_home_source": single_source,
+            "tcp_offset": tcp,
+        }
+
     def _start_teleop(self) -> dict[str, Any]:
         with self._lock:
             self._running = True
@@ -817,7 +920,14 @@ class FakeVrSession:
                 "managed": True,
                 "status": "running" if self._effector_running else "stopped",
                 "gripper_managed": True,
+                "tcp_offset": self._tcp_offset_locked()[0],
+                "tcp_offset_source": self._tcp_offset_locked()[1],
+                "gripper_tcp_offset": (
+                    self._tcp_offset_locked()[0]
+                    if self._config_value("effector.gripper_tcp_offset") else None
+                ),
             },
+            "teleop": self._teleop_section_locked(),
             # 会话关节遥测自动录制（`up.sh --record` / `teleop.start record=true`）；
             # 假件不演录制，如实报 disabled。
             "recording": {
