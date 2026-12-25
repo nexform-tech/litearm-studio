@@ -958,13 +958,16 @@ class WindowHandle:
     起来 / 没导出 / 没选上", 不影响机械臂会话。
     """
 
-    def __init__(self, window: Any, *, save_dialog: int, open_dialog: int) -> None:
+    def __init__(self, window: Any, *, save_dialog: int, open_dialog: int,
+                 folder_dialog: int = 0) -> None:
         self._window = window
         #: `webview.FileDialog.SAVE` —— 由 `run_window` 传入, 因为这个模块**不能**在
         #: 顶层 import webview (GUI 是软依赖, 无界面运行的机器上根本没有它)。
         self._save_dialog = save_dialog
         #: `webview.FileDialog.OPEN` —— 同上, 供 `/api/pick-file` 选标定文件。
         self._open_dialog = open_dialog
+        #: `webview.FileDialog.FOLDER` —— 同上, 供 `/api/pick-dir` 选数据集目录。
+        self._folder_dialog = folder_dialog
 
     def raise_window(self) -> None:
         self._window.restore()
@@ -1037,6 +1040,26 @@ class WindowHandle:
 
         return _on_ui_thread(self._window, _ask) or None
 
+    def ask_dir_path(self, initial_dir: Optional[str] = None) -> Optional[str]:
+        """弹原生"选目录"对话框, 返回操作员选定的目录; 取消 (或开不出来) 返回 `None`。
+
+        与 `ask_open_path` 同一套路, 换成 `FileDialog.FOLDER` 且不加文件过滤: 手眼标定
+        导入的是一个数据集目录 (内含 `capture.json` 与图像), 由持有窗口的这一侧去问。
+        """
+        start = Path(initial_dir).expanduser() if initial_dir else None
+        if start is None or not start.is_dir():
+            start = default_export_dir()
+
+        def _ask() -> Optional[str]:
+            chosen = self._window.create_file_dialog(
+                self._folder_dialog, str(start), False)
+            if not chosen:
+                return None
+            first = chosen[0]
+            return str(first) if first else None
+
+        return _on_ui_thread(self._window, _ask) or None
+
 
 def run_window(url: str, *, on_ready: Callable[[Any], None],
                title: str = APP_NAME) -> None:
@@ -1057,7 +1080,8 @@ def run_window(url: str, *, on_ready: Callable[[Any], None],
     if window is None:  # pragma: no cover - 只有后端异常时才会
         raise WindowUnavailable(_unavailable_message("pywebview 没有创建窗口"))
     on_ready(WindowHandle(window, save_dialog=int(webview.FileDialog.SAVE),
-                          open_dialog=int(webview.FileDialog.OPEN)))
+                          open_dialog=int(webview.FileDialog.OPEN),
+                          folder_dialog=int(webview.FileDialog.FOLDER)))
     # ⚠ 必须在 `webview.start()` 之前、窗口对象建好之后做: WebKit 的渲染子进程是在
     # `start()` 里才 spawn 的。只在 GTK 后端做 —— Qt 的 QtWebEngine 就在 `_internal`
     # 里，清掉会让它找不到自己的库。

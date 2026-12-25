@@ -105,8 +105,8 @@ class _FakeWindow:
 class _FakeWebview:
     """足够真的 pywebview —— `run_window` 只用这几个入口。"""
 
-    #: 真 pywebview 里 `FileDialog` 是 `IntEnum`, 这里只用到 `SAVE` 与 `OPEN`。
-    FileDialog = types.SimpleNamespace(SAVE=30, OPEN=20)
+    #: 真 pywebview 里 `FileDialog` 是 `IntEnum`, 这里只用到 `SAVE`、`OPEN` 与 `FOLDER`。
+    FileDialog = types.SimpleNamespace(SAVE=30, OPEN=20, FOLDER=10)
 
     def __init__(self) -> None:
         self.created: dict = {}

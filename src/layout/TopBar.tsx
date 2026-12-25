@@ -22,6 +22,7 @@ export function TopBar() {
 
   const titleMap: Record<string, string> = {
     '/control': t('nav:controlTitle'),
+    '/handeye': t('nav:handeyeTitle'),
     '/log': t('nav:logTitle'),
     '/settings': t('nav:settingsTitle'),
   }
