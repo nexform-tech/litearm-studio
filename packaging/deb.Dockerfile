@@ -89,6 +89,8 @@ RUN /venv/bin/python -m pip install -q \
         pyusb==1.3.1 \
         libusb-package==1.0.30.0 \
         eclipse-zenoh==1.10.2 \
+        numpy==2.2.6 \
+        opencv-contrib-python-headless==4.10.0.84 \
         pywebview==6.2.1 \
         pytest==9.1.1 \
         httpx==0.28.1 \

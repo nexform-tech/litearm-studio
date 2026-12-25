@@ -66,10 +66,12 @@ litearm-python  ──USB CDC (1d50:606f)──>  STM32  ──CAN──>  电�
   `.cache/description/`，再派生出约 6 MiB 的减面预览写入 `public/description/`，
   之后两者都复用。钉版本的方式与离线办法见
   [机器人模型](#机器人模型)。
-- **SDK 与轨迹工具库**（`litearm-python`、`litegrip-python`、`litearm-tool-trajectory`）
+- **SDK 与工具库**（`litearm-python`、`litegrip-python`、`litearm-tool-trajectory`、
+  `litearm-hand-eye-calibration`）
   ——**不在 PyPI 上**：它们以 git submodule 的形式随本仓（`sdk/`）发布，版本由 tag 钉住。
   `make sdk` 一次取回并安装，不需要手工 clone。`litearm-tool-trajectory` 是守护进程的
-  示教轨迹引擎（录制、回放与轨迹模型）。
+  示教轨迹引擎（录制、回放与轨迹模型）；`litearm-hand-eye-calibration` 提供离线手眼
+  标定流程。
 
 - **`litegrip`（LiteGrip 夹爪 SDK）—— 仅 Linux**，就是上面那些 submodule 里的
   `sdk/litegrip-python`，所以 `make sdk` 一次装完就够了 —— 装的正是钉住的那个版本

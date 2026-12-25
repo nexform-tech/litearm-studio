@@ -147,6 +147,25 @@ def test_arm_build_args_refuses_to_package_an_armless_build(monkeypatch):
     assert "make sdk" in str(excinfo.value)
 
 
+def test_handeye_build_args_requires_the_library(monkeypatch):
+    """缺 `handeye_studio` 时判失败 —— 产物一打开标定页就 ModuleNotFoundError。"""
+    _installed(monkeypatch, "litearm", "serial")
+    with pytest.raises(SystemExit) as excinfo:
+        build.handeye_build_args()
+
+    assert "handeye_studio" in str(excinfo.value)
+    assert "make sdk" in str(excinfo.value)
+
+
+def test_handeye_build_args_collects_core_and_excludes_the_qt_ui(monkeypatch):
+    _installed(monkeypatch, "handeye_studio")
+    args = build.handeye_build_args()
+
+    assert "handeye_studio.core" in args
+    assert "handeye_studio.ui" in args
+    assert "--collect-data" in args
+
+
 def test_window_build_args_refuses_to_package_a_windowless_build(monkeypatch):
     """缺 pywebview 时**判失败**, 而不是打出一个开不了窗口的产物。
 

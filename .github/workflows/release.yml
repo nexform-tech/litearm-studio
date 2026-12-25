@@ -208,7 +208,7 @@ jobs:
           echo "PYTHON=$PY" >> "$GITHUB_ENV"
           "$PY" -m pip install --upgrade pip
           # SDK 与轨迹工具库都不在 PyPI 上: 从本仓的 submodule 装 (与 `make sdk` 一致)。
-          "$PY" -m pip install ./sdk/litearm-python ./sdk/litearm-tool-trajectory
+          "$PY" -m pip install ./sdk/litearm-python ./sdk/litearm-tool-trajectory ./sdk/litearm-hand-eye-calibration
           if [ "${{ runner.os }}" = "Linux" ]; then
             "$PY" -m pip install ./sdk/litegrip-python
           fi

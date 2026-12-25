@@ -75,11 +75,12 @@ Trajectory teaching/playback, dexterous-hand panels and per-joint impedance or h
   `.cache/description/` and derive the ~6 MiB decimated preview that ships under
   `public/description/` before they run, then reuse both. See
   [The robot model](#the-robot-model) for the pinning and the offline options.
-- **The SDKs and trajectory tool** (`litearm-python`, `litegrip-python`,
-  `litearm-tool-trajectory`) — not on PyPI: they ship as git submodules under `sdk/`,
-  pinned by tag. `make sdk` fetches and installs them; there is nothing to clone by hand.
-  `litearm-tool-trajectory` is the daemon's taught-trajectory engine (recording, playback
-  and the trajectory model).
+- **The SDKs and tools** (`litearm-python`, `litegrip-python`,
+  `litearm-tool-trajectory`, `litearm-hand-eye-calibration`) — not on PyPI: they ship as
+  git submodules under `sdk/`, pinned by tag. `make sdk` fetches and installs them; there
+  is nothing to clone by hand. `litearm-tool-trajectory` is the daemon's taught-trajectory
+  engine (recording, playback and the trajectory model), and
+  `litearm-hand-eye-calibration` provides the offline hand-eye calibration workflow.
 
 - **`litegrip` (the LiteGrip gripper SDK) — Linux only**, is one of those submodules
   submodules (`sdk/litegrip-python`), so `make sdk` above is the whole installation — including
