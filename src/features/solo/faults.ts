@@ -1,5 +1,6 @@
 import type { GripperConnInfo, GripperState, RobotState } from '@/lib/arm'
 import type { ViewportFaultMarker, ViewportFaultSeverity } from '@/components/robotModel'
+import { describeFirmwareReason, faultReasonByJoint } from './soloUtils'
 
 /** Translate function passed by callers (same shape as i18next's `t`). */
 export type FaultTranslate = (key: string, options?: Record<string, unknown>) => string
@@ -105,7 +106,13 @@ export function collectArmFaults(
     if (Number.isInteger(f.joint) && f.joint >= 1 && f.errCode === 0) severed.add(f.joint)
   }
 
-  const jointNumbers = [...new Set([...errByJoint.keys(), ...severed])].sort((a, b) => a - b)
+  // Firmware per-axis fault reasons (0x51 query, or 1.12.2 status frame): the
+  // localized reason replaces the generic "severed" text when available.
+  const reasonByJoint = faultReasonByJoint(st)
+
+  const jointNumbers = [...new Set([
+    ...errByJoint.keys(), ...severed, ...reasonByJoint.keys(),
+  ])].sort((a, b) => a - b)
   for (const joint of jointNumbers) {
     const targetLabel = `J${joint}`
     const errCode = errByJoint.get(joint)
@@ -124,7 +131,19 @@ export function collectArmFaults(
         severity: info?.severity ?? 'critical',
       })
     }
-    if (severed.has(joint)) {
+    const reason = reasonByJoint.get(joint)
+    if (reason !== undefined) {
+      const hex = reason.toString(16).toUpperCase().padStart(2, '0')
+      out.push({
+        id: `joint-${joint}-ff-${reason}`,
+        kind: 'joint',
+        joint,
+        targetLabel,
+        code: `FF-${hex}`,
+        description: describeFirmwareReason(reason, t).title,
+        severity: 'critical',
+      })
+    } else if (severed.has(joint)) {
       out.push({
         id: `joint-${joint}-severed`,
         kind: 'joint',

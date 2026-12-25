@@ -126,7 +126,7 @@ function buildTopBarAlert(input: {
     const parts = describeArmFaultParts(armState, t)
     for (const [i, part] of parts.entries()) {
       danger = true
-      items.push({ id: `device-${i}`, source: 'device', title: part.text })
+      items.push({ id: `device-${i}`, source: 'device', title: part.text, body: part.body })
     }
     if (parts.length && armState.state === 'fault') hint = t('solo:fault.stateHint')
   }

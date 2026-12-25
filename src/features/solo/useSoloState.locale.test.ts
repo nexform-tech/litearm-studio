@@ -151,6 +151,33 @@ describe('useSoloState joint labels follow the interface language', () => {
     ])
   })
 
+  it('shows the firmware fault reason on the joint dot, in the fault text and on the 3D model', async () => {
+    await i18n.changeLanguage('en')
+    mocks.armState = {
+      ...armWith(3, [1, 1, 1]),
+      faultAxes: [0],
+      jointFault: 1,
+      faultDetailAvailable: true,
+      faultReasons: [{ joint: 1, reason: 6 }],
+    }
+
+    const { result } = await renderSolo()
+
+    expect(result.current.joints[0].dotTitle).toBe('Joint 1 · following error too large')
+    expect(result.current.faultReason).toContain('J1: following error too large')
+    expect(result.current.armFaults).toEqual([
+      {
+        id: 'joint-1-ff-6',
+        kind: 'joint',
+        joint: 1,
+        targetLabel: 'J1',
+        code: 'FF-06',
+        description: 'following error too large',
+        severity: 'critical',
+      },
+    ])
+  })
+
   it('reports a failed motion, and the fault reason, in English', async () => {
     await i18n.changeLanguage('en')
     mocks.movej.mockRejectedValueOnce(new Error('boom'))

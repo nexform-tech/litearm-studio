@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 
 import pytest
-from litearm.state import JointState, RobotState
+from litearm.state import FaultDetail, JointState, RobotState
 
 from litearm_studio_daemon import statemap
 
@@ -159,6 +159,38 @@ def test_state_to_dict_reports_fault_state_when_axis_dropped() -> None:
     doc = statemap.state_to_dict(st, enabled=True)
     assert doc["faulted"] is True
     assert doc["state"] == "fault"
+
+
+def test_fault_reasons_prefer_051_detail_and_fall_back_to_frame() -> None:
+    """0x51 应答优先；没有时回退 1.12.2 状态帧自带的 `fault_reason`，轴号统一 1 基。"""
+    st = _state(joints=[_joint() for _ in range(4)], joint_fault=0b1000,
+                flags=1 << 11)
+    st.fault_reason = [0, 0, 0, 2]
+    st.drop_hold_reason = 1
+    detail = FaultDetail(fault_tick=42, fault_cause=0x05,
+                         fault_reason=[0, 0, 0, 6], drop_hold_reason=2)
+
+    doc = statemap.state_to_dict(st, fault_detail=detail)
+    assert doc["faultDetailAvailable"] is True
+    assert doc["faultReasons"] == [{"joint": 4, "reason": 6}]
+    assert doc["dropHoldReason"] == 2
+    assert doc["faultTick"] == 42
+    assert doc["faultCause"] == 0x05
+
+    # 没有 0x51 应答 -> 状态帧自带的回退
+    fallback = statemap.state_to_dict(st)
+    assert fallback["faultReasons"] == [{"joint": 4, "reason": 2}]
+    assert fallback["dropHoldReason"] == 1
+    assert fallback["faultTick"] == 0
+    assert fallback["faultCause"] == 0
+
+
+def test_state_to_dict_reports_unavailable_fault_detail_for_old_firmware() -> None:
+    st = _state(joints=[_joint()], joint_fault=0b1)
+    doc = statemap.state_to_dict(st)
+    assert doc["faultDetailAvailable"] is False
+    assert doc["faultReasons"] == []
+    assert doc["dropHoldReason"] == 0
 
 
 def test_state_to_dict_enabled_argument_overrides_frame_bit() -> None:

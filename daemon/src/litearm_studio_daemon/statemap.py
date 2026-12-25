@@ -97,9 +97,53 @@ def fault_list(state: Any) -> List[dict]:
     return out
 
 
+def _fault_pairs(source: Any) -> List[tuple]:
+    """`(0 基关节号, 原因码)` —— FaultDetail / RobotState 的 `fault_reasons` 口径。"""
+    pairs = getattr(source, "fault_reasons", None)
+    if pairs is None:
+        raw = getattr(source, "fault_reason", None) or []
+        pairs = [(i, r) for i, r in enumerate(raw) if r]
+    out = []
+    for item in pairs or []:
+        try:
+            joint, reason = item
+        except (TypeError, ValueError):
+            continue
+        if int(reason or 0) > 0:
+            out.append((int(joint), int(reason)))
+    return out
+
+
+def fault_reasons(state: Any, fault_detail: Any = None) -> List[dict]:
+    """固件按轴故障原因 `[{joint, reason}]` (joint 1 基)。
+
+    来源优先级与 `litearm-tool-stm32` 一致: 0x51 应答 (`FaultDetail`) 优先, 没有时
+    回退到 1.12.2 状态帧自带的 `fault_reason`。1.12.3 起状态帧该字段恒空 —— 此时
+    未取到 0x51 就是空列表, 前端据此显示"原因不可知"而不是"无故障"。
+    """
+    source = None
+    if fault_detail is not None and _fault_pairs(fault_detail):
+        source = fault_detail
+    else:
+        source = state
+    return [{"joint": joint + 1, "reason": reason}
+            for joint, reason in _fault_pairs(source)]
+
+
+def drop_hold_reason(state: Any, fault_detail: Any = None) -> int:
+    """整臂掉线刚性持位原因 `DROP_R_*` —— 0x51 应答优先, 其次状态帧自带。"""
+    value = 0
+    if fault_detail is not None:
+        value = int(getattr(fault_detail, "drop_hold_reason", 0) or 0)
+    if not value:
+        value = int(getattr(state, "drop_hold_reason", 0) or 0)
+    return value
+
+
 def state_to_dict(state: Any, *, enabled: Optional[bool] = None,
                   zero_g_active: bool = False,
-                  motion_in_flight: bool = False) -> dict:
+                  motion_in_flight: bool = False,
+                  fault_detail: Any = None) -> dict:
     """`RobotState` → 3.3 节那张表的 JSON 对象 (纯转换, 不做任何判断以外的加工)。
 
     三个参数各有各的来源, 别把它们当成同一个口径:
@@ -110,6 +154,7 @@ def state_to_dict(state: Any, *, enabled: Optional[bool] = None,
       所以本守护进程接受的固件都会报它。
     * `zero_g_active` / `motion_in_flight` —— 这两个状态帧里没有对应的位, 只能由会话
       按自己记的账传进来 (与 `state_of` 的口径一致)。
+    * `fault_detail` —— 会话按需查询到的 0x51 应答 (`FaultDetail`); 没有就回退状态帧。
     """
     joints = list(getattr(state, "joints", []) or [])
     cart_busy = bool(getattr(state, "cart_busy", False))
@@ -137,6 +182,15 @@ def state_to_dict(state: Any, *, enabled: Optional[bool] = None,
         "cartBusy": cart_busy,
         "faulted": faulted,
         "faultDetail": str(getattr(state, "fault_detail", "")),
+        # [1.12.3] 按轴故障原因 (0x51) —— 前端按原因码本地化; 旧固件 bit11=0。
+        "faultDetailAvailable": bool(
+            getattr(state, "fault_detail_available", False)),
+        "faultReasons": fault_reasons(state, fault_detail),
+        "dropHoldReason": drop_hold_reason(state, fault_detail),
+        "faultTick": int(getattr(fault_detail, "fault_tick", 0) or 0)
+        if fault_detail is not None else 0,
+        "faultCause": int(getattr(fault_detail, "fault_cause", 0) or 0)
+        if fault_detail is not None else 0,
         # 帧序号: 前端可用它判"这一帧是不是新的" (计划 3.3 没点名, 但它零成本且
         # 是 `seq` 唯一的上行通道 —— 见 README「对计划文档的偏离/补充」)。
         "seq": int(getattr(state, "seq", 0) or 0),

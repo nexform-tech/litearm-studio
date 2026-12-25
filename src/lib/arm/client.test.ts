@@ -673,13 +673,17 @@ describe('ArmClient (daemon WebSocket)', () => {
       state: {
         q: [0.1], dq: [0.2], tau: [0.3], errs: [1], temps: [{ mosTemp: 40, coilTemp: 35 }],
         fault: [], mode: 3, modeName: 'MOVE_J', flags: 520, flagNames: ['TEMP_WARN'], jointFault: 0,
-        faultAxes: [], enabled: true, cartBusy: false, faulted: false, faultDetail: '', seq: 12, state: 'ready',
+        faultAxes: [], enabled: true, cartBusy: false, faulted: false, faultDetail: '',
+        faultDetailAvailable: true, faultReasons: [{ joint: 4, reason: 1 }], dropHoldReason: 2,
+        faultTick: 9, faultCause: 3, seq: 12, state: 'ready',
       },
     })
     expect(client.state).toEqual({
       q: [0.1], dq: [0.2], tau: [0.3], errs: [1], temps: [{ mosTemp: 40, coilTemp: 35 }],
       fault: [], mode: 3, modeName: 'MOVE_J', flags: 520, flagNames: ['TEMP_WARN'], jointFault: 0,
-      faultAxes: [], enabled: true, cartBusy: false, faulted: false, faultDetail: '', seq: 12, state: 'ready',
+      faultAxes: [], enabled: true, cartBusy: false, faulted: false, faultDetail: '',
+      faultDetailAvailable: true, faultReasons: [{ joint: 4, reason: 1 }], dropHoldReason: 2,
+      faultTick: 9, faultCause: 3, seq: 12, state: 'ready',
     })
   })
 })
@@ -702,6 +706,11 @@ describe('normalizeRobotState', () => {
     expect(res?.temps).toEqual([])
     expect(res?.flagNames).toEqual([])
     expect(res?.faultAxes).toEqual([])
+    expect(res?.faultDetailAvailable).toBe(false)
+    expect(res?.faultReasons).toEqual([])
+    expect(res?.dropHoldReason).toBe(0)
+    expect(res?.faultTick).toBe(0)
+    expect(res?.faultCause).toBe(0)
     expect(res?.enabled).toBe(false)
     expect(res?.faulted).toBe(false)
     expect(res?.state).toBe('disabled')

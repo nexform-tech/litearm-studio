@@ -143,6 +143,50 @@
       "tempWarn": "温度预警",
       "posViol": "位置越限",
       "overspeed": "超速"
+    },
+    "jointReason": "J{{joint}}：{{reason}}",
+    "jointReasonUnavailable": "J{{joint}}：原因不可知",
+    "reason": {
+      "unknown": "未登记的故障原因（代码 {{code}}）",
+      "feedbackStale": {
+        "title": "CAN 反馈丢失",
+        "action": "检查 CAN 线与端子 → 检查驱动供电 → 复位后重新使能"
+      },
+      "positionLimit": {
+        "title": "位置越软限位",
+        "action": "推回限位内 → 复位 → 重新使能"
+      },
+      "overspeed": {
+        "title": "超速",
+        "action": "降低轨迹速度 → 复位"
+      },
+      "motorSelfProtection": {
+        "title": "电机自保护失能",
+        "action": "检查 CAN 单向断与驱动供电 → 复位"
+      },
+      "overTemperature": {
+        "title": "过温",
+        "action": "停机散热 → 降温后复位"
+      },
+      "followingError": {
+        "title": "跟随误差超限",
+        "action": "检查负载与堵转 → 复位"
+      },
+      "nonFinite": {
+        "title": "反馈非有限值",
+        "action": "检查编码器与总线 → 复位"
+      }
+    },
+    "dropHold": {
+      "unknown": "整臂刚性持位（原因码 {{code}}）",
+      "feedbackStale": {
+        "title": "整臂刚性持位：CAN 反馈丢失",
+        "action": "检查 CAN 线与端子 → 检查驱动供电 → 复位后重新使能"
+      },
+      "motorSelfProtection": {
+        "title": "整臂刚性持位：电机自保护失能",
+        "action": "检查 CAN 单向断与驱动供电 → 复位"
+      }
     }
   },
   "ops": {
