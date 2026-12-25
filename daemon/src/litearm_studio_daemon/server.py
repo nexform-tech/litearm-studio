@@ -256,7 +256,10 @@ def _is_energy_down_frame(raw: str) -> bool:
     if not isinstance(msg, dict) or msg.get("t") != "cmd":
         return False
     method = msg.get("m")
-    return method in ENERGY_DOWN_COMMANDS or method == "gripper.stop"
+    # `zero_stop` 是标零页的「停止并失能」: 与急停同一条纪律, 不能排在
+    # `zero_manual_write` 之类的长命令后面。
+    return (method in ENERGY_DOWN_COMMANDS or method == "gripper.stop"
+            or method == "zero_stop")
 
 
 def _is_parallel_frame(raw: str) -> bool:
@@ -1419,6 +1422,12 @@ class Daemon:
             await self._send_direct(ws, client, self.teleop.status())
             # 所有权快照 (issue #334): 页面据此决定自动连接能不能发、哪些动作要禁用。
             await self._send_direct(ws, client, ownership_frame(self.ownership.snapshot()))
+            # 标零作业快照 (issue #273): 页面刷新/重连后靠它恢复进行中的进度。
+            zeroing_status = getattr(self.session, "zeroing_status", None)
+            if callable(zeroing_status):
+                await self._send_direct(ws, client, {
+                    "t": "zero_state", **zeroing_status(),
+                })
             self.clients.append(client)
             registered = True
             pump = asyncio.create_task(self._pump(ws, client))

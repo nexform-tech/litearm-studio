@@ -425,6 +425,8 @@ NOTABLE_COMMANDS: Final[frozenset] = frozenset({
     "enable", "disable", "estop", "home", "movej", "movej_sync", "movel", "move_path", "reset",
     "clear_faults", "save_params", "reset_factory_params", "zero_g_start",
     "zero_g_stop", "activate", "firmware_upgrade", "firmware_cancel",
+    "zero_auto", "zero_manual_start", "zero_manual_write", "zero_manual_cancel",
+    "zero_stop",
 })
 
 

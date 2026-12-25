@@ -50,6 +50,7 @@ from . import obs
 from . import ownership
 from . import ports
 from . import trajectory_replay
+from . import zeroing
 from .sdk_motion import call_with_move_timeout as _call_with_move_timeout
 from .sdk_motion import sdk_motion_lock as _sdk_motion_lock
 from .errors import (NOT_CONNECTED_DFU_PRESENT, NOT_CONNECTED_NO_SESSION,
@@ -57,7 +58,7 @@ from .errors import (NOT_CONNECTED_DFU_PRESENT, NOT_CONNECTED_NO_SESSION,
                      NotConnectedCommandError, PortChangeWhileConnectedError,
                      TrajectoryRecordError, TrajectoryReplayError, TuningError,
                      UpdateInProgressError, UpgradeBusyError,
-                     UnknownCommandError)
+                     UnknownCommandError, ZeroingError)
 from .tuning import catalog as tuning_catalog
 from .tuning import hyy as tuning_hyy
 from .tuning import io as tuning_io
@@ -298,6 +299,14 @@ FLASH_STALL_GRACE_S = 12.0
 MOTION_COMMANDS = frozenset({"home", "movej", "movej_sync", "movel", "move_path",
                              "trajectory_replay"})
 
+#: Joint zero-calibration commands (issue #273).  While a zeroing job is active
+#: these are the only non-energy commands admitted; every other command is
+#: refused with MotionBusyError so nothing else drives the arm concurrently.
+ZEROING_COMMANDS = frozenset({
+    "zero_state", "zero_auto", "zero_manual_start", "zero_jog",
+    "zero_manual_write", "zero_manual_cancel", "zero_stop",
+})
+
 #: 回放后的 follow 保持保活期间**仍可执行**的命令 —— 只读查询与不切换控制模式的
 #: 参数写入 (固件对它们都不清 joint_follow 会话, 也不会与保活线程抢伺服环)。
 #: 其余命令 (运动/零重力/使能/故障/失能/录制/升级等) 执行前先停保活再下发。
@@ -363,6 +372,7 @@ FIRMWARE_COMMANDS = frozenset({"firmware_inspect", "firmware_upgrade",
 #: ⚠ `firmware_upgrade` **不**在这里: 它要先失能、再交棒, 必须有活着的会话。
 SESSION_FREE_COMMANDS = frozenset({"firmware_inspect", "firmware_status",
                                    "firmware_cancel",
+                                   "zero_state",
                                    # 选端口**发生在连接之前**: 连接判定在这里会
                                    # 把"这台机器上有哪些口"变成一句"请先连接设备",
                                    # 而那正是操作员此刻做不到的事。
@@ -479,6 +489,15 @@ COMMANDS: Dict[str, str] = {
                         "(进度与结果走 firmware_progress / firmware_result 帧)",
     "firmware_status": "查当前升级进度快照 (会话无关; 界面重连后用它恢复)",
     "firmware_cancel": "请求取消升级 (只在可取消的相位生效; 进入擦写后无效)",
+    # ---- 关节标零 (issue #273): 引擎在 litearm_auto_zero 库, 由 ZeroingManager 驱动 ----
+    "zero_state": "查标零作业快照 (会话无关; 界面重连后用它恢复)",
+    "zero_auto": "开始自动标零: 逐轴顶向硬限位并写入新零点 "
+                 "(axes 可选, 默认 J7→J1; 进度走 zero_state 帧)",
+    "zero_manual_start": "开始手动标零: 整臂保持并松开指定关节 (axis 1..7)",
+    "zero_jog": "手动标零点动方向 (-1/0/1; 按住反复发送, 松开/停止发 0)",
+    "zero_manual_write": "把手动标零关节的当前位置写成零点",
+    "zero_manual_cancel": "取消手动标零并失能整臂",
+    "zero_stop": "停止标零并失能整臂 (已有结果保留; 降能量方向, 走安全执行器)",
 }
 
 
@@ -1095,6 +1114,8 @@ class Session:
         #: (否则 `zero_g_stop` / 失能等普通命令会排在它后面)。
         self._record_executor = ThreadPoolExecutor(
             max_workers=1, thread_name_prefix="litearm-record")
+        #: 关节标零作业 (issue #273) —— 引擎在 litearm_auto_zero 库。
+        self._zeroing = zeroing.ZeroingManager(self)
         self._stop = threading.Event()
         self._poll_thread: Optional[threading.Thread] = None
         #: 状态轮询线程**自己的**停止信号 —— 与 `_stop` (整个会话收尾) 分开。
@@ -1153,7 +1174,51 @@ class Session:
     def motion_in_flight(self) -> bool:
         """「运动在飞」这个布尔量 —— 计划 2 节原则 3 要求对外暴露。"""
         with self._lock:
-            return self._motion_in_flight_locked()
+            moving = self._motion_in_flight_locked()
+        # 标零会持续驱动关节；更新安装等安全闸门同样必须把它看作在途运动。
+        return moving or self._zeroing.busy()
+
+    # ------------------------------------------------------------------ 关节标零
+    def zeroing_status(self) -> dict:
+        """Current/last zeroing snapshot (``zero_state`` frame + ``zero_state`` cmd)."""
+        return self._zeroing.status()
+
+    def zeroing_arm(self) -> Optional[Arm]:
+        """The connected Arm handed to the zeroing library; ``None`` if disconnected."""
+        with self._lock:
+            if self._arm is None or self._status != "connected":
+                return None
+            return self._arm
+
+    def note_zeroing_write(self, seconds: float = 8.0) -> None:
+        """Allow a paused state stream while firmware executes CMD_MOTOR_ZERO 0x0C.
+
+        The delayed ACK (motor 0xFE + 0xAA flash write) takes ~2-2.5 s; the
+        firmware may briefly stop the passive state stream during reset. Without
+        this window the 2 s link-stale check would tear the link down mid-write.
+        """
+        with self._lock:
+            self._flash_grace_until = max(
+                self._flash_grace_until, time.monotonic() + float(seconds))
+
+    def zeroing_precheck(self) -> Optional[Tuple[str, str]]:
+        """Return ``(reason, detail)`` when zeroing may not start right now."""
+        with self._lock:
+            arm = self._arm
+            if arm is None or self._status != "connected":
+                return ("not_connected", "arm is not connected")
+            if self._fake:
+                return ("sim", "fake transport cannot reach hard stops")
+            if (self._motion_in_flight_locked()
+                    or self._active_replay is not None
+                    or self._active_record is not None):
+                return ("arm_busy", "arm is moving or a trajectory job is active")
+            if self._zero_g_active_locked():
+                return ("zero_gravity", "zero gravity is active")
+            n = int(getattr(arm, "n", 0) or 0)
+            if n != 7:
+                return ("unsupported_arm", f"expected 7 joints, got {n}")
+        return None
 
     def arm_enabled(self) -> bool:
         """最近一帧状态里的使能位; 断链后保留最后一次**看到**的值。
@@ -1691,6 +1756,7 @@ class Session:
         被报成 no-op, 而实际发生的是取消了一次连接。**断线自愈在途时同理**: 那也是一次
         正在进行的连接尝试 (`_recovering`), 报 no-op 会让前端以为"本来就没在连"。
         """
+        self._zeroing.request_stop()
         with self._lock:
             # 先作废在途握手/自愈: 否则 `_open`/`_recover_link` 会在本方法返回**之后**
             # 把它连上, 用户按了断开却看到 connected (上一版的真 bug, 由 `test_...` 钉住)。
@@ -1708,6 +1774,8 @@ class Session:
                 obs.info(obs.DISCONNECTED, body="断开 (当时没有链路)",
                          fields={"cancelled": bool(was_busy)})
                 return was_busy
+        self._zeroing.wait_stopped()
+        self._zeroing.reset()
         self._stop_polling()
         self._stop_follow_hold()
         arm = self._take_arm()
@@ -1881,6 +1949,7 @@ class Session:
             self._retired_arm = arm
             gen = self._connect_gen
             reconnect = self._reconnect
+        self._zeroing.request_stop()
         self._stop_follow_hold()
         log.warning("链路已断开 (port=%s): %s", last_port, reason)
         obs.warning(obs.LINK_LOST,
@@ -2025,6 +2094,8 @@ class Session:
                 self._active_replay.cancel.set()
             if self._active_record is not None:
                 self._active_record.cancel.set()
+            self._zeroing.request_stop()
+        self._zeroing.wait_stopped()
         self._stop_polling()
         self._stop_follow_hold()
         # 先等在途命令收尾, 免得关链路时还有命令在写。只读通道也一起等:
@@ -2491,6 +2562,10 @@ class Session:
         with self._lock:
             if m not in COMMANDS:
                 raise UnknownCommandError(m, sorted(COMMANDS))
+            # 标零作业独占机械臂: 执行期间除标零命令与降能量命令外一律拒绝。
+            if (self._zeroing.busy() and m not in ZEROING_COMMANDS
+                    and m not in ENERGY_DOWN_COMMANDS):
+                raise MotionBusyError(m)
             # ⚠ 与下面的运动互斥/计数在**同一个临界区**里: 更新安装一占位, 这条
             #   已经通过服务层检查的命令就不能再起飞; 反过来, 如果它先完成了准入
             #   与计数, 安装线程读 safety 时必然看到"运动在飞"。
@@ -2575,7 +2650,7 @@ class Session:
             # 豁免运动互斥是不够的, 那样它仍会排在阻塞十几秒的 movej 后面。
             # ⚠ 只读的 `get_tcp` 也走自己的通道 (见 `READ_COMMANDS`): 位姿反馈不该
             # 被在途运动冻结。
-            if m in ENERGY_DOWN_COMMANDS:
+            if m == "zero_stop" or m in ENERGY_DOWN_COMMANDS:
                 executor = self._safety_executor
             elif supersede:
                 # 接管命令必须与在途 `movej` 并行 —— 在 `_executor` 上会排在它后面。
@@ -2904,6 +2979,9 @@ class Session:
         命令的结果/异常。`_note_zero_g` 自带 `self._lock`, 可在 `_safety_executor`
         线程上安全调用。
         """
+        # 标零会持续发 MIT 帧: 先置取消，让标零线程在下一拍收手；降能量命令
+        # 仍然立即下发，不等待标零线程退出（急停永远可达）。
+        self._zeroing.request_stop()
         ok = False
         try:
             if m == "disable":
@@ -3307,6 +3385,18 @@ class Session:
                 return self._run_trajectory_record(arm, p, on_event)
             if m == "trajectory_record_stop":
                 return self._stop_trajectory_record()
+            if m == "zero_auto":
+                return self._zeroing.start_auto(p.get("axes"))
+            if m == "zero_manual_start":
+                return self._zeroing.start_manual(p.get("axis"))
+            if m == "zero_jog":
+                return self._zeroing.jog(p.get("direction", 0))
+            if m == "zero_manual_write":
+                return self._zeroing.manual_write()
+            if m == "zero_manual_cancel":
+                return self._zeroing.manual_cancel()
+            if m == "zero_stop":
+                return self._zeroing.stop()
             if m == "enable":
                 arm.enable()
                 self._note_enabled_hint(True)
@@ -3788,6 +3878,8 @@ class Session:
             return self._upgrade_status()
         if m == "firmware_cancel":
             return self._cancel_upgrade()
+        if m == "zero_state":
+            return self._zeroing.status()
         raise UnknownCommandError(m, sorted(COMMANDS))
 
     def _inspect_image(self, p: dict) -> dict:

@@ -1,0 +1,305 @@
+"""ZeroingManager / Session integration tests (fake library session)."""
+from __future__ import annotations
+
+import threading
+import time
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from litearm_auto_zero import (
+    AxisResult,
+    FirmwareTooOldError,
+    ZeroingCancelled,
+    ZeroingEvent,
+)
+from litearm_studio_daemon.errors import MotionBusyError, ZeroingError
+from litearm_studio_daemon.server import _is_energy_down_frame, create_app
+from litearm_studio_daemon.zeroing import ZeroingManager
+from litearm_studio_daemon.session import Session
+
+
+def wait_until(pred, timeout: float = 5.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if pred():
+            return True
+        time.sleep(0.01)
+    return bool(pred())
+
+
+class StubSession:
+    def __init__(self, *, precheck=None):
+        self.frames: list[dict] = []
+        self.connected = True
+        self.precheck = precheck
+        self.arm = object()
+
+    def _broadcast(self, event: dict) -> None:
+        self.frames.append(event)
+
+    def zeroing_precheck(self):
+        return self.precheck
+
+    def zeroing_arm(self):
+        return self.arm if self.connected else None
+
+
+class FakeLibSession:
+    """Stand-in for litearm_auto_zero.ZeroingSession."""
+
+    def __init__(self, arm, *, options=None, stop_event=None, on_event=None,
+                 log=None):
+        self.arm = arm
+        self.options = options
+        self.stop_event = stop_event or threading.Event()
+        self.on_event = on_event
+        self.controlling = True
+        self.closed = False
+        self.jog: list[int] = []
+        self.ticks = 0
+        self.write_calls = 0
+        self.open_error = None
+        self.axis_error = None
+        self.auto_wait_stop = False
+        self.manual_written = threading.Event()
+
+    def _emit(self, kind, **kw):
+        if self.on_event is not None:
+            self.on_event(ZeroingEvent(kind=kind, **kw))
+
+    def open(self, *, disable_if_enabled=False):
+        if self.open_error is not None:
+            raise self.open_error
+        self._emit("phase", phase="opened")
+
+    def auto_zero(self, axes, options=None):
+        results = []
+        for i, axis in enumerate(axes, 1):
+            self._emit("axis_start", axis=axis, index=i, total=len(axes))
+            self._emit("phase", phase="seek", axis=axis, side=1)
+            if self.axis_error is not None and axis == self.axis_error[0]:
+                self._emit("axis_done", axis=axis, code="error",
+                           detail=str(self.axis_error[1]))
+                results.append(AxisResult(axis, "failed", code="error",
+                                          detail=str(self.axis_error[1])))
+                break
+            self._emit("stop_found", axis=axis, side=1, q=1.25)
+            self._emit("axis_done", axis=axis, code="ok", q=0.0)
+            results.append(AxisResult(axis, "written", q_after=0.0,
+                                      code="ok"))
+        if self.auto_wait_stop:
+            while not self.stop_event.is_set():
+                self.stop_event.wait(0.02)
+            raise ZeroingCancelled()
+        return results
+
+    def manual_begin(self, axis):
+        self._emit("manual_released", axis=axis)
+
+    def manual_set_jog(self, direction):
+        self.jog.append(direction)
+
+    def manual_tick(self):
+        self.ticks += 1
+        if self.stop_event.is_set():
+            raise ZeroingCancelled()
+
+    def manual_write(self):
+        self.write_calls += 1
+        self._emit("manual_written", axis=4, code="ok", q=0.001)
+        return AxisResult(4, "written", q_after=0.001, code="ok")
+
+    def snapshot(self):
+        return {"controlling": self.controlling, "enabled": self.controlling}
+
+    def close(self):
+        self.closed = True
+        self.controlling = False
+
+
+def make_manager(precheck=None, configure=None):
+    session = StubSession(precheck=precheck)
+    lib_sessions: list[FakeLibSession] = []
+
+    def factory(arm, **kw):
+        s = FakeLibSession(arm, **kw)
+        if configure is not None:
+            configure(s)
+        lib_sessions.append(s)
+        return s
+
+    manager = ZeroingManager(session, session_factory=factory, stop_wait_s=2.0)
+    manager.lib_sessions = lib_sessions  # type: ignore[attr-defined]
+    return session, manager
+
+
+def test_precheck_error_blocks_start():
+    session, manager = make_manager(precheck=("sim", "fake transport"))
+    with pytest.raises(ZeroingError) as info:
+        manager.start_auto()
+    assert info.value.reason == "sim"
+    assert manager.status()["phase"] == "idle"
+    assert manager.status()["active"] is False
+
+
+def test_auto_zero_emits_state_and_holds_until_stop():
+    session, manager = make_manager()
+    out = manager.start_auto([7, 6])
+    assert out["active"] is True
+    assert wait_until(lambda: manager.status()["ok"] is True
+                      and manager.status()["phase"] == "holding")
+    st = manager.status()
+    assert st["holding"] is True
+    assert st["active"] is True
+    assert [r["axis"] for r in st["results"]] == [7, 6]
+    assert all(r["status"] == "written" for r in st["results"])
+    frames = [f for f in session.frames if f.get("t") == "zero_state"]
+    assert frames and frames[-1]["rev"] >= frames[0]["rev"]
+    assert any(f.get("phase") == "seeking" for f in frames)
+
+    out = manager.stop()
+    assert out["active"] is False
+    assert out["holding"] is False
+    assert out["ok"] is True
+    assert out["phase"] == "done"
+    assert manager.lib_sessions[-1].closed is True
+
+
+def test_auto_zero_empty_axes_is_rejected_before_job():
+    session, manager = make_manager()
+    with pytest.raises(ZeroingError) as info:
+        manager.start_auto([])
+    assert info.value.reason == "invalid_axes"
+    assert manager.lib_sessions == []
+    assert manager.status()["active"] is False
+
+
+def test_auto_zero_cancelled_by_stop():
+    session, manager = make_manager(
+        configure=lambda s: setattr(s, "auto_wait_stop", True))
+    manager.start_auto([7])
+    assert wait_until(lambda: manager.status()["phase"] == "seeking")
+    # Trigger cancellation while the fake is in auto_zero.
+    out = manager.stop()
+    assert out["active"] is False
+    assert out["holding"] is False
+    assert out["cancelled"] is True
+    assert out["phase"] == "idle"
+    assert manager.lib_sessions[-1].closed is True
+
+
+def test_manual_jog_write_and_stop():
+    session, manager = make_manager()
+    out = manager.start_manual(4)
+    assert out["phase"] == "manual"
+    assert out["manualAxis"] == 4
+    manager.jog(1)
+    assert manager.lib_sessions[-1].jog == [1]
+    manager.jog(0)
+    assert manager.lib_sessions[-1].jog[-1] == 0
+    out = manager.manual_write()
+    assert out["ok"] is True
+    assert out["manualAxis"] is None
+    assert out["holding"] is True
+    assert out["results"][0]["axis"] == 4
+    out = manager.stop()
+    assert out["active"] is False
+    assert out["holding"] is False
+    assert out["phase"] == "done"
+
+
+def test_manual_cancel_disables_and_returns_to_idle():
+    session, manager = make_manager()
+    manager.start_manual(5)
+    out = manager.manual_cancel()
+    assert out["active"] is False
+    assert out["holding"] is False
+    assert out["phase"] == "idle"
+    assert manager.lib_sessions[-1].closed is True
+
+
+def test_open_error_maps_to_stable_reason():
+    session, manager = make_manager()
+    def factory(arm, **kw):
+        s = FakeLibSession(arm, **kw)
+        s.open_error = FirmwareTooOldError("Litearm1.14.1-7J", (1, 14, 2))
+        manager.lib_sessions.append(s)
+        return s
+    manager._session_factory = factory
+    with pytest.raises(ZeroingError) as info:
+        manager.start_auto()
+    assert info.value.reason == "firmware_too_old"
+    assert wait_until(lambda: manager.status()["phase"] == "failed")
+    st = manager.status()
+    assert st["error"]["reason"] == "firmware_too_old"
+    assert st["active"] is False
+
+
+def test_session_blocks_other_commands_while_zeroing_busy():
+    session = Session(fake=True, poll_period=0.02, state_push_interval=0.05)
+    assert session.connect() is True
+    assert wait_until(lambda: session.connected)
+
+    class BusyManager:
+        def __init__(self):
+            self.stopped = False
+            self.stop_requested = False
+
+        def busy(self):
+            return True
+
+        def status(self):
+            return {"rev": 1, "active": True, "phase": "seeking"}
+
+        def request_stop(self):
+            self.stop_requested = True
+
+        def stop(self):
+            self.stopped = True
+            return self.status()
+
+        def wait_stopped(self, timeout=None):
+            return True
+
+        def reset(self):
+            pass
+
+    manager = BusyManager()
+    session._zeroing = manager  # type: ignore[assignment]
+    try:
+        with pytest.raises(MotionBusyError):
+            session.execute("movej", {"q": [0.0] * 7, "speed": 0.3})
+        # Session-free status remains available.
+        assert session.execute("zero_state")["phase"] == "seeking"
+        # The dedicated stop is admitted even while the job is active.
+        assert session.execute("zero_stop")["active"] is True
+        assert manager.stopped is True
+        # Energy-down commands are admitted too and ask the job to stop.
+        session.execute("estop", {})
+        assert manager.stop_requested is True
+    finally:
+        session.close()
+
+
+def test_ws_handshake_sends_zero_state_and_zero_stop_bypasses_queue():
+    assert _is_energy_down_frame(
+        '{"t":"cmd","m":"zero_stop","p":{}}') is True
+    session = Session(fake=True, reconnect=False)
+    app = create_app(session, version="9.9.9-test",
+                     repo_dist=Path("/nonexistent-ui"))
+    try:
+        with TestClient(app) as client:
+            with client.websocket_connect("/ws") as ws:
+                frames = []
+                for _ in range(10):
+                    frame = ws.receive_json()
+                    frames.append(frame)
+                    if frame.get("t") == "zero_state":
+                        break
+                assert frames[-1]["t"] == "zero_state"
+                assert frames[-1]["phase"] == "idle"
+                assert frames[-1]["active"] is False
+    finally:
+        session.close()

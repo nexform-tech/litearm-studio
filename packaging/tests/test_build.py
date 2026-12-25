@@ -147,6 +147,18 @@ def test_arm_build_args_refuses_to_package_an_armless_build(monkeypatch):
     assert "make sdk" in str(excinfo.value)
 
 
+def test_zeroing_build_args_collects_the_engine_or_fails(monkeypatch):
+    _installed(monkeypatch, "litearm_auto_zero")
+    args = build.zeroing_build_args()
+    assert "--collect-submodules" in args and "litearm_auto_zero" in args
+
+    _installed(monkeypatch)
+    with pytest.raises(SystemExit) as excinfo:
+        build.zeroing_build_args()
+    assert "litearm_auto_zero" in str(excinfo.value)
+    assert "make sdk" in str(excinfo.value)
+
+
 def test_window_build_args_refuses_to_package_a_windowless_build(monkeypatch):
     """缺 pywebview 时**判失败**, 而不是打出一个开不了窗口的产物。
 

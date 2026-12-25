@@ -7,3 +7,6 @@
 [submodule "sdk/litearm-tool-trajectory"]
 	path = sdk/litearm-tool-trajectory
 	url = https://github.com/nexform-tech/litearm-tool-trajectory
+[submodule "sdk/litearm-auto-zero"]
+	path = sdk/litearm-auto-zero
+	url = https://github.com/nexform-tech/litearm-auto-zero.git
