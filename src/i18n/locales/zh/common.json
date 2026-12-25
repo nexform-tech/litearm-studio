@@ -271,7 +271,8 @@
     "updateRequired": "当前版本必须更新后才能操作机械臂。请到「设置 → 关于与更新」安装更新。",
     "updateInProgress": "更新正在安装，程序即将重启；请等新版本启动完成后再操作机械臂。",
     "trajectoryReplayFailed": "轨迹回放失败：{{message}}",
-    "mustDisableFirst": "该操作要求机械臂处于失能状态：请先按「失能」，再重试"
+    "mustDisableFirst": "该操作要求机械臂处于失能状态：请先按「失能」，再重试",
+    "zeroingFailed": "标零失败"
   },
   "preview": {
     "axes": "坐标系",

@@ -46,6 +46,22 @@ export type {
   FirmwareStatus,
 } from './firmware'
 export { DEFAULT_JOINT_COUNT, MAX_JOINT_COUNT, jointIndexes, resolveJointCount, useJointCount } from './axes'
+export {
+  EMPTY_ZEROING_STATE,
+  ZEROING_AXES_DEFAULT,
+  ZEROING_FW_MIN,
+  firmwareSupportsZeroing,
+  normalizeZeroingState,
+  zeroingErrorDetail,
+  zeroingErrorReason,
+  zeroingResultIsOk,
+} from './zeroing'
+export type {
+  ZeroingAxisResult,
+  ZeroingErrorState,
+  ZeroingMode,
+  ZeroingState,
+} from './zeroing'
 export { useArmConnection } from './useArmConnection'
 export { useArmPorts } from './useArmPorts'
 export type { ArmPortsState } from './useArmPorts'

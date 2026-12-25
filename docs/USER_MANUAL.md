@@ -299,6 +299,14 @@ The Teleop page runs the leader/follower (isomorphic) teleoperation stack inside
 - **E-STOP**: one unified action — stops arm and gripper teleoperation, disables all arm axes, ends the teleop session and releases the device leases. While teleop holds the arm or the gripper, Studio's global STOP also routes here;
 - **Logs**: worker structured logs (watchdog trips, link state, faults and start/stop events) go to the daemon log stream (category `teleop`); the bottom **Recent logs** card in the left column shows the most recent records from that same stream (newest first), and its header's **View more** link opens the Logs page filtered to teleoperation (`/log?kind=teleop`). Operation errors stay inline or appear as toasts;
 - **Device ownership**: if manual control or another owner holds a selected device, starting is refused with the current holder; use **Take over** to release it safely first. Take over only hands the lease to teleop and leaves the card at **Taken over · not started**; press **Start** to launch the workers, or **Stop** to release the lease without starting. Stopping teleop, E-STOP or exiting Studio stops the workers in order and releases their leases.
+### 3.11 Joint zeroing (`/zero`)
+
+The **Zeroing** page writes new zero points to the motors, for example after replacing an encoder or motor, or when the mechanical zero has drifted. It is distinct from **Go Home**: Go Home moves the joints to their saved zero position, while zeroing drives them into their hard stops and writes a new zero. Zeroing requires a real 7-joint arm on firmware 1.14.2 or later; simulation and older firmware are refused with the reason shown on the page.
+
+- **Safety**: fix the arm and clear the workspace before you start. Each zero write releases the whole arm for about 2 seconds and it may drop — support the arm first. A written zero cannot be undone.
+- **Auto zeroing**: choose all joints (J7 → J1) or one joint, confirm the warning dialog and start. The table shows each joint's live angle and status. **Stop and disable** releases the arm immediately; joints already written keep their new zero. When the run finishes, the arm stays held until you click **Disable**. Power-cycle the arm and read back the zero to confirm.
+- **Manual zeroing**: choose a joint and start; that joint is released while the other joints hold. Move it by hand or hold **− Jog** / **+ Jog**, then click **Write zero** and confirm the shown angle. **Cancel and disable** abandons the manual zero and disables the arm. Writing the manual zero uses the same ~2-second release.
+- **Result and locking**: the result card lists every processed joint with its status and failure reason, and offers **Disable** while the arm is still held or **Zero again** once it is disabled. While a zeroing job is active, other arm commands are refused; **STOP** and disable remain available.
 
 ---
 

@@ -1,5 +1,5 @@
 import { NavLink } from 'react-router-dom'
-import { Activity, CircleDot, Glasses, Languages, Moon, Send, Settings, SlidersHorizontal, Sun } from 'lucide-react'
+import { Activity, CircleDot, Crosshair, Glasses, Languages, Moon, Send, Settings, SlidersHorizontal, Sun } from 'lucide-react'
 import type { ComponentType } from 'react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
@@ -7,10 +7,11 @@ import { useTheme } from '@/lib/theme'
 
 const RAIL_ITEMS: {
   to: string
-  navKey: 'control' | 'vr' | 'teleop' | 'tuning' | 'log' | 'settings'
+  navKey: 'control' | 'zero' | 'vr' | 'teleop' | 'tuning' | 'log' | 'settings'
   icon: ComponentType<{ size?: number | string; color?: string }>
 }[] = [
   { to: '/control', navKey: 'control', icon: CircleDot },
+  { to: '/zero', navKey: 'zero', icon: Crosshair },
   { to: '/vr', navKey: 'vr', icon: Glasses },
   { to: '/teleop', navKey: 'teleop', icon: Send },
   { to: '/tuning', navKey: 'tuning', icon: SlidersHorizontal },

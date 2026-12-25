@@ -25,6 +25,8 @@ import type {
   TuningPresetPreview,
   TuningSnapshot,
 } from './tuning'
+import { EMPTY_ZEROING_STATE, normalizeZeroingState } from './zeroing'
+import type { ZeroingState } from './zeroing'
 
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'reconnecting' | 'error' | 'upgrading'
 
@@ -630,6 +632,9 @@ export class ArmClient {
   private trajectoryProgressListeners = new Set<(p: TrajectoryReplayProgress) => void>()
   // 轨迹录制进度同样走广播帧 (`trajectory_record_progress`)。
   private trajectoryRecordProgressListeners = new Set<(p: TrajectoryRecordProgress) => void>()
+  // 关节标零 (issue #273): daemon 在握手、命令应答与每次状态变化时发 `zero_state`。
+  private _zeroing: ZeroingState = EMPTY_ZEROING_STATE
+  private zeroingListeners = new Set<Listener>()
 
   /** `hello` 帧只来一条，存下来供激活时填写诊断信息（见 `versions`）。 */
   private _hello: HelloInfo | null = null
@@ -716,6 +721,7 @@ export class ArmClient {
       const p = normalizeTrajectoryRecordProgress(msg)
       for (const l of [...this.trajectoryRecordProgressListeners]) l(p)
     })
+    this.socket.onFrame('zero_state', (msg) => this._applyZeroing(normalizeZeroingState(msg)))
     this.socket.onLifecycle((s) => {
       if (s === 'connecting' || s === 'reconnecting' || s === 'error' || s === 'disconnected') {
         // 传输层一动，臂这边的状态就作废：daemon 会在下一次握手时重发 `conn`/`state`，
@@ -723,6 +729,8 @@ export class ArmClient {
         // 开头 + `onclose`）—— 一个看起来"实时"的旧姿态/故障位比空白更危险，而
         // `GripperClient` 出于同样的理由也在清。
         this._clearState()
+        // 标零快照同样随传输层作废; 重连握手会补发 daemon 当前的 `zero_state`。
+        this._applyZeroing(EMPTY_ZEROING_STATE, true)
         // 链路没了, 没有"更新的运动"在接管: 旧命令的失败不该被吞成 superseded。
         this._activeMotionSeq = 0
         this._setMotionBusy(false)
@@ -795,6 +803,18 @@ export class ArmClient {
   /** True while a motion command (home/movej/movel) is in flight. */
   get motionBusy() {
     return this._motionPending
+  }
+
+  /** Current/last joint-zeroing snapshot (`zero_state`). */
+  get zeroing() {
+    return this._zeroing
+  }
+
+  subscribeZeroing = (cb: Listener) => {
+    this.zeroingListeners.add(cb)
+    return () => {
+      this.zeroingListeners.delete(cb)
+    }
   }
 
   subscribeStatus = (cb: Listener) => {
@@ -1176,6 +1196,59 @@ export class ArmClient {
     return () => {
       this.trajectoryRecordProgressListeners.delete(cb)
     }
+  }
+
+  // ─────────────────────────── 关节标零 (issue #273) ───────────────────────────
+  async zeroingState(): Promise<ZeroingState> {
+    const raw = await this._sendCmd('zero_state')
+    this._applyZeroing(normalizeZeroingState(raw))
+    return this._zeroing
+  }
+
+  /** Start auto zeroing; resolves once the library session is open (progress continues via broadcasts). */
+  zeroAuto(axes?: number[]): Promise<ZeroingState> {
+    return this._zeroingCmd('zero_auto', axes ? { axes } : {})
+  }
+
+  zeroManualStart(axis: number): Promise<ZeroingState> {
+    return this._zeroingCmd('zero_manual_start', { axis })
+  }
+
+  /** Jog heartbeat; send while held and 0 on release. */
+  zeroJog(direction: number): Promise<ZeroingState> {
+    return this._zeroingCmd('zero_jog', { direction }, 10_000)
+  }
+
+  zeroManualWrite(): Promise<ZeroingState> {
+    return this._zeroingCmd('zero_manual_write', {}, 30_000)
+  }
+
+  zeroManualCancel(): Promise<ZeroingState> {
+    return this._zeroingCmd('zero_manual_cancel', {}, 30_000)
+  }
+
+  zeroStop(): Promise<ZeroingState> {
+    return this._zeroingCmd('zero_stop', {}, 30_000)
+  }
+
+  private async _zeroingCmd(
+    m: string, p: Record<string, unknown> = {}, timeoutMs?: number,
+  ): Promise<ZeroingState> {
+    const raw = await this._sendCmd(m, p, timeoutMs)
+    const next = normalizeZeroingState(raw)
+    this._applyZeroing(next)
+    return next
+  }
+
+  private _applyZeroing(next: ZeroingState, force = false) {
+    if (!force && next.rev <= this._zeroing.rev) {
+      // Same/older revision: still accept if the current snapshot is empty and
+      // this is a real frame with a richer payload (e.g. tests deliver rev 0).
+      if (!(this._zeroing.rev === 0 && next.rev === 0 && next !== EMPTY_ZEROING_STATE)) return
+    }
+    if (this._zeroing === next) return
+    this._zeroing = next
+    for (const l of [...this.zeroingListeners]) l()
   }
 
   async setSpeed(percent: number): Promise<unknown> {

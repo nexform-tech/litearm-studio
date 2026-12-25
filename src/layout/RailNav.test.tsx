@@ -31,6 +31,7 @@ describe('RailNav', () => {
   it('still announces the navigation items', () => {
     const { getByRole } = renderRail()
     expect(getByRole('link', { name: 'Control' })).toBeTruthy()
+    expect(getByRole('link', { name: 'Zeroing' })).toBeTruthy()
     expect(getByRole('link', { name: 'Tuning' })).toBeTruthy()
     expect(getByRole('link', { name: 'Logs' })).toBeTruthy()
     expect(getByRole('link', { name: 'Settings' })).toBeTruthy()

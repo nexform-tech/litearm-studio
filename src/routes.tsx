@@ -8,3 +8,4 @@ export const SettingsPage = lazy(() => import('./features/settings/SettingsPage'
 export const VrConsole = lazy(() => import('./features/vr/VrConsole').then((m) => ({ default: m.VrConsole })))
 export const TuningPage = lazy(() => import('./features/tuning/TuningPage').then((m) => ({ default: m.TuningPage })))
 export const TeleopConsole = lazy(() => import('./features/teleop/TeleopConsole').then((m) => ({ default: m.TeleopConsole })))
+export const ZeroingPage = lazy(() => import('./features/zeroing/ZeroingPage').then((m) => ({ default: m.ZeroingPage })))

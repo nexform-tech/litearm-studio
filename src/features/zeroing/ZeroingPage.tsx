@@ -1,0 +1,608 @@
+import { useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { useTranslation } from 'react-i18next'
+import type { TFunction } from 'i18next'
+import { Crosshair, Play, Square, TriangleAlert } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { Card } from '@/components/ui/card'
+import {
+  Dialog,
+  DialogBody,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { cn } from '@/lib/utils'
+import {
+  ZEROING_AXES_DEFAULT,
+  zeroingResultIsOk,
+  type RobotState,
+  type ZeroingAxisResult,
+  type ZeroingState,
+} from '@/lib/arm'
+import { useZeroing, zeroingStateErrorText, type ZeroingPrecondition } from './useZeroing'
+
+const ALL_SCOPE = 'all'
+
+function formatRad(q: number | null | undefined): string {
+  if (q == null || !Number.isFinite(q)) return '—'
+  return `${q >= 0 ? '+' : ''}${q.toFixed(4)}`
+}
+
+function formatDeg(q: number | null | undefined): string {
+  if (q == null || !Number.isFinite(q)) return '—'
+  const d = (q * 180) / Math.PI
+  return `${d >= 0 ? '+' : ''}${d.toFixed(1)}`
+}
+
+function angleText(t: TFunction, q: number | null | undefined): string {
+  return t('zeroing:manual.angleValue', { rad: formatRad(q), deg: formatDeg(q) })
+}
+
+function phaseText(t: TFunction, z: ZeroingState): string {
+  const axis = z.axis ?? '—'
+  switch (z.phase) {
+    case 'seeking':
+      if (z.side === 1) return t('zeroing:running.seekingPositive', { axis })
+      if (z.side === -1) return t('zeroing:running.seekingNegative', { axis })
+      return t('zeroing:running.seeking', { axis })
+    case 'returning':
+      return t('zeroing:running.returning', { axis })
+    case 'writing':
+      return t('zeroing:running.writing', { axis })
+    case 'verifying':
+      return t('zeroing:running.verifying', { axis })
+    case 'starting':
+    default:
+      return t('zeroing:running.starting')
+  }
+}
+
+function resultStatusKey(result: ZeroingAxisResult): string {
+  return result.status === 'written' ||
+    result.status === 'seek_only' ||
+    result.status === 'verify_failed' ||
+    result.status === 'failed'
+    ? result.status
+    : 'failed'
+}
+
+function resultReason(t: TFunction, result: ZeroingAxisResult): string {
+  if (zeroingResultIsOk(result)) return ''
+  if (result.code === 'write_unconfirmed' || result.code === 'write_no_reply') {
+    return t('zeroing:result.writeFailedNoReply')
+  }
+  if (result.status === 'verify_failed' || result.code === 'verify_failed') {
+    return t('zeroing:result.verifyFailed')
+  }
+  if (result.code === 'not_enabled') return t('zeroing:result.notEnabled')
+  return t('zeroing:result.genericFailed')
+}
+
+function PreconditionBanner({ precondition }: { precondition: ZeroingPrecondition }) {
+  const { t } = useTranslation('zeroing')
+  let text = ''
+  let old: { current: string; required: string } | null = null
+  switch (precondition.kind) {
+    case 'notConnected':
+      text = t('preconditions.notConnected')
+      break
+    case 'sim':
+      text = t('preconditions.sim')
+      break
+    case 'jointCount':
+      text = t('preconditions.jointCount')
+      break
+    case 'firmwareOld':
+      old = { current: precondition.current, required: precondition.required }
+      text = t('preconditions.firmwareOld', old)
+      break
+  }
+  return (
+    <Card className="flex flex-wrap items-center justify-between gap-3 rounded-[0.875rem] border-warn-line bg-warn-soft px-4 py-3 text-sm text-warn">
+      <div className="flex min-w-0 items-center gap-2">
+        <TriangleAlert className="size-4 flex-none" />
+        <span>{text}</span>
+      </div>
+      {old ? (
+        <Button asChild size="sm" variant="outline">
+          <Link to="/settings">{t('preconditions.openSettings')}</Link>
+        </Button>
+      ) : null}
+    </Card>
+  )
+}
+
+function SafetyNotice() {
+  const { t } = useTranslation('zeroing')
+  return (
+    <Card className="rounded-[0.875rem] border-warn-line bg-warn-soft px-4 py-3 text-sm text-warn">
+      <div className="flex items-start gap-2">
+        <TriangleAlert className="mt-0.5 size-4 flex-none" />
+        <ul className="flex flex-col gap-1">
+          <li>{t('safety.fix')}</li>
+          <li>{t('safety.release')}</li>
+          <li>{t('safety.irreversible')}</li>
+        </ul>
+      </div>
+    </Card>
+  )
+}
+
+function JointStatusTable({
+  axes,
+  zeroing,
+  armState,
+  t,
+}: {
+  axes: number[]
+  zeroing: ZeroingState
+  armState: RobotState | null
+  t: TFunction
+}) {
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-sm">
+        <thead className="text-xs text-muted-foreground">
+          <tr>
+            <th className="py-1 pr-2 text-left font-medium">{t('zeroing:table.axis')}</th>
+            <th className="py-1 pr-2 text-left font-medium">{t('zeroing:table.status')}</th>
+            <th className="py-1 text-right font-medium">{t('zeroing:running.angle')}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {axes.map((axis) => {
+            const result = zeroing.results.find((r) => r.axis === axis)
+            const active = zeroing.axis === axis && zeroing.active
+            let label: string
+            let tone = 'text-muted-foreground'
+            if (result) {
+              label = t(`zeroing:result.status.${resultStatusKey(result)}`)
+              tone = zeroingResultIsOk(result) ? 'text-emerald-700 dark:text-emerald-400' : 'text-destructive'
+            } else if (active) {
+              label = t('zeroing:result.status.running')
+              tone = 'text-[var(--info)]'
+            } else {
+              label = t('zeroing:result.status.pending')
+            }
+            const q = armState?.q?.[axis - 1]
+            return (
+              <tr key={axis} className="border-t">
+                <td className="py-1.5 pr-2 font-mono">J{axis}</td>
+                <td className={cn('py-1.5 pr-2', tone)}>{label}</td>
+                <td className="py-1.5 text-right font-mono tabular-nums">
+                  {q == null ? '—' : `${formatRad(q)} rad`}
+                </td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+export function ZeroingPage() {
+  const { t } = useTranslation(['common', 'zeroing'])
+  const vm = useZeroing()
+  const z = vm.zeroing
+  const [autoScope, setAutoScope] = useState<string>(ALL_SCOPE)
+  const [manualAxisChoice, setManualAxisChoice] = useState(1)
+  const [autoConfirmOpen, setAutoConfirmOpen] = useState(false)
+  const [writeConfirmOpen, setWriteConfirmOpen] = useState(false)
+  const [dismissedRev, setDismissedRev] = useState<number | null>(null)
+
+  const scopeAxes = useMemo(
+    () => (autoScope === ALL_SCOPE ? undefined : [Number(autoScope)]),
+    [autoScope],
+  )
+
+  const isManualWait =
+    z.active && z.mode === 'manual' && z.phase !== 'holding'
+  const showResult =
+    dismissedRev !== z.rev &&
+    ((z.holding && (z.ok !== null || z.error !== null)) ||
+      (!z.active && (z.ok !== null || z.error !== null)))
+  const showRunning = z.active && !isManualWait && !showResult
+  const blocked = vm.precondition !== null
+  const busyAction = vm.pending !== null
+
+  const requestedAxes = z.axes && z.axes.length > 0 ? z.axes : [...ZEROING_AXES_DEFAULT]
+  const okCount = z.results.filter(zeroingResultIsOk).length
+  const failCount = z.results.length - okCount
+  const resultError = z.error ? zeroingStateErrorText(z.error) : ''
+
+  const openAutoConfirm = () => {
+    if (!vm.canStart) return
+    setAutoConfirmOpen(true)
+  }
+  const confirmAuto = () => {
+    setAutoConfirmOpen(false)
+    setDismissedRev(null)
+    void vm.startAuto(scopeAxes)
+  }
+  const startManual = () => {
+    if (!vm.canStart) return
+    setDismissedRev(null)
+    void vm.startManual(manualAxisChoice)
+  }
+  const confirmWrite = () => {
+    setWriteConfirmOpen(false)
+    void vm.writeZero()
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-muted/10 p-6">
+      <div className="mx-auto flex w-full max-w-4xl flex-col gap-4">
+        <div>
+          <h1 className="text-xl font-bold tracking-tight text-foreground">
+            {t('zeroing:header.title')}
+          </h1>
+          <p className="mt-0.5 text-xs text-muted-foreground">{t('zeroing:header.subtitle')}</p>
+        </div>
+
+        {vm.precondition ? <PreconditionBanner precondition={vm.precondition} /> : null}
+
+        {showResult ? (
+          <Card className="flex flex-col gap-4 rounded-[0.875rem] p-5" data-testid="zeroing-result">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex items-start gap-2">
+                <Crosshair
+                  className={cn(
+                    'mt-0.5 size-5 flex-none',
+                    z.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-destructive',
+                  )}
+                />
+                <div>
+                  <h2 className="text-base font-bold text-foreground">
+                    {z.ok
+                      ? t('zeroing:result.titleSuccess')
+                      : okCount > 0
+                        ? t('zeroing:result.titlePartial')
+                        : t('zeroing:result.titleFailed')}
+                  </h2>
+                  <p className="mt-0.5 text-sm text-muted-foreground">
+                    {z.ok
+                      ? t('zeroing:result.summarySuccess', { count: okCount })
+                      : z.results.length > 0
+                        ? t('zeroing:result.summaryPartial', { ok: okCount, fail: failCount })
+                        : ''}
+                  </p>
+                </div>
+              </div>
+              {z.ok ? (
+                <p className="text-xs text-muted-foreground">{t('zeroing:result.hintPowerCycle')}</p>
+              ) : null}
+            </div>
+
+            {resultError ? (
+              <p className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                {resultError}
+              </p>
+            ) : null}
+
+            {z.results.length > 0 ? (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead className="text-xs text-muted-foreground">
+                    <tr>
+                      <th className="py-1 pr-2 text-left font-medium">{t('zeroing:table.axis')}</th>
+                      <th className="py-1 pr-2 text-left font-medium">{t('zeroing:table.status')}</th>
+                      <th className="py-1 text-left font-medium">{t('zeroing:table.detail')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {z.results.map((result) => (
+                      <tr key={result.axis} className="border-t">
+                        <td className="py-1.5 pr-2 font-mono">J{result.axis}</td>
+                        <td
+                          className={cn(
+                            'py-1.5 pr-2',
+                            zeroingResultIsOk(result)
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-destructive',
+                          )}
+                        >
+                          {t(`zeroing:result.status.${resultStatusKey(result)}`)}
+                        </td>
+                        <td className="py-1.5 text-muted-foreground">
+                          {zeroingResultIsOk(result)
+                            ? result.qAfter == null
+                              ? '—'
+                              : `${formatRad(result.qAfter)} rad`
+                            : resultReason(t, result)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : null}
+
+            {!z.ok && resultError === '' ? (
+              <p className="text-xs text-muted-foreground">{t('zeroing:result.retryHint')}</p>
+            ) : null}
+
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-sm text-muted-foreground">
+                {z.holding ? t('zeroing:result.stillHolding') : t('zeroing:result.armDisabled')}
+              </p>
+              <div className="flex items-center gap-2">
+                <Button asChild size="sm" variant="outline">
+                  <Link to="/log">{t('zeroing:result.viewLogs')}</Link>
+                </Button>
+                {z.holding ? (
+                  <Button
+                    size="sm"
+                    variant="destructive"
+                    disabled={busyAction}
+                    onClick={() => void vm.stop()}
+                  >
+                    {t('zeroing:result.disable')}
+                  </Button>
+                ) : (
+                  <Button size="sm" onClick={() => setDismissedRev(z.rev)}>
+                    {t('zeroing:result.again')}
+                  </Button>
+                )}
+              </div>
+            </div>
+          </Card>
+        ) : showRunning ? (
+          <Card className="flex flex-col gap-4 rounded-[0.875rem] p-5" data-testid="zeroing-running">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-foreground">
+                  {t('zeroing:running.titleAuto')}
+                  {z.axis != null ? ` · ${t('zeroing:running.axesProgress', {
+                    axis: z.axis,
+                    index: z.index ?? '—',
+                    total: z.total ?? '—',
+                  })}` : ''}
+                </h2>
+                <p className="mt-1 text-sm text-[var(--info)]" aria-live="polite">
+                  {phaseText(t, z)}
+                </p>
+              </div>
+              <Button
+                size="sm"
+                variant="destructive"
+                disabled={vm.pending === 'stop'}
+                onClick={() => void vm.stop()}
+              >
+                <Square className="size-3.5" />
+                {t('zeroing:running.stop')}
+              </Button>
+            </div>
+            <JointStatusTable
+              axes={requestedAxes}
+              zeroing={z}
+              armState={vm.armState}
+              t={t}
+            />
+            <p className="text-xs text-muted-foreground">{t('zeroing:running.stopNote')}</p>
+          </Card>
+        ) : isManualWait ? (
+          <Card className="flex flex-col gap-4 rounded-[0.875rem] p-5" data-testid="zeroing-manual">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-foreground">
+                  {t('zeroing:running.titleManual')} · J{z.manualAxis ?? z.axis ?? '—'}
+                </h2>
+                <p className="mt-1 text-sm text-muted-foreground">
+                  {z.phase === 'manual'
+                    ? t('zeroing:manual.released', { axis: z.manualAxis ?? z.axis ?? '—' })
+                    : t('zeroing:running.starting')}
+                </p>
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busyAction}
+                onClick={() => void vm.cancelManual()}
+              >
+                {t('zeroing:manual.cancel')}
+              </Button>
+            </div>
+
+            <div className="rounded-lg border bg-muted/30 px-4 py-3">
+              <div className="text-xs text-muted-foreground">{t('zeroing:manual.currentAngle')}</div>
+              <div className="mt-0.5 font-mono text-xl tabular-nums text-foreground">
+                {angleText(t, vm.manualAngle)}
+              </div>
+            </div>
+
+            {z.phase === 'writing' ? (
+              <p className="text-sm text-[var(--info)]" aria-live="polite">
+                {t('zeroing:running.writing', { axis: z.manualAxis ?? z.axis ?? '—' })}
+              </p>
+            ) : null}
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={busyAction || z.phase !== 'manual'}
+                onPointerDown={(e) => {
+                  e.preventDefault()
+                  vm.jogPress(-1)
+                }}
+                onPointerUp={vm.jogRelease}
+                onPointerLeave={vm.jogRelease}
+                onPointerCancel={vm.jogRelease}
+              >
+                {t('zeroing:manual.jogMinus')}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={busyAction || z.phase !== 'manual'}
+                onPointerDown={(e) => {
+                  e.preventDefault()
+                  vm.jogPress(1)
+                }}
+                onPointerUp={vm.jogRelease}
+                onPointerLeave={vm.jogRelease}
+                onPointerCancel={vm.jogRelease}
+              >
+                {t('zeroing:manual.jogPlus')}
+              </Button>
+              <div className="flex-1" />
+              <Button
+                size="sm"
+                disabled={busyAction || z.phase !== 'manual'}
+                onClick={() => setWriteConfirmOpen(true)}
+              >
+                {t('zeroing:manual.write')}
+              </Button>
+            </div>
+          </Card>
+        ) : (
+          <>
+            <SafetyNotice />
+            <Card className="flex flex-col gap-4 rounded-[0.875rem] p-5">
+              <div>
+                <h2 className="text-base font-bold text-foreground">
+                  {t('zeroing:auto.title')}
+                </h2>
+                <p className="mt-0.5 text-sm text-muted-foreground">
+                  {t('zeroing:auto.description')}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-end justify-between gap-3">
+                <div className="flex flex-col gap-1">
+                  <span className="text-xs text-muted-foreground">
+                    {t('zeroing:auto.scopeLabel')}
+                  </span>
+                  <Select value={autoScope} onValueChange={setAutoScope}>
+                    <SelectTrigger
+                      aria-label={t('zeroing:auto.scopeLabel')}
+                      className="w-[15rem]"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={ALL_SCOPE}>{t('zeroing:auto.allAxes')}</SelectItem>
+                      {[1, 2, 3, 4, 5, 6, 7].map((axis) => (
+                        <SelectItem key={axis} value={String(axis)}>
+                          {t('zeroing:auto.singleAxis', { axis })}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <Button
+                  size="sm"
+                  disabled={!vm.canStart || blocked}
+                  onClick={openAutoConfirm}
+                >
+                  <Play className="size-3.5" />
+                  {t('zeroing:auto.start')}
+                </Button>
+              </div>
+            </Card>
+            <Card className="flex flex-col gap-4 rounded-[0.875rem] p-5">
+              <div>
+                <h2 className="text-base font-bold text-foreground">
+                  {t('zeroing:manual.title')}
+                </h2>
+                <p className="mt-0.5 text-sm text-muted-foreground">
+                  {t('zeroing:manual.description')}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-end justify-between gap-3">
+                <div className="flex flex-col gap-1">
+                  <span className="text-xs text-muted-foreground">
+                    {t('zeroing:manual.axisLabel')}
+                  </span>
+                  <div className="flex flex-wrap gap-1.5" role="group" aria-label={t('zeroing:manual.axisLabel')}>
+                    {[1, 2, 3, 4, 5, 6, 7].map((axis) => (
+                      <Button
+                        key={axis}
+                        type="button"
+                        size="sm"
+                        variant={manualAxisChoice === axis ? 'default' : 'outline'}
+                        aria-pressed={manualAxisChoice === axis}
+                        onClick={() => setManualAxisChoice(axis)}
+                      >
+                        J{axis}
+                      </Button>
+                    ))}
+                  </div>
+                </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={!vm.canStart || blocked}
+                  onClick={startManual}
+                >
+                  {t('zeroing:manual.start')}
+                </Button>
+              </div>
+            </Card>
+          </>
+        )}
+      </div>
+
+      <Dialog open={autoConfirmOpen} onOpenChange={setAutoConfirmOpen}>
+        <DialogContent className="sm:max-w-lg" data-testid="zeroing-auto-confirm">
+          <DialogHeader>
+            <DialogTitle>{t('zeroing:auto.confirmTitle')}</DialogTitle>
+            <DialogDescription>
+              {autoScope === ALL_SCOPE
+                ? t('zeroing:auto.confirmAll')
+                : t('zeroing:auto.confirmSingle', { axis: autoScope })}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogBody className="flex flex-col gap-1.5 text-sm text-muted-foreground">
+            <p>· {t('zeroing:auto.confirmPointIrreversible')}</p>
+            <p>· {t('zeroing:auto.confirmPointRelease')}</p>
+            <p className="mt-1 font-medium text-foreground">{t('zeroing:auto.confirmCheck')}</p>
+          </DialogBody>
+          <DialogFooter>
+            <Button variant="outline" size="sm" onClick={() => setAutoConfirmOpen(false)}>
+              {t('common:cancel')}
+            </Button>
+            <Button size="sm" variant="destructive" onClick={confirmAuto}>
+              {t('zeroing:auto.start')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={writeConfirmOpen} onOpenChange={setWriteConfirmOpen}>
+        <DialogContent className="sm:max-w-lg" data-testid="zeroing-write-confirm">
+          <DialogHeader>
+            <DialogTitle>
+              {t('zeroing:manual.writeConfirmTitle', { axis: z.manualAxis ?? '—' })}
+            </DialogTitle>
+            <DialogDescription>
+              {t('zeroing:manual.writeConfirmBody', {
+                angle: angleText(t, vm.manualAngle),
+              })}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" size="sm" onClick={() => setWriteConfirmOpen(false)}>
+              {t('common:cancel')}
+            </Button>
+            <Button size="sm" variant="destructive" onClick={confirmWrite}>
+              {t('zeroing:manual.write')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  )
+}
