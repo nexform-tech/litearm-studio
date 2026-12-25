@@ -11,10 +11,10 @@ const RAIL_ITEMS: {
   icon: ComponentType<{ size?: number | string; color?: string }>
 }[] = [
   { to: '/control', navKey: 'control', icon: CircleDot },
-  { to: '/zero', navKey: 'zero', icon: Crosshair },
   { to: '/vr', navKey: 'vr', icon: Glasses },
   { to: '/teleop', navKey: 'teleop', icon: Send },
   { to: '/tuning', navKey: 'tuning', icon: SlidersHorizontal },
+  { to: '/zero', navKey: 'zero', icon: Crosshair },
   { to: '/log', navKey: 'log', icon: Activity },
   { to: '/settings', navKey: 'settings', icon: Settings },
 ]
