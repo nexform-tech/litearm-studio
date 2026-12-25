@@ -6,7 +6,6 @@ import { Crosshair, Play, RotateCcw, Square, TriangleAlert } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
-import { Input } from '@/components/ui/input'
 import { NumberField } from '@/components/ui/number-field'
 import {
   Dialog,
@@ -17,6 +16,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { cn } from '@/lib/utils'
 import {
   ZEROING_AXES_DEFAULT,
@@ -27,25 +33,11 @@ import {
 } from '@/lib/arm'
 import { useZeroing, zeroingStateErrorText, type ZeroingPrecondition } from './useZeroing'
 
+const ALL_SCOPE = 'all'
 /** 与 litearm-auto-zero 的 `--v-seek` 一致（自动推进、手动点动与回零共用）。 */
 const SEEK_SPEED_MIN = 0.02
 const SEEK_SPEED_MAX = 3.0
 const SEEK_SPEED_DEFAULT = 0.3
-const DEFAULT_AXES_TEXT = ZEROING_AXES_DEFAULT.join(',')
-
-/** 解析原工具「轴顺序」输入：逗号（含中文逗号）分隔的 1–7 关节号。 */
-function parseAxesInput(text: string): number[] | null {
-  const parts = text.replace(/，/g, ',').split(',').map((s) => s.trim()).filter(Boolean)
-  if (parts.length === 0) return null
-  const out: number[] = []
-  for (const part of parts) {
-    if (!/^\d+$/.test(part)) return null
-    const n = Number(part)
-    if (n < 1 || n > 7) return null
-    out.push(n)
-  }
-  return out
-}
 
 function formatRad(q: number | null | undefined): string {
   if (q == null || !Number.isFinite(q)) return '—'
@@ -212,7 +204,7 @@ export function ZeroingSection() {
   const vm = useZeroing()
   const z = vm.zeroing
   const [speed, setSpeed] = useState(SEEK_SPEED_DEFAULT)
-  const [autoAxesText, setAutoAxesText] = useState(DEFAULT_AXES_TEXT)
+  const [autoScope, setAutoScope] = useState<string>(ALL_SCOPE)
   const [manualAxisChoice, setManualAxisChoice] = useState<number>(1)
   const [autoConfirmOpen, setAutoConfirmOpen] = useState(false)
   const [manualConfirmOpen, setManualConfirmOpen] = useState(false)
@@ -220,9 +212,10 @@ export function ZeroingSection() {
   const [writeConfirmOpen, setWriteConfirmOpen] = useState(false)
   const [dismissedRev, setDismissedRev] = useState<number | null>(null)
 
-  const parsedAxes = useMemo(() => parseAxesInput(autoAxesText), [autoAxesText])
-  const axesAreDefault =
-    parsedAxes !== null && parsedAxes.join(',') === DEFAULT_AXES_TEXT
+  const scopeAxes = useMemo(
+    () => (autoScope === ALL_SCOPE ? undefined : [Number(autoScope)]),
+    [autoScope],
+  )
 
   const isManualWait =
     z.active && z.mode === 'manual' && z.phase !== 'holding'
@@ -241,14 +234,13 @@ export function ZeroingSection() {
   const resultError = z.error ? zeroingStateErrorText(z.error) : ''
 
   const openAutoConfirm = () => {
-    if (!vm.canStart || parsedAxes === null) return
+    if (!vm.canStart) return
     setAutoConfirmOpen(true)
   }
   const confirmAuto = () => {
     setAutoConfirmOpen(false)
-    if (parsedAxes === null) return
     setDismissedRev(null)
-    void vm.startAuto(parsedAxes, speed)
+    void vm.startAuto(scopeAxes, speed)
   }
   const openManualConfirm = () => {
     if (!vm.canStart) return
@@ -580,33 +572,29 @@ export function ZeroingSection() {
               </div>
               <div className="flex flex-wrap items-end justify-between gap-3">
                 <div className="flex flex-col gap-1">
-                  <label className="flex flex-col gap-1">
-                    <span className="text-xs text-muted-foreground">
-                      {t('zeroing:auto.orderLabel')}
-                    </span>
-                    <Input
-                      value={autoAxesText}
-                      onChange={(e) => setAutoAxesText(e.target.value)}
-                      aria-label={t('zeroing:auto.orderLabel')}
-                      aria-invalid={parsedAxes === null}
-                      className="w-[15rem] font-mono text-xs"
-                    />
-                  </label>
-                  <p
-                    className={
-                      parsedAxes === null
-                        ? 'text-xs text-destructive'
-                        : 'text-xs text-muted-foreground'
-                    }
-                  >
-                    {parsedAxes === null
-                      ? t('zeroing:auto.orderInvalid')
-                      : t('zeroing:auto.orderHint')}
-                  </p>
+                  <span className="text-xs text-muted-foreground">
+                    {t('zeroing:auto.scopeLabel')}
+                  </span>
+                  <Select value={autoScope} onValueChange={setAutoScope}>
+                    <SelectTrigger
+                      aria-label={t('zeroing:auto.scopeLabel')}
+                      className="w-[15rem]"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={ALL_SCOPE}>{t('zeroing:auto.allAxes')}</SelectItem>
+                      {[1, 2, 3, 4, 5, 6, 7].map((axis) => (
+                        <SelectItem key={axis} value={String(axis)}>
+                          {t('zeroing:auto.singleAxis', { axis })}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </div>
                 <Button
                   size="sm"
-                  disabled={!vm.canStart || blocked || parsedAxes === null}
+                  disabled={!vm.canStart || blocked}
                   onClick={openAutoConfirm}
                 >
                   <Play className="size-3.5" />
@@ -662,15 +650,9 @@ export function ZeroingSection() {
           <DialogHeader>
             <DialogTitle>{t('zeroing:auto.confirmTitle')}</DialogTitle>
             <DialogDescription>
-              {parsedAxes === null
-                ? ''
-                : parsedAxes.length === 1
-                  ? t('zeroing:auto.confirmSingle', { axis: parsedAxes[0] })
-                  : axesAreDefault
-                    ? t('zeroing:auto.confirmAll')
-                    : t('zeroing:auto.confirmOrder', {
-                        axes: parsedAxes.map((axis) => `J${axis}`).join(' → '),
-                      })}
+              {autoScope === ALL_SCOPE
+                ? t('zeroing:auto.confirmAll')
+                : t('zeroing:auto.confirmSingle', { axis: autoScope })}
             </DialogDescription>
           </DialogHeader>
           <DialogBody className="flex flex-col gap-1.5 text-sm text-muted-foreground">

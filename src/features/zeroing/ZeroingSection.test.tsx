@@ -100,7 +100,7 @@ describe('ZeroingSection', () => {
     expect(within(dialog).getByText(/Zeroes all 7 joints/)).toBeTruthy()
     expect(mocks.zeroAuto).not.toHaveBeenCalled()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Start auto zeroing' }))
-    expect(mocks.zeroAuto).toHaveBeenCalledWith([7, 6, 5, 4, 3, 2, 1], 0.5)
+    expect(mocks.zeroAuto).toHaveBeenCalledWith(undefined, 0.5)
   })
 
   it('defaults manual zeroing to J1 and confirms before starting', () => {
