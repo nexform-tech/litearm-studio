@@ -294,6 +294,25 @@ def test_vr_conn_is_replayed_for_a_late_listener() -> None:
     assert seen[0]["status"] == "waiting"
 
 
+def test_config_set_passes_the_teleop_settings_through_to_the_bridge(
+        bridge: FakeBridge) -> None:
+    """遥操参数（TCP 偏置 / home 位姿）走通用配置面 `vr.set_config` → `config.set`，参数原样过去。"""
+    bridge.reply = {"ok": True, "code": "config_set",
+                    "result": {"changed": ["teleop.q_home"], "applied": ["teleop.q_home"]}}
+    vr = VrSession(endpoint=bridge.endpoint)
+    vr.start()
+    try:
+        assert wait_until(lambda: vr.status == "waiting"), vr.conn_info()
+        bridge.push("armA", {"arm_id": "armA"})
+        assert wait_until(lambda: vr.status == "connected"), vr.conn_info()
+        patch = {"config": {"teleop": {"q_home": "[0.0, 0.5, 0.0, -1.7, 0.0, 0.0, 0.0]"}}}
+        receipt = vr.execute("vr.set_config", patch)
+        assert receipt["code"] == "config_set"
+        assert bridge.actions == [{"action": "config.set", **patch}]
+    finally:
+        vr.close()
+
+
 def test_vr_action_returns_the_bridge_receipt() -> None:
     vr = StubVr(receipt={"ok": True, "code": "teleop_started", "result": {}})
     app, _ = make_app(vr)
@@ -325,6 +344,21 @@ def test_set_arm_devices_reaches_the_channel_with_its_params() -> None:
     assert res["ok"] is False
     assert vr.calls == [("vr.set_arm_devices",
                          {"devices": {"armA": "/dev/serial/by-id/usb-A2"}})]
+
+
+def test_set_config_reaches_the_channel_with_its_params() -> None:
+    """`vr.set_config` 走 `vr.*` 分流到通道，参数原样进请求体。"""
+    vr = StubVr(receipt={"ok": True, "code": "config_set",
+                         "result": {"changed": ["effector.gripper_tcp_offset"]}})
+    app, _ = make_app(vr)
+    params = {"config": {"effector": {"gripper_tcp_offset": "[0.01, 0.02, 0.03]"}}}
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws") as ws:
+            drain_handshake(ws)
+            ws.send_json({"t": "cmd", "id": 11, "m": "vr.set_config", "p": params})
+            res = await_res(ws)
+    assert res["ok"] is True
+    assert vr.calls == [("vr.set_config", params)]
 
 
 def test_teleop_start_requires_takeover_when_manual_holds_the_arm() -> None:

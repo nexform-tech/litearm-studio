@@ -211,7 +211,10 @@
       "safety.fallback_enabled": "自动兜底 hold",
       "safety.frame_warn_ms": "帧流告警阈值（ms）",
       "safety.frame_fallback_ms": "兜底阈值（ms）",
-      "upstream.manage": "托管的进程"
+      "upstream.manage": "托管的进程",
+      "effector.gripper_tcp_offset": "夹爪 TCP 偏置（x / y / z，米）",
+      "teleop.q_home": "Home 位姿 · 侧装（q_home）",
+      "teleop.single_q_home": "Home 位姿 · 正装（single_q_home）"
     },
     "bool": {
       "machine.real": [
@@ -263,8 +266,17 @@
       "safety": "安全",
       "teleop": "遥操 home 位姿",
       "arms.A": "左臂",
-      "arms.B": "右臂"
-    }
+      "arms.B": "右臂",
+      "effector": "夹爪末端"
+    },
+    "tcpHint": "夹爪法兰系下的 x / y / z（米）；保存后立即生效",
+    "tcpInvalid": "TCP 偏置需要 3 个有限数字（单位：米）",
+    "homeHint": "J1–J7 角度（度）；保存后立即生效，无需重启桥",
+    "homeHintActive": "J1–J7 角度（度）；保存后立即热更新到运行中的 teleop（当前构型：{{mount}}）",
+    "homeHintInactive": "J1–J7 角度（度）；该构型不是当前运行构型（{{key}}），保存后在切换 machine.mount 并重启桥时生效",
+    "homeInvalid": "home 位姿需要 7 个有限数字（单位：度）",
+    "homePendingMount": "machine.mount 已有待重启更改（{{current}} → {{pending}}）：当前编辑的 home 只作用于运行中的 {{current}} 构型，重启桥后 {{pending}} 使用它自己的 home。",
+    "homeOutOfLimits": "关节 {{joint}} 的角度 {{value}}° 超出软限位 [{{min}}°, {{max}}°]"
   },
   "processes": {
     "title": "桥托管进程",

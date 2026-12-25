@@ -72,6 +72,13 @@ function asString(value: unknown, fallback = ''): string {
   return typeof value === 'string' ? value : fallback
 }
 
+/** 定长数值向量（`[x, y, z]` / 七关节角）；长度或元素不对就当没报。 */
+function vectorOf(value: unknown, length: number): number[] | null {
+  if (!Array.isArray(value) || value.length !== length) return null
+  const numbers = value.map(Number)
+  return numbers.every(Number.isFinite) ? numbers : null
+}
+
 /**
  * 距上一帧的年龄（ms）；null = 现在没有一个**有意义**的帧龄可报。
  *
@@ -251,6 +258,12 @@ export function emptyBridgeFields(): VrBridgeFields {
     gripperServiceError: null,
     gripperServiceDevice: '',
     gripperServiceEnabled: null,
+    teleopMount: '',
+    teleopPendingMount: null,
+    teleopHomeKey: '',
+    teleopTcpOffset: null,
+    teleopQHome: null,
+    teleopSingleQHome: null,
     owner: 'none',
     events: [],
     processes: [],
@@ -271,6 +284,7 @@ export function mapBridgeSnapshot(snapshot: VrBridgeSnapshot): VrBridgeFields {
   const fallback = snapshot.fallback ?? {}
   const processes = snapshot.processes ?? {}
   const effector = snapshot.effector ?? {}
+  const teleop = snapshot.teleop ?? {}
 
   return {
     headsetOnline: Boolean(headset.online),
@@ -329,6 +343,16 @@ export function mapBridgeSnapshot(snapshot: VrBridgeSnapshot): VrBridgeFields {
     effectorGripperManaged: Boolean(effector.gripper_managed),
     // 夹爪链路来自 `vr_grip`，由 `readArm` 合进每条臂的视图（这里先给空态）
     ...gripperFieldsOf(null),
+    teleopMount: asString(teleop.mount),
+    teleopPendingMount:
+      typeof teleop.pending_mount === 'string' && teleop.pending_mount
+        ? teleop.pending_mount
+        : null,
+    teleopHomeKey: asString(teleop.home_key),
+    // 生效值是 `effector.tcp_offset`（按末端类型/优先级算好）；`teleop.tcp_offset` 是同值副本
+    teleopTcpOffset: vectorOf(effector.tcp_offset, 3) ?? vectorOf(teleop.tcp_offset, 3),
+    teleopQHome: vectorOf(teleop.q_home, 7),
+    teleopSingleQHome: vectorOf(teleop.single_q_home, 7),
     owner: asString(snapshot.owner, 'none'),
     events: eventsOf(snapshot.events),
     processes: processesOf(snapshot),
