@@ -6,9 +6,14 @@ import URDFLoader from 'urdf-loader'
 import type { URDFJoint, URDFRobot } from 'urdf-loader'
 import { defaultPreviewView, fitFrameDistance } from './previewCamera'
 import {
+  END_EFFECTOR_LINK,
+  JOINT_NAMES,
   SINGLE_ARM_MODEL,
   type RobotChain,
   type RobotModel,
+  type ViewportFaultMarker,
+  type ViewportFaultSeverity,
+  type ViewportFaultTarget,
 } from './robotModel'
 
 /** 按 `chain` 找一条链；`chain` 省略或对不上时退回第一条（单臂模型就是唯一那条）。 */
@@ -43,6 +48,8 @@ interface RobotViewportProps {
   axesMode?: 'base' | 'joint'
   /** 暂停渲染（例如全屏弹窗打开时隐藏在下层的视口），恢复后自动补一帧 */
   paused?: boolean
+  /** 当前活动故障：在高亮对应 link 并显示标签（空数组清除高亮） */
+  faultMarkers?: ViewportFaultMarker[]
   className?: string
 }
 
@@ -102,6 +109,91 @@ function makeShadowTexture(): THREE.CanvasTexture {
   const texture = new THREE.CanvasTexture(canvas)
   texture.needsUpdate = true
   return texture
+}
+
+/** 只收集这个 link 自己的可视网格 —— 跳过它下面的子关节（URDFJoint）与辅助物体。 */
+const collectLinkVisualMeshes = (link: THREE.Object3D): THREE.Mesh[] => {
+  const meshes: THREE.Mesh[] = []
+  const walk = (obj: THREE.Object3D) => {
+    if (obj !== link && (obj as { isURDFJoint?: boolean }).isURDFJoint) return
+    if (obj.name?.startsWith('__')) return
+    if ((obj as THREE.Mesh).isMesh) meshes.push(obj as THREE.Mesh)
+    for (const child of obj.children) walk(child)
+  }
+  walk(link)
+  return meshes
+}
+
+/** 故障目标 → URDF link（J1–J7 = `joint1`..`joint7`，夹爪 = 末端 `ee_link`）。 */
+const resolveFaultLink = (robot: THREE.Object3D, target: ViewportFaultTarget): THREE.Object3D | null => {
+  const name = target.target === 'gripper' ? END_EFFECTOR_LINK : JOINT_NAMES[target.joint - 1]
+  if (!name) return null
+  return (robot as URDFRobot).links?.[name] ?? robot.getObjectByName(name) ?? null
+}
+
+const drawRoundedRect = (
+  ctx: CanvasRenderingContext2D,
+  x: number, y: number, w: number, h: number, r: number,
+) => {
+  const radius = Math.min(r, w / 2, h / 2)
+  ctx.beginPath()
+  ctx.moveTo(x + radius, y)
+  ctx.lineTo(x + w - radius, y)
+  ctx.quadraticCurveTo(x + w, y, x + w, y + radius)
+  ctx.lineTo(x + w, y + h - radius)
+  ctx.quadraticCurveTo(x + w, y + h, x + w - radius, y + h)
+  ctx.lineTo(x + radius, y + h)
+  ctx.quadraticCurveTo(x, y + h, x, y + h - radius)
+  ctx.lineTo(x, y + radius)
+  ctx.quadraticCurveTo(x, y, x + radius, y)
+  ctx.closePath()
+}
+
+/** 3D 模型上的故障标签（红/橙底白字，始终画在最上层）。 */
+const createFaultLabelSprite = (text: string, severity: ViewportFaultSeverity) => {
+  const height = 40
+  const fontPx = 24
+  const padX = 10
+  const canvas = document.createElement('canvas')
+  const measure = canvas.getContext('2d')
+  let width = Math.max(80, Math.ceil(text.length * fontPx * 0.65) + padX * 2)
+  if (measure && typeof measure.measureText === 'function') {
+    measure.font = `600 ${fontPx}px Arial, sans-serif`
+    width = Math.ceil(measure.measureText(text).width) + padX * 2
+  }
+  canvas.width = Math.max(56, width)
+  canvas.height = height
+  const ctx = canvas.getContext('2d')
+  if (ctx && typeof ctx.fillRect === 'function') {
+    ctx.fillStyle = severity === 'critical' ? '#b42318' : '#b54708'
+    if (typeof ctx.beginPath === 'function') {
+      drawRoundedRect(ctx, 0, 0, canvas.width, canvas.height, 8)
+      ctx.fill()
+    } else {
+      ctx.fillRect(0, 0, canvas.width, canvas.height)
+    }
+    if (typeof ctx.fillText === 'function') {
+      ctx.font = `600 ${fontPx}px Arial, sans-serif`
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillStyle = '#ffffff'
+      ctx.fillText(text, canvas.width / 2, canvas.height / 2 + 1)
+    }
+  }
+  const texture = new THREE.CanvasTexture(canvas)
+  texture.colorSpace = THREE.SRGBColorSpace
+  texture.needsUpdate = true
+  const material = new THREE.SpriteMaterial({
+    map: texture,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+  })
+  const sprite = new THREE.Sprite(material)
+  const spriteHeight = 0.028
+  sprite.scale.set(spriteHeight * (canvas.width / canvas.height), spriteHeight, 1)
+  sprite.renderOrder = 12
+  return { sprite, texture, material, height: spriteHeight }
 }
 
 const createAxisLabelSprite = (text: string, hexColor: number, pos: THREE.Vector3, spriteScale: number) => {
@@ -276,7 +368,7 @@ const frameRobot = (
 }
 
 export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>(function RobotViewport(
-  { model = SINGLE_ARM_MODEL, showAxes = true, axesMode = 'base', paused = false, className },
+  { model = SINGLE_ARM_MODEL, showAxes = true, axesMode = 'base', paused = false, faultMarkers = [], className },
   ref,
 ) {
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -313,10 +405,20 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
   pausedRef.current = paused
   // 由挂载 effect 内部赋值：paused 变化时取消/恢复渲染帧
   const setPausedRef = useRef<(p: boolean) => void>(() => {})
+  const faultMarkersRef = useRef<ViewportFaultMarker[]>(faultMarkers)
+  faultMarkersRef.current = faultMarkers
+  // 由挂载 effect 内部赋值：故障标记变化时只重画高亮层（不重建 3D 场景）
+  const applyFaultMarkersRef = useRef<() => void>(() => {})
+  const faultMarkerKey = JSON.stringify(faultMarkers)
 
   useEffect(() => {
     setPausedRef.current(paused)
   }, [paused])
+
+  // 父组件每次重渲染都会传一份新数组；只有内容真的变了才重画高亮层。
+  useEffect(() => {
+    applyFaultMarkersRef.current()
+  }, [faultMarkerKey])
 
   useEffect(() => {
     const baseVisible = showAxes && axesMode === 'base'
@@ -544,6 +646,7 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
       renderPending = false
       if (disposed || hidden || contextLostFlag) return
       controls.update()
+      updateFaultLabelPositions()
       renderer.render(scene, camera)
     }
 
@@ -564,6 +667,94 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
         scheduleRender()
       }
     }
+
+    // ── 故障高亮层 ──────────────────────────────────────────────────────────
+    // 每个活动故障在对应 link 的可视网格上叠一层半透明红/橙网格（挂成原网格的
+    // 子节点，自动继承其变换），并在关节位置上方浮一块标签。原材质一律不动，
+    // 故障清除 / 标记变化时整层移除即可恢复原样。
+    const faultOverlayMaterials: Record<ViewportFaultSeverity, THREE.MeshBasicMaterial> = {
+      critical: new THREE.MeshBasicMaterial({
+        color: 0xff3b30,
+        transparent: true,
+        opacity: 0.55,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+        toneMapped: false,
+      }),
+      warning: new THREE.MeshBasicMaterial({
+        color: 0xff9f0a,
+        transparent: true,
+        opacity: 0.5,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+        toneMapped: false,
+      }),
+    }
+    type FaultVisual = {
+      overlays: THREE.Mesh[]
+      sprite: THREE.Sprite
+      texture: THREE.CanvasTexture
+      material: THREE.SpriteMaterial
+      link: THREE.Object3D
+      height: number
+    }
+    let faultVisuals: FaultVisual[] = []
+    let appliedFaultMarkerKey = ''
+
+    const clearFaultVisuals = () => {
+      for (const visual of faultVisuals) {
+        for (const overlay of visual.overlays) overlay.parent?.remove(overlay)
+        visual.sprite.parent?.remove(visual.sprite)
+        visual.texture.dispose()
+        visual.material.dispose()
+      }
+      faultVisuals = []
+    }
+
+    const updateFaultLabelPositions = () => {
+      const position = new THREE.Vector3()
+      for (const visual of faultVisuals) {
+        visual.link.getWorldPosition(position)
+        // 标签底边贴着关节，别浮在关节上方很高处。
+        const offset = visual.height / 2 + 0.008
+        visual.sprite.position.set(position.x, position.y + offset, position.z)
+      }
+    }
+
+    const applyFaultMarkers = () => {
+      const markers = faultMarkersRef.current
+      const key = JSON.stringify(markers)
+      if (key === appliedFaultMarkerKey) return
+      appliedFaultMarkerKey = key
+      clearFaultVisuals()
+      const robot = robotRef.current
+      if (robot && markers.length > 0) {
+        robot.updateMatrixWorld(true)
+        for (const marker of markers) {
+          const link = resolveFaultLink(robot, marker)
+          if (!link) continue
+          const overlays: THREE.Mesh[] = []
+          for (const mesh of collectLinkVisualMeshes(link)) {
+            const overlay = new THREE.Mesh(mesh.geometry, faultOverlayMaterials[marker.severity])
+            overlay.name = '__fault_overlay'
+            overlay.renderOrder = 8
+            mesh.add(overlay)
+            overlays.push(overlay)
+          }
+          const label = createFaultLabelSprite(marker.label, marker.severity)
+          scene.add(label.sprite)
+          faultVisuals.push({ overlays, ...label, link })
+        }
+        updateFaultLabelPositions()
+      }
+      scheduleRender()
+    }
+    applyFaultMarkersRef.current = applyFaultMarkers
+    applyFaultMarkers()
 
     // OrbitControls 只在相机实际移动超过 EPS 时派发 change（无阻尼时拖动
     // 结束后不再有惯性帧）——帧循环因此能自动在交互结束时停下来。
@@ -741,6 +932,9 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
     }
     const finalize = () => {
       if (disposed || !robotRef.current) return
+      // 网格是异步挂到 link 上的：onModelLoad 时还没有可叠加的网格，到齐后必须重算一次。
+      appliedFaultMarkerKey = ''
+      applyFaultMarkers()
       if (framed) {
         // 看门狗已经按部分模型取过景；迟到的网格现在到齐了，纠正机位。
         if (stalled) {
@@ -771,6 +965,8 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
           `${outstanding.length} mesh(es) pending` +
           (outstanding.length > 0 ? `: ${outstanding.join(', ')}` : ''),
         )
+        appliedFaultMarkerKey = ''
+        applyFaultMarkers()
         frame()
       }, LOADING_WATCHDOG_MS)
     }
@@ -895,6 +1091,10 @@ export const RobotViewport = forwardRef<RobotViewportHandle, RobotViewportProps>
       disposed = true
       scheduleRenderRef.current = () => {}
       setPausedRef.current = () => {}
+      applyFaultMarkersRef.current = () => {}
+      clearFaultVisuals()
+      faultOverlayMaterials.critical.dispose()
+      faultOverlayMaterials.warning.dispose()
       clearWatchdog()
       if (frameId) cancelAnimationFrame(frameId)
       if (resizeRafId) cancelAnimationFrame(resizeRafId)

@@ -129,6 +129,20 @@
       "coilOvertemp": "coil over-temperature",
       "commsLost": "comms lost",
       "overload": "overload"
+    },
+    "armLabel": "Arm",
+    "gripperLabel": "Gripper",
+    "severed": "Joint fault (axis disabled by firmware)",
+    "unknownDriverCode": "Unrecognized driver fault code {{code}}",
+    "unknownFlag": "Unrecognized controller flag",
+    "gripperBusError": "Gripper bus link error",
+    "gripperBusErrorDetail": "Gripper bus link error: {{detail}}",
+    "flags": {
+      "fault": "Controller fault flag",
+      "fbStale": "Feedback stale",
+      "tempWarn": "Temperature warning",
+      "posViol": "Position limit violated",
+      "overspeed": "Overspeed"
     }
   },
   "ops": {

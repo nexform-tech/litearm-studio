@@ -142,6 +142,7 @@ The Solo Control page provides real-time 3D pose monitoring, state readouts, joi
   - Real Mode: Model strictly reflects live joint positions broadcast from the robot;
   - Sim Mode: Preview motions in the interface without issuing commands to the arm;
 - Motion Indicator: While the real arm is moving, a "Moving" badge appears at the top-right of the viewport and a pulsing dot appears before the top bar's run state; both disappear when the arm stops;
+- Fault Highlighting: Active joint driver error codes, firmware `joint_fault` axes, and gripper driver error codes are highlighted on the 3D model (red for faults, orange for warnings) with a label naming the target and decoded meaning; arm-level alerts (controller flags and gripper CAN link errors) are not mapped onto a joint, and all highlights clear when the faults clear;
 - Navigation Controls: Left-drag to rotate view 360°, scroll wheel to zoom, right-drag to pan;
 - Toolbar Actions (on the title row, next to the Real/Sim switch):
   - Axes: Toggle the axis overlay; the adjacent `Base / Joint` switch chooses between the base and end-effector XYZ axes or the J1–J7 rotation axes with their `+` / `−` directions;

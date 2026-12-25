@@ -129,6 +129,20 @@
       "coilOvertemp": "线圈过温",
       "commsLost": "通讯丢失",
       "overload": "过载"
+    },
+    "armLabel": "机械臂",
+    "gripperLabel": "夹爪",
+    "severed": "断轴（关节被固件断开）",
+    "unknownDriverCode": "未登记的驱动故障码 {{code}}",
+    "unknownFlag": "未登记的控制器标志",
+    "gripperBusError": "夹爪总线链路错误",
+    "gripperBusErrorDetail": "夹爪总线链路错误：{{detail}}",
+    "flags": {
+      "fault": "控制器故障位",
+      "fbStale": "反馈数据陈旧",
+      "tempWarn": "温度预警",
+      "posViol": "位置越限",
+      "overspeed": "超速"
     }
   },
   "ops": {

@@ -15,7 +15,7 @@ import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { RobotViewport, type RobotViewportHandle } from './RobotViewport'
-import { SINGLE_ARM_MODEL, type RobotModel } from './robotModel'
+import { SINGLE_ARM_MODEL, type RobotModel, type ViewportFaultMarker } from './robotModel'
 import { readStoredPreviewAxes, storePreviewAxes, type PreviewAxesView } from '@/lib/arm/previewAxes'
 
 /**
@@ -44,6 +44,7 @@ export function PreviewPanel({
   badge,
   modelBadge,
   moving,
+  faultMarkers = [],
 }: {
   /** 卡片标题（已翻译）。 */
   title: string
@@ -59,6 +60,8 @@ export function PreviewPanel({
   modelBadge?: { text: string; hint?: string }
   /** 实机运动指示；不传则不显示（VR 页没有这个状态）。 */
   moving?: boolean
+  /** 3D 故障高亮（控制页传；VR 页不传即空，不高亮任何关节）。 */
+  faultMarkers?: ViewportFaultMarker[]
 }) {
   const { t } = useTranslation('common')
   // 坐标系显示方式：关 / 基座 / 关节，合并成一个三态选择并跨刷新记忆。
@@ -184,6 +187,7 @@ export function PreviewPanel({
         moving={moving === undefined ? undefined : moving && !expanded}
         showAxes={showAxes}
         axesMode={axesMode}
+        faultMarkers={faultMarkers}
         paused={expanded}
         hidden={expanded}
       />
@@ -202,6 +206,7 @@ export function PreviewPanel({
               moving={moving}
               showAxes={showAxes}
               axesMode={axesMode}
+              faultMarkers={faultMarkers}
               fill
             />
           </div>
@@ -258,12 +263,13 @@ const ViewportFrame = forwardRef<
     moving?: boolean
     showAxes: boolean
     axesMode: 'base' | 'joint'
+    faultMarkers?: ViewportFaultMarker[]
     fill?: boolean
     paused?: boolean
     hidden?: boolean
   }
 >(function ViewportFrame(
-  { model, badge, modelBadge, moving, showAxes, axesMode, fill, paused, hidden },
+  { model, badge, modelBadge, moving, showAxes, axesMode, faultMarkers = [], fill, paused, hidden },
   ref,
 ) {
   const { t } = useTranslation('common')
@@ -307,6 +313,7 @@ const ViewportFrame = forwardRef<
           model={model}
           showAxes={showAxes}
           axesMode={axesMode}
+          faultMarkers={faultMarkers}
           paused={paused}
         />
       </Suspense>

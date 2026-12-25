@@ -132,6 +132,25 @@ describe('useSoloState joint labels follow the interface language', () => {
     expect(result.current.faultReason).not.toMatch(/关节/)
   })
 
+  it('exposes decoded arm faults for the 3D model in English', async () => {
+    await i18n.changeLanguage('en')
+    mocks.armState = armWith(3, [8, 1, 1])
+
+    const { result } = await renderSolo()
+
+    expect(result.current.armFaults).toEqual([
+      {
+        id: 'joint-1-0x08',
+        kind: 'joint',
+        joint: 1,
+        targetLabel: 'J1',
+        code: '0x08',
+        description: 'overvoltage',
+        severity: 'critical',
+      },
+    ])
+  })
+
   it('reports a failed motion, and the fault reason, in English', async () => {
     await i18n.changeLanguage('en')
     mocks.movej.mockRejectedValueOnce(new Error('boom'))

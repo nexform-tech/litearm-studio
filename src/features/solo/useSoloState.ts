@@ -42,6 +42,7 @@ import {
   writeStoredReadyPose,
 } from './soloUtils'
 import type { JointLimits, StoredReadyPose } from './soloUtils'
+import { collectArmFaults } from './faults'
 
 // 兼容旧公开入口：纯函数/常量已迁移到 ./soloUtils，这里保持 re-export，
 // 避免外部（含测试）在拆分后改动 import 路径。
@@ -1157,6 +1158,8 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
     preview,
     /** 实机广播正在运动（状态卡与 3D 角标共用）。 */
     moving,
+    /** 机械臂当前活动故障（逐关节驱动码 / 断轴 / 控制器标志）；仿真模式为空。 */
+    armFaults: collectArmFaults(s.real ? armState : null, t),
     /** 有任何运动在执行（广播 moving、在途关节目标或 daemon 运动在飞）。 */
     motionActive,
 
