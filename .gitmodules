@@ -10,3 +10,6 @@
 [submodule "sdk/litearm-auto-zero"]
 	path = sdk/litearm-auto-zero
 	url = https://github.com/nexform-tech/litearm-auto-zero.git
+[submodule "sdk/litearm-hand-eye-calibration"]
+	path = sdk/litearm-hand-eye-calibration
+	url = https://github.com/nexform-tech/litearm-hand-eye-calibration.git

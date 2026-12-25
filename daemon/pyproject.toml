@@ -50,6 +50,12 @@ dependencies = [
     "eclipse-zenoh",
     # Parameter presets (YAML/JSON) and HYY DeviceConfig.yaml import.
     "pyyaml",
+    # 手眼标定离线流程 (检测/求解/导出): 引擎在 submodule
+    # `sdk/litearm-hand-eye-calibration` (`handeye_studio`, 不在 PyPI 上, 不进这里),
+    # 这几项是它声明的核心依赖。OpenCV 固定 4.10.0.84 —— 4.14+/5.x 改了
+    # calibrateCamera 数值, 且 headless 版不与 GTK webview 的 Qt 插件冲突。
+    "numpy>=1.24",
+    "opencv-contrib-python-headless==4.10.0.84",
 ]
 
 [project.optional-dependencies]
