@@ -143,6 +143,50 @@
       "tempWarn": "Temperature warning",
       "posViol": "Position limit violated",
       "overspeed": "Overspeed"
+    },
+    "jointReason": "J{{joint}}: {{reason}}",
+    "jointReasonUnavailable": "J{{joint}}: reason unavailable",
+    "reason": {
+      "unknown": "unregistered fault reason (code {{code}})",
+      "feedbackStale": {
+        "title": "CAN feedback lost",
+        "action": "check the CAN cable and connector → check drive power → reset and re-enable"
+      },
+      "positionLimit": {
+        "title": "position beyond soft limit",
+        "action": "push back into range → reset → re-enable"
+      },
+      "overspeed": {
+        "title": "overspeed",
+        "action": "reduce trajectory speed → reset"
+      },
+      "motorSelfProtection": {
+        "title": "motor self-protection disabled",
+        "action": "check for a one-way CAN break and drive power → reset"
+      },
+      "overTemperature": {
+        "title": "overtemperature",
+        "action": "stop and cool down → reset after cooling"
+      },
+      "followingError": {
+        "title": "following error too large",
+        "action": "check load and jamming → reset"
+      },
+      "nonFinite": {
+        "title": "non-finite feedback",
+        "action": "check encoder and bus → reset"
+      }
+    },
+    "dropHold": {
+      "unknown": "arm rigid hold (reason code {{code}})",
+      "feedbackStale": {
+        "title": "Arm rigid hold: CAN feedback lost",
+        "action": "check the CAN cable and connector → check drive power → reset and re-enable"
+      },
+      "motorSelfProtection": {
+        "title": "Arm rigid hold: motor self-protection disabled",
+        "action": "check for a one-way CAN break and drive power → reset"
+      }
     }
   },
   "ops": {

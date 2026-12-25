@@ -515,6 +515,7 @@ def build_fake_transport_factory(*, activated: bool = True):
     """
     from litearm import _protocol as P
     from litearm.testing import FakeTransport
+    from litearm.testing import _status as _fake_status
 
     class _StudioFakeTransport(FakeTransport):
         """`--fake` 用的假传输 —— 在 SDK 桩上补齐两条 Studio 需要的固件行为。
@@ -591,14 +592,42 @@ def build_fake_transport_factory(*, activated: bool = True):
             #: 0x0D/0x0E per-joint RAM motion limits (firmware defaults).
             self._motion = [dict(speed_limit=4.0, vel_max=4.0,
                                  acc_max=16.0, jerk=320.0) for _ in range(9)]
+            #: [1.12.3] 故障详情注入: 状态帧 bit11 / joint_fault 位图 + 0x51 应答内容。
+            self.fault_detail_available = False
+            self.joint_fault = 0
+            self.fault_detail = (0, 0, [0] * self.n, 0)
 
         def _ack(self, cmd: int) -> None:
             self._push(P.pack_frame(P.RSP_ACK, bytes([cmd])))
+
+        def _status_frame(self, q, dq=None, mode=1):
+            """状态帧带上注入的 joint_fault 位图与 bit11 (故障详情可查)。"""
+            tau = self.tau_provider(q) if self.tau_provider is not None else self.tau
+            flags = (1 << P.FLAG_ENABLED_BIT) if self.enabled else 0
+            if self.fault_detail_available:
+                flags |= 1 << P.FLAG_FAULT_DETAIL_BIT
+            return _fake_status(
+                q, dq=self.dq if dq is None else dq, mode=mode,
+                flags=flags, joint_fault=self.joint_fault,
+                n=self.n, tau=tau)
 
         def write_frame(self, cmd: int, payload: bytes = b"") -> None:
             """Handle 0x0D/0x0E and reject unsupported readback items like the board."""
             if self.dfu_gone or cmd in self.unknown_cmds or cmd in self.err_override:
                 super().write_frame(cmd, payload)
+                return
+            if cmd == P.CMD_GET_FAULT:
+                with self._tx_lock:
+                    self.tx_log.append((cmd, bytes(payload)))
+                    self.tx_stamps.append(time.monotonic())
+                tick, cause, reasons, drop = self.fault_detail
+                rs = [int(r) & 0xFF for r in list(reasons)[:self.n]]
+                rs += [0] * (self.n - len(rs))
+                self._push(P.pack_frame(
+                    P.RSP_FAULT,
+                    struct.pack("<I", int(tick))
+                    + bytes([int(cause) & 0xFF]) + bytes(rs)
+                    + bytes([int(drop) & 0xFF])))
                 return
             if cmd in (P.CMD_SET_JOINT_MOTION, P.CMD_GET_JOINT_MOTION):
                 with self._tx_lock:
@@ -839,6 +868,14 @@ class _ActiveRecord:
         self.elapsed_ms = 0
 
 
+def _fault_reason_title(reason: int) -> str:
+    """故障原因码的标题 —— 只用于日志正文; 拿不到 SDK 文案就退回原始码。"""
+    try:
+        return str(litearm.describe_fault(int(reason)).title)
+    except Exception:  # noqa: BLE001 - 日志不该因文案缺失而失败
+        return f"原因 {int(reason)}"
+
+
 class Session:
     """单臂会话 —— 线程安全 (状态用一把 `RLock` 圈住)。"""
 
@@ -922,6 +959,13 @@ class Session:
         #: 上一次落采样记录的时刻 (见 `SAMPLE_RECORD_INTERVAL_S`)。
         self._last_sample_at = 0.0
         self._zero_g_since: Optional[float] = None
+        #: [1.12.3] 故障详情 0x51 的缓存与按需查询状态 (见 `_sync_fault_detail_locked`)。
+        self._fault_detail: Any = None
+        self._fault_bits = 0
+        self._fault_query_inflight = False
+        self._fault_gen = 0
+        self._fault_seen: set = set()
+        self._fault_latch_key: Tuple[int, bool] = (0, False)
         #: 运动在飞计数 (不是 bool: 同一瞬间可能既有在途、又有刚提交的)
         self._motion_count = 0
         #: 在途的轨迹回放控制块 (见 `trajectory_replay` / `trajectory_stop`)。
@@ -1021,6 +1065,10 @@ class Session:
         #:   这个通道必须继续把同类读请求串起来。
         self._read_executor = ThreadPoolExecutor(max_workers=1,
                                                  thread_name_prefix="litearm-read")
+        #: 0x51 故障详情按需查询专用单线程 —— 只在 joint_fault 位图变化时查一次;
+        #: 不占 `_executor` (长命令), 也不排在 10Hz `get_tcp` 只读通道后面。
+        self._fault_executor = ThreadPoolExecutor(max_workers=1,
+                                                  thread_name_prefix="litearm-fault")
         #: `get_tcp` 与 `move_l` 的互斥闸 —— SDK 的**同名命令并发无法配对**
         #: (线上没有请求 id, `_raw_write` 会在写之前清掉对方的应答队列)。
         #: `move_l(wait=True)` 在收尾时自己也会调一次 `get_tcp` (`_tcp_reached`),
@@ -1588,6 +1636,7 @@ class Session:
                 self._connected_at = time.monotonic()
                 # 新链路 = 新会话账目; 上一条链路留下的"结果未知"不许带过来。
                 self._clear_motion_unknown_locked()
+                self._reset_fault_state_locked()
         if stale:
             # 握手/自愈期间用户按了「断开」(或进程在收尾) —— 这个会话没人要了。
             # ⚠ 必须在这里把它关掉: 否则串口被一个「已断开」的会话占着。
@@ -1674,6 +1723,7 @@ class Session:
             self._zero_g_since = None
             self._motion_count = 0
             self._clear_motion_unknown_locked()
+            self._reset_fault_state_locked()
             self._status = "disconnected"
             self._last_error = None
             closed_port = self._resolved_port
@@ -1817,6 +1867,7 @@ class Session:
             self._state_stamp = 0.0
             self._last_emit_key = None
             self._zero_g_since = None
+            self._reset_fault_state_locked()
             if self._active_replay is not None:
                 self._active_replay.cancel.set()
             if self._active_record is not None:
@@ -1981,6 +2032,7 @@ class Session:
         # SDK 读线程/应答队列不该与 `Arm.close()` 抢同一个会话。
         self._executor.shutdown(wait=True)
         self._read_executor.shutdown(wait=True)
+        self._fault_executor.shutdown(wait=True)
         self._takeover_executor.shutdown(wait=True)
         self._supersede_executor.shutdown(wait=True)
         self._record_executor.shutdown(wait=True)
@@ -2076,6 +2128,8 @@ class Session:
         state = msg.value
         if state is None:
             return None
+        fault_events: List[Tuple[str, str, dict]] = []
+        sample_due = False
         with self._lock:
             self._state = state
             self._state_stamp = now
@@ -2085,33 +2139,42 @@ class Session:
             # 先在旧 unknown 状态下观察这一帧是否静止; 清掉后下面的 state 串才会
             # 从 moving 回到 ready, 并且 `_last_emit_key=None` 会强制推这一拍。
             self._observe_motion_unknown_locked(state, now)
+            self._sync_fault_detail_locked(arm, state)
             self._state_dict = statemap.state_to_dict(
                 state,
                 enabled=bool(getattr(state, "enabled", False)),
                 zero_g_active=self._zero_g_active_locked(),
                 motion_in_flight=self._motion_in_flight_locked(),
+                fault_detail=self._fault_detail,
             )
             self._last_arm_enabled = bool(self._state_dict.get("enabled"))
             doc = dict(self._state_dict)
+            fault_events = self._fault_events_locked(doc)
             # 推送判据: "内容变了" = 派生状态串 / 故障面 / 逐轴误差 任一变化。
             # 只看 state 串会漏掉"同一模式下温度/误差在变"这类该让面板刷新的事。
-            key = (doc["state"], doc["faulted"], doc["cartBusy"], tuple(doc["errs"]))
+            key = (doc["state"], doc["faulted"], doc["cartBusy"], tuple(doc["errs"]),
+                   doc["jointFault"], doc["dropHoldReason"],
+                   tuple((r["joint"], r["reason"]) for r in doc["faultReasons"]))
             changed = key != self._last_emit_key
             # ⚠ 推送节流用 perf_counter, 不用 `now`: Windows 的 monotonic 分辨率
             # 是 ~15.6ms, 20ms 的 due 判据会隔一拍才成立。1ms 容差吸收 sleep 抖动,
             # 否则 19.99ms 的实际周期也会退化成"隔一拍推一次"。
             emit_now = time.perf_counter()
             due = (emit_now - self._last_emit_at) >= (self._state_push_interval - 0.001)
-            if not (changed or due):
-                return None
-            self._last_emit_key = key
-            self._last_emit_at = emit_now
-            # ⚠ 采样记录的节拍与**推送**节拍是两件事: 推送 50Hz/变化即推, 采样 1Hz。
-            sample_due = (now - self._last_sample_at) >= SAMPLE_RECORD_INTERVAL_S
-            if sample_due:
-                self._last_sample_at = now
+            push = changed or due
+            if push:
+                self._last_emit_key = key
+                self._last_emit_at = emit_now
+                # ⚠ 采样记录的节拍与**推送**节拍是两件事: 推送 50Hz/变化即推, 采样 1Hz。
+                sample_due = (now - self._last_sample_at) >= SAMPLE_RECORD_INTERVAL_S
+                if sample_due:
+                    self._last_sample_at = now
+        # 记录在锁外发: `obs.emit` 要走广播扇出, 不该在持有会话锁时做。
+        for fault_event in fault_events:
+            self._emit_obs_event(fault_event)
+        if not push:
+            return None
         if sample_due:
-            # 记录在锁外发: `obs.emit` 要走广播扇出, 不该在持有会话锁时做。
             self._note_sample(doc)
         return {"t": "state", "stamp": round(now, 4), "state": doc}
 
@@ -2123,6 +2186,166 @@ class Session:
         """
         obs.debug(obs.STATE_SAMPLE, body=f"state={doc.get('state', '')}",
                   fields=sample_fields(doc))
+
+    # ------------------------------------------------------------ 故障详情 (0x51)
+    def _reset_fault_state_locked(self) -> None:
+        """清掉故障详情缓存 —— 断开/换链路时调用 (调用方须持 `self._lock`)。"""
+        self._fault_detail = None
+        self._fault_bits = 0
+        self._fault_gen += 1
+        self._fault_seen = set()
+        self._fault_latch_key = (0, False)
+
+    def _forget_fault_detail_locked(self) -> None:
+        """`clear_faults` / `reset` 成功后作废缓存, 同一个位图再锁存时重新查询。"""
+        self._fault_detail = None
+        self._fault_bits = 0
+        self._fault_gen += 1
+        self._fault_seen = set()
+
+    def _sync_fault_detail_locked(self, arm: Arm, state: Any) -> None:
+        """[1.12.3] 状态帧 bit11 -> 按需查询 `GET_FAULT 0x51`。
+
+        与 `litearm-tool-stm32` 同一条触发规则: 只在 `joint_fault` 位图变化时查一次,
+        正常运行时零往返; 旧固件没有 bit11, 直接保持"原因不可知"。调用方须持
+        `self._lock`。
+        """
+        jf = int(getattr(state, "joint_fault", 0) or 0)
+        available = bool(getattr(state, "fault_detail_available", False))
+        if not available or jf == 0:
+            if (self._fault_detail is not None or self._fault_bits != jf
+                    or self._fault_seen):
+                self._fault_detail = None
+                self._fault_gen += 1
+                self._fault_seen = set()
+            self._fault_bits = jf
+            return
+        if jf == self._fault_bits or self._fault_query_inflight:
+            return
+        if getattr(arm, "get_fault_detail", None) is None:
+            # 旧 SDK 不认识 0x51: 保持"原因不可知", 别每帧重试。
+            self._fault_bits = jf
+            return
+        # 位图变了: 上一份 0x51 结果不再描述当前锁存, 先清掉再查, 免得挂着旧原因。
+        self._fault_detail = None
+        self._fault_seen = set()
+        self._fault_gen += 1
+        self._fault_bits = jf
+        gen = self._fault_gen
+        self._fault_query_inflight = True
+        self._fault_executor.submit(
+            self._run_fault_detail_query, arm, gen, jf)
+
+    def _run_fault_detail_query(self, arm: Arm, gen: int, bits: int) -> None:
+        """在 `_fault_executor` 上读一次 0x51 并把结果装进状态帧缓存。
+
+        `_fault_query_inflight` 只在 `_sync_fault_detail_locked` 见到它为假时
+        才提交下一条查询, 所以同一时刻至多一条在途; 这里结束时直接清掉即可。
+        """
+        detail = None
+        error: Optional[BaseException] = None
+        try:
+            detail = arm.get_fault_detail()
+        except Exception as e:  # noqa: BLE001 - 查询失败只降级为"原因不可知"
+            error = e
+        event = None
+        with self._lock:
+            self._fault_query_inflight = False
+            same_link = self._arm is arm and self._status == "connected"
+            if not same_link or gen != self._fault_gen:
+                return
+            state = self._state
+            jf_now = (int(getattr(state, "joint_fault", 0) or 0)
+                      if state is not None else 0)
+            if detail is None or jf_now != bits:
+                if error is not None:
+                    log.debug("读故障详情失败: %s: %s",
+                              type(error).__name__, error)
+                return
+            self._fault_detail = detail
+            self._last_emit_key = None          # 下一拍立即推带原因的帧
+            event = self._fault_detail_event_locked(state, detail)
+        if event is not None:
+            self._emit_obs_event(event)
+
+    @staticmethod
+    def _fault_detail_event_locked(state: Any, detail: Any):
+        pairs = statemap.fault_reasons(state, detail)
+        summary = "、".join(f"J{r['joint']}={r['reason']}" for r in pairs) or "—"
+        tick = int(getattr(detail, "fault_tick", 0) or 0)
+        cause = int(getattr(detail, "fault_cause", 0) or 0)
+        drop = int(getattr(detail, "drop_hold_reason", 0) or 0)
+        return (
+            obs.ARM_FAULT_DETAIL,
+            f"故障详情 0x51: fault_tick={tick} cause={cause} "
+            f"原因={summary} drop_hold={drop}",
+            {
+                "fault_tick": tick,
+                "fault_cause": cause,
+                # 与 litearm-tool-stm32 的日志字段同口径: axes/reasons 用 0 基轴号。
+                "fault_axes": [r["joint"] - 1 for r in pairs],
+                "fault_reasons": [[r["joint"] - 1, r["reason"]]
+                                  for r in pairs],
+                "drop_hold_reason": drop,
+                "joint_fault": (int(getattr(state, "joint_fault", 0) or 0)
+                                if state is not None else 0),
+            },
+        )
+
+    def _fault_events_locked(self, doc: dict) -> List[Tuple[str, str, dict]]:
+        """这次状态帧新出现的锁存/按轴原因 -> 待发日志事件 (调用方持锁)。
+
+        `fault_axes` / `fault_reasons` 沿用 SDK 与 tool-stm32 的 0 基轴号;
+        新原因事件 `joint` 为 1 基 (与状态帧 `fault[].joint` 一致)。
+        """
+        events: List[Tuple[str, str, dict]] = []
+        latch_key = (int(doc.get("jointFault", 0) or 0),
+                     bool(doc.get("faulted", False)))
+        if latch_key != self._fault_latch_key:
+            self._fault_latch_key = latch_key
+            if latch_key[0] or latch_key[1]:
+                reasons = doc.get("faultReasons") or []
+                axes = "、".join(
+                    f"J{a + 1}" for a in doc.get("faultAxes") or []) or "—"
+                summary = "、".join(
+                    f"J{r['joint']}:{r['reason']}" for r in reasons) or "—"
+                events.append((
+                    obs.ARM_FAULT_LATCHED,
+                    f"故障锁存: mode={doc.get('modeName', '?')} "
+                    f"enabled={bool(doc.get('enabled'))} "
+                    f"flags=0x{int(doc.get('flags', 0) or 0):04X} "
+                    f"joint_fault=0x{latch_key[0]:04X} 断轴={axes} 原因={summary}",
+                    {
+                        "mode": doc.get("modeName", "?"),
+                        "enabled": bool(doc.get("enabled")),
+                        "flags": int(doc.get("flags", 0) or 0),
+                        "flag_names": list(doc.get("flagNames") or []),
+                        "joint_fault": latch_key[0],
+                        "fault_axes": list(doc.get("faultAxes") or []),
+                        "fault_reasons": [[r["joint"] - 1, r["reason"]]
+                                          for r in reasons],
+                        "drop_hold_reason": int(
+                            doc.get("dropHoldReason", 0) or 0),
+                        "fault_detail": str(doc.get("faultDetail", "")),
+                        "fault_detail_available": bool(
+                            doc.get("faultDetailAvailable", False)),
+                    },
+                ))
+        cur = {(int(r["joint"]), int(r["reason"]))
+               for r in (doc.get("faultReasons") or [])}
+        for joint, reason in sorted(cur - self._fault_seen):
+            events.append((
+                obs.ARM_FAULT_DETECTED,
+                f"故障轴 J{joint} {_fault_reason_title(reason)}",
+                {"joint": joint, "reason": reason},
+            ))
+        self._fault_seen = cur
+        return events
+
+    @staticmethod
+    def _emit_obs_event(event: Tuple[str, str, dict]) -> None:
+        name, body, fields = event
+        obs.emit(name, body=body, fields=fields)
 
     def _is_link_stale(self, msg: Any, now: float) -> bool:
         """这一拍还"听得见"这条链路吗 —— 判据是**被动状态流的到达时刻**。
@@ -3093,9 +3316,13 @@ class Session:
                 return None
             if m == "clear_faults":
                 arm.clear_faults()
+                with self._lock:
+                    self._forget_fault_detail_locked()
                 return None
             if m == "reset":
                 arm.reset()
+                with self._lock:
+                    self._forget_fault_detail_locked()
                 return None
             if m == "home":
                 # 固件回零速度固定 0.10 rad/s，15s 只够 1.5 rad；按行程给足等待，
@@ -3526,7 +3753,8 @@ class Session:
                 self._state,
                 enabled=bool(getattr(self._state, "enabled", False)),
                 zero_g_active=active,
-                motion_in_flight=self._motion_in_flight_locked())
+                motion_in_flight=self._motion_in_flight_locked(),
+                fault_detail=self._fault_detail)
             if doc is not None:
                 self._state_dict = doc
                 self._last_arm_enabled = bool(doc.get("enabled"))

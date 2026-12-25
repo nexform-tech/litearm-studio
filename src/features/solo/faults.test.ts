@@ -32,6 +32,11 @@ const armState = (overrides: Partial<RobotState> = {}): RobotState => ({
   cartBusy: false,
   faulted: false,
   faultDetail: '',
+  faultDetailAvailable: false,
+  faultReasons: [],
+  dropHoldReason: 0,
+  faultTick: 0,
+  faultCause: 0,
   seq: 1,
   state: 'ready',
   ...overrides,
@@ -133,6 +138,29 @@ describe('collectArmFaults', () => {
     expect(faults.map((f) => [f.id, f.code, f.description])).toEqual([
       ['joint-1-0x0A', '0x0A', '过流'],
       ['joint-1-severed', '0x00', '断轴（关节被固件断开）'],
+    ])
+  })
+
+  it('uses firmware per-axis reasons instead of the generic severed text', () => {
+    const faults = collectArmFaults(
+      armState({
+        jointFault: 0b1000,
+        faultAxes: [3],
+        faulted: true,
+        state: 'fault',
+        faultDetailAvailable: true,
+        faultReasons: [{ joint: 4, reason: 1 }],
+      }),
+      t,
+    )
+    expect(faults).toEqual([
+      {
+        id: 'joint-4-ff-1', kind: 'joint', joint: 4, targetLabel: 'J4',
+        code: 'FF-01', description: 'CAN 反馈丢失', severity: 'critical',
+      },
+    ])
+    expect(buildFaultMarkers(faults)).toEqual([
+      { target: 'joint', joint: 4, severity: 'critical', label: 'J4 · CAN 反馈丢失' },
     ])
   })
 

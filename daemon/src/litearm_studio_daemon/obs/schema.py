@@ -197,6 +197,14 @@ EVENTS: Final[Tuple[Tuple[str, str, str, str], ...]] = (
     ("session.link.recover_error", KIND_SESSION, "ERROR",
      "自愈异常结束"),
 
+    # -- arm faults (latch snapshot / on-demand 0x51 detail / new axis reasons)
+    ("arm.fault.latched", KIND_SESSION, "WARN",
+     "故障锁存快照"),
+    ("arm.fault.detail", KIND_SESSION, "WARN",
+     "故障详情 0x51 应答"),
+    ("arm.fault.detected", KIND_SESSION, "WARN",
+     "故障轴原因新出现"),
+
     # -- commands (the SDK traffic an operator needs to reconstruct)
     ("arm.command.succeeded", KIND_COMMAND, "INFO",
      "命令成功"),
@@ -327,6 +335,10 @@ LINK_RECOVERED: Final[str] = "session.link.recovered"
 RECOVER_FAILED: Final[str] = "session.link.recover_failed"
 RECOVER_GAVE_UP: Final[str] = "session.link.recover_gave_up"
 RECOVER_ERROR: Final[str] = "session.link.recover_error"
+
+ARM_FAULT_LATCHED: Final[str] = "arm.fault.latched"
+ARM_FAULT_DETAIL: Final[str] = "arm.fault.detail"
+ARM_FAULT_DETECTED: Final[str] = "arm.fault.detected"
 
 COMMAND_SUCCEEDED: Final[str] = "arm.command.succeeded"
 COMMAND_FAILED: Final[str] = "arm.command.failed"

@@ -24,10 +24,13 @@ import {
   ZERO_JOINTS,
   cartUnsupportedHintKey,
   describeArmFault,
+  describeFirmwareReason,
   describeReadyPoseError,
+  faultReasonByJoint,
   fitJointPct,
   fitJoints,
   isOutsideJointLimits,
+  latchedFaultAxes,
   jointTargetFrom,
   loadReadyPoseFromDaemon,
   movelUnsettled,
@@ -955,13 +958,18 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
         ]
 
   // 滑条用 `displayPct`（在途目标优先），状态卡 `poseJoint` 仍用 `jointPct`（测量值）。
+  const faultReasonByAxis = s.real ? faultReasonByJoint(armState) : new Map<number, number>()
+  const latchedAxes = new Set(s.real ? latchedFaultAxes(armState) : [])
   const joints = displayPct.map((pct, i) => {
     // 实机：按驱动状态码逐关节显示（0=未使能、1=正常/运动中、≥8=故障）；
+    // 固件锁存的轴（joint_fault 位图 / 0x51 原因）即使 err==0 也必须是故障态。
     // 未拿到广播（未连接）一律视为未使能。仿真纯前端：仅由本地开关控制。
+    const reason = faultReasonByAxis.get(i + 1)
+    const faulted = latchedAxes.has(i + 1) || (armErrs[i] ?? 0) >= 8
     const st = s.real
       ? !armState
         ? 'off'
-        : (armErrs[i] ?? 0) >= 8
+        : faulted
           ? 'warn'
           : (armErrs[i] ?? 0) === 1
             ? connected && armState.state === 'moving'
@@ -975,10 +983,13 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
     // 「关节空间」卡片仍显示中文，而同一张卡上的位姿栏（`solo:pose.jointLabel`）
     // 早已本地化，两边对不上。
     const label = t('solo:pose.jointLabel', { n: i + 1 })
+    const warnTitle = reason
+      ? `${label} · ${describeFirmwareReason(reason, t).title}`
+      : `${label} · ${t('solo:jointSpace.dotFault')}`
     const DOT = {
       ok: { c: 'var(--ok)', t: `${label} · ${t('solo:jointSpace.dotOk')}` },
       move: { c: '#3b82f6', t: `${label} · ${t('solo:jointSpace.dotMoving')}` },
-      warn: { c: '#f5a524', t: `${label} · ${t('solo:jointSpace.dotFault')}` },
+      warn: { c: '#f5a524', t: warnTitle },
       off: { c: 'var(--line-strong)', t: `${label} · ${t('solo:jointSpace.dotOff')}` },
     }[st]
     return {

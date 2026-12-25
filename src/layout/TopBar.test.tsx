@@ -248,6 +248,26 @@ describe('TopBar live arm state', () => {
     )
     expect(popover.textContent).toContain(i18n.t('solo:fault.stateHint'))
   })
+
+  it('shows firmware per-axis reason, remedy and arm hold reason in the alert', () => {
+    mocks.armState.current = {
+      enabled: true, state: 'fault', faulted: false, faultDetail: '',
+      errs: [1, 1, 1, 1], fault: [], jointFault: 0b1000, faultAxes: [3],
+      faultDetailAvailable: true, faultReasons: [{ joint: 4, reason: 1 }],
+      dropHoldReason: 1,
+    }
+    render(<TopBar />)
+
+    fireEvent.click(screen.getByTestId('topbar-alert'))
+    const popover = screen.getByTestId('alert-popover')
+    expect(popover.textContent).toContain(
+      i18n.t('solo:fault.jointReason', {
+        joint: 4, reason: i18n.t('solo:fault.reason.feedbackStale.title'),
+      }),
+    )
+    expect(popover.textContent).toContain(i18n.t('solo:fault.reason.feedbackStale.action'))
+    expect(popover.textContent).toContain(i18n.t('solo:fault.dropHold.feedbackStale.title'))
+  })
 })
 
 describe('TopBar unified alerts', () => {

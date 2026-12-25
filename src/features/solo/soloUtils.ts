@@ -208,7 +208,81 @@ export function cartUnsupportedHintKey(probeSilent: boolean): string {
   return probeSilent ? 'solo:cartesian.probeSilentHint' : 'solo:cartesian.unsupportedHint'
 }
 
-export type ArmFaultPart = { kind: 'controller' | 'joint' | 'bitmap'; text: string }
+/** 固件按轴故障原因码 (`FAULT_R_*`) -> `solo:fault.reason.*` 词条名。 */
+const FAULT_REASON_KEY: Record<number, string> = {
+  1: 'feedbackStale',
+  2: 'positionLimit',
+  3: 'overspeed',
+  4: 'motorSelfProtection',
+  5: 'overTemperature',
+  6: 'followingError',
+  7: 'nonFinite',
+}
+
+/** 整臂掉线刚性持位原因码 (`DROP_R_*`) -> `solo:fault.dropHold.*` 词条名。
+ *  与 `FAULT_R_*` 是两个枚举: 2 是电机自保护失能, 不是位置越限。 */
+const DROP_HOLD_KEY: Record<number, string> = {
+  1: 'feedbackStale',
+  2: 'motorSelfProtection',
+}
+
+/** 固件按轴原因（1 基轴号 → 原因码）；缺失/非法项一律忽略。 */
+export function faultReasonByJoint(st: RobotState | null): Map<number, number> {
+  const out = new Map<number, number>()
+  if (!st) return out
+  const list = Array.isArray(st.faultReasons) ? st.faultReasons : []
+  for (const r of list) {
+    if (
+      Number.isInteger(r?.joint) && r.joint >= 1 &&
+      Number.isFinite(r?.reason) && r.reason > 0
+    ) {
+      out.set(r.joint, r.reason)
+    }
+  }
+  return out
+}
+
+/** 固件锁存的轴（1 基）：joint_fault 位图 / faultAxes / `fault` 里 errCode=0 的轴。 */
+export function latchedFaultAxes(st: RobotState | null): number[] {
+  const axes = new Set<number>()
+  if (!st) return []
+  for (const axis of Array.isArray(st.faultAxes) ? st.faultAxes : []) {
+    if (Number.isInteger(axis) && axis >= 0) axes.add(axis + 1)
+  }
+  const bitmap = Number.isFinite(st.jointFault) ? st.jointFault : 0
+  for (let i = 0; i < 16; i++) {
+    if (bitmap & (1 << i)) axes.add(i + 1)
+  }
+  for (const f of Array.isArray(st.fault) ? st.fault : []) {
+    if (f && Number.isInteger(f.joint) && f.joint >= 1 && f.errCode === 0) axes.add(f.joint)
+  }
+  return [...axes].sort((a, b) => a - b)
+}
+
+export function describeFirmwareReason(reason: number, t: Translate): { title: string; action: string } {
+  const key = FAULT_REASON_KEY[reason]
+  if (!key) return { title: t('solo:fault.reason.unknown', { code: reason }), action: '' }
+  return {
+    title: t(`solo:fault.reason.${key}.title`),
+    action: t(`solo:fault.reason.${key}.action`),
+  }
+}
+
+export function describeDropHoldReason(reason: number, t: Translate): { title: string; action: string } {
+  const key = DROP_HOLD_KEY[reason]
+  if (!key) return { title: t('solo:fault.dropHold.unknown', { code: reason }), action: '' }
+  return {
+    title: t(`solo:fault.dropHold.${key}.title`),
+    action: t(`solo:fault.dropHold.${key}.action`),
+  }
+}
+
+export type ArmFaultPart = {
+  kind: 'controller' | 'joint' | 'bitmap' | 'hold'
+  text: string
+  /** 处置建议（有则显示在顶栏报警详情里）。 */
+  body?: string
+}
 
 /** 把广播里的故障线索拆成一条条可读原因（顶栏报警区逐条展示，`describeArmFault` 再拼成一句）。 */
 export function describeArmFaultParts(st: RobotState | null, t: Translate): ArmFaultPart[] {
@@ -222,6 +296,26 @@ export function describeArmFaultParts(st: RobotState | null, t: Translate): ArmF
         : t('solo:fault.controller'),
     })
   }
+  const reasonByJoint = faultReasonByJoint(st)
+  const latched = new Set(latchedFaultAxes(st))
+  for (const joint of reasonByJoint.keys()) latched.add(joint)
+  const shownReasonJoints = new Set<number>()
+  for (const joint of [...latched].sort((a, b) => a - b)) {
+    const reason = reasonByJoint.get(joint)
+    if (reason) {
+      const { title, action } = describeFirmwareReason(reason, t)
+      parts.push({
+        kind: 'joint',
+        text: t('solo:fault.jointReason', { joint, reason: title }),
+        body: action || undefined,
+      })
+      shownReasonJoints.add(joint)
+    } else if (st.faultDetailAvailable === true) {
+      // 固件声明可以查原因, 但 0x51 还没回来或查询失败 —— 不能说"无故障"。
+      parts.push({ kind: 'joint', text: t('solo:fault.jointReasonUnavailable', { joint }) })
+      shownReasonJoints.add(joint)
+    }
+  }
   // fault 是 daemon 由 joint_fault 位图 + 逐轴 err 合并后的去重结果；缺失时退回逐轴 err。
   const errs = Array.isArray(st.errs) ? st.errs : []
   const rawFaults = Array.isArray(st.fault) ? st.fault : []
@@ -229,7 +323,7 @@ export function describeArmFaultParts(st: RobotState | null, t: Translate): ArmF
     ? rawFaults
     : errs.map((errCode, i) => ({ joint: i + 1, errCode })).filter((f) => f.errCode >= 8)
   for (const f of faults) {
-    if (f.errCode >= 8) {
+    if (f.errCode >= 8 && !shownReasonJoints.has(f.joint)) {
       const key = MOTOR_ERR_KEY[f.errCode]
       const reason = key
         ? t(`solo:fault.motor.${key}`)
@@ -239,6 +333,11 @@ export function describeArmFaultParts(st: RobotState | null, t: Translate): ArmF
   }
   if (!parts.length && st.jointFault) {
     parts.push({ kind: 'bitmap', text: t('solo:fault.jointBitmap', { hex: st.jointFault.toString(16) }) })
+  }
+  const dropHold = Number.isFinite(st.dropHoldReason) ? st.dropHoldReason : 0
+  if (dropHold > 0) {
+    const { title, action } = describeDropHoldReason(dropHold, t)
+    parts.push({ kind: 'hold', text: title, body: action || undefined })
   }
   return parts
 }

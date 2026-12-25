@@ -348,3 +348,31 @@ def test_every_line_is_a_parseable_json_object(logging_daemon) -> None:
         assert row["ts"].endswith("Z")
         assert isinstance(row["severity_number"], int)
         assert row["event"]
+
+
+def test_fault_detail_logs_latch_detail_and_new_axis_reason(
+        logging_daemon) -> None:
+    session, tmp_path = logging_daemon
+    tr = session._arm._tr
+    tr.fault_detail_available = True
+    tr.joint_fault = 0b1000
+    tr.fault_detail = (12345, 5, [0, 0, 0, 1, 0, 0, 0], 2)
+    rows = wait_for_record(tmp_path, obs.ARM_FAULT_DETECTED)
+    latched = find(rows, obs.ARM_FAULT_LATCHED)
+    assert latched and latched[0]["fields"]["joint_fault"] == 0b1000
+    assert latched[0]["fields"]["fault_detail_available"] is True
+    detail = find(rows, obs.ARM_FAULT_DETAIL)
+    assert detail
+    assert detail[0]["fields"]["fault_tick"] == 12345
+    assert detail[0]["fields"]["fault_cause"] == 5
+    # 日志字段与 tool-stm32 同口径: axes/reasons 为 0 基轴号。
+    assert detail[0]["fields"]["fault_axes"] == [3]
+    assert detail[0]["fields"]["fault_reasons"] == [[3, 1]]
+    assert detail[0]["fields"]["drop_hold_reason"] == 2
+    detected = find(rows, obs.ARM_FAULT_DETECTED)
+    assert detected[0]["fields"] == {"joint": 4, "reason": 1}
+    # 位图不变时 (axis, reason) 只记一次。
+    time.sleep(0.1)
+    rows = records(tmp_path)
+    assert len(find(rows, obs.ARM_FAULT_DETECTED)) == 1
+    assert len(find(rows, obs.ARM_FAULT_DETAIL)) == 1

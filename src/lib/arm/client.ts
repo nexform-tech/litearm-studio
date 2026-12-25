@@ -125,6 +125,15 @@ export type RobotState = {
   cartBusy: boolean
   faulted: boolean
   faultDetail: string
+  /** 固件 1.12.3+ 状态帧 flags bit11：可以按需查询 0x51 故障详情。 */
+  faultDetailAvailable: boolean
+  /** 0x51（或 1.12.2 状态帧）给出的按轴原因码，`joint` 为 1 基轴号。 */
+  faultReasons: { joint: number; reason: number }[]
+  /** 整臂掉线刚性持位的首次原因码（`DROP_R_*`，0 = 无）。 */
+  dropHoldReason: number
+  /** 0x51 应答里的锁存拍与 cause 位；未取到详情时为 0。 */
+  faultTick: number
+  faultCause: number
   seq: number
   state: string
 }
@@ -481,6 +490,15 @@ export function normalizeRobotState(raw: RobotState | null | undefined): RobotSt
     cartBusy: raw.cartBusy === true,
     faulted: raw.faulted === true,
     faultDetail: typeof raw.faultDetail === 'string' ? raw.faultDetail : '',
+    faultDetailAvailable: raw.faultDetailAvailable === true,
+    faultReasons: Array.isArray(raw.faultReasons)
+      ? raw.faultReasons
+          .filter((r) => r && Number.isFinite(r.joint) && Number.isFinite(r.reason))
+          .map((r) => ({ joint: num(r.joint), reason: num(r.reason) }))
+      : [],
+    dropHoldReason: num(raw.dropHoldReason),
+    faultTick: num(raw.faultTick),
+    faultCause: num(raw.faultCause),
     seq: num(raw.seq),
     state: typeof raw.state === 'string' ? raw.state : 'disabled',
   }
@@ -505,6 +523,10 @@ function robotStatesEqual(a: RobotState, b: RobotState): boolean {
     a.cartBusy !== b.cartBusy ||
     a.faulted !== b.faulted ||
     a.faultDetail !== b.faultDetail ||
+    a.faultDetailAvailable !== b.faultDetailAvailable ||
+    a.dropHoldReason !== b.dropHoldReason ||
+    a.faultTick !== b.faultTick ||
+    a.faultCause !== b.faultCause ||
     a.state !== b.state
   ) {
     return false
@@ -527,6 +549,15 @@ function robotStatesEqual(a: RobotState, b: RobotState): boolean {
   if (a.fault.length !== b.fault.length) return false
   for (let i = 0; i < a.fault.length; i++) {
     if (a.fault[i].joint !== b.fault[i].joint || a.fault[i].errCode !== b.fault[i].errCode) return false
+  }
+  if (a.faultReasons.length !== b.faultReasons.length) return false
+  for (let i = 0; i < a.faultReasons.length; i++) {
+    if (
+      a.faultReasons[i].joint !== b.faultReasons[i].joint ||
+      a.faultReasons[i].reason !== b.faultReasons[i].reason
+    ) {
+      return false
+    }
   }
   return true
 }

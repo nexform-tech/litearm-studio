@@ -13,6 +13,7 @@ import {
   READY_POSE_STORAGE_VERSION,
   SEED_JOINT_PCT,
   describeArmFault,
+  describeArmFaultParts,
   describeReadyPoseError,
   fitJointPct,
   fitJoints,
@@ -201,7 +202,52 @@ describe('describeArmFault with daemon state shapes', () => {
 
   it('falls back to the per-axis errs and the jointFault bitmap', () => {
     expect(describeArmFault({ errs: [1, 9], fault: [] } as any, t)).toBe('关节 2 驱动欠压')
-    expect(describeArmFault({ errs: [], jointFault: 2 } as any, t)).toBe('关节故障位图：0x2')
+    expect(describeArmFault({ errs: [], jointFault: 2, faultDetailAvailable: false } as any, t))
+      .toBe('关节故障位图：0x2')
+  })
+
+  it('shows firmware per-axis reasons with remedies and the arm hold reason', () => {
+    const st = {
+      errs: [1, 1, 1, 1, 1, 1, 1], fault: [], jointFault: 0b1000, faultAxes: [3],
+      faultDetailAvailable: true, faultReasons: [{ joint: 4, reason: 1 }],
+      dropHoldReason: 1,
+    } as any
+    expect(describeArmFault(st, t)).toBe(
+      'J4：CAN 反馈丢失；整臂刚性持位：CAN 反馈丢失',
+    )
+    const parts = describeArmFaultParts(st, t)
+    expect(parts[0]).toMatchObject({
+      kind: 'joint', text: 'J4：CAN 反馈丢失',
+      body: i18n.t('solo:fault.reason.feedbackStale.action'),
+    })
+    expect(parts[1]).toMatchObject({
+      kind: 'hold', text: '整臂刚性持位：CAN 反馈丢失',
+      body: i18n.t('solo:fault.dropHold.feedbackStale.action'),
+    })
+  })
+
+  it('says the reason is unavailable when bit11 is set but no detail arrived', () => {
+    const st = {
+      errs: [1, 1], fault: [], jointFault: 0b10, faultAxes: [1],
+      faultDetailAvailable: true, faultReasons: [],
+    } as any
+    expect(describeArmFault(st, t)).toBe('J2：原因不可知')
+  })
+
+  it('localizes the firmware reason and remedy in English', async () => {
+    await i18n.changeLanguage('en')
+    try {
+      const st = {
+        errs: [1], fault: [], jointFault: 1, faultAxes: [0],
+        faultDetailAvailable: true, faultReasons: [{ joint: 1, reason: 6 }],
+      } as any
+      expect(describeArmFault(st, t)).toBe('J1: following error too large')
+      expect(describeArmFaultParts(st, t)[0].body).toBe(
+        i18n.t('solo:fault.reason.followingError.action'),
+      )
+    } finally {
+      await i18n.changeLanguage('zh')
+    }
   })
 })
 

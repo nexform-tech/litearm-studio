@@ -13,6 +13,7 @@ from typing import Optional
 import litearm
 import pytest
 from litearm import Arm
+from litearm import _protocol as P
 
 from litearm_studio_daemon import activation
 from litearm_studio_daemon.errors import (
@@ -1691,8 +1692,96 @@ def test_state_dict_has_the_contracted_keys(fake_session: Session) -> None:
     doc: Optional[dict] = fake_session.state()
     assert doc is not None
     for key in ("q", "dq", "tau", "errs", "temps", "fault", "state",
-                "mode", "modeName", "flags", "enabled", "cartBusy", "faulted"):
+                "mode", "modeName", "flags", "enabled", "cartBusy", "faulted",
+                "faultDetailAvailable", "faultReasons", "dropHoldReason"):
         assert key in doc, f"状态帧缺字段 {key}"
+
+
+# ------------------------------------------------- 故障详情 0x51 (issue #348)
+
+def test_fault_detail_is_queried_once_per_latch(fake_session: Session) -> None:
+    tr = fake_session._arm._tr
+    tr.fault_detail_available = True
+    tr.joint_fault = 0b1000
+    tr.fault_detail = (12345, 0x05, [0, 0, 0, 1, 0, 0, 0], 1)
+    assert _wait(lambda: (fake_session.state() or {}).get(
+        "faultReasons") == [{"joint": 4, "reason": 1}]), fake_session.state()
+    doc = fake_session.state() or {}
+    assert doc["faultDetailAvailable"] is True
+    assert doc["dropHoldReason"] == 1
+    assert doc["faultTick"] == 12345
+    assert doc["faultCause"] == 0x05
+    # 位图不变时不重复查询 (正常运行时零往返)
+    time.sleep(0.2)
+    assert sum(1 for c, _ in tr.tx_log if c == P.CMD_GET_FAULT) == 1
+
+
+def test_fault_detail_requeries_on_changed_bitmap_and_after_clear(
+        fake_session: Session) -> None:
+    tr = fake_session._arm._tr
+    tr.fault_detail_available = True
+    tr.joint_fault = 0b1000
+    tr.fault_detail = (1, 1, [0, 0, 0, 1, 0, 0, 0], 0)
+    assert _wait(lambda: (fake_session.state() or {}).get(
+        "faultReasons") == [{"joint": 4, "reason": 1}]), fake_session.state()
+
+    # 位图变了: 上一份原因不再描述当前锁存, 先丢掉再查。
+    tr.fault_detail = (2, 2, [0, 6, 0, 0, 0, 0, 0], 0)
+    tr.joint_fault = 0b10
+    assert _wait(lambda: (fake_session.state() or {}).get(
+        "faultReasons") == [{"joint": 2, "reason": 6}]), fake_session.state()
+    assert sum(1 for c, _ in tr.tx_log if c == P.CMD_GET_FAULT) == 2
+
+    # clear_faults 成功后缓存作废: 同一份位图仍锁存时要有新原因。
+    tr.fault_detail = (3, 3, [0, 5, 0, 0, 0, 0, 0], 0)
+    fake_session.execute("clear_faults", {})
+    assert _wait(lambda: (fake_session.state() or {}).get(
+        "faultReasons") == [{"joint": 2, "reason": 5}]), fake_session.state()
+    assert sum(1 for c, _ in tr.tx_log if c == P.CMD_GET_FAULT) == 3
+
+    # reset 与 clear_faults 同一条失效路径。
+    tr.fault_detail = (4, 4, [0, 7, 0, 0, 0, 0, 0], 0)
+    fake_session.execute("reset", {})
+    assert _wait(lambda: (fake_session.state() or {}).get(
+        "faultReasons") == [{"joint": 2, "reason": 7}]), fake_session.state()
+    assert sum(1 for c, _ in tr.tx_log if c == P.CMD_GET_FAULT) == 4
+
+
+def test_a_failed_fault_detail_query_stays_unavailable_and_is_not_retried(
+        fake_session: Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    tr = fake_session._arm._tr
+    tr.fault_detail_available = True
+    tr.joint_fault = 0b100
+    calls = {"n": 0}
+
+    def boom(*_a, **_k):
+        calls["n"] += 1
+        raise RuntimeError("0x51 timeout")
+
+    monkeypatch.setattr(fake_session._arm, "get_fault_detail", boom)
+    assert _wait(lambda: calls["n"] == 1)
+    time.sleep(0.15)
+    assert calls["n"] == 1                 # 同一份位图不反复重试
+    doc = fake_session.state() or {}
+    assert doc["jointFault"] == 0b100
+    assert doc["faultDetailAvailable"] is True
+    assert doc["faultReasons"] == []
+
+
+def test_old_firmware_without_bit11_never_queries_fault_detail(
+        fake_session: Session) -> None:
+    tr = fake_session._arm._tr
+    tr.fault_detail_available = False
+    tr.joint_fault = 0b10
+    assert _wait(lambda: (fake_session.state() or {}).get(
+        "jointFault") == 0b10), fake_session.state()
+    time.sleep(0.1)
+    doc = fake_session.state() or {}
+    assert doc["faultDetailAvailable"] is False
+    assert doc["faultReasons"] == []
+    assert doc["faultAxes"] == [1]
+    assert doc["fault"] == [{"joint": 2, "errCode": 0}]
+    assert sum(1 for c, _ in tr.tx_log if c == P.CMD_GET_FAULT) == 0
 
 
 # --------------------------------------------- 链路存活与断线自愈 (issue #48)
