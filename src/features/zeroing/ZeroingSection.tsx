@@ -6,6 +6,7 @@ import { Crosshair, Play, Square, TriangleAlert } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
+import { NumberField } from '@/components/ui/number-field'
 import {
   Dialog,
   DialogBody,
@@ -33,6 +34,10 @@ import {
 import { useZeroing, zeroingStateErrorText, type ZeroingPrecondition } from './useZeroing'
 
 const ALL_SCOPE = 'all'
+/** 与 litearm-auto-zero 的 `--v-seek` 一致。 */
+const AUTO_SPEED_MIN = 0.02
+const AUTO_SPEED_MAX = 3.0
+const AUTO_SPEED_DEFAULT = 0.3
 
 function formatRad(q: number | null | undefined): string {
   if (q == null || !Number.isFinite(q)) return '—'
@@ -197,6 +202,7 @@ export function ZeroingSection() {
   const vm = useZeroing()
   const z = vm.zeroing
   const [autoScope, setAutoScope] = useState<string>(ALL_SCOPE)
+  const [autoSpeed, setAutoSpeed] = useState(AUTO_SPEED_DEFAULT)
   const [manualAxisChoice, setManualAxisChoice] = useState<number | null>(null)
   const [autoConfirmOpen, setAutoConfirmOpen] = useState(false)
   const [manualConfirmOpen, setManualConfirmOpen] = useState(false)
@@ -230,7 +236,7 @@ export function ZeroingSection() {
   const confirmAuto = () => {
     setAutoConfirmOpen(false)
     setDismissedRev(null)
-    void vm.startAuto(scopeAxes)
+    void vm.startAuto(scopeAxes, autoSpeed)
   }
   const openManualConfirm = () => {
     if (!vm.canStart || manualAxisChoice === null) return
@@ -518,26 +524,42 @@ export function ZeroingSection() {
                 </p>
               </div>
               <div className="flex flex-wrap items-end justify-between gap-3">
-                <div className="flex flex-col gap-1">
-                  <span className="text-xs text-muted-foreground">
-                    {t('zeroing:auto.scopeLabel')}
-                  </span>
-                  <Select value={autoScope} onValueChange={setAutoScope}>
-                    <SelectTrigger
-                      aria-label={t('zeroing:auto.scopeLabel')}
-                      className="w-[15rem]"
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value={ALL_SCOPE}>{t('zeroing:auto.allAxes')}</SelectItem>
-                      {[1, 2, 3, 4, 5, 6, 7].map((axis) => (
-                        <SelectItem key={axis} value={String(axis)}>
-                          {t('zeroing:auto.singleAxis', { axis })}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                <div className="flex flex-wrap items-end gap-3">
+                  <div className="flex flex-col gap-1">
+                    <span className="text-xs text-muted-foreground">
+                      {t('zeroing:auto.scopeLabel')}
+                    </span>
+                    <Select value={autoScope} onValueChange={setAutoScope}>
+                      <SelectTrigger
+                        aria-label={t('zeroing:auto.scopeLabel')}
+                        className="w-[15rem]"
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value={ALL_SCOPE}>{t('zeroing:auto.allAxes')}</SelectItem>
+                        {[1, 2, 3, 4, 5, 6, 7].map((axis) => (
+                          <SelectItem key={axis} value={String(axis)}>
+                            {t('zeroing:auto.singleAxis', { axis })}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <label className="flex flex-col gap-1">
+                    <span className="text-xs text-muted-foreground">
+                      {t('zeroing:auto.speedLabel')}
+                    </span>
+                    <NumberField
+                      value={autoSpeed}
+                      min={AUTO_SPEED_MIN}
+                      max={AUTO_SPEED_MAX}
+                      step={0.02}
+                      digits={2}
+                      onCommit={setAutoSpeed}
+                      className="w-[8rem] font-mono text-xs"
+                    />
+                  </label>
                 </div>
                 <Button
                   size="sm"

@@ -1206,8 +1206,11 @@ export class ArmClient {
   }
 
   /** Start auto zeroing; resolves once the library session is open (progress continues via broadcasts). */
-  zeroAuto(axes?: number[]): Promise<ZeroingState> {
-    return this._zeroingCmd('zero_auto', axes ? { axes } : {})
+  zeroAuto(axes?: number[], vSeek?: number): Promise<ZeroingState> {
+    return this._zeroingCmd('zero_auto', {
+      ...(axes ? { axes } : {}),
+      ...(vSeek != null ? { v_seek: vSeek } : {}),
+    })
   }
 
   zeroManualStart(axis: number): Promise<ZeroingState> {

@@ -88,12 +88,16 @@ describe('ZeroingSection', () => {
     expect(screen.getByText('Auto zeroing')).toBeTruthy()
     expect(screen.getByText('Manual zeroing')).toBeTruthy()
 
+    const speed = screen.getByLabelText('Speed (rad/s)')
+    fireEvent.change(speed, { target: { value: '0.5' } })
+    fireEvent.blur(speed)
+
     fireEvent.click(screen.getByRole('button', { name: 'Start auto zeroing' }))
     const dialog = screen.getByTestId('zeroing-auto-confirm')
     expect(within(dialog).getByText(/Zeroes all 7 joints/)).toBeTruthy()
     expect(mocks.zeroAuto).not.toHaveBeenCalled()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Start auto zeroing' }))
-    expect(mocks.zeroAuto).toHaveBeenCalledWith(undefined)
+    expect(mocks.zeroAuto).toHaveBeenCalledWith(undefined, 0.5)
   })
 
   it('requires choosing a joint and confirming before manual zeroing', () => {

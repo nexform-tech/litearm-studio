@@ -492,7 +492,8 @@ COMMANDS: Dict[str, str] = {
     # ---- 关节标零 (issue #273): 引擎在 litearm_auto_zero 库, 由 ZeroingManager 驱动 ----
     "zero_state": "查标零作业快照 (会话无关; 界面重连后用它恢复)",
     "zero_auto": "开始自动标零: 逐轴顶向硬限位并写入新零点 "
-                 "(axes 可选, 默认 J7→J1; 进度走 zero_state 帧)",
+                 "(axes 可选, 默认 J7→J1; v_seek 可选 0.02–3.0 rad/s, "
+                 "默认 0.3; 进度走 zero_state 帧)",
     "zero_manual_start": "开始手动标零: 整臂保持并松开指定关节 (axis 1..7)",
     "zero_jog": "手动标零点动方向 (-1/0/1; 按住反复发送, 松开/停止发 0)",
     "zero_manual_write": "把手动标零关节的当前位置写成零点",
@@ -3386,7 +3387,7 @@ class Session:
             if m == "trajectory_record_stop":
                 return self._stop_trajectory_record()
             if m == "zero_auto":
-                return self._zeroing.start_auto(p.get("axes"))
+                return self._zeroing.start_auto(p.get("axes"), p.get("v_seek"))
             if m == "zero_manual_start":
                 return self._zeroing.start_manual(p.get("axis"))
             if m == "zero_jog":

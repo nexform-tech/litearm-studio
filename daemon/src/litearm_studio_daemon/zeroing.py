@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import math
 import threading
 import time
 from typing import Any, Callable, Dict, List, Optional
@@ -43,6 +44,10 @@ log = logging.getLogger("litearm_studio_daemon.zeroing")
 
 #: The library requires 0x0C motor zero and 0x23 RAM limits.
 FW_MIN_VERSION = (1, 14, 2)
+
+#: 自动标零推进/回零速度范围（rad/s），与 litearm-auto-zero 的 --v-seek 一致。
+AUTO_SPEED_MIN = 0.02
+AUTO_SPEED_MAX = 3.0
 FW_MIN_TEXT = "1.14.2"
 
 
@@ -361,7 +366,8 @@ class ZeroingManager:
         return copy.deepcopy(self._state)
 
     # ── 开始自动标零 ──
-    def start_auto(self, axes: Optional[Any] = None) -> Dict[str, Any]:
+    def start_auto(self, axes: Optional[Any] = None,
+                   v_seek: Optional[Any] = None) -> Dict[str, Any]:
         if axes is None or axes == "":
             axes_list = list(DEFAULT_AXES)
         else:
@@ -370,6 +376,24 @@ class ZeroingManager:
             except ValueError as exc:
                 raise ZeroingError("invalid_axes", str(exc),
                                    message_en=str(exc)) from None
+        options = ZeroingOptions()
+        if v_seek is not None and v_seek != "":
+            try:
+                speed = float(v_seek)
+            except (TypeError, ValueError):
+                speed = float("nan")
+            if not math.isfinite(speed) or not (
+                AUTO_SPEED_MIN <= speed <= AUTO_SPEED_MAX
+            ):
+                raise ZeroingError(
+                    "invalid_speed",
+                    f"标零速度需在 {AUTO_SPEED_MIN:g}–{AUTO_SPEED_MAX:g} rad/s 之间。",
+                    message_en=(
+                        f"Zeroing speed must be between {AUTO_SPEED_MIN:g} "
+                        f"and {AUTO_SPEED_MAX:g} rad/s."
+                    ),
+                )
+            options = ZeroingOptions(v_seek=speed)
         err = self._precheck_error()
         if err is not None:
             raise err
@@ -388,7 +412,7 @@ class ZeroingManager:
             box: Dict[str, Any] = {}
             thread = threading.Thread(
                 target=self._auto_main,
-                args=(arm, axes_list, stop_req, ready, box),
+                args=(arm, axes_list, options, stop_req, ready, box),
                 name="litearm-zero-auto", daemon=True)
             self._thread = thread
             thread.start()
@@ -407,12 +431,13 @@ class ZeroingManager:
             raise error
         return self.status()
 
-    def _auto_main(self, arm: Any, axes: List[int], stop_req: threading.Event,
-                   ready: threading.Event, box: Dict[str, Any]) -> None:
+    def _auto_main(self, arm: Any, axes: List[int], options: ZeroingOptions,
+                   stop_req: threading.Event, ready: threading.Event,
+                   box: Dict[str, Any]) -> None:
         session = None
         try:
             session = self._session_factory(
-                arm, options=ZeroingOptions(), stop_event=stop_req,
+                arm, options=options, stop_event=stop_req,
                 on_event=self._on_event, log=self._log)
             with self._lock:
                 self._live = session

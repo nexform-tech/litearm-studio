@@ -167,6 +167,21 @@ def test_auto_zero_emits_state_and_holds_until_stop():
     assert manager.lib_sessions[-1].closed is True
 
 
+def test_auto_zero_speed_is_passed_to_the_library_and_validated():
+    session, manager = make_manager()
+    manager.start_auto([7], v_seek=0.5)
+    assert wait_until(lambda: manager.status()["phase"] == "holding")
+    assert manager.lib_sessions[-1].options.v_seek == 0.5
+    manager.stop()
+    manager.reset()
+
+    with pytest.raises(ZeroingError) as info:
+        manager.start_auto([7], v_seek=9.0)
+    assert info.value.reason == "invalid_speed"
+    assert manager.lib_sessions[-1].options.v_seek == 0.5
+    assert manager.status()["active"] is False
+
+
 def test_auto_zero_empty_axes_is_rejected_before_job():
     session, manager = make_manager()
     with pytest.raises(ZeroingError) as info:

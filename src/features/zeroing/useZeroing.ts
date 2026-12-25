@@ -101,7 +101,8 @@ export function useZeroing() {
   )
 
   const startAuto = useCallback(
-    (axes?: number[]) => guard('auto', () => armClient.zeroAuto(axes), 'startFailed'),
+    (axes?: number[], vSeek?: number) =>
+      guard('auto', () => armClient.zeroAuto(axes, vSeek), 'startFailed'),
     [guard],
   )
   const startManual = useCallback(

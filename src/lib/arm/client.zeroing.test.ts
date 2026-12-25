@@ -41,9 +41,9 @@ describe('ArmClient zeroing state', () => {
 
   it('sends zeroing commands and applies the returned snapshot', async () => {
     const { client, ws } = connectedClient()
-    const p = client.zeroAuto([7, 6])
+    const p = client.zeroAuto([7, 6], 0.5)
     const frame = ws.lastFrame('cmd')!
-    expect(frame).toMatchObject({ m: 'zero_auto', p: { axes: [7, 6] } })
+    expect(frame).toMatchObject({ m: 'zero_auto', p: { axes: [7, 6], v_seek: 0.5 } })
     ws.receive({
       t: 'res', id: frame.id, ok: true,
       v: { rev: 4, active: true, phase: 'starting', mode: 'auto', axes: [7, 6], total: 2 },
