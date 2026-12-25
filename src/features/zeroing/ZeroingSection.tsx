@@ -16,13 +16,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
 import { cn } from '@/lib/utils'
 import {
   ZEROING_AXES_DEFAULT,
@@ -33,7 +26,7 @@ import {
 } from '@/lib/arm'
 import { useZeroing, zeroingStateErrorText, type ZeroingPrecondition } from './useZeroing'
 
-const ALL_SCOPE = 'all'
+const ALL_AXES = [1, 2, 3, 4, 5, 6, 7] as const
 /** 与 litearm-auto-zero 的 `--v-seek` 一致（自动推进、手动点动与回零共用）。 */
 const SEEK_SPEED_MIN = 0.02
 const SEEK_SPEED_MAX = 3.0
@@ -204,7 +197,7 @@ export function ZeroingSection() {
   const vm = useZeroing()
   const z = vm.zeroing
   const [speed, setSpeed] = useState(SEEK_SPEED_DEFAULT)
-  const [autoScope, setAutoScope] = useState<string>(ALL_SCOPE)
+  const [autoAxes, setAutoAxes] = useState<number[]>([...ALL_AXES])
   const [manualAxisChoice, setManualAxisChoice] = useState<number>(1)
   const [autoConfirmOpen, setAutoConfirmOpen] = useState(false)
   const [manualConfirmOpen, setManualConfirmOpen] = useState(false)
@@ -212,10 +205,16 @@ export function ZeroingSection() {
   const [writeConfirmOpen, setWriteConfirmOpen] = useState(false)
   const [dismissedRev, setDismissedRev] = useState<number | null>(null)
 
-  const scopeAxes = useMemo(
-    () => (autoScope === ALL_SCOPE ? undefined : [Number(autoScope)]),
-    [autoScope],
-  )
+  // 全部关节走默认 J7 → J1；部分选择也按同一顺序执行。
+  const scopeAxes = useMemo(() => {
+    if (autoAxes.length === ALL_AXES.length) return undefined
+    return [...autoAxes].sort((a, b) => b - a)
+  }, [autoAxes])
+  const toggleAutoAxis = (axis: number) => {
+    setAutoAxes((prev) =>
+      prev.includes(axis) ? prev.filter((a) => a !== axis) : [...prev, axis],
+    )
+  }
 
   const isManualWait =
     z.active && z.mode === 'manual' && z.phase !== 'holding'
@@ -234,7 +233,7 @@ export function ZeroingSection() {
   const resultError = z.error ? zeroingStateErrorText(z.error) : ''
 
   const openAutoConfirm = () => {
-    if (!vm.canStart) return
+    if (!vm.canStart || autoAxes.length === 0) return
     setAutoConfirmOpen(true)
   }
   const confirmAuto = () => {
@@ -575,26 +574,41 @@ export function ZeroingSection() {
                   <span className="text-xs text-muted-foreground">
                     {t('zeroing:auto.scopeLabel')}
                   </span>
-                  <Select value={autoScope} onValueChange={setAutoScope}>
-                    <SelectTrigger
-                      aria-label={t('zeroing:auto.scopeLabel')}
-                      className="w-[15rem]"
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value={ALL_SCOPE}>{t('zeroing:auto.allAxes')}</SelectItem>
-                      {[1, 2, 3, 4, 5, 6, 7].map((axis) => (
-                        <SelectItem key={axis} value={String(axis)}>
-                          {t('zeroing:auto.singleAxis', { axis })}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  <div
+                    className="flex flex-wrap items-center gap-1.5"
+                    role="group"
+                    aria-label={t('zeroing:auto.scopeLabel')}
+                  >
+                    {ALL_AXES.map((axis) => (
+                      <Button
+                        key={axis}
+                        type="button"
+                        size="sm"
+                        variant={autoAxes.includes(axis) ? 'default' : 'outline'}
+                        aria-pressed={autoAxes.includes(axis)}
+                        onClick={() => toggleAutoAxis(axis)}
+                      >
+                        J{axis}
+                      </Button>
+                    ))}
+                    {autoAxes.length < ALL_AXES.length ? (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setAutoAxes([...ALL_AXES])}
+                      >
+                        {t('zeroing:auto.allAxes')}
+                      </Button>
+                    ) : null}
+                  </div>
+                  {autoAxes.length === 0 ? (
+                    <p className="text-xs text-destructive">{t('zeroing:auto.selectAxesHint')}</p>
+                  ) : null}
                 </div>
                 <Button
                   size="sm"
-                  disabled={!vm.canStart || blocked}
+                  disabled={!vm.canStart || blocked || autoAxes.length === 0}
                   onClick={openAutoConfirm}
                 >
                   <Play className="size-3.5" />
@@ -650,9 +664,13 @@ export function ZeroingSection() {
           <DialogHeader>
             <DialogTitle>{t('zeroing:auto.confirmTitle')}</DialogTitle>
             <DialogDescription>
-              {autoScope === ALL_SCOPE
+              {autoAxes.length === ALL_AXES.length
                 ? t('zeroing:auto.confirmAll')
-                : t('zeroing:auto.confirmSingle', { axis: autoScope })}
+                : autoAxes.length === 1
+                  ? t('zeroing:auto.confirmSingle', { axis: autoAxes[0] })
+                  : t('zeroing:auto.confirmSelected', {
+                      axes: (scopeAxes ?? []).map((axis) => `J${axis}`).join(' → '),
+                    })}
             </DialogDescription>
           </DialogHeader>
           <DialogBody className="flex flex-col gap-1.5 text-sm text-muted-foreground">

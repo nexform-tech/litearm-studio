@@ -26,15 +26,16 @@
     "title": "Auto zeroing",
     "description": "Moves each joint into both hard stops, finds the zero, and writes it to the motor.",
     "scopeLabel": "Scope",
-    "allAxes": "All joints (J7 → J1)",
-    "singleAxis": "J{{axis}} only",
+    "allAxes": "Select all",
+    "selectAxesHint": "Select at least one joint.",
     "start": "Start auto zeroing",
     "confirmTitle": "Start auto zeroing?",
     "confirmPointIrreversible": "A written zero cannot be undone",
     "confirmPointRelease": "Each write releases the whole arm for about 2 seconds; it may drop",
     "confirmCheck": "Make sure the arm is fixed, the workspace is clear, and the arm is supported.",
     "confirmAll": "Zeroes all 7 joints in order: J7 → J1. Each joint is driven into both hard stops, then its new zero is written.",
-    "confirmSingle": "Zeroes J{{axis}}. It is driven into both hard stops, then its new zero is written."
+    "confirmSingle": "Zeroes J{{axis}}. It is driven into both hard stops, then its new zero is written.",
+    "confirmSelected": "Zeroes {{axes}} in order. Each joint is driven into both hard stops, then its new zero is written."
   },
   "home": {
     "button": "Go home",

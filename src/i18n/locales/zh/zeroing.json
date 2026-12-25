@@ -26,15 +26,16 @@
     "title": "自动标零",
     "description": "逐轴顶住两侧限位，自动找到零点并写入。",
     "scopeLabel": "范围",
-    "allAxes": "全部关节（J7 → J1）",
-    "singleAxis": "仅 J{{axis}}",
+    "allAxes": "全选",
+    "selectAxesHint": "至少选择一个关节。",
     "start": "开始自动标零",
     "confirmTitle": "开始自动标零？",
     "confirmPointIrreversible": "写入后不可撤销",
     "confirmPointRelease": "每次写入时整臂会失能约 2 秒，可能下坠",
     "confirmCheck": "请确认机械臂已固定、工作范围内无障碍物，并托住机械臂。",
     "confirmAll": "将按 J7 → J1 依次标零全部 7 个关节。每个关节会顶向两侧限位，然后写入新零点。",
-    "confirmSingle": "将标零 J{{axis}}：顶向两侧限位后写入新零点。"
+    "confirmSingle": "将标零 J{{axis}}：顶向两侧限位后写入新零点。",
+    "confirmSelected": "将按 {{axes}} 依次标零：每个关节顶向两侧限位后写入新零点。"
   },
   "home": {
     "button": "回零",

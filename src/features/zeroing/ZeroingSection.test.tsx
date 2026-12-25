@@ -103,13 +103,36 @@ describe('ZeroingSection', () => {
     expect(mocks.zeroAuto).toHaveBeenCalledWith(undefined, 0.5)
   })
 
+  it('multi-selects auto zeroing joints and rejects an empty selection', () => {
+    renderPage()
+    const start = screen.getByRole('button', { name: 'Start auto zeroing' })
+    const scope = within(screen.getByRole('group', { name: 'Scope' }))
+    // 默认全选；取消 J1、J3、J4、J6、J7 后只剩 J2、J5。
+    for (const axis of [1, 3, 4, 6, 7]) {
+      fireEvent.click(scope.getByRole('button', { name: `J${axis}` }))
+    }
+    fireEvent.click(scope.getByRole('button', { name: 'J5' }))
+    fireEvent.click(scope.getByRole('button', { name: 'J2' }))
+    expect(start.hasAttribute('disabled')).toBe(true)
+    expect(screen.getByText('Select at least one joint.')).toBeTruthy()
+
+    fireEvent.click(scope.getByRole('button', { name: 'J2' }))
+    fireEvent.click(scope.getByRole('button', { name: 'J5' }))
+    fireEvent.click(start)
+    const dialog = screen.getByTestId('zeroing-auto-confirm')
+    expect(within(dialog).getByText(/Zeroes J5 → J2 in order/)).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Start auto zeroing' }))
+    expect(mocks.zeroAuto).toHaveBeenCalledWith([5, 2], 0.3)
+  })
+
   it('defaults manual zeroing to J1 and confirms before starting', () => {
     renderPage()
     const start = screen.getByRole('button', { name: 'Start manual zeroing' })
     expect(start.hasAttribute('disabled')).toBe(false)
-    expect(screen.getByRole('button', { name: 'J1' }).getAttribute('aria-pressed')).toBe('true')
+    const manual = within(screen.getByRole('group', { name: 'Joint' }))
+    expect(manual.getByRole('button', { name: 'J1' }).getAttribute('aria-pressed')).toBe('true')
 
-    fireEvent.click(screen.getByRole('button', { name: 'J4' }))
+    fireEvent.click(manual.getByRole('button', { name: 'J4' }))
     const speed = screen.getByLabelText('Speed (rad/s)')
     fireEvent.change(speed, { target: { value: '0.5' } })
     fireEvent.blur(speed)
@@ -223,7 +246,8 @@ describe('ZeroingSection', () => {
       mode: 'auto',
       results: [{ axis: 7, status: 'written', code: 'ok', detail: '', qAfter: 0 }],
     })
-    fireEvent.click(screen.getByRole('button', { name: 'J4' }))
+    const manual = within(screen.getByRole('group', { name: 'Joint' }))
+    fireEvent.click(manual.getByRole('button', { name: 'J4' }))
     fireEvent.click(screen.getByRole('button', { name: 'Start manual zeroing' }))
     const dialog = screen.getByTestId('zeroing-manual-start-confirm')
     fireEvent.click(within(dialog).getByRole('button', { name: 'Start manual zeroing' }))
