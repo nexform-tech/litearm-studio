@@ -281,6 +281,7 @@ def test_session_rejects_motion_and_second_record_while_recording(
                 {"t": 0.1, "q": [0.1] * 7, "dq": [0.0] * 7}]}),
             ("stop_jog", {}),
             ("trajectory_record", {}),
+            ("zero_g_start", {}),
         ):
             with pytest.raises(MotionBusyError):
                 s.execute(method, params)

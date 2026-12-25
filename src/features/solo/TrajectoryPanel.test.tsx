@@ -333,6 +333,16 @@ describe('TrajectoryPanel recording', () => {
     ).toBe(true)
   })
 
+  it('disables recording while a motion is active', () => {
+    renderPanel({ zeroGravity: false, motionActive: true })
+    const btn = screen.getByTestId('trajectory-record') as HTMLButtonElement
+    expect(btn.disabled).toBe(true)
+    expect(btn.title).toBe(i18n.t('solo:trajectory.motionBusyHint'))
+    fireEvent.click(btn)
+    expect(mocks.enterZeroGravity).not.toHaveBeenCalled()
+    expect(mocks.trajectoryRecord).not.toHaveBeenCalled()
+  })
+
   it('starts recording immediately without entering zero gravity when already active', () => {
     renderPanel({ zeroGravity: true })
     startRecordingMock()

@@ -91,6 +91,19 @@ describe('ControlBar action row', () => {
     expect(props.toggleZeroGravity).toHaveBeenCalledTimes(2)
   })
 
+  it('disables the zero gravity switch while a motion is active', () => {
+    const { props } = renderBar({ motionActive: true })
+    const zeroG = screen.getByRole('button', { name: i18n.t('solo:modes.drag') }) as HTMLButtonElement
+    const home = screen.getByRole('button', { name: i18n.t('solo:controlBar.home') }) as HTMLButtonElement
+
+    expect(zeroG.disabled).toBe(true)
+    expect(zeroG.title).toBe(i18n.t('solo:controlBar.zeroGravityMotionHint'))
+    fireEvent.click(zeroG)
+    expect(props.toggleZeroGravity).not.toHaveBeenCalled()
+    // 回零/就绪姿态不随 motionActive 禁用（就绪姿态是 supersede 接管，回零按调用时判定）。
+    expect(home.disabled).toBe(false)
+  })
+
   it('runs the ready-pose move from the same row', () => {
     const { props } = renderBar()
 

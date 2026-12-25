@@ -301,6 +301,29 @@ def test_second_motion_command_is_rejected_while_one_is_in_flight(
         fake_session._motion_count = 0
 
 
+def test_zero_gravity_start_is_rejected_while_a_motion_is_in_flight(
+        fake_session: Session) -> None:
+    """运动中进入零重力会丢掉在途关节目标, 必须立刻拒绝 (issue #346)。"""
+    fake_session._motion_count = 1
+    try:
+        with pytest.raises(MotionBusyError) as exc:
+            fake_session.execute("zero_g_start", {})
+        assert "zero_g_start" in str(exc.value)
+        assert fake_session._zero_g_since is None
+    finally:
+        fake_session._motion_count = 0
+
+    # 超时后结果未知同样算在飞 —— 臂可能还在走, 也不许进入零重力。
+    with fake_session._lock:
+        fake_session._mark_motion_unknown_locked()
+    try:
+        with pytest.raises(MotionBusyError):
+            fake_session.execute("zero_g_start", {})
+    finally:
+        with fake_session._lock:
+            fake_session._clear_motion_unknown_locked()
+
+
 def test_the_update_gate_refuses_motion_before_it_counts_as_in_flight(
         fake_session: Session) -> None:
     """安装占位与运动准入在同一个临界区 —— 不会"已经放行、还没计入在飞"。"""

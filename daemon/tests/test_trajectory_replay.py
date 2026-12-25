@@ -1118,6 +1118,7 @@ def test_session_rejects_other_motions_while_replay_active_and_stops(
             ("movel", {"pose": [0.3, 0.0, 0.4, 0.0, 0.0, 0.0]}),
             ("trajectory_replay", {"samples": samples}),
             ("stop_jog", {}),
+            ("zero_g_start", {}),
         ):
             with pytest.raises(MotionBusyError):
                 s.execute(method, params)
