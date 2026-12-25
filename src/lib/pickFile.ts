@@ -96,10 +96,25 @@ export async function pickFileThroughDaemon(
   initialDir?: string,
   kind: PickKind = 'json',
 ): Promise<PickOutcome> {
+  return pickThroughDaemon('/api/pick-file', initialDir, `&kind=${kind}`)
+}
+
+/**
+ * 请本地程序弹原生"选目录"对话框 —— 手眼标定导入数据集目录时用 (`POST /api/pick-dir`)。
+ */
+export async function pickDirectoryThroughDaemon(initialDir?: string): Promise<PickOutcome> {
+  return pickThroughDaemon('/api/pick-dir', initialDir)
+}
+
+async function pickThroughDaemon(
+  endpoint: string,
+  initialDir?: string,
+  extraQuery = '',
+): Promise<PickOutcome> {
   let response: Response
   try {
     response = await fetch(
-      `/api/pick-file?dir=${encodeURIComponent(initialDir ?? '')}&kind=${kind}`,
+      `${endpoint}?dir=${encodeURIComponent(initialDir ?? '')}${extraQuery}`,
       { method: 'POST' },
     )
   } catch {

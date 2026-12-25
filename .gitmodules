@@ -7,3 +7,6 @@
 [submodule "sdk/litearm-tool-trajectory"]
 	path = sdk/litearm-tool-trajectory
 	url = https://github.com/nexform-tech/litearm-tool-trajectory
+[submodule "sdk/litearm-hand-eye-calibration"]
+	path = sdk/litearm-hand-eye-calibration
+	url = https://github.com/nexform-tech/litearm-hand-eye-calibration.git

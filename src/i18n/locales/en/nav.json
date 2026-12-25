@@ -15,5 +15,7 @@
   "vr": "VR",
   "vrTitle": "VR Teleop Console",
   "tuning": "Tuning",
-  "tuningTitle": "Parameter tuning"
+  "tuningTitle": "Parameter tuning",
+  "handeye": "Calibration",
+  "handeyeTitle": "Hand-eye Calibration"
 }

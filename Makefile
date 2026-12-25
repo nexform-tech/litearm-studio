@@ -59,11 +59,11 @@ deb: ## Build the installable Debian package (Docker, Ubuntu 22.04 base)
 deb-image: ## (Re)build the container image the .deb build runs in
 	docker build -f packaging/deb.Dockerfile -t litearm-studio-deb-builder:22.04 .
 
-sdk: ## Install the pinned SDK/tool submodules (litearm-python + litegrip-python + litearm-tool-trajectory) into the venv
+sdk: ## Install the pinned SDK/tool submodules (litearm-python + litegrip-python + litearm-tool-trajectory + litearm-hand-eye-calibration) into the venv
 	# 这些包都不在 PyPI 上: 唯一来源是本仓的 git submodule (sdk/), 版本 = 钉住的 tag。
 	# 开发 venv / CI / .deb 打包容器 / Windows 构建都走这一条, 不再各自 clone。
 	git submodule update --init --recursive
-	$(PY) -m pip install ./sdk/litearm-python ./sdk/litegrip-python ./sdk/litearm-tool-trajectory
+	$(PY) -m pip install ./sdk/litearm-python ./sdk/litegrip-python ./sdk/litearm-tool-trajectory ./sdk/litearm-hand-eye-calibration
 
 description: ## Fetch the robot model from litearm-description (newest tag; build steps do this too)
 	# 原始模型不在本仓 (.cache/description/ 已进 .gitignore), 每次 pnpm dev/build/test 会自动

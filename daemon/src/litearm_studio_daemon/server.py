@@ -41,7 +41,7 @@ from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
-from starlette.responses import Response
+from starlette.responses import FileResponse, Response
 from starlette.types import Scope
 
 from . import (__version__, display_settings_store, logread, netports, obs,
@@ -49,6 +49,7 @@ from . import (__version__, display_settings_store, logread, netports, obs,
                updates, waypoint_store, window)
 from .errors import (UpdateInProgressError, UpdateRequiredError,
                      VrBridgeUnreachableError, error_to_dict)
+from .handeye import is_handeye_command
 from .statemap import jsonable
 from .session import (ENERGY_DOWN_COMMANDS, READ_COMMANDS, TAKEOVER_COMMANDS,
                       Session, is_gripper_command, joint_move_timeout_s)
@@ -441,6 +442,7 @@ class Daemon:
     """
 
     def __init__(self, session: Session, *, gripper: Optional[Any] = None,
+                 handeye: Optional[Any] = None,
                  version: str = __version__,
                  ui_dir: Optional[Path] = None,
                  allow_origins: Iterable[str] = (),
@@ -546,6 +548,10 @@ class Daemon:
             if set_gate is not None:
                 set_gate(self._command_blocked_by_apply)
             gripper.add_listener(self._on_gripper_event)
+        #: 手眼标定会话 (离线流程) —— 与臂/夹爪并列, 自己的 `handeye.*` 命令空间。
+        self.handeye = handeye
+        if handeye is not None:
+            handeye.add_listener(self._on_handeye_event)
         # 结构化记录 → `log` 帧 (issue #79 第 2 点)。文件仍是权威历史, 这一路只让页面
         # 实时跟上; 没有客户端时 `_on_log_record` 立刻返回, 不排任何东西。
         obs.set_sink(self._on_log_record)
@@ -604,6 +610,11 @@ class Daemon:
         """`Session` / `GripperSession` 准入临界区里的最终闸门。"""
         return (updates.command_blocked_by_update_apply(method)
                 and self.update_applying())
+
+    # ------------------------------------------------------------ 手眼标定 → WS
+    def _on_handeye_event(self, snapshot: dict) -> None:
+        """手眼标定状态变更 —— 可能在命令线程上, 只做线程安全的投递。"""
+        self.broadcast_threadsafe({"t": "handeye_state", **snapshot})
 
     # ------------------------------------------------------------ 设备所有权 → WS
     def _on_ownership_event(self, snapshot: dict) -> None:
@@ -1335,6 +1346,7 @@ class Daemon:
             await self._send_direct(ws, client, {
                 "t": "hello", "daemon": self.version, "sdk": self.session.sdk_version,
                 "gripper": self.gripper is not None,
+                "handeye": self.handeye is not None,
             })
             await self._send_direct(ws, client, {"t": "conn", **self.session.arm_info()})
             # ⚠ 流的元信息必须**在握手这一段**发出去 (客户端注册与 `_pump` 启动之前):
@@ -1370,6 +1382,11 @@ class Daemon:
                     await self._send_direct(ws, client, {
                         "t": "vr_state", "stamp": 0.0, "arm": arm_id, "state": snap,
                     })
+            # 手眼标定状态: 刷新页面后恢复到 daemon 里保留的那份流程状态。
+            if self.handeye is not None:
+                await self._send_direct(ws, client, {
+                    "t": "handeye_state", **self.handeye.snapshot(),
+                })
             # 所有权快照 (issue #334): 页面据此决定自动连接能不能发、哪些动作要禁用。
             await self._send_direct(ws, client, ownership_frame(self.ownership.snapshot()))
             self.clients.append(client)
@@ -1701,6 +1718,11 @@ class Daemon:
             await self._run_vr_command(ws, client, mid, method, params, trace_id)
             return
 
+        # 手眼标定也算独立命令表: `handeye.` 前缀是分流判据。
+        if is_handeye_command(method):
+            await self._run_handeye_command(ws, client, mid, method, params, trace_id)
+            return
+
         # `Session.execute` 是**阻塞**的 (它在单线程执行器上等 SDK 调用), 所以这里
         # 必须丢到线程里, 否则整个事件循环 (含状态推送/急停) 会被一条 movej 憋住。
         # `Session.execute` 内部先做准入判定 (白名单/运动互斥/连接态), 那几步在提交
@@ -1932,6 +1954,45 @@ class Daemon:
             "t": "res", "id": mid, "ok": True, "v": jsonable(value),
         })
 
+    async def _run_handeye_command(self, ws: WebSocket, client: _Client, mid: Any,
+                                   method: str, params: dict,
+                                   trace_id: Optional[str] = None) -> None:
+        """`handeye.*` → `HandeyeSession.execute` → `res` 帧 (独立线程, 不占臂执行器)。"""
+        if self.handeye is None:
+            await self._send_direct(ws, client, {
+                "t": "res", "id": mid, "ok": False,
+                "err": {"kind": "HandeyeUnavailableError",
+                        "msg": "本进程没有手眼标定会话",
+                        "method": method},
+            })
+            return
+        try:
+            value = await asyncio.wait_for(
+                asyncio.to_thread(self.handeye.execute, method, params),
+                timeout=COMMAND_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            obs.error(obs.COMMAND_TIMEOUT,
+                      body=f"{method} 超过 {COMMAND_TIMEOUT_S:.0f}s 未返回",
+                      fields={"method": method, "timeout_s": COMMAND_TIMEOUT_S,
+                              "scope": "handeye"},
+                      trace_id=trace_id)
+            await self._send_direct(ws, client, {
+                "t": "res", "id": mid, "ok": False,
+                "err": {"kind": "CommandTimeoutError",
+                        "msg": f"{method} 超过 {COMMAND_TIMEOUT_S:.0f}s 未返回",
+                        "method": method},
+            })
+            return
+        except Exception as e:  # noqa: BLE001 - any failure becomes a structured err
+            await self._send_direct(ws, client, {
+                "t": "res", "id": mid, "ok": False,
+                "err": error_to_dict(e, method=method),
+            })
+            return
+        await self._send_direct(ws, client, {
+            "t": "res", "id": mid, "ok": True, "v": jsonable(value),
+        })
+
 
 def _reserved_path(path: str) -> bool:
     """`path` 是**相对挂载点**的路径 (即 `StaticFiles.get_path` 的产物), 见下。"""
@@ -2066,7 +2127,25 @@ def _open_picker(handles: List[Any], *, window: bool
     return _pick
 
 
+def _open_dir_picker(handles: List[Any], *, window: bool
+                     ) -> Optional[Callable[[Optional[str]], Optional[str]]]:
+    """`/api/pick-dir` 的"弹原生选目录对话框"动作; 没有窗口的进程返回 `None`。
+
+    与 `_open_picker` 同构, 换成选目录 —— 手眼标定导入的是一个数据集目录。
+    """
+    if not window:
+        return None
+
+    def _pick(initial_dir: Optional[str]) -> Optional[str]:
+        if not handles:
+            return None
+        return handles[0].ask_dir_path(initial_dir)
+
+    return _pick
+
+
 def create_app(session: Session, *, gripper: Optional[Any] = None,
+               handeye: Optional[Any] = None,
                version: str = __version__,
                ui_dir: Optional[str] = None,
                repo_dist: Optional[Path] = None,
@@ -2074,6 +2153,7 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
                focus: Optional[Callable[[], bool]] = None,
                save_path: Optional[Callable[[str], Optional[str]]] = None,
                pick_path: Optional[Callable[[Optional[str], str], Optional[str]]] = None,
+               pick_dir: Optional[Callable[[Optional[str]], Optional[str]]] = None,
                system_languages: Optional[Sequence[str]] = None,
                updater: Optional[Any] = None,
                request_exit: Optional[Callable[[], None]] = None,
@@ -2127,7 +2207,8 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
     if updater is None:
         # 测试与嵌入场景没有注入更新器: 给一个禁用对象, 让 `/api/update` 仍能答话。
         updater = updates.disabled_updater(version=version)
-    daemon = Daemon(session, gripper=gripper, version=version, ui_dir=resolved,
+    daemon = Daemon(session, gripper=gripper, handeye=handeye, version=version,
+                    ui_dir=resolved,
                     allow_origins=allow_origins, ui_languages=system_languages,
                     updater=updater, http_port=http_port, bridge_port=bridge_port,
                     teleop_arm_port=teleop_arm_port,
@@ -2382,6 +2463,20 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
             return JSONResponse({"ok": True, "picked": False, "reason": "cancelled"})
         return JSONResponse({"ok": True, "picked": True, "path": str(chosen)})
 
+    # ── 选手眼标定数据集目录: 与 `/api/pick-file` 同一套同源判据与应答形状 ────
+    @app.api_route("/api/pick-dir", methods=["POST"])
+    async def _pick_dir(request: Request, dir: str = "") -> JSONResponse:
+        origin = request.headers.get("origin")
+        if origin is not None and not origin_allowed(
+                origin, request.headers.get("host", ""), allow_origins):
+            return JSONResponse({"ok": False, "error": "cross-origin"}, status_code=403)
+        if pick_dir is None:
+            return JSONResponse({"ok": True, "picked": False, "reason": "no-window"})
+        chosen = await asyncio.to_thread(pick_dir, dir or None)
+        if not chosen:
+            return JSONResponse({"ok": True, "picked": False, "reason": "cancelled"})
+        return JSONResponse({"ok": True, "picked": True, "path": str(chosen)})
+
     # ── 界面时间显示设置: 权威副本放在 daemon 这一侧 (PR #306 review) ────────
     #
     # `localStorage` 按源 (scheme+host+port) 隔离, 而 daemon 在 8765 被占用时会退到
@@ -2554,6 +2649,21 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
                                  "detail": str(exc)}, status_code=500)
         return JSONResponse({"ok": True})
 
+    # ── 手眼标定: 载入数据集的视角图像 (页面缩略图/复查用) ──────────────────
+    #
+    # 与 `/api/export`、`/api/pick-file` 同一套同源判据。只读当前数据集里的
+    # 图像, 不按路径取文件 —— 页面给的是视角序号, 路径由 daemon 自己解析。
+    @app.api_route("/api/handeye/image", methods=["GET"])
+    async def _handeye_image(request: Request, index: int = 0) -> Response:
+        if not _origin_ok(request):
+            return JSONResponse({"ok": False, "error": "cross-origin"}, status_code=403)
+        if daemon.handeye is None:
+            return JSONResponse({"ok": False, "error": "unavailable"}, status_code=404)
+        path = await asyncio.to_thread(daemon.handeye.image_path, index)
+        if path is None or not Path(path).is_file():
+            return JSONResponse({"ok": False, "error": "not-found"}, status_code=404)
+        return FileResponse(str(path), headers={"cache-control": "no-store"})
+
     # ── 日志历史回读 (issue #79 第 5 点 / #80) ──────────────────────────────
     #
     # ⚠ 这两条路由服务的才是**权威历史**: daemon 的 JSONL 文件。页面自己那份 IndexedDB
@@ -2650,7 +2760,8 @@ def _health(daemon: Daemon) -> dict:
 
 
 def _teardown(gripper: Optional[Any], session: Session,
-              vr: Optional[Any] = None) -> None:
+              vr: Optional[Any] = None,
+              handeye: Optional[Any] = None) -> None:
     """进程退出前的收尾 —— **唯一一处**, 两条启动路径都走它。
 
     ⚠ 臂**不主动失能**: 退出只是关会话、释放串口, 驱动状态留在固件里 (见
@@ -2666,6 +2777,11 @@ def _teardown(gripper: Optional[Any], session: Session,
             gripper.close()
         except Exception:  # noqa: BLE001 - 收尾失败不该盖住真正的退出原因
             log.warning("关闭夹爪会话时出错 (已忽略)", exc_info=True)
+    if handeye is not None:
+        try:
+            handeye.close()
+        except Exception:  # noqa: BLE001
+            log.warning("关闭手眼标定会话时出错 (已忽略)", exc_info=True)
     session.close()
 
 
@@ -2706,6 +2822,7 @@ def _stop_server(server: Any, thread: threading.Thread,
 
 
 async def serve(session: Session, *, gripper: Optional[Any] = None,
+                handeye: Optional[Any] = None,
                 host: str = "127.0.0.1", http_port: int = netports.DEFAULT_HTTP_PORT,
                 ui_dir: Optional[str] = None, open_browser: bool = True,
                 version: str = __version__,
@@ -2790,10 +2907,12 @@ async def serve(session: Session, *, gripper: Optional[Any] = None,
         if running is not None:
             running.should_exit = True
 
-    app = create_app(session, gripper=gripper, version=version, ui_dir=ui_dir,
+    app = create_app(session, gripper=gripper, handeye=handeye, version=version,
+                     ui_dir=ui_dir,
                      allow_origins=allow_origins, focus=_focus,
                      save_path=_export_saver(handles, window=open_browser),
                      pick_path=_open_picker(handles, window=open_browser),
+                     pick_dir=_open_dir_picker(handles, window=open_browser),
                      updater=updates.build_updater(
                          version=version, base_url=update_base_url,
                          disabled=no_update_check,
@@ -2819,7 +2938,8 @@ async def serve(session: Session, *, gripper: Optional[Any] = None,
     obs.info(obs.DAEMON_STARTED, body=f"守护进程开始监听 {url}",
              fields={"host": host, "port": int(port), "version": version,
                      "ui_dir": str(ui_path) if ui_path is not None else "",
-                     "gripper": gripper is not None})
+                     "gripper": gripper is not None,
+                     "handeye": handeye is not None})
     def _on_window_ready(handle: Any) -> None:
         handles.append(handle)
         # ⚠ 健康标记**不能**在这里直接写: `run_window` 的 on_ready 跑在
@@ -2857,4 +2977,4 @@ async def serve(session: Session, *, gripper: Optional[Any] = None,
             _stop_server(server, thread)
         obs.info(obs.DAEMON_WINDOW_CLOSED, body="应用窗口已关闭, 程序退出")
     finally:
-        _teardown(gripper, session, vr)
+        _teardown(gripper, session, vr=vr, handeye=handeye)
