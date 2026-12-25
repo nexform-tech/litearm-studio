@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   zeroJog: vi.fn(),
   zeroManualWrite: vi.fn(),
   zeroManualCancel: vi.fn(),
+  zeroHome: vi.fn(),
   zeroStop: vi.fn(),
   toastError: vi.fn(),
 }))
@@ -45,6 +46,7 @@ vi.mock('@/lib/arm', async (importOriginal) => {
       zeroJog: mocks.zeroJog,
       zeroManualWrite: mocks.zeroManualWrite,
       zeroManualCancel: mocks.zeroManualCancel,
+      zeroHome: mocks.zeroHome,
       zeroStop: mocks.zeroStop,
     },
     useArmConnection: () => ({ status: mocks.status, conn: mocks.conn }),
@@ -75,6 +77,7 @@ describe('ZeroingSection', () => {
     mocks.zeroJog.mockResolvedValue(EMPTY_ZEROING_STATE)
     mocks.zeroManualWrite.mockResolvedValue(EMPTY_ZEROING_STATE)
     mocks.zeroManualCancel.mockResolvedValue(EMPTY_ZEROING_STATE)
+    mocks.zeroHome.mockResolvedValue(EMPTY_ZEROING_STATE)
     mocks.zeroStop.mockResolvedValue(EMPTY_ZEROING_STATE)
   })
 
@@ -97,22 +100,34 @@ describe('ZeroingSection', () => {
     expect(within(dialog).getByText(/Zeroes all 7 joints/)).toBeTruthy()
     expect(mocks.zeroAuto).not.toHaveBeenCalled()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Start auto zeroing' }))
-    expect(mocks.zeroAuto).toHaveBeenCalledWith(undefined, 0.5)
+    expect(mocks.zeroAuto).toHaveBeenCalledWith([7, 6, 5, 4, 3, 2, 1], 0.5)
   })
 
-  it('requires choosing a joint and confirming before manual zeroing', () => {
+  it('defaults manual zeroing to J1 and confirms before starting', () => {
     renderPage()
     const start = screen.getByRole('button', { name: 'Start manual zeroing' })
-    expect(start.hasAttribute('disabled')).toBe(true)
+    expect(start.hasAttribute('disabled')).toBe(false)
+    expect(screen.getByRole('button', { name: 'J1' }).getAttribute('aria-pressed')).toBe('true')
 
     fireEvent.click(screen.getByRole('button', { name: 'J4' }))
-    expect(start.hasAttribute('disabled')).toBe(false)
+    const speed = screen.getByLabelText('Speed (rad/s)')
+    fireEvent.change(speed, { target: { value: '0.5' } })
+    fireEvent.blur(speed)
     fireEvent.click(start)
     const dialog = screen.getByTestId('zeroing-manual-start-confirm')
     expect(within(dialog).getByText(/J4 will be disabled and released/)).toBeTruthy()
     expect(mocks.zeroManualStart).not.toHaveBeenCalled()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Start manual zeroing' }))
-    expect(mocks.zeroManualStart).toHaveBeenCalledWith(4)
+    expect(mocks.zeroManualStart).toHaveBeenCalledWith(4, 0.5)
+  })
+
+  it('confirms before going home', () => {
+    renderPage()
+    fireEvent.click(screen.getByRole('button', { name: 'Go home' }))
+    const dialog = screen.getByTestId('zeroing-home-confirm')
+    expect(within(dialog).getByText(/move to 0 rad at 0\.30 rad\/s/)).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Go home' }))
+    expect(mocks.zeroHome).toHaveBeenCalledWith(0.3)
   })
 
   it('blocks with a visible reason when firmware is too old', () => {
@@ -197,5 +212,21 @@ describe('ZeroingSection', () => {
     expect(screen.getByText('The arm is still held.')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Disable' }))
     expect(mocks.zeroStop).toHaveBeenCalledTimes(1)
+  })
+
+  it('lets manual zeroing start right after auto zeroing while the arm is held', () => {
+    renderPage({
+      active: false,
+      holding: true,
+      ok: true,
+      phase: 'holding',
+      mode: 'auto',
+      results: [{ axis: 7, status: 'written', code: 'ok', detail: '', qAfter: 0 }],
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'J4' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Start manual zeroing' }))
+    const dialog = screen.getByTestId('zeroing-manual-start-confirm')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Start manual zeroing' }))
+    expect(mocks.zeroManualStart).toHaveBeenCalledWith(4, 0.3)
   })
 })

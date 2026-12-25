@@ -2,10 +2,11 @@ import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
-import { Crosshair, Play, Square, TriangleAlert } from 'lucide-react'
+import { Crosshair, Play, RotateCcw, Square, TriangleAlert } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
 import { NumberField } from '@/components/ui/number-field'
 import {
   Dialog,
@@ -16,13 +17,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
 import { cn } from '@/lib/utils'
 import {
   ZEROING_AXES_DEFAULT,
@@ -33,11 +27,25 @@ import {
 } from '@/lib/arm'
 import { useZeroing, zeroingStateErrorText, type ZeroingPrecondition } from './useZeroing'
 
-const ALL_SCOPE = 'all'
-/** 与 litearm-auto-zero 的 `--v-seek` 一致。 */
-const AUTO_SPEED_MIN = 0.02
-const AUTO_SPEED_MAX = 3.0
-const AUTO_SPEED_DEFAULT = 0.3
+/** 与 litearm-auto-zero 的 `--v-seek` 一致（自动推进、手动点动与回零共用）。 */
+const SEEK_SPEED_MIN = 0.02
+const SEEK_SPEED_MAX = 3.0
+const SEEK_SPEED_DEFAULT = 0.3
+const DEFAULT_AXES_TEXT = ZEROING_AXES_DEFAULT.join(',')
+
+/** 解析原工具「轴顺序」输入：逗号（含中文逗号）分隔的 1–7 关节号。 */
+function parseAxesInput(text: string): number[] | null {
+  const parts = text.replace(/，/g, ',').split(',').map((s) => s.trim()).filter(Boolean)
+  if (parts.length === 0) return null
+  const out: number[] = []
+  for (const part of parts) {
+    if (!/^\d+$/.test(part)) return null
+    const n = Number(part)
+    if (n < 1 || n > 7) return null
+    out.push(n)
+  }
+  return out
+}
 
 function formatRad(q: number | null | undefined): string {
   if (q == null || !Number.isFinite(q)) return '—'
@@ -67,6 +75,8 @@ function phaseText(t: TFunction, z: ZeroingState): string {
       return t('zeroing:running.writing', { axis })
     case 'verifying':
       return t('zeroing:running.verifying', { axis })
+    case 'homing':
+      return t('zeroing:running.homing')
     case 'starting':
     default:
       return t('zeroing:running.starting')
@@ -201,18 +211,18 @@ export function ZeroingSection() {
   const { t } = useTranslation(['common', 'zeroing'])
   const vm = useZeroing()
   const z = vm.zeroing
-  const [autoScope, setAutoScope] = useState<string>(ALL_SCOPE)
-  const [autoSpeed, setAutoSpeed] = useState(AUTO_SPEED_DEFAULT)
-  const [manualAxisChoice, setManualAxisChoice] = useState<number | null>(null)
+  const [speed, setSpeed] = useState(SEEK_SPEED_DEFAULT)
+  const [autoAxesText, setAutoAxesText] = useState(DEFAULT_AXES_TEXT)
+  const [manualAxisChoice, setManualAxisChoice] = useState<number>(1)
   const [autoConfirmOpen, setAutoConfirmOpen] = useState(false)
   const [manualConfirmOpen, setManualConfirmOpen] = useState(false)
+  const [homeConfirmOpen, setHomeConfirmOpen] = useState(false)
   const [writeConfirmOpen, setWriteConfirmOpen] = useState(false)
   const [dismissedRev, setDismissedRev] = useState<number | null>(null)
 
-  const scopeAxes = useMemo(
-    () => (autoScope === ALL_SCOPE ? undefined : [Number(autoScope)]),
-    [autoScope],
-  )
+  const parsedAxes = useMemo(() => parseAxesInput(autoAxesText), [autoAxesText])
+  const axesAreDefault =
+    parsedAxes !== null && parsedAxes.join(',') === DEFAULT_AXES_TEXT
 
   const isManualWait =
     z.active && z.mode === 'manual' && z.phase !== 'holding'
@@ -221,6 +231,7 @@ export function ZeroingSection() {
     ((z.holding && (z.ok !== null || z.error !== null)) ||
       (!z.active && (z.ok !== null || z.error !== null)))
   const showRunning = z.active && !isManualWait && !showResult
+  const showReadyCards = !showRunning && !isManualWait
   const blocked = vm.precondition !== null
   const busyAction = vm.pending !== null
 
@@ -230,23 +241,32 @@ export function ZeroingSection() {
   const resultError = z.error ? zeroingStateErrorText(z.error) : ''
 
   const openAutoConfirm = () => {
-    if (!vm.canStart) return
+    if (!vm.canStart || parsedAxes === null) return
     setAutoConfirmOpen(true)
   }
   const confirmAuto = () => {
     setAutoConfirmOpen(false)
+    if (parsedAxes === null) return
     setDismissedRev(null)
-    void vm.startAuto(scopeAxes, autoSpeed)
+    void vm.startAuto(parsedAxes, speed)
   }
   const openManualConfirm = () => {
-    if (!vm.canStart || manualAxisChoice === null) return
+    if (!vm.canStart) return
     setManualConfirmOpen(true)
   }
   const confirmManual = () => {
     setManualConfirmOpen(false)
-    if (manualAxisChoice === null) return
     setDismissedRev(null)
-    void vm.startManual(manualAxisChoice)
+    void vm.startManual(manualAxisChoice, speed)
+  }
+  const openHomeConfirm = () => {
+    if (!vm.canStart) return
+    setHomeConfirmOpen(true)
+  }
+  const confirmHome = () => {
+    setHomeConfirmOpen(false)
+    setDismissedRev(null)
+    void vm.home(speed)
   }
   const confirmWrite = () => {
     setWriteConfirmOpen(false)
@@ -255,7 +275,12 @@ export function ZeroingSection() {
 
   const statusBadge = (() => {
     if (z.active && !showResult) {
-      return { variant: 'default' as const, label: t('zeroing:header.statusRunning') }
+      return {
+        variant: 'default' as const,
+        label: z.mode === 'home'
+          ? t('zeroing:header.statusHoming')
+          : t('zeroing:header.statusRunning'),
+      }
     }
     if (z.holding) {
       return { variant: 'default' as const, label: t('zeroing:header.statusHolding') }
@@ -291,7 +316,33 @@ export function ZeroingSection() {
               {statusBadge.label}
             </Badge>
           </div>
-          {!showResult && !showRunning && !isManualWait ? <SafetyNotice /> : null}
+          {showReadyCards ? <SafetyNotice /> : null}
+          <div className="flex flex-wrap items-end gap-3 border-t border-line-soft pt-3">
+            <label className="flex flex-col gap-1">
+              <span className="text-xs text-muted-foreground">
+                {t('zeroing:header.speedLabel')}
+              </span>
+              <NumberField
+                value={speed}
+                min={SEEK_SPEED_MIN}
+                max={SEEK_SPEED_MAX}
+                step={0.02}
+                digits={2}
+                onCommit={setSpeed}
+                className="w-[8rem] font-mono text-xs"
+              />
+            </label>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!vm.canStart || blocked}
+              onClick={openHomeConfirm}
+            >
+              <RotateCcw className="size-3.5" />
+              {t('zeroing:home.button')}
+            </Button>
+            <span className="text-xs text-muted-foreground">{t('zeroing:home.hint')}</span>
+          </div>
         </Card>
 
         {vm.precondition ? <PreconditionBanner precondition={vm.precondition} /> : null}
@@ -406,8 +457,8 @@ export function ZeroingSection() {
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
                 <h2 className="text-sm font-bold text-foreground">
-                  {t('zeroing:running.titleAuto')}
-                  {z.axis != null ? ` · ${t('zeroing:running.axesProgress', {
+                  {z.mode === 'home' ? t('zeroing:running.titleHome') : t('zeroing:running.titleAuto')}
+                  {z.mode !== 'home' && z.axis != null ? ` · ${t('zeroing:running.axesProgress', {
                     axis: z.axis,
                     index: z.index ?? '—',
                     total: z.total ?? '—',
@@ -427,12 +478,14 @@ export function ZeroingSection() {
                 {t('zeroing:running.stop')}
               </Button>
             </div>
-            <JointStatusTable
-              axes={requestedAxes}
-              zeroing={z}
-              armState={vm.armState}
-              t={t}
-            />
+            {z.mode === 'home' ? null : (
+              <JointStatusTable
+                axes={requestedAxes}
+                zeroing={z}
+                armState={vm.armState}
+                t={t}
+              />
+            )}
             <p className="text-xs text-muted-foreground">{t('zeroing:running.stopNote')}</p>
           </Card>
         ) : isManualWait ? (
@@ -512,7 +565,9 @@ export function ZeroingSection() {
               </Button>
             </div>
           </Card>
-        ) : (
+        ) : null}
+
+        {showReadyCards ? (
           <>
             <Card className="flex flex-col gap-4 rounded-[0.875rem] p-5">
               <div>
@@ -524,46 +579,34 @@ export function ZeroingSection() {
                 </p>
               </div>
               <div className="flex flex-wrap items-end justify-between gap-3">
-                <div className="flex flex-wrap items-end gap-3">
-                  <div className="flex flex-col gap-1">
-                    <span className="text-xs text-muted-foreground">
-                      {t('zeroing:auto.scopeLabel')}
-                    </span>
-                    <Select value={autoScope} onValueChange={setAutoScope}>
-                      <SelectTrigger
-                        aria-label={t('zeroing:auto.scopeLabel')}
-                        className="w-[15rem]"
-                      >
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value={ALL_SCOPE}>{t('zeroing:auto.allAxes')}</SelectItem>
-                        {[1, 2, 3, 4, 5, 6, 7].map((axis) => (
-                          <SelectItem key={axis} value={String(axis)}>
-                            {t('zeroing:auto.singleAxis', { axis })}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
+                <div className="flex flex-col gap-1">
                   <label className="flex flex-col gap-1">
                     <span className="text-xs text-muted-foreground">
-                      {t('zeroing:auto.speedLabel')}
+                      {t('zeroing:auto.orderLabel')}
                     </span>
-                    <NumberField
-                      value={autoSpeed}
-                      min={AUTO_SPEED_MIN}
-                      max={AUTO_SPEED_MAX}
-                      step={0.02}
-                      digits={2}
-                      onCommit={setAutoSpeed}
-                      className="w-[8rem] font-mono text-xs"
+                    <Input
+                      value={autoAxesText}
+                      onChange={(e) => setAutoAxesText(e.target.value)}
+                      aria-label={t('zeroing:auto.orderLabel')}
+                      aria-invalid={parsedAxes === null}
+                      className="w-[15rem] font-mono text-xs"
                     />
                   </label>
+                  <p
+                    className={
+                      parsedAxes === null
+                        ? 'text-xs text-destructive'
+                        : 'text-xs text-muted-foreground'
+                    }
+                  >
+                    {parsedAxes === null
+                      ? t('zeroing:auto.orderInvalid')
+                      : t('zeroing:auto.orderHint')}
+                  </p>
                 </div>
                 <Button
                   size="sm"
-                  disabled={!vm.canStart || blocked}
+                  disabled={!vm.canStart || blocked || parsedAxes === null}
                   onClick={openAutoConfirm}
                 >
                   <Play className="size-3.5" />
@@ -599,14 +642,11 @@ export function ZeroingSection() {
                       </Button>
                     ))}
                   </div>
-                  {manualAxisChoice === null ? (
-                    <p className="text-xs text-muted-foreground">{t('zeroing:manual.selectAxisHint')}</p>
-                  ) : null}
                 </div>
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={!vm.canStart || blocked || manualAxisChoice === null}
+                  disabled={!vm.canStart || blocked}
                   onClick={openManualConfirm}
                 >
                   {t('zeroing:manual.start')}
@@ -614,7 +654,7 @@ export function ZeroingSection() {
               </div>
             </Card>
           </>
-        )}
+        ) : null}
       </div>
 
       <Dialog open={autoConfirmOpen} onOpenChange={setAutoConfirmOpen}>
@@ -622,9 +662,15 @@ export function ZeroingSection() {
           <DialogHeader>
             <DialogTitle>{t('zeroing:auto.confirmTitle')}</DialogTitle>
             <DialogDescription>
-              {autoScope === ALL_SCOPE
-                ? t('zeroing:auto.confirmAll')
-                : t('zeroing:auto.confirmSingle', { axis: autoScope })}
+              {parsedAxes === null
+                ? ''
+                : parsedAxes.length === 1
+                  ? t('zeroing:auto.confirmSingle', { axis: parsedAxes[0] })
+                  : axesAreDefault
+                    ? t('zeroing:auto.confirmAll')
+                    : t('zeroing:auto.confirmOrder', {
+                        axes: parsedAxes.map((axis) => `J${axis}`).join(' → '),
+                      })}
             </DialogDescription>
           </DialogHeader>
           <DialogBody className="flex flex-col gap-1.5 text-sm text-muted-foreground">
@@ -647,10 +693,10 @@ export function ZeroingSection() {
         <DialogContent className="sm:max-w-lg" data-testid="zeroing-manual-start-confirm">
           <DialogHeader>
             <DialogTitle>
-              {t('zeroing:manual.startConfirmTitle', { axis: manualAxisChoice ?? '—' })}
+              {t('zeroing:manual.startConfirmTitle', { axis: manualAxisChoice })}
             </DialogTitle>
             <DialogDescription>
-              {t('zeroing:manual.startConfirmBody', { axis: manualAxisChoice ?? '—' })}
+              {t('zeroing:manual.startConfirmBody', { axis: manualAxisChoice })}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -659,6 +705,25 @@ export function ZeroingSection() {
             </Button>
             <Button size="sm" variant="destructive" onClick={confirmManual}>
               {t('zeroing:manual.start')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={homeConfirmOpen} onOpenChange={setHomeConfirmOpen}>
+        <DialogContent className="sm:max-w-lg" data-testid="zeroing-home-confirm">
+          <DialogHeader>
+            <DialogTitle>{t('zeroing:home.confirmTitle')}</DialogTitle>
+            <DialogDescription>
+              {t('zeroing:home.confirmBody', { speed: speed.toFixed(2) })}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" size="sm" onClick={() => setHomeConfirmOpen(false)}>
+              {t('common:cancel')}
+            </Button>
+            <Button size="sm" variant="destructive" onClick={confirmHome}>
+              {t('zeroing:home.button')}
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -1213,8 +1213,11 @@ export class ArmClient {
     })
   }
 
-  zeroManualStart(axis: number): Promise<ZeroingState> {
-    return this._zeroingCmd('zero_manual_start', { axis })
+  zeroManualStart(axis: number, vSeek?: number): Promise<ZeroingState> {
+    return this._zeroingCmd('zero_manual_start', {
+      axis,
+      ...(vSeek != null ? { v_seek: vSeek } : {}),
+    })
   }
 
   /** Jog heartbeat; send while held and 0 on release. */
@@ -1228,6 +1231,11 @@ export class ArmClient {
 
   zeroManualCancel(): Promise<ZeroingState> {
     return this._zeroingCmd('zero_manual_cancel', {}, 30_000)
+  }
+
+  /** Move all joints to 0 rad at `vSeek` and keep holding. */
+  zeroHome(vSeek?: number): Promise<ZeroingState> {
+    return this._zeroingCmd('zero_home', vSeek != null ? { v_seek: vSeek } : {})
   }
 
   zeroStop(): Promise<ZeroingState> {

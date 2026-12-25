@@ -36,7 +36,7 @@ from litearm_auto_zero import (
     ZeroingSession,
     parse_axes,
 )
-from litearm_auto_zero.constants import DEFAULT_AXES
+from litearm_auto_zero.constants import DEFAULT_AXES, HOLD_GAIN, STOPS
 
 from .errors import ZeroingError
 
@@ -83,6 +83,28 @@ _PRECHECK_TEXT = {
     "unsupported_arm": ("标零仅支持 7 轴机械臂。",
                         "Zeroing supports 7-joint arms only."),
 }
+
+
+def _speed_options(v_seek: Optional[Any]) -> ZeroingOptions:
+    """Validate an optional seek/jog speed (rad/s) into library options."""
+    if v_seek is None or v_seek == "":
+        return ZeroingOptions()
+    try:
+        speed = float(v_seek)
+    except (TypeError, ValueError):
+        speed = float("nan")
+    if not math.isfinite(speed) or not (
+        AUTO_SPEED_MIN <= speed <= AUTO_SPEED_MAX
+    ):
+        raise ZeroingError(
+            "invalid_speed",
+            f"标零速度需在 {AUTO_SPEED_MIN:g}–{AUTO_SPEED_MAX:g} rad/s 之间。",
+            message_en=(
+                f"Zeroing speed must be between {AUTO_SPEED_MIN:g} "
+                f"and {AUTO_SPEED_MAX:g} rad/s."
+            ),
+        )
+    return ZeroingOptions(v_seek=speed)
 
 
 def _status_from_code(code: Optional[str]) -> str:
@@ -217,7 +239,12 @@ class ZeroingManager:
         self._lock = threading.RLock()
         self._state = _initial_state()
         self._thread: Optional[threading.Thread] = None
+        #: Open zeroing-library session kept alive while the arm is held, so the
+        #: operator can chain auto → manual → auto → home without disabling the arm
+        #: (the original zeroing tool stays in its holding session the same way).
+        self._live_session: Any = None
         self._live: Any = None
+        self._manual_speed = AUTO_SPEED_MIN
         self._stop_req = threading.Event()
         self._pending_write: Optional[Dict[str, Any]] = None
 
@@ -229,8 +256,9 @@ class ZeroingManager:
     def busy(self) -> bool:
         with self._lock:
             thread = self._thread
-            return bool(self._state.get("active")) or (
-                thread is not None and thread.is_alive())
+            return (self._live_session is not None
+                    or bool(self._state.get("active"))
+                    or (thread is not None and thread.is_alive()))
 
     # ── 状态广播 ──
     def _publish(self, snapshot: Optional[Dict[str, Any]] = None) -> None:
@@ -354,6 +382,14 @@ class ZeroingManager:
                 "manualAxis": None, "holding": False, "results": [],
                 "ok": None, "cancelled": False, "error": None,
             })
+        elif mode == "home":
+            self._state.update({
+                "active": True, "phase": "homing", "mode": "home",
+                "axis": None, "side": None, "index": None,
+                "total": len(axes or []), "axes": list(axes or []), "q": None,
+                "manualAxis": None, "holding": False, "results": [],
+                "ok": None, "cancelled": False, "error": None,
+            })
         else:
             self._state.update({
                 "active": True, "phase": "starting", "mode": "manual",
@@ -364,6 +400,40 @@ class ZeroingManager:
             })
         self._state["rev"] = int(self._state.get("rev", 0)) + 1
         return copy.deepcopy(self._state)
+
+    # ── 标零会话（保持期间常驻，自动/手动/回零可连续进行） ──
+    def _open_session(self, arm: Any, options: ZeroingOptions,
+                      stop_req: threading.Event) -> Any:
+        with self._lock:
+            live = self._live_session
+        if live is not None:
+            live.stop_event = stop_req
+            bus = getattr(live, "bus", None)
+            if bus is not None:
+                bus.stop_event = stop_req
+            return live
+        session = self._session_factory(
+            arm, options=options, stop_event=stop_req,
+            on_event=self._on_event, log=self._log)
+        with self._lock:
+            self._live_session = session
+            self._live = session
+        try:
+            session.open(disable_if_enabled=True)
+        except Exception:
+            self._close_session()
+            raise
+        return session
+
+    def _close_session(self) -> None:
+        with self._lock:
+            session, self._live_session = self._live_session, None
+            self._live = None
+        if session is not None:
+            try:
+                session.close()
+            except Exception:  # noqa: BLE001
+                log.warning("关闭标零会话失败", exc_info=True)
 
     # ── 开始自动标零 ──
     def start_auto(self, axes: Optional[Any] = None,
@@ -376,24 +446,7 @@ class ZeroingManager:
             except ValueError as exc:
                 raise ZeroingError("invalid_axes", str(exc),
                                    message_en=str(exc)) from None
-        options = ZeroingOptions()
-        if v_seek is not None and v_seek != "":
-            try:
-                speed = float(v_seek)
-            except (TypeError, ValueError):
-                speed = float("nan")
-            if not math.isfinite(speed) or not (
-                AUTO_SPEED_MIN <= speed <= AUTO_SPEED_MAX
-            ):
-                raise ZeroingError(
-                    "invalid_speed",
-                    f"标零速度需在 {AUTO_SPEED_MIN:g}–{AUTO_SPEED_MAX:g} rad/s 之间。",
-                    message_en=(
-                        f"Zeroing speed must be between {AUTO_SPEED_MIN:g} "
-                        f"and {AUTO_SPEED_MAX:g} rad/s."
-                    ),
-                )
-            options = ZeroingOptions(v_seek=speed)
+        options = _speed_options(v_seek)
         err = self._precheck_error()
         if err is not None:
             raise err
@@ -435,29 +488,22 @@ class ZeroingManager:
                    stop_req: threading.Event, ready: threading.Event,
                    box: Dict[str, Any]) -> None:
         session = None
+        keep = False
         try:
-            session = self._session_factory(
-                arm, options=options, stop_event=stop_req,
-                on_event=self._on_event, log=self._log)
-            with self._lock:
-                self._live = session
-            session.open(disable_if_enabled=True)
+            session = self._open_session(arm, options, stop_req)
             ready.set()
-            results = session.auto_zero(axes)
+            results = session.auto_zero(axes, options=options)
             snap = _safe_snapshot(session)
             holding = bool(snap.get("controlling"))
             ok = (len(results) == len(axes)
                   and all(getattr(r, "status", "") == "written" for r in results))
+            keep = holding
             self._update(
                 results=[_axis_result(r) for r in results],
                 ok=ok, holding=holding, cancelled=False, error=None,
                 manualAxis=None,
                 phase="holding" if holding else ("done" if ok else "failed"),
             )
-            if holding:
-                while not stop_req.wait(0.05):
-                    if not getattr(self._session, "connected", True):
-                        break
         except ZeroingCancelled:
             with self._lock:
                 partial = list(getattr(session, "results", []) or [])
@@ -478,33 +524,30 @@ class ZeroingManager:
                 changes["results"] = [_axis_result(r) for r in partial]
             self._update(**changes)
         finally:
-            if session is not None:
-                try:
-                    session.close()
-                except Exception:  # noqa: BLE001
-                    log.warning("关闭标零会话失败", exc_info=True)
+            if not keep:
+                self._close_session()
             with self._lock:
-                self._state.update({
-                    "active": False, "holding": False, "manualAxis": None})
-                if self._state.get("ok") is None and self._state.get("error") is None:
-                    if self._state.get("cancelled"):
-                        self._state["phase"] = "idle"
-                    elif not self._state.get("active"):
-                        self._state["phase"] = "idle"
-                elif self._state.get("ok") is not None:
-                    self._state["phase"] = ("done" if self._state["ok"] else "failed")
-                elif self._state.get("error") is not None:
-                    self._state["phase"] = "failed"
-                self._state["rev"] = int(self._state.get("rev", 0)) + 1
-                snapshot = copy.deepcopy(self._state)
-                self._live = None
+                st = self._state
+                st.update({"active": keep, "holding": keep,
+                           "manualAxis": None})
+                if keep:
+                    st["phase"] = "holding"
+                elif st.get("ok") is None and st.get("error") is None:
+                    st["phase"] = "idle"
+                elif st.get("ok") is not None:
+                    st["phase"] = "done" if st["ok"] else "failed"
+                elif st.get("error") is not None:
+                    st["phase"] = "failed"
+                st["rev"] = int(st.get("rev", 0)) + 1
+                snapshot = copy.deepcopy(st)
                 if self._thread is threading.current_thread():
                     self._thread = None
             ready.set()
             self._publish(snapshot)
 
     # ── 手动标零 ──
-    def start_manual(self, axis: Any) -> Dict[str, Any]:
+    def start_manual(self, axis: Any,
+                     v_seek: Optional[Any] = None) -> Dict[str, Any]:
         try:
             axis_i = int(axis)
         except (TypeError, ValueError):
@@ -513,6 +556,7 @@ class ZeroingManager:
         if axis_i not in range(1, 8):
             raise ZeroingError("invalid_axis", "关节号需为 1..7。",
                                message_en="Joint must be 1..7.")
+        options = _speed_options(v_seek)
         err = self._precheck_error()
         if err is not None:
             raise err
@@ -531,24 +575,22 @@ class ZeroingManager:
             box: Dict[str, Any] = {}
             thread = threading.Thread(
                 target=self._manual_main,
-                args=(arm, axis_i, stop_req, ready, box),
+                args=(arm, axis_i, options, stop_req, ready, box),
                 name="litearm-zero-manual", daemon=True)
             self._thread = thread
             thread.start()
         self._publish(snapshot)
         return self._await_ready(ready, box, stop_req)
 
-    def _manual_main(self, arm: Any, axis: int, stop_req: threading.Event,
-                     ready: threading.Event, box: Dict[str, Any]) -> None:
+    def _manual_main(self, arm: Any, axis: int, options: ZeroingOptions,
+                     stop_req: threading.Event, ready: threading.Event,
+                     box: Dict[str, Any]) -> None:
         session = None
+        keep = False
         try:
-            session = self._session_factory(
-                arm, options=ZeroingOptions(), stop_event=stop_req,
-                on_event=self._on_event, log=self._log)
-            with self._lock:
-                self._live = session
-            session.open(disable_if_enabled=True)
+            session = self._open_session(arm, options, stop_req)
             session.manual_begin(axis)
+            self._manual_speed = options.v_seek
             self._update(phase="manual", manualAxis=axis, axis=axis,
                          holding=True)
             ready.set()
@@ -568,6 +610,7 @@ class ZeroingManager:
                         holding = bool(snap.get("controlling"))
                         ok = getattr(res, "status", "") == "written"
                         result = _axis_result(res)
+                        keep = holding
                         self._update(
                             results=[result], ok=ok, holding=holding,
                             error=None, manualAxis=None,
@@ -586,19 +629,11 @@ class ZeroingManager:
                     except Exception as exc:  # noqa: BLE001
                         err = _to_daemon_error(exc, axis=axis)
                         req["error"] = err
-                        holding = bool(
-                            _safe_snapshot(session).get("controlling"))
                         self._update(ok=False, error=_error_dict(err),
-                                     manualAxis=None, holding=holding,
+                                     manualAxis=None, holding=False,
                                      phase="failed")
                     finally:
                         req["event"].set()
-                    if stop_req.is_set():
-                        break
-                    if bool(_safe_snapshot(session).get("controlling")):
-                        while not stop_req.wait(0.05):
-                            if not getattr(self._session, "connected", True):
-                                break
                     break
                 try:
                     session.manual_tick()
@@ -628,15 +663,15 @@ class ZeroingManager:
                         message_en="Manual zeroing has ended.")
                     req["error"] = req.get("error") or err
                     req["event"].set()
-            if session is not None:
-                try:
-                    session.close()
-                except Exception:  # noqa: BLE001
-                    log.warning("关闭手动标零会话失败", exc_info=True)
+            if not keep:
+                self._close_session()
             with self._lock:
                 st = self._state
-                st.update({"active": False, "holding": False, "manualAxis": None})
-                if st.get("ok") is not None:
+                st.update({"active": keep, "holding": keep,
+                           "manualAxis": None})
+                if keep:
+                    st["phase"] = "holding"
+                elif st.get("ok") is not None:
                     st["phase"] = "done" if st["ok"] else "failed"
                 elif st.get("error") is not None:
                     st["phase"] = "failed"
@@ -645,7 +680,128 @@ class ZeroingManager:
                     st["phase"] = "idle"
                 st["rev"] = int(st.get("rev", 0)) + 1
                 snapshot = copy.deepcopy(st)
-                self._live = None
+                if self._thread is threading.current_thread():
+                    self._thread = None
+            ready.set()
+            self._publish(snapshot)
+
+    # ── 整臂回零（原工具的 [H]：以当前速度把整臂移回 0 rad 并保持） ──
+    def home(self, v_seek: Optional[Any] = None) -> Dict[str, Any]:
+        options = _speed_options(v_seek)
+        err = self._precheck_error()
+        if err is not None:
+            raise err
+        arm = self._session.zeroing_arm()
+        if arm is None:
+            raise ZeroingError("not_connected", "机械臂未连接。",
+                               message_en="The arm is not connected.")
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                raise ZeroingError("busy", "标零作业正在进行中。",
+                                   message_en="A zeroing job is already running.")
+            snapshot = self._make_state_locked(
+                mode="home", axes=list(DEFAULT_AXES), axis=None)
+            stop_req = self._stop_req
+            ready = threading.Event()
+            box: Dict[str, Any] = {}
+            thread = threading.Thread(
+                target=self._home_main,
+                args=(arm, options, stop_req, ready, box),
+                name="litearm-zero-home", daemon=True)
+            self._thread = thread
+            thread.start()
+        self._publish(snapshot)
+        return self._await_ready(ready, box, stop_req)
+
+    def _home_main(self, arm: Any, options: ZeroingOptions,
+                   stop_req: threading.Event, ready: threading.Event,
+                   box: Dict[str, Any]) -> None:
+        session = None
+        keep = False
+        try:
+            session = self._open_session(arm, options, stop_req)
+            bus = getattr(session, "bus", None)
+            if bus is None:
+                raise ZeroingError("not_open", "标零会话尚未打开。",
+                                   message_en="The zeroing session is not open.")
+            if not getattr(bus, "controlling", False):
+                if not bus.ensure_enabled():
+                    raise ZeroingError("enable_failed",
+                                       "整臂使能失败，无法开始回零。",
+                                       message_en="The arm could not be enabled.")
+            out = []
+            for esc in bus.ids:
+                q = bus.q.get(esc)
+                if q is None:
+                    continue
+                lo, hi = STOPS[esc]
+                if q < lo - 0.2 or q > hi + 0.2:
+                    out.append((esc, q, lo, hi))
+            if out:
+                zh = "；".join(f"J{e} q={q:+.3f} 超出软限 [{lo:+.3f},{hi:+.3f}]"
+                              for e, q, lo, hi in out)
+                en = "; ".join(f"J{e} q={q:+.3f} outside soft limits "
+                               f"[{lo:+.3f},{hi:+.3f}]"
+                               for e, q, lo, hi in out)
+                raise ZeroingError(
+                    "out_of_range",
+                    f"无法回零：{zh}。请先手动把该轴移回行程，或对该轴单独手动标零。",
+                    message_en=(f"Cannot go home: {en}. Move the joint back "
+                                f"into range or zero it manually first."))
+            ready.set()
+            targets = {esc: bus.q.get(esc, 0.0) for esc in bus.ids}
+            t_prev = time.monotonic()
+            while True:
+                bus.check_stop()
+                now = time.monotonic()
+                dt = min(max(now - t_prev, 0.0), 0.05)
+                t_prev = now
+                done = True
+                for esc in bus.ids:
+                    step = options.v_seek * dt
+                    d = -targets[esc]
+                    targets[esc] += max(-step, min(step, d))
+                    if abs(targets[esc]) > 1e-3:
+                        done = False
+                bus.poll(0)
+                bus.check_fresh()
+                for esc in bus.ids:
+                    kp, kd = HOLD_GAIN[esc]
+                    bus.send_mit(esc, targets[esc], 0.0, kp, kd, 0.0)
+                if done:
+                    break
+                time.sleep(0.01)
+            for esc in bus.ids:
+                bus.hold_targets[esc] = 0.0
+            keep = True
+            self._update(ok=None, error=None, holding=True, cancelled=False,
+                         phase="holding")
+        except ZeroingCancelled:
+            self._update(cancelled=True, phase="idle")
+        except Exception as exc:  # noqa: BLE001
+            err = exc if isinstance(exc, ZeroingError) else _to_daemon_error(exc)
+            if not ready.is_set():
+                box["error"] = err
+                ready.set()
+            self._update(ok=False, error=_error_dict(err), cancelled=False,
+                         phase="failed")
+        finally:
+            if not keep:
+                self._close_session()
+            with self._lock:
+                st = self._state
+                st.update({"active": False, "holding": keep,
+                           "manualAxis": None})
+                if keep:
+                    st["phase"] = "holding"
+                elif st.get("cancelled"):
+                    st["phase"] = "idle"
+                elif st.get("error") is not None:
+                    st["phase"] = "failed"
+                else:
+                    st["phase"] = "idle"
+                st["rev"] = int(st.get("rev", 0)) + 1
+                snapshot = copy.deepcopy(st)
                 if self._thread is threading.current_thread():
                     self._thread = None
             ready.set()
@@ -670,7 +826,7 @@ class ZeroingManager:
                   and st.get("phase") == "manual")
         if ok:
             try:
-                session.manual_set_jog(value)
+                session.manual_set_jog(value, speed=self._manual_speed)
             except Exception as exc:  # noqa: BLE001
                 raise _to_daemon_error(exc) from None
         return self.status()
@@ -736,12 +892,27 @@ class ZeroingManager:
             raise ZeroingError(
                 "stop_timeout", "停止标零超时，请使用急停或失能。",
                 message_en="Stopping zeroing timed out; use STOP or Disable.")
-        return self.status()
+        # 保持期间没有作业线程，也要在这里关掉常驻会话（失能整臂并恢复软限）。
+        self._close_session()
+        with self._lock:
+            st = self._state
+            st.update({"active": False, "holding": False, "manualAxis": None})
+            if st.get("ok") is not None:
+                st["phase"] = "done" if st["ok"] else "failed"
+            elif st.get("error") is not None:
+                st["phase"] = "failed"
+            else:
+                st["phase"] = "idle"
+            st["rev"] = int(st.get("rev", 0)) + 1
+            snapshot = copy.deepcopy(st)
+        self._publish(snapshot)
+        return snapshot
 
     def reset(self) -> None:
         """Forget the last result after a disconnect / new connection."""
         self.request_stop()
         self.wait_stopped(timeout=1.0)
+        self._close_session()
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
                 return

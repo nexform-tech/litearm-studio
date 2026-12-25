@@ -304,7 +304,7 @@ MOTION_COMMANDS = frozenset({"home", "movej", "movej_sync", "movel", "move_path"
 #: refused with MotionBusyError so nothing else drives the arm concurrently.
 ZEROING_COMMANDS = frozenset({
     "zero_state", "zero_auto", "zero_manual_start", "zero_jog",
-    "zero_manual_write", "zero_manual_cancel", "zero_stop",
+    "zero_manual_write", "zero_manual_cancel", "zero_home", "zero_stop",
 })
 
 #: 回放后的 follow 保持保活期间**仍可执行**的命令 —— 只读查询与不切换控制模式的
@@ -494,10 +494,14 @@ COMMANDS: Dict[str, str] = {
     "zero_auto": "开始自动标零: 逐轴顶向硬限位并写入新零点 "
                  "(axes 可选, 默认 J7→J1; v_seek 可选 0.02–3.0 rad/s, "
                  "默认 0.3; 进度走 zero_state 帧)",
-    "zero_manual_start": "开始手动标零: 整臂保持并松开指定关节 (axis 1..7)",
+    "zero_manual_start": "开始手动标零: 整臂保持并松开指定关节 "
+                          "(axis 1..7; v_seek 可选 0.02–3.0 rad/s 点动速度, "
+                          "默认 0.3)",
     "zero_jog": "手动标零点动方向 (-1/0/1; 按住反复发送, 松开/停止发 0)",
     "zero_manual_write": "把手动标零关节的当前位置写成零点",
     "zero_manual_cancel": "取消手动标零并失能整臂",
+    "zero_home": "以当前速度把整臂移回 0 rad 并保持 "
+                 "(v_seek 可选 0.02–3.0 rad/s, 默认 0.3)",
     "zero_stop": "停止标零并失能整臂 (已有结果保留; 降能量方向, 走安全执行器)",
 }
 
@@ -3389,13 +3393,15 @@ class Session:
             if m == "zero_auto":
                 return self._zeroing.start_auto(p.get("axes"), p.get("v_seek"))
             if m == "zero_manual_start":
-                return self._zeroing.start_manual(p.get("axis"))
+                return self._zeroing.start_manual(p.get("axis"), p.get("v_seek"))
             if m == "zero_jog":
                 return self._zeroing.jog(p.get("direction", 0))
             if m == "zero_manual_write":
                 return self._zeroing.manual_write()
             if m == "zero_manual_cancel":
                 return self._zeroing.manual_cancel()
+            if m == "zero_home":
+                return self._zeroing.home(p.get("v_seek"))
             if m == "zero_stop":
                 return self._zeroing.stop()
             if m == "enable":

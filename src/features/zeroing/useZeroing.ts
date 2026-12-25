@@ -72,7 +72,13 @@ export function useZeroing() {
     }
   }
 
-  const locked = zeroing.active || zeroing.holding
+  // 运行中的作业独占入口；标零完成后的「保持」状态不是锁 —— 原工具在保持会话里
+  // 可以直接接着手动标零、再次自动标零或回零。
+  const waitingManual =
+    zeroing.active && zeroing.mode === 'manual' && zeroing.manualAxis != null
+  const holdingResult =
+    zeroing.holding && (zeroing.ok !== null || zeroing.error !== null)
+  const locked = (zeroing.active && !waitingManual && !holdingResult) || waitingManual
   const canStart = connected && precondition === null && !locked && pending === null
 
   const guard = useCallback(
@@ -106,7 +112,8 @@ export function useZeroing() {
     [guard],
   )
   const startManual = useCallback(
-    (axis: number) => guard('manual', () => armClient.zeroManualStart(axis), 'startFailed'),
+    (axis: number, vSeek?: number) =>
+      guard('manual', () => armClient.zeroManualStart(axis, vSeek), 'startFailed'),
     [guard],
   )
   const writeZero = useCallback(
@@ -121,6 +128,10 @@ export function useZeroing() {
   // the session is opening): the daemon runs `zero_stop` on its safety executor.
   const stop = useCallback(
     () => guard('stop', () => armClient.zeroStop(), 'stopFailed', { force: true }),
+    [guard],
+  )
+  const home = useCallback(
+    (vSeek?: number) => guard('home', () => armClient.zeroHome(vSeek), 'homeFailed'),
     [guard],
   )
 
@@ -194,6 +205,7 @@ export function useZeroing() {
     writeZero,
     cancelManual,
     stop,
+    home,
     jogPress,
     jogRelease,
   }

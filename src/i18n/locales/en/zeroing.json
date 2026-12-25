@@ -5,8 +5,10 @@
     "inProgress": "Zeroing is in progress; the arm may still be moving or held.",
     "openTab": "Open zeroing",
     "statusRunning": "Zeroing",
+    "statusHoming": "Homing",
     "statusHolding": "Holding",
-    "statusUnavailable": "Unavailable"
+    "statusUnavailable": "Unavailable",
+    "speedLabel": "Speed (rad/s)"
   },
   "safety": {
     "fix": "Fix the arm and clear the workspace before you start.",
@@ -23,23 +25,28 @@
   "auto": {
     "title": "Auto zeroing",
     "description": "Moves each joint into both hard stops, finds the zero, and writes it to the motor.",
-    "scopeLabel": "Scope",
-    "speedLabel": "Speed (rad/s)",
-    "allAxes": "All joints (J7 → J1)",
-    "singleAxis": "J{{axis}} only",
+    "orderLabel": "Joint order",
+    "orderHint": "Comma-separated, e.g. 7,6,5,4,3,2,1",
+    "orderInvalid": "Invalid joint order: use joint numbers 1–7 separated by commas.",
     "start": "Start auto zeroing",
     "confirmTitle": "Start auto zeroing?",
     "confirmPointIrreversible": "A written zero cannot be undone",
     "confirmPointRelease": "Each write releases the whole arm for about 2 seconds; it may drop",
     "confirmCheck": "Make sure the arm is fixed, the workspace is clear, and the arm is supported.",
     "confirmAll": "Zeroes all 7 joints in order: J7 → J1. Each joint is driven into both hard stops, then its new zero is written.",
-    "confirmSingle": "Zeroes J{{axis}}. It is driven into both hard stops, then its new zero is written."
+    "confirmSingle": "Zeroes J{{axis}}. It is driven into both hard stops, then its new zero is written.",
+    "confirmOrder": "Zeroes {{axes}} in order. Each joint is driven into both hard stops, then its new zero is written."
+  },
+  "home": {
+    "button": "Go home",
+    "hint": "Move all joints to 0 rad at the current speed and hold",
+    "confirmTitle": "Go home?",
+    "confirmBody": "All joints will move to 0 rad at {{speed}} rad/s and hold. Make sure the workspace is clear."
   },
   "manual": {
     "title": "Manual zeroing",
     "description": "Releases one joint. Move it by hand or jog it to the target, then write that position as zero.",
     "axisLabel": "Joint",
-    "selectAxisHint": "Choose a joint first.",
     "start": "Start manual zeroing",
     "startConfirmTitle": "Start manual zeroing on J{{axis}}?",
     "startConfirmBody": "J{{axis}} will be disabled and released immediately while the other joints hold. Support the joint first and make sure its path is clear.",
@@ -56,6 +63,8 @@
   "running": {
     "titleAuto": "Auto zeroing",
     "titleManual": "Manual zeroing",
+    "titleHome": "Going home",
+    "homing": "Moving all joints to zero…",
     "stop": "Stop and disable",
     "stopNote": "Stopping releases the arm immediately. Joints already written keep their new zero.",
     "axesProgress": "J{{axis}} ({{index}}/{{total}})",
@@ -97,12 +106,14 @@
       "pending": "Waiting",
       "running": "In progress"
     },
-    "again": "Zero again…"
+    "again": "Dismiss result"
   },
   "errors": {
     "not_connected": "The arm is not connected.",
     "sim": "Zeroing is not available in simulation. Connect to the real arm.",
     "arm_busy": "The arm is busy with another motion or job. Wait for it to finish.",
+    "arm_enabled": "The arm is enabled; disable it before zeroing.",
+    "not_open": "The zeroing session is not open.",
     "zero_gravity": "Leave zero gravity before zeroing.",
     "unsupported_arm": "Zeroing supports 7-joint arms only.",
     "firmware_too_old": "Firmware too old: 1.14.2 or later is required. Update the firmware first.",
@@ -119,6 +130,7 @@
     "invalid_axis": "Joint must be 1–7.",
     "invalid_direction": "Invalid jog direction.",
     "not_manual": "Manual zeroing is not active.",
+    "out_of_range": "Outside the soft limits; move the joint back into range first.",
     "stop_timeout": "Stopping zeroing timed out. Use STOP or Disable.",
     "start_timeout": "Zeroing did not start in time. Try again.",
     "timeout": "The operation timed out. Try again.",
@@ -127,6 +139,7 @@
   },
   "toast": {
     "startFailed": "Could not start zeroing: {{message}}",
+    "homeFailed": "Could not go home: {{message}}",
     "stopFailed": "Could not stop zeroing: {{message}}",
     "writeFailed": "Could not write the zero: {{message}}",
     "jogFailed": "Jog failed: {{message}}"

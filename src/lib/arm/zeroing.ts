@@ -11,7 +11,7 @@ export const ZEROING_FW_MIN = '1.14.2'
 export const ZEROING_FW_MIN_TUPLE = [1, 14, 2] as const
 export const ZEROING_AXES_DEFAULT = [7, 6, 5, 4, 3, 2, 1] as const
 
-export type ZeroingMode = 'auto' | 'manual' | null
+export type ZeroingMode = 'auto' | 'manual' | 'home' | null
 
 export type ZeroingAxisResult = {
   axis: number
@@ -124,7 +124,8 @@ export function normalizeZeroingState(raw: unknown): ZeroingState {
   const results = Array.isArray(r.results)
     ? r.results.map(normalizeResult).filter((x): x is ZeroingAxisResult => x !== null)
     : []
-  const mode = r.mode === 'auto' || r.mode === 'manual' ? r.mode : null
+  const mode =
+    r.mode === 'auto' || r.mode === 'manual' || r.mode === 'home' ? r.mode : null
   const ok = typeof r.ok === 'boolean' ? r.ok : null
   return {
     rev: int(r.rev) ?? 0,

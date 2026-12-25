@@ -5,8 +5,10 @@
     "inProgress": "标零进行中，机械臂可能仍在运动或被保持。",
     "openTab": "返回标零",
     "statusRunning": "标零中",
+    "statusHoming": "回零中",
     "statusHolding": "保持中",
-    "statusUnavailable": "不可用"
+    "statusUnavailable": "不可用",
+    "speedLabel": "速度 (rad/s)"
   },
   "safety": {
     "fix": "开始前固定机械臂，清空工作范围。",
@@ -23,23 +25,28 @@
   "auto": {
     "title": "自动标零",
     "description": "逐轴顶住两侧限位，自动找到零点并写入。",
-    "scopeLabel": "范围",
-    "speedLabel": "速度 (rad/s)",
-    "allAxes": "全部关节（J7 → J1）",
-    "singleAxis": "仅 J{{axis}}",
+    "orderLabel": "轴顺序",
+    "orderHint": "逗号分隔，如 7,6,5,4,3,2,1",
+    "orderInvalid": "轴顺序无效：请填 1–7 的关节号，逗号分隔。",
     "start": "开始自动标零",
     "confirmTitle": "开始自动标零？",
     "confirmPointIrreversible": "写入后不可撤销",
     "confirmPointRelease": "每次写入时整臂会失能约 2 秒，可能下坠",
     "confirmCheck": "请确认机械臂已固定、工作范围内无障碍物，并托住机械臂。",
     "confirmAll": "将按 J7 → J1 依次标零全部 7 个关节。每个关节会顶向两侧限位，然后写入新零点。",
-    "confirmSingle": "将标零 J{{axis}}：顶向两侧限位后写入新零点。"
+    "confirmSingle": "将标零 J{{axis}}：顶向两侧限位后写入新零点。",
+    "confirmOrder": "将按 {{axes}} 依次标零：每个关节顶向两侧限位后写入新零点。"
+  },
+  "home": {
+    "button": "回零",
+    "hint": "以当前速度把整臂移回 0 rad 并保持",
+    "confirmTitle": "开始回零？",
+    "confirmBody": "整臂将以 {{speed}} rad/s 移回各轴 0 rad 并保持。请确认工作范围内无障碍。"
   },
   "manual": {
     "title": "手动标零",
     "description": "松开一个关节，用手或点动移到目标位置，再把当前位置写成零点。",
     "axisLabel": "关节",
-    "selectAxisHint": "先选择要标零的关节。",
     "start": "开始手动标零",
     "startConfirmTitle": "开始手动标零 J{{axis}}？",
     "startConfirmBody": "J{{axis}} 将立即失能并松开，其余关节保持。请先托住该关节，确认运动范围内无障碍。",
@@ -56,6 +63,8 @@
   "running": {
     "titleAuto": "正在自动标零",
     "titleManual": "手动标零",
+    "titleHome": "正在回零",
+    "homing": "整臂正在回到零点…",
     "stop": "停止并失能",
     "stopNote": "停止会立即失能整臂；已写入的关节不会回退。",
     "axesProgress": "J{{axis}}（{{index}}/{{total}}）",
@@ -97,12 +106,14 @@
       "pending": "等待",
       "running": "标定中"
     },
-    "again": "再次标零…"
+    "again": "关闭结果"
   },
   "errors": {
     "not_connected": "机械臂未连接。",
     "sim": "仿真模式下不能标零，请连接实机。",
     "arm_busy": "机械臂正在执行其他运动或任务，请先等待结束。",
+    "arm_enabled": "机械臂处于使能状态，需先失能后才能标零。",
+    "not_open": "标零会话尚未打开。",
     "zero_gravity": "请先退出零重力再标零。",
     "unsupported_arm": "标零仅支持 7 轴机械臂。",
     "firmware_too_old": "固件版本过低：需要 1.14.2 或更高，请先升级固件。",
@@ -119,6 +130,7 @@
     "invalid_axis": "关节号需为 1–7。",
     "invalid_direction": "点动方向无效。",
     "not_manual": "当前不在手动标零状态。",
+    "out_of_range": "超出软限，无法回零。请先手动移回行程。",
     "stop_timeout": "停止标零超时，请使用急停或失能。",
     "start_timeout": "标零启动超时，请重试。",
     "timeout": "操作超时，请重试。",
@@ -127,6 +139,7 @@
   },
   "toast": {
     "startFailed": "无法开始标零：{{message}}",
+    "homeFailed": "回零失败：{{message}}",
     "stopFailed": "停止标零失败：{{message}}",
     "writeFailed": "写入零点失败：{{message}}",
     "jogFailed": "点动失败：{{message}}"

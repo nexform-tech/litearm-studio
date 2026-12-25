@@ -58,5 +58,23 @@ describe('ArmClient zeroing state', () => {
       v: { rev: 5, active: false, phase: 'idle' },
     })
     await expect(stop).resolves.toMatchObject({ active: false, rev: 5 })
+
+    const manual = client.zeroManualStart(4, 0.5)
+    const manualFrame = ws.lastFrame('cmd')!
+    expect(manualFrame).toMatchObject({ m: 'zero_manual_start', p: { axis: 4, v_seek: 0.5 } })
+    ws.receive({
+      t: 'res', id: manualFrame.id, ok: true,
+      v: { rev: 6, active: true, phase: 'manual', mode: 'manual', manualAxis: 4 },
+    })
+    await expect(manual).resolves.toMatchObject({ phase: 'manual' })
+
+    const home = client.zeroHome(0.4)
+    const homeFrame = ws.lastFrame('cmd')!
+    expect(homeFrame).toMatchObject({ m: 'zero_home', p: { v_seek: 0.4 } })
+    ws.receive({
+      t: 'res', id: homeFrame.id, ok: true,
+      v: { rev: 7, active: true, phase: 'homing', mode: 'home' },
+    })
+    await expect(home).resolves.toMatchObject({ mode: 'home' })
   })
 })

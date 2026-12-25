@@ -46,6 +46,33 @@ class StubSession:
         return self.arm if self.connected else None
 
 
+class FakeBus:
+    """Minimal ArmBus stand-in for the zero_home loop."""
+
+    def __init__(self, q: float = 0.01):
+        self.ids = list(range(1, 8))
+        self.q = {i: q for i in self.ids}
+        self.err = {i: 0x1 for i in self.ids}
+        self.hold_targets = dict(self.q)
+        self.controlling = True
+        self.sent: list[tuple[int, float]] = []
+
+    def poll(self, timeout=0.0):
+        pass
+
+    def check_fresh(self, *args, **kwargs):
+        pass
+
+    def check_stop(self):
+        pass
+
+    def ensure_enabled(self, timeout=4.0):
+        return True
+
+    def send_mit(self, esc, q, dq, kp, kd, tau):
+        self.sent.append((esc, q))
+
+
 class FakeLibSession:
     """Stand-in for litearm_auto_zero.ZeroingSession."""
 
@@ -58,6 +85,8 @@ class FakeLibSession:
         self.controlling = True
         self.closed = False
         self.jog: list[int] = []
+        self.jog_speed = None
+        self.bus = FakeBus()
         self.ticks = 0
         self.write_calls = 0
         self.open_error = None
@@ -98,8 +127,10 @@ class FakeLibSession:
     def manual_begin(self, axis):
         self._emit("manual_released", axis=axis)
 
-    def manual_set_jog(self, direction):
+    def manual_set_jog(self, direction, *, speed=None):
         self.jog.append(direction)
+        if speed is not None:
+            self.jog_speed = speed
 
     def manual_tick(self):
         self.ticks += 1
@@ -180,6 +211,62 @@ def test_auto_zero_speed_is_passed_to_the_library_and_validated():
     assert info.value.reason == "invalid_speed"
     assert manager.lib_sessions[-1].options.v_seek == 0.5
     assert manager.status()["active"] is False
+
+
+def test_manual_zero_speed_is_passed_to_the_library_and_validated():
+    session, manager = make_manager()
+    manager.start_manual(4, v_seek=0.8)
+    assert manager.lib_sessions[-1].options.v_seek == 0.8
+    manager.stop()
+    manager.reset()
+
+    with pytest.raises(ZeroingError) as info:
+        manager.start_manual(4, v_seek=0)
+    assert info.value.reason == "invalid_speed"
+    assert manager.status()["active"] is False
+
+
+def test_auto_zero_then_manual_and_auto_reuse_the_holding_session():
+    session, manager = make_manager()
+    manager.start_auto([7])
+    assert wait_until(lambda: manager.status()["phase"] == "holding")
+    assert len(manager.lib_sessions) == 1
+    assert manager.lib_sessions[-1].closed is False
+
+    # 自动标零完成后整臂仍在保持：直接开始手动标零，不关闭/重开会话。
+    out = manager.start_manual(4)
+    assert out["phase"] == "manual"
+    assert out["manualAxis"] == 4
+    assert len(manager.lib_sessions) == 1
+    manager.jog(1)
+    assert manager.lib_sessions[-1].jog == [1]
+    out = manager.manual_write()
+    assert out["ok"] is True
+    assert out["holding"] is True
+    assert manager.lib_sessions[-1].closed is False
+
+    # 手动标零完成后同样可以再次自动标零。
+    manager.start_auto([6])
+    assert wait_until(lambda: manager.status()["phase"] == "holding"
+                      and manager.status()["results"][0]["axis"] == 6)
+    assert len(manager.lib_sessions) == 1
+    assert manager.lib_sessions[-1].closed is False
+
+    out = manager.stop()
+    assert out["holding"] is False
+    assert manager.lib_sessions[-1].closed is True
+
+
+def test_zero_home_moves_all_joints_to_zero_and_holds():
+    session, manager = make_manager()
+    manager.home(v_seek=3.0)
+    assert wait_until(lambda: manager.status()["phase"] == "holding")
+    assert manager.status()["holding"] is True
+    bus = manager.lib_sessions[-1].bus
+    assert all(v == 0.0 for v in bus.hold_targets.values())
+    assert any(q < 0.01 for _, q in bus.sent)
+    manager.stop()
+    assert manager.lib_sessions[-1].closed is True
 
 
 def test_auto_zero_empty_axes_is_rejected_before_job():
