@@ -34,28 +34,37 @@ vi.mock('sonner', () => ({
   toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn(), info: vi.fn() },
 }))
 
-vi.mock('@/lib/arm', () => ({
-  armClient: {
-    readPayload: mocks.readPayload,
-    setPayload: mocks.setPayload,
-    readGravityVector: mocks.readGravityVector,
-    setGravityVector: mocks.setGravityVector,
-    getGravity: mocks.getGravity,
-    getJointParams: mocks.getJointParams,
-    setJointParam: vi.fn(),
-    setJointLimits: vi.fn(),
-    saveParams: mocks.saveParams,
-    resetFactoryParams: mocks.resetFactoryParams,
-    kinBench: mocks.kinBench,
-  },
-  formatArmError: (e: unknown) => (e instanceof Error ? e.message : String(e)),
-  useArmConnection: () => ({ status: 'connected' }),
-  useArmState: () => mocks.state,
-}))
+vi.mock('@/lib/arm', async () => {
+  const { EMPTY_ZEROING_STATE } = await import('@/lib/arm/zeroing')
+  return {
+    armClient: {
+      readPayload: mocks.readPayload,
+      setPayload: mocks.setPayload,
+      readGravityVector: mocks.readGravityVector,
+      setGravityVector: mocks.setGravityVector,
+      getGravity: mocks.getGravity,
+      getJointParams: mocks.getJointParams,
+      setJointParam: vi.fn(),
+      setJointLimits: vi.fn(),
+      saveParams: mocks.saveParams,
+      resetFactoryParams: mocks.resetFactoryParams,
+      kinBench: mocks.kinBench,
+      subscribeZeroing: () => () => {},
+      zeroing: EMPTY_ZEROING_STATE,
+    },
+    formatArmError: (e: unknown) => (e instanceof Error ? e.message : String(e)),
+    useArmConnection: () => ({ status: 'connected' }),
+    useArmState: () => mocks.state,
+    firmwareSupportsZeroing: () => true,
+    zeroingErrorReason: () => null,
+    ZEROING_FW_MIN: '1.14.2',
+  }
+})
 
 vi.mock('./ActivationSection', () => ({ ActivationSection: () => <div /> }))
 vi.mock('./FirmwareSection', () => ({ FirmwareSection: () => <div /> }))
 vi.mock('./GripperSection', () => ({ GripperSection: () => <div /> }))
+vi.mock('../zeroing/ZeroingSection', () => ({ ZeroingSection: () => <div /> }))
 
 const { SettingsPage } = await import('./SettingsPage')
 

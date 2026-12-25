@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import { Crosshair, Play, Square, TriangleAlert } from 'lucide-react'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import {
@@ -115,7 +116,7 @@ function PreconditionBanner({ precondition }: { precondition: ZeroingPreconditio
       </div>
       {old ? (
         <Button asChild size="sm" variant="outline">
-          <Link to="/settings">{t('preconditions.openSettings')}</Link>
+          <Link to="/settings?tab=firmware">{t('preconditions.openSettings')}</Link>
         </Button>
       ) : null}
     </Card>
@@ -125,16 +126,16 @@ function PreconditionBanner({ precondition }: { precondition: ZeroingPreconditio
 function SafetyNotice() {
   const { t } = useTranslation('zeroing')
   return (
-    <Card className="rounded-[0.875rem] border-warn-line bg-warn-soft px-4 py-3 text-sm text-warn">
+    <div className="rounded-lg border border-warn-line bg-warn-soft px-3 py-2 text-[0.78125rem] leading-relaxed text-warn">
       <div className="flex items-start gap-2">
-        <TriangleAlert className="mt-0.5 size-4 flex-none" />
+        <TriangleAlert className="mt-0.5 size-3.5 flex-none" />
         <ul className="flex flex-col gap-1">
           <li>{t('safety.fix')}</li>
           <li>{t('safety.release')}</li>
           <li>{t('safety.irreversible')}</li>
         </ul>
       </div>
-    </Card>
+    </div>
   )
 }
 
@@ -191,13 +192,14 @@ function JointStatusTable({
   )
 }
 
-export function ZeroingPage() {
+export function ZeroingSection() {
   const { t } = useTranslation(['common', 'zeroing'])
   const vm = useZeroing()
   const z = vm.zeroing
   const [autoScope, setAutoScope] = useState<string>(ALL_SCOPE)
-  const [manualAxisChoice, setManualAxisChoice] = useState(1)
+  const [manualAxisChoice, setManualAxisChoice] = useState<number | null>(null)
   const [autoConfirmOpen, setAutoConfirmOpen] = useState(false)
+  const [manualConfirmOpen, setManualConfirmOpen] = useState(false)
   const [writeConfirmOpen, setWriteConfirmOpen] = useState(false)
   const [dismissedRev, setDismissedRev] = useState<number | null>(null)
 
@@ -230,8 +232,13 @@ export function ZeroingPage() {
     setDismissedRev(null)
     void vm.startAuto(scopeAxes)
   }
-  const startManual = () => {
-    if (!vm.canStart) return
+  const openManualConfirm = () => {
+    if (!vm.canStart || manualAxisChoice === null) return
+    setManualConfirmOpen(true)
+  }
+  const confirmManual = () => {
+    setManualConfirmOpen(false)
+    if (manualAxisChoice === null) return
     setDismissedRev(null)
     void vm.startManual(manualAxisChoice)
   }
@@ -240,15 +247,46 @@ export function ZeroingPage() {
     void vm.writeZero()
   }
 
+  const statusBadge = (() => {
+    if (z.active && !showResult) {
+      return { variant: 'default' as const, label: t('zeroing:header.statusRunning') }
+    }
+    if (z.holding) {
+      return { variant: 'default' as const, label: t('zeroing:header.statusHolding') }
+    }
+    if (vm.precondition) {
+      return {
+        variant: 'outline' as const,
+        label: vm.precondition.kind === 'notConnected'
+          ? t('common:disconnected')
+          : t('zeroing:header.statusUnavailable'),
+      }
+    }
+    return { variant: 'success' as const, label: t('common:ready') }
+  })()
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-muted/10 p-6">
-      <div className="mx-auto flex w-full max-w-4xl flex-col gap-4">
-        <div>
-          <h1 className="text-xl font-bold tracking-tight text-foreground">
-            {t('zeroing:header.title')}
-          </h1>
-          <p className="mt-0.5 text-xs text-muted-foreground">{t('zeroing:header.subtitle')}</p>
-        </div>
+    <>
+      <div className="flex flex-col gap-4">
+        <Card className="flex flex-col gap-4 rounded-[0.875rem] p-5">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-bold text-foreground">
+                {t('zeroing:header.title')}
+              </h2>
+              <p className="mt-0.5 text-xs text-muted-foreground">{t('zeroing:header.subtitle')}</p>
+            </div>
+            <Badge
+              data-testid="zeroing-status-badge"
+              variant={statusBadge.variant}
+              className="h-auto flex-none gap-1.5 rounded-full px-2.5 py-0.5 text-[0.78125rem] font-semibold"
+            >
+              <Crosshair className="size-3" />
+              {statusBadge.label}
+            </Badge>
+          </div>
+          {!showResult && !showRunning && !isManualWait ? <SafetyNotice /> : null}
+        </Card>
 
         {vm.precondition ? <PreconditionBanner precondition={vm.precondition} /> : null}
 
@@ -258,19 +296,19 @@ export function ZeroingPage() {
               <div className="flex items-start gap-2">
                 <Crosshair
                   className={cn(
-                    'mt-0.5 size-5 flex-none',
+                    'mt-0.5 size-4 flex-none',
                     z.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-destructive',
                   )}
                 />
                 <div>
-                  <h2 className="text-base font-bold text-foreground">
+                  <h2 className="text-sm font-bold text-foreground">
                     {z.ok
                       ? t('zeroing:result.titleSuccess')
                       : okCount > 0
                         ? t('zeroing:result.titlePartial')
                         : t('zeroing:result.titleFailed')}
                   </h2>
-                  <p className="mt-0.5 text-sm text-muted-foreground">
+                  <p className="mt-0.5 text-xs text-muted-foreground">
                     {z.ok
                       ? t('zeroing:result.summarySuccess', { count: okCount })
                       : z.results.length > 0
@@ -361,7 +399,7 @@ export function ZeroingPage() {
           <Card className="flex flex-col gap-4 rounded-[0.875rem] p-5" data-testid="zeroing-running">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <h2 className="text-base font-bold text-foreground">
+                <h2 className="text-sm font-bold text-foreground">
                   {t('zeroing:running.titleAuto')}
                   {z.axis != null ? ` · ${t('zeroing:running.axesProgress', {
                     axis: z.axis,
@@ -395,10 +433,10 @@ export function ZeroingPage() {
           <Card className="flex flex-col gap-4 rounded-[0.875rem] p-5" data-testid="zeroing-manual">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <h2 className="text-base font-bold text-foreground">
+                <h2 className="text-sm font-bold text-foreground">
                   {t('zeroing:running.titleManual')} · J{z.manualAxis ?? z.axis ?? '—'}
                 </h2>
-                <p className="mt-1 text-sm text-muted-foreground">
+                <p className="mt-1 text-xs text-muted-foreground">
                   {z.phase === 'manual'
                     ? t('zeroing:manual.released', { axis: z.manualAxis ?? z.axis ?? '—' })
                     : t('zeroing:running.starting')}
@@ -470,13 +508,12 @@ export function ZeroingPage() {
           </Card>
         ) : (
           <>
-            <SafetyNotice />
             <Card className="flex flex-col gap-4 rounded-[0.875rem] p-5">
               <div>
-                <h2 className="text-base font-bold text-foreground">
+                <h2 className="text-sm font-bold text-foreground">
                   {t('zeroing:auto.title')}
                 </h2>
-                <p className="mt-0.5 text-sm text-muted-foreground">
+                <p className="mt-0.5 text-xs text-muted-foreground">
                   {t('zeroing:auto.description')}
                 </p>
               </div>
@@ -514,10 +551,10 @@ export function ZeroingPage() {
             </Card>
             <Card className="flex flex-col gap-4 rounded-[0.875rem] p-5">
               <div>
-                <h2 className="text-base font-bold text-foreground">
+                <h2 className="text-sm font-bold text-foreground">
                   {t('zeroing:manual.title')}
                 </h2>
-                <p className="mt-0.5 text-sm text-muted-foreground">
+                <p className="mt-0.5 text-xs text-muted-foreground">
                   {t('zeroing:manual.description')}
                 </p>
               </div>
@@ -540,12 +577,15 @@ export function ZeroingPage() {
                       </Button>
                     ))}
                   </div>
+                  {manualAxisChoice === null ? (
+                    <p className="text-xs text-muted-foreground">{t('zeroing:manual.selectAxisHint')}</p>
+                  ) : null}
                 </div>
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={!vm.canStart || blocked}
-                  onClick={startManual}
+                  disabled={!vm.canStart || blocked || manualAxisChoice === null}
+                  onClick={openManualConfirm}
                 >
                   {t('zeroing:manual.start')}
                 </Button>
@@ -581,6 +621,27 @@ export function ZeroingPage() {
         </DialogContent>
       </Dialog>
 
+      <Dialog open={manualConfirmOpen} onOpenChange={setManualConfirmOpen}>
+        <DialogContent className="sm:max-w-lg" data-testid="zeroing-manual-start-confirm">
+          <DialogHeader>
+            <DialogTitle>
+              {t('zeroing:manual.startConfirmTitle', { axis: manualAxisChoice ?? '—' })}
+            </DialogTitle>
+            <DialogDescription>
+              {t('zeroing:manual.startConfirmBody', { axis: manualAxisChoice ?? '—' })}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" size="sm" onClick={() => setManualConfirmOpen(false)}>
+              {t('common:cancel')}
+            </Button>
+            <Button size="sm" variant="destructive" onClick={confirmManual}>
+              {t('zeroing:manual.start')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <Dialog open={writeConfirmOpen} onOpenChange={setWriteConfirmOpen}>
         <DialogContent className="sm:max-w-lg" data-testid="zeroing-write-confirm">
           <DialogHeader>
@@ -603,6 +664,6 @@ export function ZeroingPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+    </>
   )
 }

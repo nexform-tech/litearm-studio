@@ -17,7 +17,5 @@
   "tuning": "Tuning",
   "tuningTitle": "Parameter tuning",
   "teleop": "Teleop",
-  "teleopTitle": "Isomorphic Teleop",
-  "zero": "Zeroing",
-  "zeroTitle": "Joint Zeroing"
+  "teleopTitle": "Isomorphic Teleop"
 }

@@ -17,7 +17,5 @@
   "tuning": "调参",
   "tuningTitle": "参数调参",
   "teleop": "同构",
-  "teleopTitle": "同构遥操",
-  "zero": "标零",
-  "zeroTitle": "关节标零"
+  "teleopTitle": "同构遥操"
 }

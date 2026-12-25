@@ -4,7 +4,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import './styles/index.css'
 import './i18n'
 import { AppShell } from './layout/AppShell'
-import { LogsPage, SettingsPage, SoloConsole, TeleopConsole, TuningPage, VrConsole, ZeroingPage } from './routes'
+import { LogsPage, SettingsPage, SoloConsole, TeleopConsole, TuningPage, VrConsole } from './routes'
 import { telemetryRecorder } from './features/telemetry/telemetryRecorder'
 import { logStore } from './lib/log/logStore'
 import { armClient } from './lib/arm/client'
@@ -55,7 +55,7 @@ createRoot(document.getElementById('root')!).render(
               <Route path="/control" element={<SoloConsole />} />
               {/* 旧路径兼容重定向 */}
               <Route path="/solo" element={<Navigate to="/control" replace />} />
-              <Route path="/zero" element={<ZeroingPage />} />
+              <Route path="/zero" element={<Navigate to="/settings?tab=zeroing" replace />} />
               <Route path="/tuning" element={<TuningPage />} />
               <Route path="/teleop" element={<TeleopConsole />} />
               <Route path="/log" element={<LogsPage />} />

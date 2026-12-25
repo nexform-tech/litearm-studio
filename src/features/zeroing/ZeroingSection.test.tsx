@@ -52,18 +52,18 @@ vi.mock('@/lib/arm', async (importOriginal) => {
   }
 })
 
-const { ZeroingPage } = await import('./ZeroingPage')
+const { ZeroingSection } = await import('./ZeroingSection')
 
 function renderPage(state: Partial<ZeroingState> = {}) {
   mocks.zeroing = { ...EMPTY_ZEROING_STATE, ...state }
   return render(
     <MemoryRouter>
-      <ZeroingPage />
+      <ZeroingSection />
     </MemoryRouter>,
   )
 }
 
-describe('ZeroingPage', () => {
+describe('ZeroingSection', () => {
   beforeEach(async () => {
     await i18n.changeLanguage('en')
     vi.clearAllMocks()
@@ -94,6 +94,21 @@ describe('ZeroingPage', () => {
     expect(mocks.zeroAuto).not.toHaveBeenCalled()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Start auto zeroing' }))
     expect(mocks.zeroAuto).toHaveBeenCalledWith(undefined)
+  })
+
+  it('requires choosing a joint and confirming before manual zeroing', () => {
+    renderPage()
+    const start = screen.getByRole('button', { name: 'Start manual zeroing' })
+    expect(start.hasAttribute('disabled')).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: 'J4' }))
+    expect(start.hasAttribute('disabled')).toBe(false)
+    fireEvent.click(start)
+    const dialog = screen.getByTestId('zeroing-manual-start-confirm')
+    expect(within(dialog).getByText(/J4 will be disabled and released/)).toBeTruthy()
+    expect(mocks.zeroManualStart).not.toHaveBeenCalled()
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Start manual zeroing' }))
+    expect(mocks.zeroManualStart).toHaveBeenCalledWith(4)
   })
 
   it('blocks with a visible reason when firmware is too old', () => {

@@ -1,7 +1,12 @@
 {
   "header": {
     "title": "标零",
-    "subtitle": "重新设置关节零点。标零会驱动关节顶向限位，并把新零点写入电机。"
+    "subtitle": "重新设置关节零点。标零会驱动关节顶向限位，并把新零点写入电机。",
+    "inProgress": "标零进行中，机械臂可能仍在运动或被保持。",
+    "openTab": "返回标零",
+    "statusRunning": "标零中",
+    "statusHolding": "保持中",
+    "statusUnavailable": "不可用"
   },
   "safety": {
     "fix": "开始前固定机械臂，清空工作范围。",
@@ -13,7 +18,7 @@
     "sim": "仿真模式下不能标零，请连接实机。",
     "jointCount": "标零仅支持 7 轴机械臂。",
     "firmwareOld": "固件版本过低：当前 {{current}}，需要 {{required}} 或更高。",
-    "openSettings": "前往设置升级固件"
+    "openSettings": "前往固件升级"
   },
   "auto": {
     "title": "自动标零",
@@ -33,7 +38,10 @@
     "title": "手动标零",
     "description": "松开一个关节，用手或点动移到目标位置，再把当前位置写成零点。",
     "axisLabel": "关节",
+    "selectAxisHint": "先选择要标零的关节。",
     "start": "开始手动标零",
+    "startConfirmTitle": "开始手动标零 J{{axis}}？",
+    "startConfirmBody": "J{{axis}} 将立即失能并松开，其余关节保持。请先托住该关节，确认运动范围内无障碍。",
     "released": "J{{axis}} 已失能，其余关节保持。用手推到目标位置，或按住点动。",
     "currentAngle": "当前角度",
     "jogMinus": "− 点动",
@@ -88,7 +96,7 @@
       "pending": "等待",
       "running": "标定中"
     },
-    "again": "重新标零"
+    "again": "再次标零…"
   },
   "errors": {
     "not_connected": "机械臂未连接。",
