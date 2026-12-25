@@ -125,7 +125,7 @@
   "metrics": {
     "title": "实时曲线",
     "selectMetric": "选择要显示的指标",
-    "temp": "温度",
+    "temp": "线圈温度",
     "dq": "速度",
     "tau": "力矩",
     "recent10s": "近 10 s",

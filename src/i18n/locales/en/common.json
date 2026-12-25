@@ -125,7 +125,7 @@
   "metrics": {
     "title": "Live Curves",
     "selectMetric": "Choose the metric to display",
-    "temp": "Temperature",
+    "temp": "Coil temperature",
     "dq": "Velocity",
     "tau": "Torque",
     "recent10s": "Last 10 s",
