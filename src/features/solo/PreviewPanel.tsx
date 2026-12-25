@@ -2,8 +2,9 @@ import { useMemo, useRef, type CSSProperties } from 'react'
 import { useTranslation } from 'react-i18next'
 import { SegmentedControl, type SegItem } from '../../components/SegmentedControl'
 import { PreviewPanel as PreviewCard, type PreviewPoseSource } from '@/components/PreviewPanel'
-import { armClient } from '@/lib/arm'
+import { armClient, useGripperConnection, useGripperState } from '@/lib/arm'
 import type { PreviewFeed } from './useSoloState'
+import { buildFaultMarkers, collectGripperFaults, type ActiveFault } from './faults'
 
 const HOME_Q = [0, 0, 0, 0, 0, 0, 0]
 
@@ -105,9 +106,21 @@ export function PreviewPanel(vm: {
   preview: PreviewFeed
   /** 实机广播正在运动：视口右上角显示“运动中”。 */
   moving: boolean
+  /** 机械臂当前的活动故障（不含夹爪；夹爪故障在这里单独订阅）。 */
+  armFaults: ActiveFault[]
 }) {
   const { t } = useTranslation(['common', 'solo'])
   const poses = useSoloPreviewPoses(vm.preview)
+  const { conn: gripperConn } = useGripperConnection()
+  const gripperState = useGripperState()
+  // 仿真预览时与故障灯一致：只显示实机故障。故障只在 3D 模型上高亮，不在上方占版面。
+  const faultMarkers =
+    vm.preview.mode === 'real'
+      ? buildFaultMarkers([
+          ...vm.armFaults,
+          ...collectGripperFaults(gripperState, gripperConn, t),
+        ])
+      : []
 
   return (
     <PreviewCard
@@ -124,6 +137,7 @@ export function PreviewPanel(vm: {
       poses={poses}
       badge={vm.viewBadge}
       moving={vm.moving}
+      faultMarkers={faultMarkers}
     />
   )
 }

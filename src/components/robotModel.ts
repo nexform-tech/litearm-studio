@@ -63,6 +63,18 @@ export const JOINT_NAMES = ['joint1', 'joint2', 'joint3', 'joint4', 'joint5', 'j
 /** Which link the end-effector axes hang from. */
 export const END_EFFECTOR_LINK = 'ee_link'
 
+export type ViewportFaultSeverity = 'critical' | 'warning'
+
+/** 3D target a fault can highlight: an arm joint or the gripper (end-effector link). */
+export type ViewportFaultTarget =
+  | { target: 'joint'; joint: number }
+  | { target: 'gripper' }
+
+/** A fault overlay + label drawn on the 3D model. */
+export type ViewportFaultMarker =
+  | { target: 'joint'; joint: number; severity: ViewportFaultSeverity; label: string }
+  | { target: 'gripper'; severity: ViewportFaultSeverity; label: string }
+
 export const SINGLE_ARM_MODEL: RobotModel = {
   label: 'studio',
   url: MODEL_URL,

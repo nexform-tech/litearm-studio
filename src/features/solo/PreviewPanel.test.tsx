@@ -2,6 +2,15 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
 import { PREVIEW_AXES_STORAGE_KEY } from '@/lib/arm/previewAxes'
+import type { ActiveFault } from './faults'
+
+const { viewportProps, gripper } = vi.hoisted(() => ({
+  viewportProps: { current: {} as Record<string, unknown> },
+  gripper: {
+    state: null as Record<string, unknown> | null,
+    conn: null as Record<string, unknown> | null,
+  },
+}))
 
 // 视口里的 three/urdf 与本地状态订阅都不是这条用例要测的；只保留"角标在不在"。
 vi.mock('@/lib/arm', () => ({
@@ -9,10 +18,16 @@ vi.mock('@/lib/arm', () => ({
     state: null,
     subscribeStateFast: () => () => {},
   },
-}))
-
-const { viewportProps } = vi.hoisted(() => ({
-  viewportProps: { current: {} as Record<string, unknown> },
+  useGripperState: () => gripper.state,
+  useGripperConnection: () => ({
+    conn: gripper.conn,
+    status: gripper.conn ? String(gripper.conn.status ?? 'disconnected') : 'disconnected',
+    present: true,
+    available: true,
+    busy: { busy: false, what: '' },
+    connect: () => {},
+    disconnect: () => {},
+  }),
 }))
 
 vi.mock('@/components/RobotViewport', () => ({
@@ -24,17 +39,26 @@ vi.mock('@/components/RobotViewport', () => ({
 
 const { PreviewPanel } = await import('./PreviewPanel')
 
-const vm = (moving: boolean) => ({
+const vm = (
+  moving: boolean,
+  armFaults: ActiveFault[] = [],
+  previewMode: 'real' | 'sim' = 'real',
+) => ({
   viewTabs: [],
   viewBadge: 'Position · Real',
-  preview: { mode: 'real' as const, q: null },
+  preview: previewMode === 'real'
+    ? { mode: 'real' as const, q: null }
+    : { mode: 'sim' as const, q: [0, 0, 0, 0, 0, 0, 0] },
   moving,
+  armFaults,
 })
 
 afterEach(cleanup)
 
 beforeEach(async () => {
   viewportProps.current = {}
+  gripper.state = null
+  gripper.conn = null
   window.localStorage.clear()
   await i18n.changeLanguage('en')
 })
@@ -108,5 +132,63 @@ describe('PreviewPanel toolbar', () => {
     render(<PreviewPanel {...vm(false)} />)
     await screen.findByTestId('robot-viewport')
     expect(viewportProps.current.showAxes).toBe(false)
+  })
+})
+
+describe('PreviewPanel faults', () => {
+  const jointFault = (joint: number, code: number): ActiveFault => ({
+    id: `joint-${joint}-${code.toString(16).toUpperCase().padStart(2, '0')}`,
+    kind: 'joint',
+    joint,
+    targetLabel: `J${joint}`,
+    code: `0x${code.toString(16).toUpperCase().padStart(2, '0')}`,
+    description: i18n.t('solo:fault.motor.overcurrent'),
+    severity: 'critical',
+  })
+
+  it('highlights every faulty joint without adding a fault list above the viewport', async () => {
+    const faults = [jointFault(2, 0x0a), jointFault(5, 0x0b)]
+    render(<PreviewPanel {...vm(false, faults)} />)
+    await screen.findByTestId('robot-viewport')
+
+    expect(screen.queryByTestId('preview-faults')).toBeNull()
+    expect(viewportProps.current.faultMarkers).toEqual([
+      { target: 'joint', joint: 2, severity: 'critical', label: `J2 · ${i18n.t('solo:fault.motor.overcurrent')}` },
+      { target: 'joint', joint: 5, severity: 'critical', label: `J5 · ${i18n.t('solo:fault.motor.overcurrent')}` },
+    ])
+  })
+
+  it('maps gripper error codes to the gripper marker', async () => {
+    gripper.state = { errorCode: 0x0a }
+    render(<PreviewPanel {...vm(false)} />)
+    await screen.findByTestId('robot-viewport')
+
+    expect(viewportProps.current.faultMarkers).toEqual([
+      { target: 'gripper', severity: 'critical', label: `${i18n.t('solo:fault.gripperLabel')} · ${i18n.t('solo:fault.motor.overcurrent')}` },
+    ])
+  })
+
+  it('keeps arm-level alerts off the 3D model', async () => {
+    const armFault: ActiveFault = {
+      id: 'arm-flag-FB_STALE',
+      kind: 'arm',
+      targetLabel: i18n.t('solo:fault.armLabel'),
+      code: 'FB_STALE',
+      description: i18n.t('solo:fault.flags.fbStale'),
+      severity: 'critical',
+    }
+    render(<PreviewPanel {...vm(false, [armFault])} />)
+    await screen.findByTestId('robot-viewport')
+
+    expect(viewportProps.current.faultMarkers).toEqual([])
+  })
+
+  it('clears highlights when faults are cleared', async () => {
+    const { rerender } = render(<PreviewPanel {...vm(false, [jointFault(1, 0x0a)])} />)
+    await screen.findByTestId('robot-viewport')
+    expect((viewportProps.current.faultMarkers as unknown[]).length).toBe(1)
+
+    rerender(<PreviewPanel {...vm(false, [])} />)
+    expect(viewportProps.current.faultMarkers).toEqual([])
   })
 })
