@@ -115,11 +115,30 @@ def test_fake_loopback_arm_and_gripper_session_round_trip_and_takeover(
                 assert res["err"]["kind"] == "OwnershipConflict"
                 assert res["err"]["holder"]["owner"] == "manual"
 
-                # 显式 takeover：手动失能断开后启动主从两个 fake worker。
-                ws.send_json({"t": "cmd", "id": 3, "m": "teleop.start_arm",
-                              "p": {"confirm": True, "takeover": True,
-                                    "peer": "127.0.0.1"}})
-                res = reader.until("res", lambda f: f.get("id") == 3, timeout=40.0)
+                # 接管只做所有权交棒：手动失能断开、租约归 teleop，但不启动 worker。
+                ws.send_json({"t": "cmd", "id": 3, "m": "teleop.takeover_arm", "p": {}})
+                res = reader.until("res", lambda f: f.get("id") == 3)
+                assert res["ok"] is True, res
+                assert session.connected is False
+                assert app.state.daemon.teleop.arm_running() is False
+                reader.until("ownership", lambda f: any(
+                    d["kind"] == "arm" and d["owner"] == "teleop"
+                    for d in f["devices"]))
+
+                # 「已接管、未启动」时停止只释放租约。
+                ws.send_json({"t": "cmd", "id": 4, "m": "teleop.stop_arm", "p": {}})
+                res = reader.until("res", lambda f: f.get("id") == 4)
+                assert res["ok"] is True, res
+                reader.until("ownership", lambda f: all(
+                    d["owner"] is None for d in f["devices"]))
+
+                # 再次接管后直接开始（不再带 takeover），启动主从两个 fake worker。
+                ws.send_json({"t": "cmd", "id": 5, "m": "teleop.takeover_arm", "p": {}})
+                res = reader.until("res", lambda f: f.get("id") == 5)
+                assert res["ok"] is True, res
+                ws.send_json({"t": "cmd", "id": 6, "m": "teleop.start_arm",
+                              "p": {"confirm": True, "peer": "127.0.0.1"}})
+                res = reader.until("res", lambda f: f.get("id") == 6, timeout=40.0)
                 assert res["ok"] is True, res
                 assert session.connected is False
                 reader.until("ownership", lambda f: any(
@@ -137,9 +156,9 @@ def test_fake_loopback_arm_and_gripper_session_round_trip_and_takeover(
                 assert state["arm"]["master"]["connected"] is True
 
                 # 夹爪链路独立启停 (fake CAN)。
-                ws.send_json({"t": "cmd", "id": 4, "m": "teleop.start_gripper",
+                ws.send_json({"t": "cmd", "id": 7, "m": "teleop.start_gripper",
                               "p": {"peer": "127.0.0.1"}})
-                res = reader.until("res", lambda f: f.get("id") == 4, timeout=30.0)
+                res = reader.until("res", lambda f: f.get("id") == 7, timeout=30.0)
                 assert res["ok"] is True, res
                 state = reader.until("teleop_state", lambda f: (
                     f["gripper"]["master"] is not None
@@ -149,11 +168,11 @@ def test_fake_loopback_arm_and_gripper_session_round_trip_and_takeover(
                 ), timeout=20.0)
                 assert state["gripper"]["master"]["connected"] is True
 
-                ws.send_json({"t": "cmd", "id": 5, "m": "teleop.stop_gripper", "p": {}})
-                res = reader.until("res", lambda f: f.get("id") == 5)
+                ws.send_json({"t": "cmd", "id": 8, "m": "teleop.stop_gripper", "p": {}})
+                res = reader.until("res", lambda f: f.get("id") == 8)
                 assert res["ok"] is True, res
-                ws.send_json({"t": "cmd", "id": 6, "m": "teleop.stop_arm", "p": {}})
-                res = reader.until("res", lambda f: f.get("id") == 6, timeout=40.0)
+                ws.send_json({"t": "cmd", "id": 9, "m": "teleop.stop_arm", "p": {}})
+                res = reader.until("res", lambda f: f.get("id") == 9, timeout=40.0)
                 assert res["ok"] is True, res
                 reader.until("ownership", lambda f: all(
                     d["owner"] is None for d in f["devices"]), timeout=10.0)

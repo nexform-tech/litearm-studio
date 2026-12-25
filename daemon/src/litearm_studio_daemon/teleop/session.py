@@ -448,8 +448,8 @@ class TeleopSession:
         with self._lock:
             arms = list(self._arms.values())
             grips = list(self._grips.values())
-        if not arms and not grips:
-            return
+        # 空的 worker 列表也要登记：只接管未启动时租约归 teleop，别的持有者接管时
+        # 仍要能找到适配器完成交棒（空 TeleopOwner 的释放是空操作）。
         self.registry.register_adapter(ownership.TeleopOwner(arms, grips))
 
     # -- helpers -------------------------------------------------------------
@@ -534,13 +534,7 @@ class TeleopSession:
                     devices.append(dev)
         return devices
 
-    # -- arm -----------------------------------------------------------------
-    def start_arm(self, params: Dict[str, Any]) -> dict:
-        if params.get("confirm") is not True:
-            raise TeleopError("启动机械臂遥操前必须确认「机械臂周围无障碍、急停可及」")
-        with self._lock:
-            if self._arms:
-                raise TeleopError("机械臂遥操已经在运行")
+    def _arm_ports(self, params: Dict[str, Any]) -> "tuple[str, str]":
         leader_port = str(params.get("leaderPort") or "").strip()
         follower_port = str(params.get("followerPort") or "").strip()
         if self.fake:
@@ -550,6 +544,88 @@ class TeleopSession:
             raise TeleopError("至少为主臂或从臂选择一个 CDC 串口")
         if leader_port and follower_port and leader_port == follower_port:
             raise TeleopError("主臂与从臂不能使用同一个 CDC 串口")
+        return leader_port, follower_port
+
+    def _grip_channels(self, params: Dict[str, Any]) -> "tuple[str, str]":
+        leader = str(params.get("leaderChannel") or "").strip()
+        follower = str(params.get("followerChannel") or "").strip()
+        if self.fake:
+            if not leader and not follower:
+                leader, follower = "can0", "can1"
+        elif not leader and not follower:
+            raise TeleopError("至少为主夹爪或从夹爪填写 CAN 通道")
+        if leader and follower and leader == follower:
+            raise TeleopError("主从夹爪需要各用一条独立的 CAN 总线（通道不能相同）")
+        return leader, follower
+
+    # -- takeover (ownership handover without starting teleop) ---------------
+    def takeover_arm(self, params: Dict[str, Any]) -> dict:
+        with self._lock:
+            if self._arms:
+                raise TeleopError("机械臂遥操已经在运行，无需接管")
+        leader_port, follower_port = self._arm_ports(params)
+        devices = self._arm_devices(leader_port, follower_port)
+        if (not self.fake and leader_port and follower_port
+                and len(devices) < 2):
+            raise TeleopError("主臂与从臂指向同一台设备（序列号相同）")
+        self._takeover("arm", devices)
+        return {"claimed": True}
+
+    def takeover_gripper(self, params: Dict[str, Any]) -> dict:
+        with self._lock:
+            if self._grips:
+                raise TeleopError("夹爪遥操已经在运行，无需接管")
+        leader, follower = self._grip_channels(params)
+        self._takeover("gripper", self._grip_devices(leader, follower))
+        return {"claimed": True}
+
+    def _takeover(self, kind: str, devices: List[ownership.Device]) -> None:
+        label = "机械臂" if kind == "arm" else "夹爪"
+        if not devices:
+            raise TeleopError(f"没有可接管的{label}设备")
+        self._release_stale_claim(kind, devices)
+        self._refresh_owner_adapter()
+        try:
+            lease = self.registry.claim(
+                ownership.TELEOP, ownership.EXCLUSIVE, devices, takeover=True)
+        except OwnershipConflict:
+            raise
+        except Exception as exc:
+            raise TeleopError(str(exc)) from exc
+        with self._lock:
+            if kind == "arm":
+                self._arm_lease = lease
+                self._arm_error = None
+            else:
+                self._grip_lease = lease
+                self._grip_error = None
+        self._obs("teleop.takeover", f"{label}设备已接管（未启动遥操）",
+                  extra={"scope": kind})
+        self._emit_log("session", "INFO", f"{label}设备已接管（未启动遥操）")
+        self._mark_dirty()
+        self._emit_state_now()
+
+    def _release_stale_claim(self, kind: str, devices: List[ownership.Device]) -> None:
+        """启动/接管前释放「已接管未启动」留下、但设备集合已经变了的旧租约。"""
+        with self._lock:
+            old = self._arm_lease if kind == "arm" else self._grip_lease
+        if old is None or set(old.devices) == {dev.id for dev in devices}:
+            return
+        self.registry.release(old)
+        with self._lock:
+            if kind == "arm" and self._arm_lease is old:
+                self._arm_lease = None
+            elif kind == "gripper" and self._grip_lease is old:
+                self._grip_lease = None
+
+    # -- arm -----------------------------------------------------------------
+    def start_arm(self, params: Dict[str, Any]) -> dict:
+        if params.get("confirm") is not True:
+            raise TeleopError("启动机械臂遥操前必须确认「机械臂周围无障碍、急停可及」")
+        with self._lock:
+            if self._arms:
+                raise TeleopError("机械臂遥操已经在运行")
+        leader_port, follower_port = self._arm_ports(params)
         want_master = bool(leader_port) or (self.fake and not follower_port)
         want_slave = bool(follower_port) or (self.fake and not leader_port)
         peer = str(params.get("peer") or "127.0.0.1").strip() or "127.0.0.1"
@@ -582,6 +658,7 @@ class TeleopSession:
             if (not self.fake and leader_port and follower_port
                     and len(devices) < 2):
                 raise TeleopError("主臂与从臂指向同一台设备（序列号相同）")
+            self._release_stale_claim("arm", devices)
             if devices:
                 lease = self.registry.claim(
                     ownership.TELEOP, ownership.EXCLUSIVE, devices, takeover=takeover)
@@ -630,6 +707,14 @@ class TeleopSession:
             proxies = list(self._arms.values())
             lease, self._arm_lease = self._arm_lease, None
         if not proxies:
+            if lease is not None:
+                self.registry.release(lease)
+                with self._lock:
+                    self._arm_error = None
+                self._refresh_owner_adapter()
+                self._emit_log("session", "INFO", "已取消机械臂接管（未启动遥操）")
+                self._mark_dirty()
+                self._emit_state_now()
             return {"active": False}
         self._stop_workers(proxies, lease, "arm")
         with self._lock:
@@ -648,19 +733,9 @@ class TeleopSession:
         with self._lock:
             if self._grips:
                 raise TeleopError("夹爪遥操已经在运行")
-        leader = str(params.get("leaderChannel") or "").strip()
-        follower = str(params.get("followerChannel") or "").strip()
-        if self.fake:
-            if not leader and not follower:
-                leader, follower = "can0", "can1"
-        elif not leader and not follower:
-            raise TeleopError("至少为主夹爪或从夹爪填写 CAN 通道")
-        if leader and follower and leader == follower:
-            raise TeleopError("主从夹爪需要各用一条独立的 CAN 总线（通道不能相同）")
+        leader, follower = self._grip_channels(params)
         want_master = bool(leader)
         want_slave = bool(follower)
-        if self.fake and not leader and not follower:  # pragma: no cover - handled above
-            want_master = want_slave = True
         peer = str(params.get("peer") or "127.0.0.1").strip() or "127.0.0.1"
         grip_id = str(params.get("gripId") or "gripA").strip() or "gripA"
         align = params.get("align", True) is not False
@@ -690,6 +765,7 @@ class TeleopSession:
                     arms = list(self._arms.values())
                 self.registry.register_adapter(ownership.TeleopOwner(arms, proxies))
             devices = self._grip_devices(leader, follower)
+            self._release_stale_claim("gripper", devices)
             if devices:
                 lease = self.registry.claim(
                     ownership.TELEOP, ownership.EXCLUSIVE, devices, takeover=takeover)
@@ -736,6 +812,14 @@ class TeleopSession:
             proxies = list(self._grips.values())
             lease, self._grip_lease = self._grip_lease, None
         if not proxies:
+            if lease is not None:
+                self.registry.release(lease)
+                with self._lock:
+                    self._grip_error = None
+                self._refresh_owner_adapter()
+                self._emit_log("session", "INFO", "已取消夹爪接管（未启动遥操）")
+                self._mark_dirty()
+                self._emit_state_now()
             return {"active": False}
         self._stop_workers(proxies, lease, "gripper")
         with self._lock:

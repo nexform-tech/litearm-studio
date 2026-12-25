@@ -16,7 +16,8 @@
     "starting": "Starting…",
     "stop": "Stop",
     "stopping": "Stopping…",
-    "takeoverStart": "Take over & start"
+    "takeover": "Take over",
+    "takingOver": "Taking over…"
   },
   "estop": {
     "label": "E-STOP",
@@ -95,7 +96,8 @@
     "faulted": "Fault",
     "masterRunning": "Zero-gravity drag · {{hz}} Hz · {{frames}} frames sent",
     "slaveRunning": "Following · {{frames}} frames received · age {{age}} · watchdog trips {{trips}}",
-    "takeoverTitle": "Arm is in use"
+    "takeoverTitle": "Arm is in use",
+    "claimed": "Taken over · not started"
   },
   "gripper": {
     "title": "Gripper Teleop",
@@ -123,7 +125,8 @@
     "frames": "Frames",
     "overTorque": "Torque-limit hold",
     "stale": "Watchdog hold",
-    "takeoverTitle": "Gripper is in use"
+    "takeoverTitle": "Gripper is in use",
+    "claimed": "Taken over · not started"
   },
   "logs": {
     "title": "Recent logs",

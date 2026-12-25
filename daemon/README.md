@@ -216,13 +216,15 @@ $ litearm-studio-daemon
   主进程 import 它们：每个主/从臂、主/从夹爪各由一个受管子进程（同一份可执行文件的
   `--teleop-worker` 入口）运行参考 `ArmWorker` / `GripWorker`，经 stdin/stdout JSON 行
   受控；SDK 副本只在该子进程的 `sys.path` 上。WebSocket 命令为
-  `teleop.start_arm` / `teleop.stop_arm` / `teleop.start_gripper` /
+  `teleop.takeover_arm` / `teleop.takeover_gripper`（只完成所有权交棒并持有租约，不启动
+  worker）/ `teleop.start_arm` / `teleop.stop_arm` / `teleop.start_gripper` /
   `teleop.stop_gripper` / `teleop.estop`（另支持 `teleop.arm_action` 与
   `teleop.set_payload`）；握手与状态变化推送 `teleop_state`，worker 日志走
   `teleop_log` 并写入结构化日志（事件 `teleop.*`，类别 `teleop`）。
   启动前 `net_ports.check()` 确认登记的 zenoh 端口（默认 17447 / 17448）空闲；按
-  序列号（夹爪按 `通道 + 0x08`）申请 `teleop` 租约，`takeover: true` 才从手动/升级
-  有序交棒（`TeleopOwner` 按 停遥操 → `movej` 持位 → 关 zenoh → 关设备 → 等进程退出）。
+  序列号（夹爪按 `通道 + 0x08`）申请 `teleop` 租约；`teleop.takeover_*` 或带
+  `takeover: true` 的启动才从手动/升级/VR 有序交棒，仅接管未启动时租约保留到启动或
+  `teleop.stop_*`（`TeleopOwner` 按 停遥操 → `movej` 持位 → 关 zenoh → 关设备 → 等进程退出）。
   显式停止会走同一顺序后释放租约；worker 意外退出时终止同组进程并以异常释放上报。
   `teleop.estop` 是统一急停：停止机械臂与夹爪遥操、使所有机械臂轴失能、结束遥操会话
   并释放设备租约（daemon 侧等待上限 30s）；遥操持有机械臂或夹爪时，全局 `estop`

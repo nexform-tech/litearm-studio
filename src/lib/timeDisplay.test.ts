@@ -117,7 +117,28 @@ describe('formatting in the chosen zone', () => {
   })
 
   it('builds an Intl.DateTimeFormat only once per zone, locale and hour cycle', () => {
-    const spy = vi.spyOn(Intl, 'DateTimeFormat')
+    // 不能直接 vi.spyOn(Intl, 'DateTimeFormat')：spy 的构造调用不会走原生构造器，
+    // 返回的对象没有 formatToParts，格式化会静默失败。
+    const Original = Intl.DateTimeFormat
+    const built: Array<Intl.DateTimeFormatOptions | undefined> = []
+    const Counting = new Proxy(Original, {
+      construct(target, args) {
+        built.push(args[1] as Intl.DateTimeFormatOptions | undefined)
+        return Reflect.construct(target, args)
+      },
+      apply(target, thisArg, args) {
+        built.push(args[1] as Intl.DateTimeFormatOptions | undefined)
+        return Reflect.apply(target, thisArg, args)
+      },
+    })
+    vi.stubGlobal(
+      'Intl',
+      new Proxy(Intl, {
+        get(target, prop, receiver) {
+          return prop === 'DateTimeFormat' ? Counting : Reflect.get(target, prop, receiver)
+        },
+      }),
+    )
     const settings: TimeDisplaySettings = { timeZone: 'Pacific/Auckland', hour12: true }
     const first = formatClock(EPOCH_MS, settings, 'zh', { milliseconds: true })
     for (let i = 1; i <= 20; i++) {
@@ -126,13 +147,11 @@ describe('formatting in the chosen zone', () => {
       )
     }
     expect(first).toBe(formatClock(EPOCH_MS, settings, 'zh', { milliseconds: true }))
-    const built = spy.mock.calls.filter(
-      (args) =>
-        typeof args[1] === 'object' &&
-        args[1]?.timeZone === 'Pacific/Auckland' &&
-        args[1]?.hourCycle === 'h12',
+    const matching = built.filter(
+      (options) =>
+        options?.timeZone === 'Pacific/Auckland' && options?.hourCycle === 'h12',
     )
-    expect(built).toHaveLength(1)
+    expect(matching).toHaveLength(1)
   })
 
   it('reports the UTC offset of a zone at the given instant', () => {

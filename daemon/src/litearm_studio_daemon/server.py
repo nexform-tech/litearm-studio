@@ -2005,7 +2005,11 @@ class Daemon:
                 raise
 
         try:
-            if method == "teleop.start_arm":
+            if method == "teleop.takeover_arm":
+                value = await run(self.teleop.takeover_arm, dict(params))
+            elif method == "teleop.takeover_gripper":
+                value = await run(self.teleop.takeover_gripper, dict(params))
+            elif method == "teleop.start_arm":
                 value = await run(self.teleop.start_arm, dict(params))
             elif method == "teleop.stop_arm":
                 value = await run(self.teleop.stop_arm, timeout=90.0)
@@ -2038,6 +2042,7 @@ class Daemon:
                 value = await run(_teleop_list_arms, timeout=10.0)
             else:
                 raise UnknownCommandError(method, [
+                    "teleop.takeover_arm", "teleop.takeover_gripper",
                     "teleop.start_arm", "teleop.stop_arm",
                     "teleop.start_gripper", "teleop.stop_gripper",
                     "teleop.estop", "teleop.arm_action", "teleop.set_payload",

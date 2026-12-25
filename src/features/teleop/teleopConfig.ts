@@ -28,6 +28,15 @@ export const DEFAULT_TELEOP_CONFIG: TeleopConfig = {
   torqueLimitNm: 0,
 }
 
+/** 浏览器里是否已经保存过一份遥操配置（用于判断要不要自动预填主/从端口）。 */
+export function hasSavedTeleopConfig(): boolean {
+  try {
+    return localStorage.getItem(TELEOP_CONFIG_KEY) !== null
+  } catch {
+    return false
+  }
+}
+
 export function loadTeleopConfig(): TeleopConfig {
   try {
     const raw = JSON.parse(localStorage.getItem(TELEOP_CONFIG_KEY) ?? 'null') as Partial<TeleopConfig> | null

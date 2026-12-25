@@ -160,6 +160,14 @@ export class TeleopClient {
     for (const cb of [...this.listeners]) cb()
   }
 
+  takeoverArm(params: Record<string, unknown>) {
+    return this.socket.sendCmd('teleop.takeover_arm', params, 60_000)
+  }
+
+  takeoverGripper(params: Record<string, unknown>) {
+    return this.socket.sendCmd('teleop.takeover_gripper', params, 60_000)
+  }
+
   startArm(params: Record<string, unknown>) {
     return this.socket.sendCmd('teleop.start_arm', params, 120_000)
   }

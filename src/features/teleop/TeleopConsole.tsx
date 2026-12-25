@@ -44,7 +44,12 @@ import type {
   TeleopArmSnapshot,
   TeleopGripSnapshot,
 } from './teleopClient'
-import { loadTeleopConfig, saveTeleopConfig, type TeleopConfig } from './teleopConfig'
+import {
+  hasSavedTeleopConfig,
+  loadTeleopConfig,
+  saveTeleopConfig,
+  type TeleopConfig,
+} from './teleopConfig'
 import { useTeleopLogs } from './useTeleopLogs'
 import { useTeleopStatus } from './useTeleop'
 import { TeleopStopButton } from './TeleopStopButton'
@@ -823,11 +828,14 @@ const TeleopPreviewCard = memo(function TeleopPreviewCard() {
 
 type UpdateConfig = <K extends keyof TeleopConfig>(key: K, value: TeleopConfig[K]) => void
 
+type ControlAction = 'start' | 'stop' | 'takeover' | null
+
 const ArmControlCard = memo(function ArmControlCard({
   cfg,
   update,
   options,
   active,
+  claimed,
   fake,
   busy,
   error,
@@ -844,8 +852,9 @@ const ArmControlCard = memo(function ArmControlCard({
   update: UpdateConfig
   options: Array<{ value: string; label: string }>
   active: boolean
+  claimed: boolean
   fake: boolean
-  busy: 'start' | 'stop' | null
+  busy: ControlAction
   error: string | null
   deviceError: string | null | undefined
   conflict: OwnershipDevice | null
@@ -867,9 +876,17 @@ const ArmControlCard = memo(function ArmControlCard({
         <div className="flex flex-none items-center gap-1.5">
           <Badge
             variant={active ? 'success' : 'outline'}
-            className="h-auto rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold"
+            data-testid="teleop-arm-state"
+            className={cn(
+              'h-auto rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold',
+              claimed && !active && 'border-warn-line bg-warn-soft text-warn',
+            )}
           >
-            {active ? t('teleop:arm.running') : t('teleop:arm.stopped')}
+            {active
+              ? t('teleop:arm.running')
+              : claimed
+                ? t('teleop:arm.claimed')
+                : t('teleop:arm.stopped')}
           </Badge>
           <Button
             type="button"
@@ -893,7 +910,9 @@ const ArmControlCard = memo(function ArmControlCard({
           title={t('teleop:arm.takeoverTitle')}
           text={conflictText}
           deviceLabel={conflict.label}
-          buttonLabel={t('teleop:actions.takeoverStart')}
+          buttonLabel={
+            busy === 'takeover' ? t('teleop:actions.takingOver') : t('teleop:actions.takeover')
+          }
           onTakeover={onTakeover}
           disabled={busy !== null}
         />
@@ -962,7 +981,7 @@ const ArmControlCard = memo(function ArmControlCard({
           type="button"
           variant="outline"
           data-testid="teleop-stop-arm"
-          disabled={busy !== null || !active}
+          disabled={busy !== null || (!active && !claimed)}
           onClick={onStop}
           className="h-11 min-w-0 flex-1 rounded-[0.625rem] text-[0.84375rem] font-semibold"
         >
@@ -978,6 +997,7 @@ const GripperControlCard = memo(function GripperControlCard({
   update,
   channels,
   active,
+  claimed,
   fake,
   busy,
   error,
@@ -992,8 +1012,9 @@ const GripperControlCard = memo(function GripperControlCard({
   update: UpdateConfig
   channels: string[]
   active: boolean
+  claimed: boolean
   fake: boolean
-  busy: 'start' | 'stop' | null
+  busy: ControlAction
   error: string | null
   deviceError: string | null | undefined
   conflict: OwnershipDevice | null
@@ -1012,9 +1033,17 @@ const GripperControlCard = memo(function GripperControlCard({
         </div>
         <Badge
           variant={active ? 'success' : 'outline'}
-          className="h-auto flex-none rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold"
+          data-testid="teleop-grip-state"
+          className={cn(
+            'h-auto flex-none rounded-full px-2 py-0.5 text-[0.6875rem] font-semibold',
+            claimed && !active && 'border-warn-line bg-warn-soft text-warn',
+          )}
         >
-          {active ? t('teleop:gripper.running') : t('teleop:gripper.stopped')}
+          {active
+            ? t('teleop:gripper.running')
+            : claimed
+              ? t('teleop:gripper.claimed')
+              : t('teleop:gripper.stopped')}
         </Badge>
       </div>
       {conflict ? (
@@ -1024,7 +1053,9 @@ const GripperControlCard = memo(function GripperControlCard({
           title={t('teleop:gripper.takeoverTitle')}
           text={conflictText}
           deviceLabel={conflict.label}
-          buttonLabel={t('teleop:actions.takeoverStart')}
+          buttonLabel={
+            busy === 'takeover' ? t('teleop:actions.takingOver') : t('teleop:actions.takeover')
+          }
           onTakeover={onTakeover}
           disabled={busy !== null}
         />
@@ -1128,7 +1159,7 @@ const GripperControlCard = memo(function GripperControlCard({
           type="button"
           variant="outline"
           data-testid="teleop-stop-grip"
-          disabled={busy !== null || !active}
+          disabled={busy !== null || (!active && !claimed)}
           onClick={onStop}
           className="h-11 min-w-0 flex-1 rounded-[0.625rem] text-[0.84375rem] font-semibold"
         >
@@ -1146,12 +1177,13 @@ export function TeleopConsole() {
   const { ports: armPortList, reload: reloadArmPorts } = useArmPorts()
   const { channels } = useGripperChannels()
   const [cfg, setCfg] = useState<TeleopConfig>(() => loadTeleopConfig())
-  const [armAction, setArmAction] = useState<'start' | 'stop' | null>(null)
-  const [gripAction, setGripAction] = useState<'start' | 'stop' | null>(null)
+  const [armAction, setArmAction] = useState<ControlAction>(null)
+  const [gripAction, setGripAction] = useState<ControlAction>(null)
   const [armError, setArmError] = useState<string | null>(null)
   const [gripError, setGripError] = useState<string | null>(null)
   const [armList, setArmList] = useState<TeleopArmPort[]>([])
   const [refreshing, setRefreshing] = useState(false)
+  const [autoFillPending, setAutoFillPending] = useState(() => !hasSavedTeleopConfig())
 
   useEffect(() => {
     let alive = true
@@ -1168,6 +1200,16 @@ export function TeleopConsole() {
     }
   }, [])
 
+  // 首次打开且恰好检测到两台臂、又还没配置过主/从端口时，自动预填一主一从。
+  useEffect(() => {
+    if (!autoFillPending || armList.length !== 2) return
+    setAutoFillPending(false)
+    if (cfg.leaderPort || cfg.followerPort) return
+    const next = { ...cfg, leaderPort: armList[0].device, followerPort: armList[1].device }
+    saveTeleopConfig(next)
+    setCfg(next)
+  }, [autoFillPending, armList, cfg])
+
   const armPortOptions = useMemo(
     () =>
       armList.length > 0
@@ -1180,6 +1222,11 @@ export function TeleopConsole() {
   const armConflict = deviceConflict(ownership?.devices, 'arm')
   const gripperConflict = deviceConflict(ownership?.devices, 'gripper')
   const fake = status?.fake === true
+  // 已接管但还没启动：租约在遥操手里，没有 worker 在跑。
+  const ownedByTeleop = (kind: 'arm' | 'gripper') =>
+    (ownership?.devices ?? []).some((d) => d.kind === kind && d.owner === 'teleop')
+  const armClaimed = !armActive && armConflict === null && ownedByTeleop('arm')
+  const gripClaimed = !gripActive && gripperConflict === null && ownedByTeleop('gripper')
 
   const refreshDevices = useCallback(() => {
     setRefreshing(true)
@@ -1204,7 +1251,7 @@ export function TeleopConsole() {
     })
   }, [])
 
-  const startArm = useCallback(async (takeover = false) => {
+  const startArm = useCallback(async () => {
     setArmAction('start')
     setArmError(null)
     try {
@@ -1214,7 +1261,22 @@ export function TeleopConsole() {
         peer: cfg.peer,
         armId: cfg.armId,
         confirm: true,
-        ...(takeover ? { takeover: true } : {}),
+      })
+    } catch (err) {
+      setArmError(errorText(err))
+    } finally {
+      setArmAction(null)
+    }
+  }, [cfg])
+
+  // 接管只做所有权交棒（释放原持有者、拿到租约），不启动 worker；启动由「启动」显式触发。
+  const takeoverArm = useCallback(async () => {
+    setArmAction('takeover')
+    setArmError(null)
+    try {
+      await teleopClient.takeoverArm({
+        leaderPort: cfg.leaderPort,
+        followerPort: cfg.followerPort,
       })
     } catch (err) {
       setArmError(errorText(err))
@@ -1235,7 +1297,7 @@ export function TeleopConsole() {
     }
   }, [])
 
-  const startGripper = useCallback(async (takeover = false) => {
+  const startGripper = useCallback(async () => {
     setGripAction('start')
     setGripError(null)
     try {
@@ -1246,7 +1308,21 @@ export function TeleopConsole() {
         gripId: cfg.gripId,
         align: cfg.align,
         torqueLimitNm: cfg.torqueLimitNm,
-        ...(takeover ? { takeover: true } : {}),
+      })
+    } catch (err) {
+      setGripError(errorText(err))
+    } finally {
+      setGripAction(null)
+    }
+  }, [cfg])
+
+  const takeoverGripper = useCallback(async () => {
+    setGripAction('takeover')
+    setGripError(null)
+    try {
+      await teleopClient.takeoverGripper({
+        leaderChannel: cfg.leaderChannel,
+        followerChannel: cfg.followerChannel,
       })
     } catch (err) {
       setGripError(errorText(err))
@@ -1269,10 +1345,10 @@ export function TeleopConsole() {
 
   const onStartArm = useCallback(() => void startArm(), [startArm])
   const onStopArm = useCallback(() => void stopArm(), [stopArm])
-  const onTakeoverArm = useCallback(() => void startArm(true), [startArm])
+  const onTakeoverArm = useCallback(() => void takeoverArm(), [takeoverArm])
   const onStartGripper = useCallback(() => void startGripper(), [startGripper])
   const onStopGripper = useCallback(() => void stopGripper(), [stopGripper])
-  const onTakeoverGripper = useCallback(() => void startGripper(true), [startGripper])
+  const onTakeoverGripper = useCallback(() => void takeoverGripper(), [takeoverGripper])
 
   return (
     <div style={GRID}>
@@ -1296,6 +1372,7 @@ export function TeleopConsole() {
           update={update}
           options={armPortOptions}
           active={armActive}
+          claimed={armClaimed}
           fake={fake}
           busy={armAction}
           error={armError}
@@ -1313,6 +1390,7 @@ export function TeleopConsole() {
           update={update}
           channels={channels}
           active={gripActive}
+          claimed={gripClaimed}
           fake={fake}
           busy={gripAction}
           error={gripError}

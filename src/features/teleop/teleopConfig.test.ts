@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
   DEFAULT_TELEOP_CONFIG,
+  hasSavedTeleopConfig,
   loadTeleopConfig,
   saveTeleopConfig,
   TELEOP_CONFIG_KEY,
@@ -12,6 +13,7 @@ beforeEach(() => {
 
 describe('teleopConfig', () => {
   it('falls back to loopback defaults when nothing is stored or the data is corrupt', () => {
+    expect(hasSavedTeleopConfig()).toBe(false)
     expect(loadTeleopConfig()).toEqual(DEFAULT_TELEOP_CONFIG)
     localStorage.setItem(TELEOP_CONFIG_KEY, '{not json')
     expect(loadTeleopConfig()).toEqual(DEFAULT_TELEOP_CONFIG)
@@ -28,6 +30,7 @@ describe('teleopConfig', () => {
       torqueLimitNm: 1.5,
     })
     const loaded = loadTeleopConfig()
+    expect(hasSavedTeleopConfig()).toBe(true)
     expect(loaded.leaderPort).toBe('/dev/ttyACM0')
     expect(loaded.followerPort).toBe('/dev/ttyACM1')
     expect(loaded.armId).toBe('armB')

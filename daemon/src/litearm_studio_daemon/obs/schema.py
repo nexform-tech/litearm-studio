@@ -256,6 +256,8 @@ EVENTS: Final[Tuple[Tuple[str, str, str, str], ...]] = (
     # -- isomorphic teleoperation (#294)
     ("teleop.log", KIND_TELEOP, "INFO",
      "同构遥操 worker 日志"),
+    ("teleop.takeover", KIND_TELEOP, "INFO",
+     "同构遥操已接管设备"),
     ("teleop.started", KIND_TELEOP, "INFO",
      "同构遥操已启动"),
     ("teleop.stopped", KIND_TELEOP, "INFO",

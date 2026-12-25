@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
+import { TELEOP_CONFIG_KEY } from './teleopConfig'
 
 // Radix 的 Select 在 jsdom 里需要 PointerEvent / ResizeObserver / Pointer Capture。
 beforeAll(() => {
@@ -24,12 +25,14 @@ const mocks = vi.hoisted(() => ({
   teleopLogs: { current: [] as Array<Record<string, unknown>> },
   armReload: vi.fn(),
   channelReload: vi.fn(),
+  takeoverArm: vi.fn(async (_params?: Record<string, unknown>) => ({})),
+  takeoverGripper: vi.fn(async (_params?: Record<string, unknown>) => ({})),
   startArm: vi.fn(async (_params?: Record<string, unknown>) => ({})),
   stopArm: vi.fn(async () => ({})),
   startGripper: vi.fn(async (_params?: Record<string, unknown>) => ({})),
   stopGripper: vi.fn(async () => ({})),
   estop: vi.fn(async () => ({})),
-  listArms: vi.fn(async () => []),
+  listArms: vi.fn(async (): Promise<Array<{ device: string; serial: string; label: string }>> => []),
 }))
 
 vi.mock('@/lib/arm', () => ({
@@ -78,6 +81,8 @@ vi.mock('./teleopClient', () => ({
       return mocks.status.current
     },
     subscribe: () => () => {},
+    takeoverArm: (params?: Record<string, unknown>) => mocks.takeoverArm(params),
+    takeoverGripper: (params?: Record<string, unknown>) => mocks.takeoverGripper(params),
     startArm: (params?: Record<string, unknown>) => mocks.startArm(params),
     stopArm: () => mocks.stopArm(),
     startGripper: (params?: Record<string, unknown>) => mocks.startGripper(params),
@@ -134,6 +139,8 @@ beforeEach(async () => {
   mocks.teleopLogs.current = []
   mocks.armReload.mockClear()
   mocks.channelReload.mockClear()
+  mocks.takeoverArm.mockClear()
+  mocks.takeoverGripper.mockClear()
   mocks.startArm.mockClear()
   mocks.stopArm.mockClear()
   mocks.startGripper.mockClear()
@@ -175,7 +182,7 @@ describe('Teleop page', () => {
     })
   })
 
-  it('shows the ownership conflict and only takeover starts with takeover: true', async () => {
+  it('takes over ownership without starting teleop, then leaves Start and Stop explicit', async () => {
     mocks.ownership.current = {
       revision: 1,
       devices: [{
@@ -186,12 +193,76 @@ describe('Teleop page', () => {
     renderConsole()
     expect(screen.getByTestId('teleop-arm-ownership')).toBeTruthy()
     expect(screen.getByTestId('teleop-start-arm')).toHaveProperty('disabled', true)
-    const takeover = screen.getByRole('button', { name: '接管并开始遥操' })
+    const takeover = screen.getByRole('button', { name: '接管' })
     expect(takeover).toHaveProperty('disabled', false)
 
     fireEvent.click(takeover)
-    await waitFor(() => expect(mocks.startArm).toHaveBeenCalledTimes(1))
-    expect(mocks.startArm.mock.calls[0][0] as Record<string, unknown>).toMatchObject({ takeover: true, confirm: true })
+    await waitFor(() => expect(mocks.takeoverArm).toHaveBeenCalledTimes(1))
+    expect(mocks.takeoverArm.mock.calls[0][0] as Record<string, unknown>).toMatchObject({
+      leaderPort: '',
+      followerPort: '',
+    })
+    expect(mocks.startArm).not.toHaveBeenCalled()
+    cleanup()
+
+    // 已接管、未启动：冲突横幅消失，启动与停止都可用。
+    mocks.ownership.current = {
+      revision: 2,
+      devices: [{
+        id: 'arm:serial', kind: 'arm', label: 'serial', owner: 'teleop',
+        ownerLabel: '同构遥操作', mode: 'exclusive', since: null, abnormal: null,
+      }],
+    }
+    renderConsole()
+    expect(screen.queryByTestId('teleop-arm-ownership')).toBeNull()
+    expect(screen.getByTestId('teleop-arm-state').textContent).toBe('已接管 · 未启动')
+    expect(screen.getByTestId('teleop-start-arm')).toHaveProperty('disabled', false)
+    const stop = screen.getByTestId('teleop-stop-arm')
+    expect(stop).toHaveProperty('disabled', false)
+    fireEvent.click(stop)
+    await waitFor(() => expect(mocks.stopArm).toHaveBeenCalledTimes(1))
+    cleanup()
+
+    mocks.ownership.current = {
+      revision: 3,
+      devices: [{
+        id: 'gripper:can0:8', kind: 'gripper', label: 'can0 · 0x08', owner: 'manual',
+        ownerLabel: '手动控制', mode: 'exclusive', since: null, abnormal: null,
+      }],
+    }
+    renderConsole()
+    expect(screen.getByTestId('teleop-grip-ownership')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: '接管' }))
+    await waitFor(() => expect(mocks.takeoverGripper).toHaveBeenCalledTimes(1))
+    expect(mocks.takeoverGripper.mock.calls[0][0] as Record<string, unknown>).toMatchObject({
+      leaderChannel: '',
+      followerChannel: '',
+    })
+    expect(mocks.startGripper).not.toHaveBeenCalled()
+  })
+
+  it('prefills leader/follower ports when two arms are found and no config was saved yet', async () => {
+    const arms = [
+      { device: '/dev/ttyACM0', serial: 'S1', label: '/dev/ttyACM0 · S/N S1' },
+      { device: '/dev/ttyACM2', serial: 'S2', label: '/dev/ttyACM2 · S/N S2' },
+    ]
+    mocks.listArms.mockResolvedValueOnce(arms)
+    renderConsole()
+    await waitFor(() =>
+      expect(screen.getByTestId('teleop-leader-port').textContent).toContain('/dev/ttyACM0'),
+    )
+    expect(screen.getByTestId('teleop-follower-port').textContent).toContain('/dev/ttyACM2')
+    cleanup()
+
+    localStorage.setItem(
+      TELEOP_CONFIG_KEY,
+      JSON.stringify({ leaderPort: '/dev/ttyACM9', followerPort: '' }),
+    )
+    mocks.listArms.mockResolvedValueOnce(arms)
+    renderConsole()
+    await waitFor(() => expect(mocks.listArms).toHaveBeenCalledTimes(2))
+    expect(screen.getByTestId('teleop-leader-port').textContent).toContain('/dev/ttyACM9')
+    expect(screen.getByTestId('teleop-follower-port').textContent).not.toContain('/dev/ttyACM2')
   })
 
   it('renders live arm state and offers Stop while running', async () => {

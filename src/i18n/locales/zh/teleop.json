@@ -16,7 +16,8 @@
     "starting": "启动中…",
     "stop": "停止",
     "stopping": "停止中…",
-    "takeoverStart": "接管并开始遥操"
+    "takeover": "接管",
+    "takingOver": "接管中…"
   },
   "estop": {
     "label": "急停",
@@ -95,7 +96,8 @@
     "faulted": "故障",
     "masterRunning": "零重力拖动 · {{hz}} Hz · 已发 {{frames}} 帧",
     "slaveRunning": "跟随中 · 已收 {{frames}} 帧 · 帧龄 {{age}} · 看门狗超时 {{trips}} 次",
-    "takeoverTitle": "机械臂正被占用"
+    "takeoverTitle": "机械臂正被占用",
+    "claimed": "已接管 · 未启动"
   },
   "gripper": {
     "title": "夹爪遥操",
@@ -123,7 +125,8 @@
     "frames": "帧数",
     "overTorque": "限力保持",
     "stale": "看门狗持位",
-    "takeoverTitle": "夹爪正被占用"
+    "takeoverTitle": "夹爪正被占用",
+    "claimed": "已接管 · 未启动"
   },
   "logs": {
     "title": "最近日志",
