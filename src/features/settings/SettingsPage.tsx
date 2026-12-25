@@ -518,6 +518,9 @@ export function SettingsPage() {
   const zeroingVm = useZeroing()
   const zeroing = zeroingVm.zeroing
   const zeroingBusy = zeroing.active || zeroing.holding
+  const zeroingBanner = zeroing.holding
+    ? t('zeroing:header.holdingBanner')
+    : t('zeroing:header.inProgress')
   const tab = initialTab(searchParams)
 
   /**
@@ -569,7 +572,7 @@ export function SettingsPage() {
           >
             <div className="flex min-w-0 items-center gap-2">
               <Crosshair className="size-4 flex-none" />
-              <span>{t('zeroing:header.inProgress')}</span>
+              <span>{zeroingBanner}</span>
             </div>
             <div className="flex items-center gap-2">
               <Button size="sm" variant="outline" onClick={() => selectTab('zeroing')}>
@@ -619,7 +622,7 @@ export function SettingsPage() {
               {zeroingBusy ? (
                 <span
                   data-testid="zeroing-tab-dot"
-                  title={t('zeroing:header.inProgress')}
+                  title={zeroingBanner}
                   aria-hidden="true"
                   className="size-1.5 flex-none animate-pulse rounded-full bg-[var(--info)]"
                 />

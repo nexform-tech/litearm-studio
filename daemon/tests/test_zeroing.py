@@ -46,6 +46,23 @@ class StubSession:
         return self.arm if self.connected else None
 
 
+class FakeLink:
+    """Stand-in for FirmwareLink's RAM soft-limit widening."""
+
+    def __init__(self):
+        self._widened = set(range(1, 8))
+        self.restore_calls = 0
+        self.widen_calls = 0
+
+    def restore_limits(self):
+        self.restore_calls += 1
+        self._widened.clear()
+
+    def _widen_limits(self):
+        self.widen_calls += 1
+        self._widened.update(range(1, 8))
+
+
 class FakeBus:
     """Minimal ArmBus stand-in for the zero_home loop."""
 
@@ -56,6 +73,10 @@ class FakeBus:
         self.hold_targets = dict(self.q)
         self.controlling = True
         self.sent: list[tuple[int, float]] = []
+        self.stopped = False
+
+    def stop(self):
+        self.stopped = True
 
     def poll(self, timeout=0.0):
         pass
@@ -84,9 +105,11 @@ class FakeLibSession:
         self.on_event = on_event
         self.controlling = True
         self.closed = False
+        self.controlling_at_close = None
         self.jog: list[int] = []
         self.jog_speed = None
         self.bus = FakeBus()
+        self.link = FakeLink()
         self.ticks = 0
         self.write_calls = 0
         self.open_error = None
@@ -146,6 +169,7 @@ class FakeLibSession:
         return {"controlling": self.controlling, "enabled": self.controlling}
 
     def close(self):
+        self.controlling_at_close = self.bus.controlling
         self.closed = True
         self.controlling = False
 
@@ -352,6 +376,15 @@ def test_session_blocks_other_commands_while_zeroing_busy():
         def busy(self):
             return True
 
+        def holding(self):
+            return False
+
+        def abort_holding(self):
+            pass
+
+        def release_hold(self, *, disable: bool = True):
+            return False
+
         def status(self):
             return {"rev": 1, "active": True, "phase": "seeking"}
 
@@ -381,6 +414,123 @@ def test_session_blocks_other_commands_while_zeroing_busy():
         # Energy-down commands are admitted too and ask the job to stop.
         session.execute("estop", {})
         assert manager.stop_requested is True
+    finally:
+        session.close()
+
+
+def test_holding_is_not_busy_and_restores_limits_for_other_reads():
+    session, manager = make_manager()
+    manager.start_auto([7])
+    assert wait_until(lambda: manager.status()["phase"] == "holding")
+    lib = manager.lib_sessions[-1]
+    assert manager.busy() is False
+    assert manager.holding() is True
+    assert lib.link.restore_calls == 1
+    assert lib.link._widened == set()
+
+    # The next zeroing job reuses the session and re-widens the RAM limits.
+    manager.start_manual(4)
+    assert manager.busy() is True
+    assert manager.holding() is False
+    assert lib.link.widen_calls == 1
+    assert lib.link._widened == set(range(1, 8))
+    manager.stop()
+
+
+def test_release_hold_hands_off_without_disabling():
+    session, manager = make_manager()
+    manager.start_auto([7])
+    assert wait_until(lambda: manager.status()["phase"] == "holding")
+    lib = manager.lib_sessions[-1]
+    assert manager.release_hold(disable=False) is True
+    assert lib.closed is True
+    assert lib.controlling_at_close is False
+    assert lib.bus.stopped is True
+    st = manager.status()
+    assert st["active"] is False
+    assert st["holding"] is False
+    assert st["ok"] is True
+    assert st["phase"] == "done"
+    assert manager.holding() is False
+    assert manager.busy() is False
+
+
+def test_abort_holding_closes_idle_session():
+    session, manager = make_manager()
+    manager.start_auto([7])
+    assert wait_until(lambda: manager.status()["phase"] == "holding")
+    lib = manager.lib_sessions[-1]
+    manager.abort_holding()
+    assert lib.closed is True
+    assert lib.bus.stopped is True
+    st = manager.status()
+    assert st["holding"] is False
+    assert st["active"] is False
+    assert st["ok"] is True
+    assert st["phase"] == "done"
+
+
+class HoldingManager:
+    def __init__(self):
+        self.holding_flag = True
+        self.release_calls: list[bool] = []
+        self.aborted = 0
+
+    def busy(self):
+        return False
+
+    def holding(self):
+        return self.holding_flag
+
+    def release_hold(self, *, disable: bool = True):
+        if not self.holding_flag:
+            return False
+        self.release_calls.append(disable)
+        self.holding_flag = False
+        return True
+
+    def abort_holding(self):
+        self.aborted += 1
+        self.holding_flag = False
+
+    def status(self):
+        return {"rev": 1, "active": True, "phase": "holding", "holding": True}
+
+    def request_stop(self):
+        pass
+
+    def wait_stopped(self, timeout=None):
+        return True
+
+    def stop(self):
+        return self.status()
+
+    def reset(self):
+        pass
+
+
+def test_holding_allows_reads_and_motion_takes_over():
+    session = Session(fake=True, poll_period=0.02, state_push_interval=0.05)
+    assert session.connect() is True
+    assert wait_until(lambda: session.connected)
+    manager = HoldingManager()
+    session._zeroing = manager  # type: ignore[assignment]
+    try:
+        assert session.motion_in_flight() is False
+        params = session.execute("get_joint_params", {})
+        assert len(params) == 7
+        assert manager.release_calls == []
+
+        session.execute("movej", {"q": [0.0] * 7, "speed": 0.3})
+        assert manager.release_calls == [False]
+
+        manager.holding_flag = True
+        session.execute("clear_faults", {})
+        assert manager.release_calls == [False, True]
+
+        manager.holding_flag = True
+        session.execute("estop", {})
+        assert manager.aborted == 1
     finally:
         session.close()
 

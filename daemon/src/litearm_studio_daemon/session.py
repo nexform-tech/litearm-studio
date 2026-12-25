@@ -319,6 +319,26 @@ FOLLOW_HOLD_KEEP_COMMANDS = frozenset({
     "firmware_inspect", "firmware_status",
 })
 
+#: 标零完成后的「保持」期间仍可与 MIT 保持流并行的命令 —— 只读查询、参数读写
+#: 与调参/模型操作 (都不切换控制模式, 也不会与保持流抢伺服环)。软限位在进入保持时
+#: 已恢复, 所以控制页与调参页读到的是真实限位。
+ZEROING_HOLD_KEEP_COMMANDS = FOLLOW_HOLD_KEEP_COMMANDS | frozenset({
+    "get_joint_motion", "set_joint_motion",
+    "tuning_catalog", "tuning_snapshot", "get_ff_mask", "set_ff_mask",
+    "set_ff_vec", "set_ff_scalar", "ff_preset", "tuning_preset_preview",
+    "tuning_apply_snapshot", "tuning_export", "tuning_hyy_preview",
+    "tuning_hyy_apply", "model_probe", "model_get", "model_set_body",
+    "model_set_jm", "model_status",
+})
+
+#: 标零保持期间直接驱动机械臂的命令 —— 在真正下发 SDK 运动前释放保持会话
+#: (停保持流 + 恢复软限, 不失能), 让该命令立即接管已使能的机械臂, 与回放后的
+#: follow 保持交棒同一条路。
+ZEROING_HOLD_HANDOFF_COMMANDS = frozenset({
+    "home", "movej", "movej_sync", "movel", "move_path", "stop_jog",
+    "zero_g_start", "trajectory_replay",
+})
+
 #: 只读、可运动并行的查询 —— 走 `_read_executor`, 不排在在途运动后面。
 #:
 #: 目前只有 `get_tcp`: 位姿轮询是 UI 的"数字反馈", 运动期间正需要它; 而它不改变
@@ -1955,6 +1975,7 @@ class Session:
             gen = self._connect_gen
             reconnect = self._reconnect
         self._zeroing.request_stop()
+        self._zeroing.abort_holding()
         self._stop_follow_hold()
         log.warning("链路已断开 (port=%s): %s", last_port, reason)
         obs.warning(obs.LINK_LOST,
@@ -2101,6 +2122,7 @@ class Session:
                 self._active_record.cancel.set()
             self._zeroing.request_stop()
         self._zeroing.wait_stopped()
+        self._zeroing.reset()
         self._stop_polling()
         self._stop_follow_hold()
         # 先等在途命令收尾, 免得关链路时还有命令在写。只读通道也一起等:
@@ -2206,6 +2228,8 @@ class Session:
             return None
         fault_events: List[Tuple[str, str, dict]] = []
         sample_due = False
+        # 标零作业进行中 (不含完成后的保持) 也算在途运动; 保持只是静止使能。
+        zeroing_busy = self._zeroing.busy()
         with self._lock:
             self._state = state
             self._state_stamp = now
@@ -2220,7 +2244,8 @@ class Session:
                 state,
                 enabled=bool(getattr(state, "enabled", False)),
                 zero_g_active=self._zero_g_active_locked(),
-                motion_in_flight=self._motion_in_flight_locked(),
+                motion_in_flight=(self._motion_in_flight_locked()
+                                  or zeroing_busy),
                 fault_detail=self._fault_detail,
             )
             self._last_arm_enabled = bool(self._state_dict.get("enabled"))
@@ -2639,12 +2664,14 @@ class Session:
         try:
             if m == "activate":
                 # ⚠ 激活**不占**命令执行器等网络, 见 `_activate` 的两段式说明。
+                self._zeroing.release_hold(disable=True)
                 return self._activate(arm, params)
             if m == "firmware_upgrade":
                 # ⚠ 升级**不占**命令执行器, 也不在这里阻塞: 它返回后进程就交给
                 #   ROM bootloader 了, 进度与结果只能走广播帧 (见 `_begin_upgrade`)。
                 #   成功时 `_begin_upgrade` 已把 `_upgrading` 置位; 失败时这里
                 #   必须放掉 pending, 让操作员改完参数能再试。
+                self._zeroing.release_hold(disable=True)
                 try:
                     return self._begin_upgrade(arm, params)
                 finally:
@@ -2845,6 +2872,8 @@ class Session:
             zero_g = self._zero_g_active_locked()
         trajectory_replay.check_replay_preconditions(
             state, zero_g_active=zero_g, total=total)
+        # 标零保持交棒给回放: 校验都过了, 停保持流后紧跟 joint_follow 接管。
+        self._zeroing.release_hold(disable=False)
 
         def get_state() -> Any:
             with self._lock:
@@ -3006,6 +3035,12 @@ class Session:
             except Exception:  # noqa: BLE001 - 清理失败不能掩盖降能量结果
                 log.warning("命令 %s 后停止零重力保活失败", m, exc_info=True)
             self._note_zero_g(False, on_event)
+            try:
+                # 空闲的标零保持会话也要收掉 (停 MIT 流、恢复软限、清 holding);
+                # 作业线程仍在跑时只置停, 由它自己收尾。
+                self._zeroing.abort_holding()
+            except Exception:  # noqa: BLE001 - 清理失败不能掩盖降能量结果
+                log.warning("命令 %s 后结束标零保持失败", m, exc_info=True)
 
     # ------------------------------------------------------------------
     # Parameter tuning (catalog / snapshot / HYY import / model)
@@ -3379,6 +3414,26 @@ class Session:
             # 回放后的 joint-follow 保活在跑: 先停掉再下发, 否则两个写者会同时驱动
             # 伺服环 (运动/零重力/失能等命令本身就会结束 joint_follow 会话)。
             self._stop_follow_hold()
+        if (self._zeroing.busy() and m not in ZEROING_COMMANDS
+                and m not in ENERGY_DOWN_COMMANDS):
+            # 已经通过准入、排在 `_executor` 里的命令也要在真正执行前复核一次:
+            # 标零作业可能刚好在这条命令排队期间启动。
+            raise MotionBusyError(m)
+        if (self._zeroing.holding() and m not in ZEROING_COMMANDS
+                and m not in ENERGY_DOWN_COMMANDS
+                and m not in ZEROING_HOLD_KEEP_COMMANDS
+                and m not in ZEROING_HOLD_HANDOFF_COMMANDS):
+            if m == "enable":
+                # 保持中的机械臂本就处于使能态; 状态帧报未使能 (掉使能/故障后)
+                # 才释放保持并照常下发 enable。
+                with self._lock:
+                    doc = self._state_dict
+                if doc is not None and doc.get("enabled"):
+                    return None
+                self._zeroing.release_hold(disable=False)
+            else:
+                # 需要失能态的参数写入/升级/授权等: 结束保持并释放整臂后再执行。
+                self._zeroing.release_hold(disable=True)
         try:
             if m == "trajectory_replay":
                 # 流式回放: 100Hz joint_follow (无逐点到位门限), 自带接近/保持。
@@ -3426,11 +3481,13 @@ class Session:
                 # 否则从折叠姿态回零会被误报成超时（臂其实还在走）。
                 with self._lock:
                     state = self._state
+                self._zeroing.release_hold(disable=False)
                 return _state_result(arm.home(timeout=_home_timeout_s(state)))
             if m == "movej":
                 q = _q(p)
                 speed = _speed(p)
                 with _sdk_motion_lock(arm):
+                    self._zeroing.release_hold(disable=False)
                     with self._lock:
                         state = self._state
                     budget = joint_move_timeout_s(
@@ -3445,6 +3502,7 @@ class Session:
                 q = _q(p)
                 speed = _speed(p)
                 with _sdk_motion_lock(arm):
+                    self._zeroing.release_hold(disable=False)
                     with self._lock:
                         state = self._state
                     budget = joint_move_timeout_s(
@@ -3457,8 +3515,11 @@ class Session:
                 # 位姿统一用 SDK 原生的 6 元组 `[x, y, z, rx, ry, rz]` (计划 3.4)。
                 # ⚠ 整条 `move_l` 持 `_tcp_gate`: 它收尾时的 `_tcp_reached` 会调
                 # `get_tcp`, 不能与只读通道的位姿轮询并发 (见 `_tcp_gate`)。
+                pose = _pose(p)
+                speed = _speed(p)
                 with self._tcp_gate:
-                    return statemap.jsonable(arm.move_l(_pose(p), _speed(p)))
+                    self._zeroing.release_hold(disable=False)
+                    return statemap.jsonable(arm.move_l(pose, speed))
             if m == "move_path":
                 # 多路点同样由固件规划；SDK 在收尾时也会读 TCP，故共用 `_tcp_gate`。
                 # ⚠ SDK 的 `Arm.move_path` 用 `arm.move_timeout` (默认 15s) 同时当
@@ -3476,6 +3537,7 @@ class Session:
                 poses = _poses(p)
                 speed = _speed(p)
                 with self._tcp_gate, _sdk_motion_lock(arm):
+                    self._zeroing.release_hold(disable=False)
                     budget = _move_path_timeout_s(
                         getattr(arm, "move_timeout", None))
                     return statemap.jsonable(_call_with_move_timeout(
@@ -3497,6 +3559,7 @@ class Session:
                             f"停止目标关节数 {len(q)} 与当前会话 {arm.n} 不一致")
                     # 没给速度时用 0.5：这是"停住"，不是一条新轨迹，别用默认 1.0 猛停。
                     speed = _speed(p) if p.get("speed") is not None else 0.5
+                    self._zeroing.release_hold(disable=False)
                     arm.movej([float(v) for v in q], speed)
                 return None
             if m == "set_speed":
@@ -3512,6 +3575,7 @@ class Session:
                 # 逆解恒为**模型 7 轴** (固件 KIN_N=7), 与关节数解耦 ⇒ 原样回。
                 return statemap.jsonable(arm.ik(_pose(p)))
             if m == "zero_g_start":
+                self._zeroing.release_hold(disable=False)
                 arm.zero_g_start()
                 self._note_zero_g(True, on_event)
                 return None

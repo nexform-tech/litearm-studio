@@ -107,6 +107,52 @@ def _speed_options(v_seek: Optional[Any]) -> ZeroingOptions:
     return ZeroingOptions(v_seek=speed)
 
 
+def _restore_limits_for_hold(session: Any) -> None:
+    """Put the original RAM soft limits back while the arm is only being held.
+
+    Other pages (control soft limits, tuning reads) see the real limits and the
+    firmware keeps protecting the held arm with them between zeroing jobs.
+    """
+    link = getattr(session, "link", None)
+    restore = getattr(link, "restore_limits", None)
+    if not callable(restore):
+        return
+    orig = getattr(link, "_orig_limits", None)
+    q = _safe_snapshot(session).get("q")
+    if isinstance(orig, dict) and isinstance(q, dict) and q:
+        # 写零后 q 可能落在原限位边界外一点 (如 J4 的 +1° 上限 vs 0.02 rad
+        # 验收容差): 此时恢复限位会被固件判越限, 保持放宽状态更安全。
+        outside = [
+            idx for idx, (lo, hi) in orig.items()
+            if idx + 1 in q and not (lo <= q[idx + 1] <= hi)
+        ]
+        if outside:
+            log.warning(
+                "保持时 q 超出原软限位, 暂不恢复软限位: %s",
+                ", ".join(f"J{idx + 1}={q[idx + 1]:+.4f}" for idx in outside))
+            return
+    try:
+        restore()
+    except Exception:  # noqa: BLE001 - 恢复失败只告警, 不改变保持结果
+        log.warning("恢复标零会话软限位失败", exc_info=True)
+
+
+def _widen_limits_for_job(session: Any) -> None:
+    """Re-widen the RAM soft limits before reusing a held session for a job.
+
+    Holding restores the limits after every job; seeking hard stops needs the
+    widened window again.  The library exposes ``restore_limits`` publicly but
+    its widening step as ``FirmwareLink._widen_limits``.
+    """
+    link = getattr(session, "link", None)
+    widen = getattr(link, "_widen_limits", None)
+    if not callable(widen):
+        return
+    if getattr(link, "_widened", None):
+        return
+    widen()
+
+
 def _status_from_code(code: Optional[str]) -> str:
     if code == "ok":
         return "written"
@@ -253,12 +299,28 @@ class ZeroingManager:
         with self._lock:
             return copy.deepcopy(self._state)
 
+    def _job_running_locked(self) -> bool:
+        """True only while a zeroing job thread is driving the arm.
+
+        Being left in the holding state after a job is **not** motion: the arm
+        is stationary at the new zero, so reads and other commands must not be
+        refused as ``motionBusy``.
+        """
+        thread = self._thread
+        if thread is not None and thread.is_alive():
+            return True
+        return (bool(self._state.get("active"))
+                and not bool(self._state.get("holding")))
+
     def busy(self) -> bool:
         with self._lock:
-            thread = self._thread
+            return self._job_running_locked()
+
+    def holding(self) -> bool:
+        """An idle zeroing session is alive and holding the arm between jobs."""
+        with self._lock:
             return (self._live_session is not None
-                    or bool(self._state.get("active"))
-                    or (thread is not None and thread.is_alive()))
+                    and not self._job_running_locked())
 
     # ── 状态广播 ──
     def _publish(self, snapshot: Optional[Dict[str, Any]] = None) -> None:
@@ -411,6 +473,7 @@ class ZeroingManager:
             bus = getattr(live, "bus", None)
             if bus is not None:
                 bus.stop_event = stop_req
+            _widen_limits_for_job(live)
             return live
         session = self._session_factory(
             arm, options=options, stop_event=stop_req,
@@ -497,6 +560,8 @@ class ZeroingManager:
             holding = bool(snap.get("controlling"))
             ok = (len(results) == len(axes)
                   and all(getattr(r, "status", "") == "written" for r in results))
+            if holding:
+                _restore_limits_for_hold(session)
             keep = holding
             self._update(
                 results=[_axis_result(r) for r in results],
@@ -610,6 +675,8 @@ class ZeroingManager:
                         holding = bool(snap.get("controlling"))
                         ok = getattr(res, "status", "") == "written"
                         result = _axis_result(res)
+                        if holding:
+                            _restore_limits_for_hold(session)
                         keep = holding
                         self._update(
                             results=[result], ok=ok, holding=holding,
@@ -773,6 +840,7 @@ class ZeroingManager:
                 time.sleep(0.01)
             for esc in bus.ids:
                 bus.hold_targets[esc] = 0.0
+            _restore_limits_for_hold(session)
             keep = True
             self._update(ok=None, error=None, holding=True, cancelled=False,
                          phase="holding")
@@ -884,16 +952,7 @@ class ZeroingManager:
         thread.join(timeout=timeout)
         return not thread.is_alive()
 
-    def stop(self) -> Dict[str, Any]:
-        with self._lock:
-            self._stop_req.set()
-            thread = self._thread
-        if not self._join(thread):
-            raise ZeroingError(
-                "stop_timeout", "停止标零超时，请使用急停或失能。",
-                message_en="Stopping zeroing timed out; use STOP or Disable.")
-        # 保持期间没有作业线程，也要在这里关掉常驻会话（失能整臂并恢复软限）。
-        self._close_session()
+    def _publish_released(self) -> None:
         with self._lock:
             st = self._state
             st.update({"active": False, "holding": False, "manualAxis": None})
@@ -906,16 +965,75 @@ class ZeroingManager:
             st["rev"] = int(st.get("rev", 0)) + 1
             snapshot = copy.deepcopy(st)
         self._publish(snapshot)
-        return snapshot
+
+    def release_hold(self, *, disable: bool = True) -> bool:
+        """End an idle holding session so another command can take over.
+
+        Returns ``False`` when nothing is held or a job thread is still
+        running.  ``disable=False`` stops the hold stream and restores the RAM
+        soft limits without sending ``disable``: used when the caller is about
+        to drive the arm itself (motion hand-off) or has already sent an
+        energy-down command.
+        """
+        with self._lock:
+            session = self._live_session
+            thread = self._thread
+        if session is None or (thread is not None and thread.is_alive()):
+            return False
+        if not disable:
+            bus = getattr(session, "bus", None)
+            stop = getattr(bus, "stop", None)
+            if callable(stop):
+                try:
+                    stop()
+                except Exception:  # noqa: BLE001 - 关流失败仍继续关会话
+                    log.warning("停止标零保持流失败", exc_info=True)
+            try:
+                if bus is not None:
+                    bus.controlling = False
+            except Exception:  # noqa: BLE001
+                log.debug("清除标零保持标志失败", exc_info=True)
+        self._close_session()
+        self._publish_released()
+        return True
+
+    def abort_holding(self) -> None:
+        """Clean up an idle holding session after STOP/disable or link loss.
+
+        A running job thread is only asked to stop; it closes its own session
+        when it unwinds.  The arm was already energy-downed or is unreachable,
+        so no extra ``disable`` is sent.
+        """
+        with self._lock:
+            self._stop_req.set()
+            thread = self._thread
+        if thread is not None and thread.is_alive():
+            return
+        if self._live_session is not None:
+            self.release_hold(disable=False)
+
+    def stop(self) -> Dict[str, Any]:
+        with self._lock:
+            self._stop_req.set()
+            thread = self._thread
+        if not self._join(thread):
+            raise ZeroingError(
+                "stop_timeout", "停止标零超时，请使用急停或失能。",
+                message_en="Stopping zeroing timed out; use STOP or Disable.")
+        # 保持期间没有作业线程，也要在这里关掉常驻会话（失能整臂并恢复软限）。
+        self._close_session()
+        self._publish_released()
+        return self.status()
 
     def reset(self) -> None:
         """Forget the last result after a disconnect / new connection."""
         self.request_stop()
         self.wait_stopped(timeout=1.0)
-        self._close_session()
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
                 return
+        self._close_session()
+        with self._lock:
             rev = int(self._state.get("rev", 0)) + 1
             self._state = _initial_state()
             self._state["rev"] = rev

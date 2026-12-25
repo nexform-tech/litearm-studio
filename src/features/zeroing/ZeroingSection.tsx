@@ -420,7 +420,11 @@ export function ZeroingSection() {
 
             <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="text-sm text-muted-foreground">
-                {z.holding ? t('zeroing:result.stillHolding') : t('zeroing:result.armDisabled')}
+                {z.holding
+                  ? t('zeroing:result.stillHolding')
+                  : vm.armState?.enabled
+                    ? t('zeroing:result.armEnabled')
+                    : t('zeroing:result.armDisabled')}
               </p>
               <div className="flex items-center gap-2">
                 <Button asChild size="sm" variant="outline">
