@@ -1724,6 +1724,9 @@ class Session:
                 stale = True
             else:
                 stale = False
+                # Gate commands before publishing the new connection.
+                if not self._fake:
+                    self._zeroing.load_limits(serial)
                 self._arm = arm
                 self._status = "connected"
                 self._last_error = None

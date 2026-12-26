@@ -733,3 +733,57 @@ def test_hold_restores_other_axes_and_reports_all_failures():
     session = SimpleNamespace(link=link, snapshot=lambda: {"q": {4: 1.1}})
     assert _restore_limits_for_hold(session) == [2, 4]
     assert link._widened == {1, 3}
+
+
+@pytest.mark.parametrize("crash", [True, False])
+def test_restart_after_widen_requires_original_limits(tmp_path, monkeypatch, crash):
+    from litearm_studio_daemon import zeroing_limits
+
+    monkeypatch.setenv("LITEARM_STUDIO_ARM_CONFIG", str(tmp_path / "arm.json"))
+    limits = [(-1.0, 1.0)] * 7
+
+    def get(idx):
+        lo, hi = limits[idx]
+        return SimpleNamespace(idx=idx, q_min=lo, q_max=hi)
+
+    arm = SimpleNamespace(params=SimpleNamespace(get_joint_param=get))
+    _, first = make_manager()
+    first.load_limits("arm-A")
+    lib = first._open_session(arm, None, threading.Event())
+    path = zeroing_limits.record_path("arm-A")
+    assert len(zeroing_limits.load(path)) == 7
+    limits[1] = (-12.566, 12.566)
+    if not crash:
+        lib.link._orig_limits = {1: (-1, 1)}
+        lib.link.fail_restore = [2]
+        first._close_session()
+        assert zeroing_limits.load(path) == {2: (-1, 1)}
+
+    _, restarted = make_manager()
+    restarted.load_limits(None)
+    assert restarted.limits_fault()
+    assert not restarted.verify_restore(arm)
+    restarted.load_limits("arm-B")
+    assert not restarted.limits_fault()
+    assert path.exists()
+    restarted.load_limits("arm-A")
+    assert restarted.limits_fault()
+    assert not restarted.verify_restore(arm)
+    with pytest.raises(ZeroingError, match="RAM"):
+        restarted.start_auto([1])
+    limits[1] = (-1, 1)
+    assert restarted.verify_restore(arm)
+    assert not restarted.limits_fault()
+    assert not path.exists()
+
+
+def test_recovery_write_failure_prevents_widen(tmp_path, monkeypatch):
+    monkeypatch.setenv("LITEARM_STUDIO_ARM_CONFIG", str(tmp_path / "arm.json"))
+    _, manager = make_manager()
+    manager.load_limits("arm-A")
+    (tmp_path / "zeroing").touch()
+    arm = SimpleNamespace(params=SimpleNamespace(get_joint_param=lambda idx:
+        SimpleNamespace(idx=idx, q_min=-1, q_max=1)))
+    with pytest.raises(OSError):
+        manager._open_session(arm, None, threading.Event())
+    assert not manager.lib_sessions

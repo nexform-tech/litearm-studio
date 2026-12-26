@@ -38,6 +38,7 @@ from litearm_auto_zero import (
 )
 from litearm_auto_zero.constants import DEFAULT_AXES, HOLD_GAIN, STOPS
 
+from . import zeroing_limits
 from .errors import ZeroingError
 
 log = logging.getLogger("litearm_studio_daemon.zeroing")
@@ -350,6 +351,8 @@ class ZeroingManager:
         #: 未确认恢复 RAM 软限位的关节号；非 None 时阻止运动接管与新标零。
         self._limits_fault: Optional[List[int]] = None
         self._limits_fault_orig: Dict[int, tuple] = {}
+        self._limits_path = None
+        self._check_unidentified = False
 
     # ── 对外状态 ──
     def status(self) -> Dict[str, Any]:
@@ -409,6 +412,41 @@ class ZeroingManager:
                 self._state["error"] = None
             self._state["rev"] = int(self._state.get("rev", 0)) + 1
 
+    def load_limits(self, serial: Optional[str]) -> None:
+        """Install the recovery guard before accepting commands on a new arm."""
+        path = zeroing_limits.record_path(serial)
+        if self._limits_path != path or self._check_unidentified:
+            self._clear_limits_fault()
+        self._limits_path = path
+        self._check_unidentified = False
+        try:
+            saved = zeroing_limits.load(path)
+            # Serial enumeration may fail on either side of a restart.
+            # Check for widened axes without consuming another arm's record.
+            if not saved and not self.limits_fault():
+                unknown = zeroing_limits.record_path(None)
+                if (unknown.exists() if serial else any(path.parent.glob("*.json"))):
+                    self._check_unidentified = True
+                    self._set_limits_fault(list(range(1, 8)), {})
+        except Exception:
+            log.exception("Cannot read zeroing recovery record")
+            self._set_limits_fault(list(range(1, 8)), {})
+            return
+        if saved:
+            self._set_limits_fault(list(saved), saved)
+
+    def _record_restore(self, session, pending):
+        orig = _orig_limits_for(session, pending)
+        if pending:
+            self._set_limits_fault(pending, orig)
+        else:
+            self._clear_limits_fault()
+        if self._limits_path and len(orig) == len(pending):
+            try:
+                zeroing_limits.save(self._limits_path, orig)
+            except OSError:
+                log.exception("Keeping previous zeroing recovery record")
+
     def verify_restore(self, arm: Any) -> bool:
         """Re-check a preserved limits fault on a connected arm and clear it if restored.
 
@@ -419,26 +457,23 @@ class ZeroingManager:
             orig = dict(self._limits_fault_orig)
         if not axes or arm is None:
             return False
-        params = getattr(arm, "params", None)
-        get = getattr(params, "get_joint_param", None)
-        if not callable(get):
-            return False
         for joint in axes:
             pair = orig.get(joint)
-            if pair is None:
-                return False
             try:
-                msg = get(joint - 1)
-                p = getattr(msg, "value", msg)
-                if p is None or getattr(p, "idx", None) != joint - 1:
-                    return False
-                lo, hi = float(p.q_min), float(p.q_max)
-            except Exception:  # noqa: BLE001
+                lo, hi = zeroing_limits.read_pair(arm, joint)
+            except Exception:
                 return False
-            if not (math.isfinite(lo) and math.isfinite(hi)):
+            if self._check_unidentified:
+                continue
+            if pair is None or abs(lo - pair[0]) > 1e-3 or abs(hi - pair[1]) > 1e-3:
                 return False
-            if abs(lo - pair[0]) > 1e-3 or abs(hi - pair[1]) > 1e-3:
+        if self._limits_path and not self._check_unidentified:
+            try:
+                zeroing_limits.save(self._limits_path, {})
+            except OSError:
+                log.exception("Cannot clear zeroing recovery record")
                 return False
+        self._check_unidentified = False
         self._clear_limits_fault()
         self._update()
         return True
@@ -594,6 +629,10 @@ class ZeroingManager:
                       stop_req: threading.Event) -> Any:
         with self._lock:
             live = self._live_session
+        if self._limits_path:
+            # Both open() and a reused hold can widen all seven axes.
+            baseline = {j: zeroing_limits.read_pair(arm, j) for j in range(1, 8)}
+            zeroing_limits.save(self._limits_path, baseline)
         if live is not None:
             live.stop_event = stop_req
             bus = getattr(live, "bus", None)
@@ -625,10 +664,7 @@ class ZeroingManager:
                 log.warning("关闭标零会话失败", exc_info=True)
             link = getattr(session, "link", None)
             pending = _pending_restore_joints(link)
-            if pending:
-                self._set_limits_fault(pending, _orig_limits_for(session, pending))
-            else:
-                self._clear_limits_fault()
+            self._record_restore(session, pending)
 
     # ── 开始自动标零 ──
     def start_auto(self, axes: Optional[Any] = None,
@@ -695,10 +731,7 @@ class ZeroingManager:
             ok = (len(results) == len(axes)
                   and all(getattr(r, "status", "") == "written" for r in results))
             if holding:
-                failed = _restore_limits_for_hold(session)
-                if failed:
-                    self._set_limits_fault(
-                        failed, _orig_limits_for(session, failed))
+                self._record_restore(session, _restore_limits_for_hold(session))
             keep = holding
             self._update(
                 results=[_axis_result(r) for r in results],
@@ -816,10 +849,7 @@ class ZeroingManager:
                         ok = getattr(res, "status", "") == "written"
                         result = _axis_result(res)
                         if holding:
-                            failed = _restore_limits_for_hold(session)
-                            if failed:
-                                self._set_limits_fault(
-                                    failed, _orig_limits_for(session, failed))
+                            self._record_restore(session, _restore_limits_for_hold(session))
                         keep = holding
                         self._update(
                             results=[result], ok=ok, holding=holding,
@@ -985,10 +1015,7 @@ class ZeroingManager:
                 time.sleep(0.01)
             for esc in bus.ids:
                 bus.hold_targets[esc] = 0.0
-            failed = _restore_limits_for_hold(session)
-            if failed:
-                self._set_limits_fault(
-                    failed, _orig_limits_for(session, failed))
+            self._record_restore(session, _restore_limits_for_hold(session))
             keep = True
             self._update(ok=None, error=self._fault_error_dict(), holding=True,
                          cancelled=False, phase="holding")
