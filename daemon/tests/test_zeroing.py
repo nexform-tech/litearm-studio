@@ -537,6 +537,7 @@ def test_restore_failure_blocks_new_zeroing_and_motion_handoff():
 def test_deferred_outside_limit_axis_is_blocked():
     def configure(lib):
         lib.link._orig_limits = {3: (-3.0715, 0.0175)}
+        lib.link._widened = {3}
         lib.link.fail_restore = [4]
         lib.snapshot_q = {4: 0.019}
 
@@ -712,3 +713,23 @@ def test_ws_handshake_sends_zero_state_and_zero_stop_bypasses_queue():
                 assert frames[-1]["active"] is False
     finally:
         session.close()
+
+
+def test_hold_restores_other_axes_and_reports_all_failures():
+    from litearm_studio_daemon.zeroing import _restore_limits_for_hold
+
+    link = FakeLink()
+    link._orig_limits = {i: (-1, 1) for i in range(7)}
+    link._widened = set(range(7))
+    link.pending_restore = lambda: [i + 1 for i in link._widened]
+
+    def restore():
+        assert link._widened == {0, 1, 2, 4, 5, 6}
+        link._widened.clear()
+        link._widened.add(1)
+        raise IOError("J2 readback failed")
+
+    link.restore_limits = restore
+    session = SimpleNamespace(link=link, snapshot=lambda: {"q": {4: 1.1}})
+    assert _restore_limits_for_hold(session) == [2, 4]
+    assert link._widened == {1, 3}

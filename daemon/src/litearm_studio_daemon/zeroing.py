@@ -159,6 +159,7 @@ def _restore_limits_for_hold(session: Any) -> List[int]:
     if not callable(restore):
         return []
     orig = getattr(link, "_orig_limits", None)
+    outside = []
     q = _safe_snapshot(session).get("q")
     if isinstance(orig, dict) and isinstance(q, dict) and q:
         # 写零后 q 可能落在原限位边界外一点 (如 J4 的 +1° 上限 vs 0.02 rad
@@ -171,15 +172,23 @@ def _restore_limits_for_hold(session: Any) -> List[int]:
             log.warning(
                 "保持时 q 超出原软限位, 暂不恢复软限位: %s",
                 ", ".join(f"J{idx + 1}={q[idx + 1]:+.4f}" for idx in outside))
-            return sorted(idx + 1 for idx in outside)
+    # FirmwareLink restores all entries in its zero-based pending set.
+    # Exclude deferred axes only for this call, even if the transport raises.
+    pending = getattr(link, "_widened", None)
+    if outside and not isinstance(pending, set):
+        return sorted(set(_pending_restore_joints(link)) | {i + 1 for i in outside})
+    if outside:
+        pending.difference_update(outside)
     try:
-        failed = restore()
+        failed = restore() if not outside or pending else []
     except Exception:  # noqa: BLE001
         log.warning("恢复标零会话软限位失败", exc_info=True)
         failed = None
-    if failed:
-        return sorted({int(j) for j in failed})
-    return _pending_restore_joints(link)
+    finally:
+        if outside:
+            pending.update(outside)
+    return sorted(set(_pending_restore_joints(link)) | set(failed or [])
+                  | {i + 1 for i in outside})
 
 
 def _widen_limits_for_job(session: Any) -> None:
