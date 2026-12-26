@@ -342,7 +342,7 @@ ZEROING_HOLD_HANDOFF_COMMANDS = frozenset({
 #: 标零软限位恢复未确认时仍被拒绝的命令（普通运动接管与录制）。
 #: 停止/失能等 ENERGY_DOWN_COMMANDS 与只读命令不在此列，始终可用。
 ZEROING_LIMITS_FAULT_BLOCKED_COMMANDS = MOTION_COMMANDS | frozenset({
-    "stop_jog", "zero_g_start", "trajectory_record",
+    "stop_jog", "zero_g_start", "trajectory_record", "save_params",
 })
 
 #: 只读、可运动并行的查询 —— 走 `_read_executor`, 不排在在途运动后面。
@@ -1751,6 +1751,9 @@ class Session:
         #   条单线程执行器上 —— 下一次连接必然排在这次 `_open` 之后, 那时这一笔已经落地。
         self._port_store.remember(target)
         try:
+            verify = getattr(self._zeroing, "verify_restore", None)
+            if callable(verify):
+                verify(arm)
             log.info("已连接: port=%s firmware=%s n=%d cart=%s",
                      target, arm.firmware, arm.n,
                      getattr(arm, "_cart_supported", None))
@@ -3668,6 +3671,9 @@ class Session:
             if m == "save_params":
                 # 固件要求失能态才允许擦写 flash; 这里**不代劳** `disable()` —— 替调用方
                 # 决定"什么时候可以下电"是安全决策, 该由界面/操作员来做。
+                # 释放保持时才发现的软限位恢复未确认也要在实际保存前拦下。
+                if self._zeroing.limits_fault():
+                    raise self._zeroing.limits_error()
                 self._require_disabled(0x25, "固化 Flash")
                 arm.save_params()
                 return None

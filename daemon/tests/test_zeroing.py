@@ -4,6 +4,7 @@ from __future__ import annotations
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -123,6 +124,7 @@ class FakeLibSession:
         self.axis_error = None
         self.auto_wait_stop = False
         self.manual_written = threading.Event()
+        self.snapshot_q = None
 
     def _emit(self, kind, **kw):
         if self.on_event is not None:
@@ -173,7 +175,8 @@ class FakeLibSession:
         return AxisResult(4, "written", q_after=0.001, code="ok")
 
     def snapshot(self):
-        return {"controlling": self.controlling, "enabled": self.controlling}
+        return {"controlling": self.controlling, "enabled": self.controlling,
+                "q": self.snapshot_q}
 
     def close(self):
         self.controlling_at_close = self.bus.controlling
@@ -483,6 +486,7 @@ def test_abort_holding_closes_idle_session():
 def test_restore_failure_blocks_new_zeroing_and_motion_handoff():
     def configure(lib):
         lib.link.fail_restore = [2]
+        lib.link._orig_limits = {1: (-1.745, 1.745)}
 
     session, manager = make_manager(configure=configure)
     manager.start_auto([7])
@@ -508,13 +512,49 @@ def test_restore_failure_blocks_new_zeroing_and_motion_handoff():
     assert manager.holding() is True
     assert manager.lib_sessions[-1].closed is False
 
-    # 停止仍可用；故障保留到重连重置
+    # 停止/重连重置仍可用；断开不能证明限位已恢复，故障保留到回读确认
     out = manager.stop()
     assert out["holding"] is False
     assert manager.limits_fault() is True
     manager.reset()
-    assert manager.limits_fault() is False
     assert manager.status()["phase"] == "idle"
+    assert manager.limits_fault() is True
+    assert manager.status()["error"]["reason"] == "limits_restore_failed"
+
+    bad = SimpleNamespace(params=SimpleNamespace(
+        get_joint_param=lambda idx: SimpleNamespace(
+            idx=idx, q_min=-12.566, q_max=12.566)))
+    assert manager.verify_restore(bad) is False
+    assert manager.limits_fault() is True
+    good = SimpleNamespace(params=SimpleNamespace(
+        get_joint_param=lambda idx: SimpleNamespace(
+            idx=idx, q_min=-1.745, q_max=1.745)))
+    assert manager.verify_restore(good) is True
+    assert manager.limits_fault() is False
+    assert manager.status()["error"] is None
+
+
+def test_deferred_outside_limit_axis_is_blocked():
+    def configure(lib):
+        lib.link._orig_limits = {3: (-3.0715, 0.0175)}
+        lib.link.fail_restore = [4]
+        lib.snapshot_q = {4: 0.019}
+
+    session, manager = make_manager(configure=configure)
+    manager.start_auto([7])
+    assert wait_until(lambda: manager.status()["phase"] == "holding")
+    lib = manager.lib_sessions[-1]
+    assert lib.link.restore_calls == 0  # q beyond original limit: deferred
+    st = manager.status()
+    assert st["error"]["reason"] == "limits_restore_failed"
+    assert st["error"]["detail"]["axes"] == [4]
+    with pytest.raises(ZeroingError) as info:
+        manager.release_hold(disable=False)
+    assert info.value.reason == "limits_restore_failed"
+    out = manager.stop()
+    assert out["holding"] is False
+    assert manager.limits_fault() is True
+    assert manager.status()["error"]["detail"]["axes"] == [4]
 
 
 class HoldingManager:
@@ -599,20 +639,55 @@ def test_limits_fault_blocks_motion_but_allows_stop_and_energy_down():
     manager = HoldingManager(fault=True)
     session._zeroing = manager  # type: ignore[assignment]
     try:
+        saves = []
+        session._arm.save_params = lambda: saves.append(1)
         for method, params in (("movej", {"q": [0.0] * 7, "speed": 0.3}),
                                ("home", {}),
                                ("zero_g_start", {}),
-                               ("trajectory_record", {})):
+                               ("trajectory_record", {}),
+                               ("save_params", {})):
             with pytest.raises(ZeroingError) as info:
                 session.execute(method, params)
             assert info.value.reason == "limits_restore_failed"
         assert manager.release_calls == []
+        assert saves == []
 
         # 停止与降能量命令仍可用
         assert session.execute("zero_stop")["phase"] == "holding"
         session.execute("estop", {})
         session.execute("disable", {})
         assert manager.aborted == 2
+    finally:
+        session.close()
+
+
+def test_save_params_rechecks_limits_fault_after_releasing_hold():
+    session = Session(fake=True, poll_period=0.02, state_push_interval=0.05)
+    assert session.connect() is True
+    assert wait_until(lambda: session.connected)
+
+    class LateFaultManager(HoldingManager):
+        def __init__(self):
+            super().__init__(fault=False)
+
+        def release_hold(self, *, disable: bool = True):
+            ok = super().release_hold(disable=disable)
+            if disable and ok:
+                self.fault = True
+            return ok
+
+    manager = LateFaultManager()
+    session._zeroing = manager  # type: ignore[assignment]
+    saves = []
+    session._arm.save_params = lambda: saves.append(1)
+    try:
+        with pytest.raises(ZeroingError) as info:
+            session.execute("save_params", {})
+        assert info.value.reason == "limits_restore_failed"
+        assert manager.release_calls == [True]
+        assert saves == []
+        session.execute("disable", {})
+        assert manager.aborted == 1
     finally:
         session.close()
 

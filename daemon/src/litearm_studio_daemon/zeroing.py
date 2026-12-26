@@ -134,6 +134,19 @@ def _pending_restore_joints(link: Any) -> List[int]:
         return []
 
 
+def _orig_limits_for(session: Any, joints: List[int]) -> Dict[int, tuple]:
+    link = getattr(session, "link", None)
+    orig = getattr(link, "_orig_limits", None)
+    out: Dict[int, tuple] = {}
+    if not isinstance(orig, dict):
+        return out
+    for joint in joints:
+        pair = orig.get(joint - 1)
+        if isinstance(pair, (tuple, list)) and len(pair) == 2:
+            out[int(joint)] = (float(pair[0]), float(pair[1]))
+    return out
+
+
 def _restore_limits_for_hold(session: Any) -> List[int]:
     """Put the original RAM soft limits back while the arm is only being held.
 
@@ -158,7 +171,7 @@ def _restore_limits_for_hold(session: Any) -> List[int]:
             log.warning(
                 "保持时 q 超出原软限位, 暂不恢复软限位: %s",
                 ", ".join(f"J{idx + 1}={q[idx + 1]:+.4f}" for idx in outside))
-            return []
+            return sorted(idx + 1 for idx in outside)
     try:
         failed = restore()
     except Exception:  # noqa: BLE001
@@ -327,6 +340,7 @@ class ZeroingManager:
         self._pending_write: Optional[Dict[str, Any]] = None
         #: 未确认恢复 RAM 软限位的关节号；非 None 时阻止运动接管与新标零。
         self._limits_fault: Optional[List[int]] = None
+        self._limits_fault_orig: Dict[int, tuple] = {}
 
     # ── 对外状态 ──
     def status(self) -> Dict[str, Any]:
@@ -365,10 +379,13 @@ class ZeroingManager:
         with self._lock:
             return _limits_error(list(self._limits_fault or []))
 
-    def _set_limits_fault(self, axes: List[int]) -> None:
+    def _set_limits_fault(self, axes: List[int],
+                          orig: Optional[Dict[int, tuple]] = None) -> None:
         axes = sorted({int(a) for a in axes})
         with self._lock:
             self._limits_fault = axes
+            if orig is not None:
+                self._limits_fault_orig = dict(orig)
             self._state["error"] = _error_dict(_limits_error(axes))
             self._state["rev"] = int(self._state.get("rev", 0)) + 1
 
@@ -377,10 +394,45 @@ class ZeroingManager:
             if self._limits_fault is None:
                 return
             self._limits_fault = None
+            self._limits_fault_orig = {}
             err = self._state.get("error")
             if isinstance(err, dict) and err.get("reason") == "limits_restore_failed":
                 self._state["error"] = None
             self._state["rev"] = int(self._state.get("rev", 0)) + 1
+
+    def verify_restore(self, arm: Any) -> bool:
+        """Re-check a preserved limits fault on a connected arm and clear it if restored.
+
+        Reads the current limits without writing anything; a mismatch keeps the fault.
+        """
+        with self._lock:
+            axes = list(self._limits_fault or [])
+            orig = dict(self._limits_fault_orig)
+        if not axes or arm is None:
+            return False
+        params = getattr(arm, "params", None)
+        get = getattr(params, "get_joint_param", None)
+        if not callable(get):
+            return False
+        for joint in axes:
+            pair = orig.get(joint)
+            if pair is None:
+                return False
+            try:
+                msg = get(joint - 1)
+                p = getattr(msg, "value", msg)
+                if p is None or getattr(p, "idx", None) != joint - 1:
+                    return False
+                lo, hi = float(p.q_min), float(p.q_max)
+            except Exception:  # noqa: BLE001
+                return False
+            if not (math.isfinite(lo) and math.isfinite(hi)):
+                return False
+            if abs(lo - pair[0]) > 1e-3 or abs(hi - pair[1]) > 1e-3:
+                return False
+        self._clear_limits_fault()
+        self._update()
+        return True
 
     def _fault_error_dict(self) -> Optional[Dict[str, Any]]:
         with self._lock:
@@ -558,28 +610,14 @@ class ZeroingManager:
             session, self._live_session = self._live_session, None
             self._live = None
         if session is not None:
-            q = _safe_snapshot(session).get("q")
             try:
                 session.close()
             except Exception:  # noqa: BLE001
                 log.warning("关闭标零会话失败", exc_info=True)
             link = getattr(session, "link", None)
             pending = _pending_restore_joints(link)
-            if not pending:
-                self._clear_limits_fault()
-                return
-            orig = getattr(link, "_orig_limits", None)
-            real = []
-            for joint in pending:
-                pair = orig.get(joint - 1) if isinstance(orig, dict) else None
-                qv = q.get(joint) if isinstance(q, dict) else None
-                # 写零后 q 略超原限位是已知边界情况，不算恢复故障
-                if (pair is not None and qv is not None
-                        and not (pair[0] <= qv <= pair[1])):
-                    continue
-                real.append(joint)
-            if real:
-                self._set_limits_fault(real)
+            if pending:
+                self._set_limits_fault(pending, _orig_limits_for(session, pending))
             else:
                 self._clear_limits_fault()
 
@@ -650,7 +688,8 @@ class ZeroingManager:
             if holding:
                 failed = _restore_limits_for_hold(session)
                 if failed:
-                    self._set_limits_fault(failed)
+                    self._set_limits_fault(
+                        failed, _orig_limits_for(session, failed))
             keep = holding
             self._update(
                 results=[_axis_result(r) for r in results],
@@ -770,7 +809,8 @@ class ZeroingManager:
                         if holding:
                             failed = _restore_limits_for_hold(session)
                             if failed:
-                                self._set_limits_fault(failed)
+                                self._set_limits_fault(
+                                    failed, _orig_limits_for(session, failed))
                         keep = holding
                         self._update(
                             results=[result], ok=ok, holding=holding,
@@ -938,7 +978,8 @@ class ZeroingManager:
                 bus.hold_targets[esc] = 0.0
             failed = _restore_limits_for_hold(session)
             if failed:
-                self._set_limits_fault(failed)
+                self._set_limits_fault(
+                    failed, _orig_limits_for(session, failed))
             keep = True
             self._update(ok=None, error=self._fault_error_dict(), holding=True,
                          cancelled=False, phase="holding")
@@ -1142,9 +1183,11 @@ class ZeroingManager:
                 return
         self._close_session()
         with self._lock:
-            self._limits_fault = None
+            fault = list(self._limits_fault) if self._limits_fault is not None else None
             rev = int(self._state.get("rev", 0)) + 1
             self._state = _initial_state()
+            if fault is not None:
+                self._state["error"] = _error_dict(_limits_error(fault))
             self._state["rev"] = rev
             snapshot = copy.deepcopy(self._state)
         self._publish(snapshot)
