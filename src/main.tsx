@@ -4,7 +4,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import './styles/index.css'
 import './i18n'
 import { AppShell } from './layout/AppShell'
-import { LogsPage, SettingsPage, SoloConsole, TuningPage, VrConsole } from './routes'
+import { LogsPage, SettingsPage, SoloConsole, TeleopConsole, TuningPage, VrConsole } from './routes'
 import { telemetryRecorder } from './features/telemetry/telemetryRecorder'
 import { logStore } from './lib/log/logStore'
 import { armClient } from './lib/arm/client'
@@ -16,10 +16,17 @@ import { initTheme } from './lib/theme'
 // 设过 class，这里再按同一规则算一次，保证 dev/web 版本行为一致。
 initTheme()
 
-// 上位机一打开就连本机 daemon，并启动两条**与所在页面无关**的记录通道：
+// 所有页面都要连本机 daemon 的传输层（握手、遥操、VR、所有权、日志帧）；
+// 但**不**在启动时自动申请手动机械臂会话 —— 那由 AppShell 在首个非遥操页面发起，
+// 避免首屏是 /teleop 或 /vr 时手动会话先抢占设备。
+// `disconnect()` 在 socket 尚未打开时只重置本地状态并把 `_wantSession` 置假，
+// 随后的 `socket.connect()` 只开 WebSocket，不在 onOpen 发手动 `connect` 帧。
+void armClient.disconnect()
+armClient.socket.connect()
+
+// 启动两条**与所在页面无关**的记录通道：
 // - 遥测记录器：跟随机械臂连接把采样写进 IndexedDB；
 // - 日志流：把 daemon 的 `log` 帧收进内存 + 缓存（权威历史是 daemon 的 JSONL 文件）。
-armClient.connectAuto()
 telemetryRecorder.start()
 logStore.start()
 
@@ -49,6 +56,7 @@ createRoot(document.getElementById('root')!).render(
               {/* 旧路径兼容重定向 */}
               <Route path="/solo" element={<Navigate to="/control" replace />} />
               <Route path="/tuning" element={<TuningPage />} />
+              <Route path="/teleop" element={<TeleopConsole />} />
               <Route path="/log" element={<LogsPage />} />
               <Route path="/telemetry" element={<Navigate to="/log" replace />} />
               <Route path="/settings" element={<SettingsPage />} />

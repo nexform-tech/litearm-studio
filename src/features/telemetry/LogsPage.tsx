@@ -1,11 +1,12 @@
 import { ChevronDown, ChevronRight, Copy, Download, History, Pencil, RefreshCw, Trash2 } from 'lucide-react'
-import { Fragment, useEffect, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useInRouterContext, useLocation, useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 import { useTelemetryState } from './useTelemetryState'
 import { exportFile } from '@/lib/export'
 import { useLogRecords } from '@/lib/log/useLogRecords'
-import { recordToWire, type LogEntry } from '@/lib/log/schema'
+import { recordToWire, type LogEntry, type LogKind } from '@/lib/log/schema'
 import { sampleContextFor } from '@/lib/log/sampleContext'
 import { Sparkline } from '@/components/Sparkline'
 import { Badge } from '@/components/ui/badge'
@@ -290,11 +291,82 @@ function recordDetail(entry: LogEntry): string {
   return parts.join('\n')
 }
 
+const LOG_KINDS: readonly LogKind[] = [
+  'session',
+  'command',
+  'gripper',
+  'teleop',
+  'firmware',
+  'system',
+  'sample',
+]
+
+/** 深链接 `/log?kind=teleop`：只接受 schema 里的类别，其它值一律回落到 ALL。 */
+function kindFromSearch(search: string): LogKind | 'ALL' {
+  const raw = new URLSearchParams(search).get('kind')
+  return raw && (LOG_KINDS as readonly string[]).includes(raw) ? (raw as LogKind) : 'ALL'
+}
+
+function searchWithKind(search: string, kind: LogKind | 'ALL'): string {
+  const params = new URLSearchParams(search)
+  if (kind === 'ALL') params.delete('kind')
+  else params.set('kind', kind)
+  const next = params.toString()
+  return next ? `?${next}` : ''
+}
+
+function writeUrlKind(kind: LogKind | 'ALL') {
+  if (typeof window === 'undefined') return
+  const search = searchWithKind(window.location.search, kind)
+  window.history.replaceState({}, '', `${window.location.pathname}${search}${window.location.hash}`)
+}
+
 export function LogsPage() {
+  if (useInRouterContext()) return <RoutedLogsPage />
+  const search = typeof window === 'undefined' ? '' : window.location.search
+  return <LogsPageContent search={search} onSearchChange={writeUrlKind} />
+}
+
+function RoutedLogsPage() {
+  const { pathname, search } = useLocation()
+  const navigate = useNavigate()
+  return (
+    <LogsPageContent
+      search={search}
+      onSearchChange={(kind) =>
+        navigate({ pathname, search: searchWithKind(search, kind) }, { replace: true })
+      }
+    />
+  )
+}
+
+function LogsPageContent({
+  search,
+  onSearchChange,
+}: {
+  search: string
+  onSearchChange: (kind: LogKind | 'ALL') => void
+}) {
   const { t, i18n } = useTranslation(['common', 'nav', 'logs'])
   const timeDisplay = useTimeDisplay().settings
   const vm = useTelemetryState()
-  const logs = useLogRecords()
+  const logs = useLogRecords({ kind: kindFromSearch(search) })
+  const { setKind } = logs
+  const appliedSearch = useRef(search)
+  // 前进/后退或侧栏在 /log 与 /log?kind=... 间切换时，类别筛选跟着地址栏走。
+  useEffect(() => {
+    if (appliedSearch.current === search) return
+    appliedSearch.current = search
+    setKind(kindFromSearch(search))
+  }, [search, setKind])
+  const changeKind = (kind: LogKind | 'ALL') => {
+    setKind(kind)
+    onSearchChange(kind)
+  }
+  const clearFilters = () => {
+    logs.clearFilters()
+    onSearchChange('ALL')
+  }
   const [tab, setTab] = useState('records')
   const [expandedId, setExpandedId] = useState<string | null>(null)
   const [retentionDialogOpen, setRetentionDialogOpen] = useState(false)
@@ -441,13 +513,13 @@ export function LogsPage() {
                   ))}
                 </SelectContent>
               </Select>
-              <Select value={logs.filters.kind} onValueChange={(v) => logs.setKind(v as typeof logs.filters.kind)}>
+              <Select value={logs.filters.kind} onValueChange={(v) => changeKind(v as LogKind | 'ALL')}>
                 <SelectTrigger className="h-8 w-[10rem] text-xs" aria-label={t('logs:kind')}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="ALL">{t('logs:allKinds')}</SelectItem>
-                  {(['session', 'command', 'gripper', 'firmware', 'system', 'sample'] as const).map((kind) => (
+                  {LOG_KINDS.map((kind) => (
                     <SelectItem key={kind} value={kind}>
                       {t(`logs:kind.${kind}`)}
                     </SelectItem>
@@ -462,7 +534,7 @@ export function LogsPage() {
                 className="h-8 max-w-[20rem] flex-1 text-xs"
               />
               {logs.filteredActive ? (
-                <Button type="button" variant="ghost" size="sm" className="h-8 text-xs" onClick={logs.clearFilters}>
+                <Button type="button" variant="ghost" size="sm" className="h-8 text-xs" onClick={clearFilters}>
                   {t('logs:clearFilters')}
                 </Button>
               ) : null}

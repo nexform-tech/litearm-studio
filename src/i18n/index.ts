@@ -20,6 +20,8 @@ import vrZh from './locales/zh/vr.json'
 import vrEn from './locales/en/vr.json'
 import tuningZh from './locales/zh/tuning.json'
 import tuningEn from './locales/en/tuning.json'
+import teleopZh from './locales/zh/teleop.json'
+import teleopEn from './locales/en/teleop.json'
 
 declare global {
   interface Window {
@@ -56,6 +58,7 @@ export const resources = {
     update: updateZh,
     vr: vrZh,
     tuning: tuningZh,
+    teleop: teleopZh,
   },
   en: {
     common: commonEn,
@@ -67,6 +70,7 @@ export const resources = {
     update: updateEn,
     vr: vrEn,
     tuning: tuningEn,
+    teleop: teleopEn,
   },
 } as const
 
@@ -78,7 +82,7 @@ export const i18nReady = i18n
     resources,
     fallbackLng: 'zh',
     defaultNS,
-    ns: ['common', 'nav', 'solo', 'settings', 'logs', 'gripper', 'update', 'vr', 'tuning'],
+    ns: ['common', 'nav', 'solo', 'settings', 'logs', 'gripper', 'update', 'vr', 'tuning', 'teleop'],
     interpolation: {
       escapeValue: false,
     },

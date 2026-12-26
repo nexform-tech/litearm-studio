@@ -349,6 +349,24 @@ def vr_build_args() -> list[str]:
             "    pip install eclipse-zenoh")
     print("[package] 收集 zenoh（VR 通道：订桥的快照、发动作）")
     return ["--collect-all", "zenoh"]
+def teleop_build_args() -> list[str]:
+    """同构遥操 vendored 参考实现与 SDK 副本的 PyInstaller 参数 (issue #294)。
+
+    worker 子进程由同一份可执行文件以 ``--teleop-worker`` 启动, 而它运行时把
+    ``ref/_vendor/litearm`` 与 ``teleop/litegrip`` 作为**源码目录**放上 sys.path
+    (参考实现的 provenance 落点检查按真实文件路径判断) —— 所以除了子模块, 还要把这些
+    目录作为 data 原样带进产物。
+    """
+    pkg = ROOT / "daemon" / "src" / "litearm_studio_daemon" / "teleop"
+    return [
+        "--collect-submodules", "litearm_studio_daemon.teleop",
+        "--collect-data", "litearm_studio_daemon.teleop.litegrip",
+        "--add-data", f"{pkg / 'ref' / '_vendor' / 'litearm'}{os.pathsep}"
+                      f"litearm_studio_daemon/teleop/ref/_vendor/litearm",
+        "--add-data", f"{pkg / 'litegrip'}{os.pathsep}"
+                      f"litearm_studio_daemon/teleop/litegrip",
+        "--hidden-import", "litearm_studio_daemon.teleop.worker",
+    ]
 
 
 def uvicorn_build_args() -> list[str]:
@@ -833,6 +851,7 @@ def main() -> int:
             *arm_build_args(),
             *trajectory_tool_build_args(),
             *gripper_build_args(),
+            *teleop_build_args(),
             *dfu_build_args(),
             *vr_build_args(),
             *window_build_args(),

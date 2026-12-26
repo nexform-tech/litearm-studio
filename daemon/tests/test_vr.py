@@ -248,8 +248,9 @@ def test_handshake_carries_vr_conn() -> None:
     app, _ = make_app(vr)
     with TestClient(app) as client:
         with client.websocket_connect("/ws") as ws:
-            frames = drain_handshake(ws, expect=4)
-    assert [f["t"] for f in frames] == ["conn", "log_meta", "vr_conn", "ownership"]
+            frames = drain_handshake(ws, expect=5)
+    assert [f["t"] for f in frames] == ["conn", "log_meta", "vr_conn", "teleop_state",
+                                        "ownership"]
     assert frames[2]["status"] == "waiting"
 
 
@@ -522,10 +523,11 @@ def test_no_vr_channel_answers_with_a_named_error() -> None:
     app, _ = make_app(None)
     with TestClient(app) as client:
         with client.websocket_connect("/ws") as ws:
-            frames = drain_handshake(ws, expect=3)
+            frames = drain_handshake(ws, expect=4)
             ws.send_json({"t": "cmd", "id": 11, "m": "vr.estop", "p": {}})
             res = await_res(ws)
-    assert [f["t"] for f in frames] == ["conn", "log_meta", "ownership"]  # 没有 vr_conn
+    # 没有 vr_conn
+    assert [f["t"] for f in frames] == ["conn", "log_meta", "teleop_state", "ownership"]
     assert res["ok"] is False
     assert res["err"]["kind"] == "VrNotAvailableError"
 

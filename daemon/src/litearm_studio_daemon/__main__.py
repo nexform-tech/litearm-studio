@@ -319,6 +319,12 @@ def build_gripper_session(args: argparse.Namespace):
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    # 同构遥操 worker 子进程入口 (issue #294): 同一份可执行文件起一个无界面子进程,
+    # 在它自己的解释器里加载 vendored 的遥操参考实现与 SDK 副本 —— 不碰 daemon 主进程。
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if raw and raw[0] == "--teleop-worker":
+        from .teleop.worker import main as worker_main
+        return worker_main(raw[1:])
     # ⚠ 这两件必须最先做, 且排在 `obs.configure` / `logging.basicConfig` **之前**:
     # 打出来的 Windows 产物是 GUI 子系统的 exe (见 `packaging/build.py` 的
     # `console_build_args`), 从终端启动时两个流都还没接上, 而那两个处理器在构造时就把

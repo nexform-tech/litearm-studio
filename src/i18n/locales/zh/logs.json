@@ -28,6 +28,7 @@
   "kind.session": "连接",
   "kind.command": "命令",
   "kind.gripper": "夹爪",
+  "kind.teleop": "同构遥操",
   "kind.firmware": "固件",
   "kind.system": "守护进程",
   "kind.sample": "采样",

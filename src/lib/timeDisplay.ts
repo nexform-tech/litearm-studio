@@ -53,14 +53,18 @@ export function isValidTimeZone(value: string): boolean {
   return normalizeTimeZone(value) !== null
 }
 
+let cachedSystemZone: string | null = null
+
 /** 运行时报告的系统时区；拿不到就退回 UTC。 */
 export function systemTimeZone(): string {
+  if (cachedSystemZone !== null) return cachedSystemZone
   try {
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
-    return typeof zone === 'string' && zone ? zone : 'UTC'
+    cachedSystemZone = typeof zone === 'string' && zone ? zone : 'UTC'
   } catch {
-    return 'UTC'
+    cachedSystemZone = 'UTC'
   }
+  return cachedSystemZone
 }
 
 /** 当前设置实际生效的时区：显式选的，否则跟随系统。 */
@@ -116,7 +120,7 @@ function pad2(value: number): string {
 }
 
 function localeTag(locale: string): string {
-  return locale.toLowerCase().startsWith('en') ? 'en-US' : 'zh-CN'
+  return typeof locale === 'string' && locale.toLowerCase().startsWith('en') ? 'en-US' : 'zh-CN'
 }
 
 type ZonedParts = {
@@ -127,6 +131,35 @@ type ZonedParts = {
   minute: string
   second: string
   dayPeriod: string
+}
+
+/**
+ * `Intl.DateTimeFormat` 的构造很贵，而 `formatClock` 每条日志行都会调一次 ——
+ * 按 (locale, timeZone, hour12) 缓存，避免频繁重渲染时把主线程烧掉。
+ */
+const formatterCache = new Map<string, Intl.DateTimeFormat>()
+const FORMATTER_CACHE_LIMIT = 64
+
+function formatterFor(locale: string, timeZone: string, hour12: boolean): Intl.DateTimeFormat {
+  const key = `${locale}\u0000${timeZone}\u0000${hour12 ? 'h12' : 'h23'}`
+  const cached = formatterCache.get(key)
+  if (cached !== undefined) return cached
+  const formatter = new Intl.DateTimeFormat(locale, {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: hour12 ? 'h12' : 'h23',
+  })
+  if (formatterCache.size >= FORMATTER_CACHE_LIMIT) {
+    const oldest = formatterCache.keys().next().value
+    if (oldest !== undefined) formatterCache.delete(oldest)
+  }
+  formatterCache.set(key, formatter)
+  return formatter
 }
 
 /**
@@ -143,16 +176,7 @@ function zonedParts(
   if (Number.isNaN(date.getTime())) return null
   let parts: Intl.DateTimeFormatPart[]
   try {
-    parts = new Intl.DateTimeFormat(localeTag(locale), {
-      timeZone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-      hourCycle: hour12 ? 'h12' : 'h23',
-    }).formatToParts(date)
+    parts = formatterFor(localeTag(locale), timeZone, hour12).formatToParts(date)
   } catch {
     const fallback = systemTimeZone()
     if (timeZone === fallback) return null
