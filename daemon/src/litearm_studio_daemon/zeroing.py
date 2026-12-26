@@ -313,7 +313,12 @@ class ZeroingManager:
         #: 未确认恢复 RAM 软限位的关节号；非 None 时阻止运动接管与新标零。
         self._limits_fault: Optional[List[int]] = None
         self._limits_fault_orig: Dict[int, tuple] = {}
+        # Serialize record updates with reconnects, without holding the job lock
+        # during fsync or holding this lock during any device operation.
+        self._limits_io = threading.Lock()
         self._limits_path = None
+        self._limits_arm = None
+        self._saved_limits: Dict[int, tuple] = {}
         self._check_unidentified = False
 
     # ── 对外状态 ──
@@ -374,13 +379,16 @@ class ZeroingManager:
                 self._state["error"] = None
             self._state["rev"] = int(self._state.get("rev", 0)) + 1
 
-    def load_limits(self, serial: Optional[str]) -> None:
+    def load_limits(self, serial: Optional[str], arm: Any) -> None:
         """Install the recovery guard before accepting commands on a new arm."""
         path = zeroing_limits.record_path(serial)
-        if self._limits_path != path or self._check_unidentified:
-            self._clear_limits_fault()
-        self._limits_path = path
-        self._check_unidentified = False
+        with self._limits_io:
+            if self._limits_path != path or self._check_unidentified:
+                self._clear_limits_fault()
+            self._limits_path = path
+            self._limits_arm = arm
+            self._saved_limits = {}
+            self._check_unidentified = False
         try:
             saved = zeroing_limits.load(path)
             # Serial enumeration may fail on either side of a restart.
@@ -389,23 +397,31 @@ class ZeroingManager:
                 unknown = zeroing_limits.record_path(None)
                 if (unknown.exists() if serial else any(path.parent.glob("*.json"))):
                     self._check_unidentified = True
-                    self._set_limits_fault(list(range(1, 8)), {})
+                    self._set_limits_fault(list(ALL_IDS), {})
         except Exception:
             log.exception("Cannot read zeroing recovery record")
-            self._set_limits_fault(list(range(1, 8)), {})
+            self._set_limits_fault(list(ALL_IDS), {})
             return
         if saved:
             self._set_limits_fault(list(saved), saved)
 
-    def _record_restore(self, session, pending):
+    def _record_restore(self, session: Any, pending: List[int]) -> None:
         orig = _orig_limits_for(session, pending)
-        if pending:
-            self._set_limits_fault(pending, orig)
-        else:
-            self._clear_limits_fault()
-        if self._limits_path and len(orig) == len(pending):
+        with self._limits_io:
+            # A previous arm may still be closing during automatic reconnect.
+            if self._limits_arm is not None and session.arm is not self._limits_arm:
+                return
+            if pending:
+                self._set_limits_fault(pending, orig)
+            else:
+                self._clear_limits_fault()
+            # Keep only unconfirmed joints, once per change in the pending set.
+            if (not self._limits_path or orig == self._saved_limits
+                    or len(orig) != len(pending)):
+                return
             try:
                 zeroing_limits.save(self._limits_path, orig)
+                self._saved_limits = orig
             except OSError:
                 log.exception("Keeping previous zeroing recovery record")
 
@@ -419,6 +435,8 @@ class ZeroingManager:
             orig = dict(self._limits_fault_orig)
         if not axes or arm is None:
             return False
+        if self._limits_arm is not None and arm is not self._limits_arm:
+            return False
         for joint in axes:
             pair = orig.get(joint)
             try:
@@ -429,14 +447,18 @@ class ZeroingManager:
                 continue
             if pair is None or abs(lo - pair[0]) > 1e-3 or abs(hi - pair[1]) > 1e-3:
                 return False
-        if self._limits_path and not self._check_unidentified:
-            try:
-                zeroing_limits.save(self._limits_path, {})
-            except OSError:
-                log.exception("Cannot clear zeroing recovery record")
+        with self._limits_io:
+            # A readback belongs to the connection that supplied it.
+            if self._limits_arm is not None and arm is not self._limits_arm:
                 return False
-        self._check_unidentified = False
-        self._clear_limits_fault()
+            if self._limits_path and not self._check_unidentified:
+                try:
+                    zeroing_limits.save(self._limits_path, {})
+                except OSError:
+                    log.exception("Cannot clear zeroing recovery record")
+                    return False
+            self._check_unidentified = False
+            self._clear_limits_fault()
         self._update()
         return True
 
@@ -593,8 +615,12 @@ class ZeroingManager:
             live = self._live_session
         if self._limits_path:
             # Both open() and a reused hold can widen all seven axes.
-            baseline = {j: zeroing_limits.read_pair(arm, j) for j in range(1, 8)}
-            zeroing_limits.save(self._limits_path, baseline)
+            baseline = {j: zeroing_limits.read_pair(arm, j) for j in ALL_IDS}
+            with self._limits_io:
+                if arm is not self._limits_arm:
+                    raise RuntimeError("Connection changed before zeroing")
+                zeroing_limits.save(self._limits_path, baseline)
+                self._saved_limits = baseline
         if live is not None:
             live.stop_event = stop_req
             bus = getattr(live, "bus", None)

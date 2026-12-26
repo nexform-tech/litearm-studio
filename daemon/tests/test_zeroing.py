@@ -16,6 +16,7 @@ from litearm_auto_zero import (
     ZeroingCancelled,
     ZeroingEvent,
 )
+from litearm_studio_daemon import zeroing_limits
 from litearm_studio_daemon.errors import MotionBusyError, ZeroingError
 from litearm_studio_daemon.server import _is_energy_down_frame, create_app
 from litearm_studio_daemon.zeroing import ZeroingManager, _restore_limits_for_hold
@@ -750,55 +751,92 @@ def test_interrupted_restore_preserves_pending_axes():
     assert _restore_limits_for_hold(SimpleNamespace(link=link)) == list(range(1, 8))
 
 
-@pytest.mark.parametrize("crash", [True, False])
-def test_restart_after_widen_requires_original_limits(tmp_path, monkeypatch, crash):
-    from litearm_studio_daemon import zeroing_limits
-
-    monkeypatch.setenv("LITEARM_STUDIO_ARM_CONFIG", str(tmp_path / "arm.json"))
+@pytest.fixture
+def recovery_arm():
     limits = [(-1.0, 1.0)] * 7
 
     def get(idx):
         lo, hi = limits[idx]
         return SimpleNamespace(idx=idx, q_min=lo, q_max=hi)
 
-    arm = SimpleNamespace(params=SimpleNamespace(get_joint_param=get))
+    return SimpleNamespace(params=SimpleNamespace(get_joint_param=get), limits=limits)
+
+
+@pytest.mark.parametrize("crash", [True, False])
+def test_restart_after_widen_requires_original_limits(recovery_arm, crash):
+    arm = recovery_arm
     _, first = make_manager()
-    first.load_limits("arm-A")
+    first.load_limits("arm-A", arm)
     lib = first._open_session(arm, None, threading.Event())
     path = zeroing_limits.record_path("arm-A")
     assert len(zeroing_limits.load(path)) == 7
-    limits[1] = (-12.566, 12.566)
+    arm.limits[1] = (-12.566, 12.566)
     if not crash:
         lib.link._orig_limits = {1: (-1, 1)}
         lib.link.fail_restore = [2]
         first._close_session()
         assert zeroing_limits.load(path) == {2: (-1, 1)}
+        # A later tuning edit to a confirmed joint must not block recovery.
+        arm.limits[0] = (-0.8, 0.8)
 
     _, restarted = make_manager()
-    restarted.load_limits(None)
+    restarted.load_limits(None, arm)
     assert restarted.limits_fault()
     assert not restarted.verify_restore(arm)
-    restarted.load_limits("arm-B")
+    restarted.load_limits("arm-B", object())
     assert not restarted.limits_fault()
     assert path.exists()
-    restarted.load_limits("arm-A")
+    restarted.load_limits("arm-A", arm)
     assert restarted.limits_fault()
     assert not restarted.verify_restore(arm)
     with pytest.raises(ZeroingError, match="RAM"):
         restarted.start_auto([1])
-    limits[1] = (-1, 1)
+    arm.limits[1] = (-1, 1)
     assert restarted.verify_restore(arm)
     assert not restarted.limits_fault()
     assert not path.exists()
 
 
-def test_recovery_write_failure_prevents_widen(tmp_path, monkeypatch):
-    monkeypatch.setenv("LITEARM_STUDIO_ARM_CONFIG", str(tmp_path / "arm.json"))
+@pytest.mark.parametrize("pending", [[], [2], list(range(1, 8))])
+def test_hold_and_close_do_not_rewrite_unchanged_limits(recovery_arm, monkeypatch, pending):
+    writes = []
+    save = zeroing_limits.save
+
+    def track(path, limits):
+        writes.append(sorted(limits))
+        save(path, limits)
+
+    monkeypatch.setattr(zeroing_limits, "save", track)
     _, manager = make_manager()
-    manager.load_limits("arm-A")
+    manager.load_limits("arm-A", recovery_arm)
+    lib = manager._open_session(recovery_arm, None, threading.Event())
+    lib.link._orig_limits = {j - 1: (-1, 1) for j in pending}
+    lib.link.fail_restore = pending
+    manager._record_restore(lib, _restore_limits_for_hold(lib))
+    manager._close_session()
+    all_joints = list(range(1, 8))
+    assert writes == ([all_joints, pending] if pending != all_joints else [all_joints])
+
+
+def test_recovery_write_failure_prevents_widen(tmp_path, recovery_arm):
+    _, manager = make_manager()
+    arm = recovery_arm
+    manager.load_limits("arm-A", arm)
     (tmp_path / "zeroing").touch()
-    arm = SimpleNamespace(params=SimpleNamespace(get_joint_param=lambda idx:
-        SimpleNamespace(idx=idx, q_min=-1, q_max=1)))
     with pytest.raises(OSError):
         manager._open_session(arm, None, threading.Event())
     assert not manager.lib_sessions
+
+
+def test_late_close_and_readback_cannot_clear_another_arms_record(recovery_arm):
+    _, manager = make_manager()
+    arm = recovery_arm
+    manager.load_limits("arm-A", arm)
+    manager._open_session(arm, None, threading.Event())
+    path = zeroing_limits.record_path("arm-B")
+    zeroing_limits.save(path, {4: (-1, 1)})
+    manager.load_limits("arm-B", object())
+    manager._close_session()
+    assert not manager.verify_restore(arm)
+    assert manager.status()["error"]["detail"]["axes"] == [4]
+    assert zeroing_limits.load(path) == {4: (-1, 1)}
