@@ -36,7 +36,7 @@ from litearm_auto_zero import (
     ZeroingSession,
     parse_axes,
 )
-from litearm_auto_zero.constants import DEFAULT_AXES, HOLD_GAIN, STOPS
+from litearm_auto_zero.constants import ALL_IDS, DEFAULT_AXES, HOLD_GAIN, STOPS
 
 from . import zeroing_limits
 from .errors import ZeroingError
@@ -125,14 +125,11 @@ def _limits_error(axes: List[int]) -> ZeroingError:
 
 
 def _pending_restore_joints(link: Any) -> List[int]:
-    pending = getattr(link, "pending_restore", None)
-    if not callable(pending):
-        return []
     try:
-        return sorted({int(j) for j in pending() or []})
-    except Exception:  # noqa: BLE001
+        return link.pending_restore()
+    except Exception:  # An unreadable record cannot confirm any joint.
         log.warning("读取软限位待恢复记录失败", exc_info=True)
-        return []
+        return list(ALL_IDS)
 
 
 def _orig_limits_for(session: Any, joints: List[int]) -> Dict[int, tuple]:
@@ -149,47 +146,12 @@ def _orig_limits_for(session: Any, joints: List[int]) -> Dict[int, tuple]:
 
 
 def _restore_limits_for_hold(session: Any) -> List[int]:
-    """Put the original RAM soft limits back while the arm is only being held.
-
-    Other pages (control soft limits, tuning reads) see the real limits and the
-    firmware keeps protecting the held arm with them between zeroing jobs.
-    Returns the joint numbers whose restore is unconfirmed.
-    """
-    link = getattr(session, "link", None)
-    restore = getattr(link, "restore_limits", None)
-    if not callable(restore):
-        return []
-    orig = getattr(link, "_orig_limits", None)
-    outside = []
-    q = _safe_snapshot(session).get("q")
-    if isinstance(orig, dict) and isinstance(q, dict) and q:
-        # 写零后 q 可能落在原限位边界外一点 (如 J4 的 +1° 上限 vs 0.02 rad
-        # 验收容差): 此时恢复限位会被固件判越限, 保持放宽状态更安全。
-        outside = [
-            idx for idx, (lo, hi) in orig.items()
-            if idx + 1 in q and not (lo <= q[idx + 1] <= hi)
-        ]
-        if outside:
-            log.warning(
-                "保持时 q 超出原软限位, 暂不恢复软限位: %s",
-                ", ".join(f"J{idx + 1}={q[idx + 1]:+.4f}" for idx in outside))
-    # FirmwareLink restores all entries in its zero-based pending set.
-    # Exclude deferred axes only for this call, even if the transport raises.
-    pending = getattr(link, "_widened", None)
-    if outside and not isinstance(pending, set):
-        return sorted(set(_pending_restore_joints(link)) | {i + 1 for i in outside})
-    if outside:
-        pending.difference_update(outside)
+    """Let firmware check the live position and the SDK verify each restore."""
     try:
-        failed = restore() if not outside or pending else []
-    except Exception:  # noqa: BLE001
+        return session.link.restore_limits()
+    except Exception:
         log.warning("恢复标零会话软限位失败", exc_info=True)
-        failed = None
-    finally:
-        if outside:
-            pending.update(outside)
-    return sorted(set(_pending_restore_joints(link)) | set(failed or [])
-                  | {i + 1 for i in outside})
+        return _pending_restore_joints(session.link)
 
 
 def _widen_limits_for_job(session: Any) -> None:
@@ -203,7 +165,7 @@ def _widen_limits_for_job(session: Any) -> None:
     widen = getattr(link, "_widen_limits", None)
     if not callable(widen):
         return
-    if getattr(link, "_widened", None):
+    if link.pending_restore():
         return
     widen()
 

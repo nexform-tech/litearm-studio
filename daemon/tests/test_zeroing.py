@@ -11,13 +11,14 @@ from fastapi.testclient import TestClient
 
 from litearm_auto_zero import (
     AxisResult,
+    FirmwareLink,
     FirmwareTooOldError,
     ZeroingCancelled,
     ZeroingEvent,
 )
 from litearm_studio_daemon.errors import MotionBusyError, ZeroingError
 from litearm_studio_daemon.server import _is_energy_down_frame, create_app
-from litearm_studio_daemon.zeroing import ZeroingManager
+from litearm_studio_daemon.zeroing import ZeroingManager, _restore_limits_for_hold
 from litearm_studio_daemon.session import Session
 
 
@@ -534,10 +535,9 @@ def test_restore_failure_blocks_new_zeroing_and_motion_handoff():
     assert manager.status()["error"] is None
 
 
-def test_deferred_outside_limit_axis_is_blocked():
+def test_rejected_outside_limit_axis_is_blocked():
     def configure(lib):
         lib.link._orig_limits = {3: (-3.0715, 0.0175)}
-        lib.link._widened = {3}
         lib.link.fail_restore = [4]
         lib.snapshot_q = {4: 0.019}
 
@@ -545,7 +545,7 @@ def test_deferred_outside_limit_axis_is_blocked():
     manager.start_auto([7])
     assert wait_until(lambda: manager.status()["phase"] == "holding")
     lib = manager.lib_sessions[-1]
-    assert lib.link.restore_calls == 0  # q beyond original limit: deferred
+    assert lib.link.restore_calls == 1
     st = manager.status()
     assert st["error"]["reason"] == "limits_restore_failed"
     assert st["error"]["detail"]["axes"] == [4]
@@ -716,23 +716,38 @@ def test_ws_handshake_sends_zero_state_and_zero_stop_bypasses_queue():
 
 
 def test_hold_restores_other_axes_and_reports_all_failures():
-    from litearm_studio_daemon.zeroing import _restore_limits_for_hold
+    limits = [(-1, 1)] * 7
+    q = {4: 1.1}
 
-    link = FakeLink()
-    link._orig_limits = {i: (-1, 1) for i in range(7)}
-    link._widened = set(range(7))
-    link.pending_restore = lambda: [i + 1 for i in link._widened]
+    def get(idx):
+        lo, hi = limits[idx]
+        return SimpleNamespace(idx=idx, q_min=lo, q_max=hi)
 
-    def restore():
-        assert link._widened == {0, 1, 2, 4, 5, 6}
-        link._widened.clear()
-        link._widened.add(1)
-        raise IOError("J2 readback failed")
+    def write(idx, lo, hi):
+        if idx == 1 and lo == -1:
+            raise OSError("J2 write failed")
+        if not lo <= q.get(idx + 1, 0) <= hi:
+            raise ValueError("firmware rejected limits excluding current position")
+        limits[idx] = (lo, hi)
 
-    link.restore_limits = restore
-    session = SimpleNamespace(link=link, snapshot=lambda: {"q": {4: 1.1}})
+    params = SimpleNamespace(get_joint_param=get, set_joint_limits=write)
+    link = FirmwareLink(arm=SimpleNamespace(params=params, fw_version=(1, 14, 2)))
+    link.open()
+    # J6 is back in range even though the host's last snapshot is stale.
+    session = SimpleNamespace(link=link, snapshot=lambda: {"q": {4: 1.1, 6: 1.1}})
     assert _restore_limits_for_hold(session) == [2, 4]
-    assert link._widened == {1, 3}
+    assert link.pending_restore() == [2, 4]
+    assert [i + 1 for i, pair in enumerate(limits) if pair != (-1, 1)] == [2, 4]
+
+
+def test_interrupted_restore_preserves_pending_axes():
+    def interrupted():
+        raise OSError("link lost")
+
+    link = SimpleNamespace(restore_limits=interrupted, pending_restore=lambda: [2, 4])
+    assert _restore_limits_for_hold(SimpleNamespace(link=link)) == [2, 4]
+    link.pending_restore = interrupted
+    assert _restore_limits_for_hold(SimpleNamespace(link=link)) == list(range(1, 8))
 
 
 @pytest.mark.parametrize("crash", [True, False])
