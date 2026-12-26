@@ -1,6 +1,6 @@
 import { act, renderHook } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import '@/i18n'
+import i18n from '@/i18n'
 
 // 指标面板以前按写死的 7 色建芯片与曲线，`{1J}` 台架上 6 个芯片恒为 `—`（issue #37）。
 // 这里从 `conn` 帧的 `n` 出发，钉住"画几个轴"这件事。
@@ -19,12 +19,13 @@ const { useArmMetrics } = await import('./useArmMetrics')
 
 const conn = (n: number) => ({ status: 'connected', port: null, firmware: '', n, cart: true, error: null }) as never
 
-/** 带 `count` 路温度/速度/力矩的广播帧，每路的读数即它的序号，便于断言一一对应。 */
+/** 带 `count` 路温度/速度/力矩的广播帧，每路的读数即它的序号，便于断言一一对应。
+ *  温度指标取线圈温度（`coilTemp`）；`mosTemp` 给明显不同的值，误读 MOS 温度会立刻失败。 */
 const armWith = (count: number) => ({
   q: Array.from({ length: count }, () => 0),
   dq: Array.from({ length: count }, (_, i) => i + 1),
   tau: Array.from({ length: count }, (_, i) => i + 1),
-  temps: Array.from({ length: count }, (_, i) => ({ mosTemp: i + 1 })),
+  temps: Array.from({ length: count }, (_, i) => ({ mosTemp: i + 101, coilTemp: i + 1 })),
   errs: Array.from({ length: count }, () => 0),
 }) as never
 
@@ -57,6 +58,36 @@ describe('useArmMetrics axis count', () => {
     expect(result.current.metricSeries.find((m) => m.id === 'temp')?.live?.[6]).toBe('7')
     act(() => result.current.selectAll())
     expect(result.current.shown).toEqual([0, 1, 2, 3, 4, 5, 6])
+  })
+
+  it('reads coil temperature (T_coil), not MOSFET temperature (#350)', () => {
+    vi.useFakeTimers()
+    mocks.conn = conn(2)
+    mocks.armState = {
+      q: [0, 0],
+      dq: [1, 2],
+      tau: [1, 2],
+      temps: [
+        { mosTemp: 40, coilTemp: 55 },
+        { mosTemp: 70, coilTemp: 61 },
+      ],
+      errs: [0, 0],
+    }
+    try {
+      const { result, unmount } = renderHook(() => useArmMetrics({ real: true }))
+      const temp = result.current.metricSeries.find((m) => m.id === 'temp')
+      expect(temp?.name).toBe(i18n.t('common:metrics.temp'))
+      expect(temp?.axis).toBe('T_coil (°C)')
+      expect(temp?.live).toEqual(['55', '61'])
+
+      act(() => {
+        vi.advanceTimersByTime(60)
+      })
+      expect(result.current.series.at(-1)?.temp).toEqual([55, 61])
+      unmount()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('exposes the three metrics in panel order', () => {

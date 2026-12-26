@@ -40,9 +40,9 @@ export type MetricChip = {
   toggle: () => void
 }
 
-/** 图的堆叠顺序即面板里的切换顺序，第一项是默认指标（温度）。 */
+/** 图的堆叠顺序即面板里的切换顺序，第一项是默认指标（线圈温度）。 */
 export const METRIC_DEFS = [
-  { id: 'temp', name: '温度', unit: '°C', axis: 'T (°C)', amp: 0.35 },
+  { id: 'temp', name: '线圈温度', unit: '°C', axis: 'T_coil (°C)', amp: 0.35 },
   { id: 'dq', name: '速度', unit: 'rad/s', axis: 'dq (rad/s)', amp: 1.0 },
   { id: 'tau', name: '力矩', unit: 'Nm', axis: 'tau (Nm)', amp: 0.78 },
 ] as const
@@ -129,7 +129,7 @@ export function useArmMetrics(options: UseArmMetricsOptions = {}) {
       if (real && arm) {
         next = {
           t: Date.now(),
-          temp: (arm.temps ?? []).slice(0, jointCount).map((x) => num(x?.mosTemp)),
+          temp: (arm.temps ?? []).slice(0, jointCount).map((x) => num(x?.coilTemp)),
           dq: (arm.dq ?? []).slice(0, jointCount).map(num),
           tau: (arm.tau ?? []).slice(0, jointCount).map(num),
         }
@@ -154,8 +154,8 @@ export function useArmMetrics(options: UseArmMetricsOptions = {}) {
       const fmt = (m: MetricType, values: unknown[]) =>
         values.slice(0, jointCount).map((v) => num(v).toFixed(DECIMALS[m]))
       return {
-        // `temps` 是 {mosTemp, coilTemp} 对象，不能直接 num()。
-        temp: (armState.temps ?? []).slice(0, jointCount).map((x) => num(x?.mosTemp).toFixed(DECIMALS.temp)),
+        // `temps` 是 {mosTemp, coilTemp} 对象，不能直接 num()；温度指标取线圈温度。
+        temp: (armState.temps ?? []).slice(0, jointCount).map((x) => num(x?.coilTemp).toFixed(DECIMALS.temp)),
         dq: fmt('dq', armState.dq ?? []),
         tau: fmt('tau', armState.tau ?? []),
       }
