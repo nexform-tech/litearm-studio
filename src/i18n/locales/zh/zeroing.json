@@ -134,6 +134,7 @@
     "not_manual": "当前不在手动标零状态。",
     "out_of_range": "超出软限，无法回零。请先手动移回行程。",
     "stop_timeout": "停止标零超时，请使用急停或失能。",
+    "limits_restore_failed": "固件 RAM 软限位恢复未确认。已阻止运动和新的标零；请停止或失能后断电重启。",
     "start_timeout": "标零启动超时，请重试。",
     "timeout": "操作超时，请重试。",
     "cancelled": "操作已取消。",

@@ -53,10 +53,17 @@ class FakeLink:
         self._widened = set(range(1, 8))
         self.restore_calls = 0
         self.widen_calls = 0
+        self.fail_restore: list[int] = []
 
     def restore_limits(self):
         self.restore_calls += 1
+        if self.fail_restore:
+            return list(self.fail_restore)
         self._widened.clear()
+        return []
+
+    def pending_restore(self):
+        return list(self.fail_restore)
 
     def _widen_limits(self):
         self.widen_calls += 1
@@ -379,6 +386,9 @@ def test_session_blocks_other_commands_while_zeroing_busy():
         def holding(self):
             return False
 
+        def limits_fault(self):
+            return False
+
         def abort_holding(self):
             pass
 
@@ -470,9 +480,47 @@ def test_abort_holding_closes_idle_session():
     assert st["phase"] == "done"
 
 
+def test_restore_failure_blocks_new_zeroing_and_motion_handoff():
+    def configure(lib):
+        lib.link.fail_restore = [2]
+
+    session, manager = make_manager(configure=configure)
+    manager.start_auto([7])
+    assert wait_until(lambda: manager.status()["phase"] == "holding")
+    st = manager.status()
+    assert st["holding"] is True
+    assert st["ok"] is True
+    assert st["error"]["reason"] == "limits_restore_failed"
+    assert st["error"]["detail"]["axes"] == [2]
+    assert manager.limits_fault() is True
+
+    for start in (lambda: manager.start_auto([6]),
+                  lambda: manager.start_manual(4),
+                  lambda: manager.home()):
+        with pytest.raises(ZeroingError) as info:
+            start()
+        assert info.value.reason == "limits_restore_failed"
+
+    # 运动交棒被拒绝，保持会话继续持有机械臂
+    with pytest.raises(ZeroingError) as info:
+        manager.release_hold(disable=False)
+    assert info.value.reason == "limits_restore_failed"
+    assert manager.holding() is True
+    assert manager.lib_sessions[-1].closed is False
+
+    # 停止仍可用；故障保留到重连重置
+    out = manager.stop()
+    assert out["holding"] is False
+    assert manager.limits_fault() is True
+    manager.reset()
+    assert manager.limits_fault() is False
+    assert manager.status()["phase"] == "idle"
+
+
 class HoldingManager:
-    def __init__(self):
+    def __init__(self, *, fault: bool = False):
         self.holding_flag = True
+        self.fault = fault
         self.release_calls: list[bool] = []
         self.aborted = 0
 
@@ -481,6 +529,15 @@ class HoldingManager:
 
     def holding(self):
         return self.holding_flag
+
+    def limits_fault(self):
+        return self.fault
+
+    def limits_error(self):
+        return ZeroingError(
+            "limits_restore_failed", "固件 RAM 软限位恢复未确认。",
+            message_en="Firmware RAM soft-limit restore is unconfirmed.",
+            detail={"axes": [2]})
 
     def release_hold(self, *, disable: bool = True):
         if not self.holding_flag:
@@ -531,6 +588,31 @@ def test_holding_allows_reads_and_motion_takes_over():
         manager.holding_flag = True
         session.execute("estop", {})
         assert manager.aborted == 1
+    finally:
+        session.close()
+
+
+def test_limits_fault_blocks_motion_but_allows_stop_and_energy_down():
+    session = Session(fake=True, poll_period=0.02, state_push_interval=0.05)
+    assert session.connect() is True
+    assert wait_until(lambda: session.connected)
+    manager = HoldingManager(fault=True)
+    session._zeroing = manager  # type: ignore[assignment]
+    try:
+        for method, params in (("movej", {"q": [0.0] * 7, "speed": 0.3}),
+                               ("home", {}),
+                               ("zero_g_start", {}),
+                               ("trajectory_record", {})):
+            with pytest.raises(ZeroingError) as info:
+                session.execute(method, params)
+            assert info.value.reason == "limits_restore_failed"
+        assert manager.release_calls == []
+
+        # 停止与降能量命令仍可用
+        assert session.execute("zero_stop")["phase"] == "holding"
+        session.execute("estop", {})
+        session.execute("disable", {})
+        assert manager.aborted == 2
     finally:
         session.close()
 

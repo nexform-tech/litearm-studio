@@ -339,6 +339,12 @@ ZEROING_HOLD_HANDOFF_COMMANDS = frozenset({
     "zero_g_start", "trajectory_replay",
 })
 
+#: 标零软限位恢复未确认时仍被拒绝的命令（普通运动接管与录制）。
+#: 停止/失能等 ENERGY_DOWN_COMMANDS 与只读命令不在此列，始终可用。
+ZEROING_LIMITS_FAULT_BLOCKED_COMMANDS = MOTION_COMMANDS | frozenset({
+    "stop_jog", "zero_g_start", "trajectory_record",
+})
+
 #: 只读、可运动并行的查询 —— 走 `_read_executor`, 不排在在途运动后面。
 #:
 #: 目前只有 `get_tcp`: 位姿轮询是 UI 的"数字反馈", 运动期间正需要它; 而它不改变
@@ -2596,6 +2602,9 @@ class Session:
             if (self._zeroing.busy() and m not in ZEROING_COMMANDS
                     and m not in ENERGY_DOWN_COMMANDS):
                 raise MotionBusyError(m)
+            if (self._zeroing.limits_fault()
+                    and m in ZEROING_LIMITS_FAULT_BLOCKED_COMMANDS):
+                raise self._zeroing.limits_error()
             # ⚠ 与下面的运动互斥/计数在**同一个临界区**里: 更新安装一占位, 这条
             #   已经通过服务层检查的命令就不能再起飞; 反过来, 如果它先完成了准入
             #   与计数, 安装线程读 safety 时必然看到"运动在飞"。
@@ -3419,6 +3428,9 @@ class Session:
             # 已经通过准入、排在 `_executor` 里的命令也要在真正执行前复核一次:
             # 标零作业可能刚好在这条命令排队期间启动。
             raise MotionBusyError(m)
+        if (self._zeroing.limits_fault()
+                and m in ZEROING_LIMITS_FAULT_BLOCKED_COMMANDS):
+            raise self._zeroing.limits_error()
         if (self._zeroing.holding() and m not in ZEROING_COMMANDS
                 and m not in ENERGY_DOWN_COMMANDS
                 and m not in ZEROING_HOLD_KEEP_COMMANDS

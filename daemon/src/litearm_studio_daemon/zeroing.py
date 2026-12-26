@@ -107,16 +107,44 @@ def _speed_options(v_seek: Optional[Any]) -> ZeroingOptions:
     return ZeroingOptions(v_seek=speed)
 
 
-def _restore_limits_for_hold(session: Any) -> None:
+def _limits_error(axes: List[int]) -> ZeroingError:
+    names = "、".join(f"J{a}" for a in axes) or "部分关节"
+    names_en = ", ".join(f"J{a}" for a in axes) or "some joints"
+    return ZeroingError(
+        "limits_restore_failed",
+        f"固件 RAM 软限位恢复未确认（{names}）。已阻止运动接管和新的标零；"
+        f"可停止或失能后断电重启恢复。",
+        message_en=(
+            f"Firmware RAM soft-limit restore is unconfirmed ({names_en}). "
+            f"Motion takeover and new zeroing are blocked; stop or disable the "
+            f"arm and power-cycle to recover."
+        ),
+        detail={"axes": list(axes)},
+    )
+
+
+def _pending_restore_joints(link: Any) -> List[int]:
+    pending = getattr(link, "pending_restore", None)
+    if not callable(pending):
+        return []
+    try:
+        return sorted({int(j) for j in pending() or []})
+    except Exception:  # noqa: BLE001
+        log.warning("读取软限位待恢复记录失败", exc_info=True)
+        return []
+
+
+def _restore_limits_for_hold(session: Any) -> List[int]:
     """Put the original RAM soft limits back while the arm is only being held.
 
     Other pages (control soft limits, tuning reads) see the real limits and the
     firmware keeps protecting the held arm with them between zeroing jobs.
+    Returns the joint numbers whose restore is unconfirmed.
     """
     link = getattr(session, "link", None)
     restore = getattr(link, "restore_limits", None)
     if not callable(restore):
-        return
+        return []
     orig = getattr(link, "_orig_limits", None)
     q = _safe_snapshot(session).get("q")
     if isinstance(orig, dict) and isinstance(q, dict) and q:
@@ -130,11 +158,15 @@ def _restore_limits_for_hold(session: Any) -> None:
             log.warning(
                 "保持时 q 超出原软限位, 暂不恢复软限位: %s",
                 ", ".join(f"J{idx + 1}={q[idx + 1]:+.4f}" for idx in outside))
-            return
+            return []
     try:
-        restore()
-    except Exception:  # noqa: BLE001 - 恢复失败只告警, 不改变保持结果
+        failed = restore()
+    except Exception:  # noqa: BLE001
         log.warning("恢复标零会话软限位失败", exc_info=True)
+        failed = None
+    if failed:
+        return sorted({int(j) for j in failed})
+    return _pending_restore_joints(link)
 
 
 def _widen_limits_for_job(session: Any) -> None:
@@ -293,6 +325,8 @@ class ZeroingManager:
         self._manual_speed = AUTO_SPEED_MIN
         self._stop_req = threading.Event()
         self._pending_write: Optional[Dict[str, Any]] = None
+        #: 未确认恢复 RAM 软限位的关节号；非 None 时阻止运动接管与新标零。
+        self._limits_fault: Optional[List[int]] = None
 
     # ── 对外状态 ──
     def status(self) -> Dict[str, Any]:
@@ -321,6 +355,37 @@ class ZeroingManager:
         with self._lock:
             return (self._live_session is not None
                     and not self._job_running_locked())
+
+    def limits_fault(self) -> bool:
+        """A RAM soft-limit restore is unconfirmed (blocks motion and new zeroing)."""
+        with self._lock:
+            return self._limits_fault is not None
+
+    def limits_error(self) -> ZeroingError:
+        with self._lock:
+            return _limits_error(list(self._limits_fault or []))
+
+    def _set_limits_fault(self, axes: List[int]) -> None:
+        axes = sorted({int(a) for a in axes})
+        with self._lock:
+            self._limits_fault = axes
+            self._state["error"] = _error_dict(_limits_error(axes))
+            self._state["rev"] = int(self._state.get("rev", 0)) + 1
+
+    def _clear_limits_fault(self) -> None:
+        with self._lock:
+            if self._limits_fault is None:
+                return
+            self._limits_fault = None
+            err = self._state.get("error")
+            if isinstance(err, dict) and err.get("reason") == "limits_restore_failed":
+                self._state["error"] = None
+            self._state["rev"] = int(self._state.get("rev", 0)) + 1
+
+    def _fault_error_dict(self) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            axes = self._limits_fault
+        return _error_dict(_limits_error(list(axes))) if axes is not None else None
 
     # ── 状态广播 ──
     def _publish(self, snapshot: Optional[Dict[str, Any]] = None) -> None:
@@ -493,10 +558,30 @@ class ZeroingManager:
             session, self._live_session = self._live_session, None
             self._live = None
         if session is not None:
+            q = _safe_snapshot(session).get("q")
             try:
                 session.close()
             except Exception:  # noqa: BLE001
                 log.warning("关闭标零会话失败", exc_info=True)
+            link = getattr(session, "link", None)
+            pending = _pending_restore_joints(link)
+            if not pending:
+                self._clear_limits_fault()
+                return
+            orig = getattr(link, "_orig_limits", None)
+            real = []
+            for joint in pending:
+                pair = orig.get(joint - 1) if isinstance(orig, dict) else None
+                qv = q.get(joint) if isinstance(q, dict) else None
+                # 写零后 q 略超原限位是已知边界情况，不算恢复故障
+                if (pair is not None and qv is not None
+                        and not (pair[0] <= qv <= pair[1])):
+                    continue
+                real.append(joint)
+            if real:
+                self._set_limits_fault(real)
+            else:
+                self._clear_limits_fault()
 
     # ── 开始自动标零 ──
     def start_auto(self, axes: Optional[Any] = None,
@@ -513,6 +598,8 @@ class ZeroingManager:
         err = self._precheck_error()
         if err is not None:
             raise err
+        if self.limits_fault():
+            raise self.limits_error()
         arm = self._session.zeroing_arm()
         if arm is None:
             raise ZeroingError("not_connected", "机械臂未连接。",
@@ -561,11 +648,14 @@ class ZeroingManager:
             ok = (len(results) == len(axes)
                   and all(getattr(r, "status", "") == "written" for r in results))
             if holding:
-                _restore_limits_for_hold(session)
+                failed = _restore_limits_for_hold(session)
+                if failed:
+                    self._set_limits_fault(failed)
             keep = holding
             self._update(
                 results=[_axis_result(r) for r in results],
-                ok=ok, holding=holding, cancelled=False, error=None,
+                ok=ok, holding=holding, cancelled=False,
+                error=self._fault_error_dict(),
                 manualAxis=None,
                 phase="holding" if holding else ("done" if ok else "failed"),
             )
@@ -625,6 +715,8 @@ class ZeroingManager:
         err = self._precheck_error()
         if err is not None:
             raise err
+        if self.limits_fault():
+            raise self.limits_error()
         arm = self._session.zeroing_arm()
         if arm is None:
             raise ZeroingError("not_connected", "机械臂未连接。",
@@ -676,11 +768,13 @@ class ZeroingManager:
                         ok = getattr(res, "status", "") == "written"
                         result = _axis_result(res)
                         if holding:
-                            _restore_limits_for_hold(session)
+                            failed = _restore_limits_for_hold(session)
+                            if failed:
+                                self._set_limits_fault(failed)
                         keep = holding
                         self._update(
                             results=[result], ok=ok, holding=holding,
-                            error=None, manualAxis=None,
+                            error=self._fault_error_dict(), manualAxis=None,
                             q=getattr(res, "q_after", None),
                             phase="holding" if holding else (
                                 "done" if ok else "failed"))
@@ -758,6 +852,8 @@ class ZeroingManager:
         err = self._precheck_error()
         if err is not None:
             raise err
+        if self.limits_fault():
+            raise self.limits_error()
         arm = self._session.zeroing_arm()
         if arm is None:
             raise ZeroingError("not_connected", "机械臂未连接。",
@@ -840,10 +936,12 @@ class ZeroingManager:
                 time.sleep(0.01)
             for esc in bus.ids:
                 bus.hold_targets[esc] = 0.0
-            _restore_limits_for_hold(session)
+            failed = _restore_limits_for_hold(session)
+            if failed:
+                self._set_limits_fault(failed)
             keep = True
-            self._update(ok=None, error=None, holding=True, cancelled=False,
-                         phase="holding")
+            self._update(ok=None, error=self._fault_error_dict(), holding=True,
+                         cancelled=False, phase="holding")
         except ZeroingCancelled:
             self._update(cancelled=True, phase="idle")
         except Exception as exc:  # noqa: BLE001
@@ -980,6 +1078,9 @@ class ZeroingManager:
             thread = self._thread
         if session is None or (thread is not None and thread.is_alive()):
             return False
+        if not disable and self.limits_fault():
+            # 软限位恢复未确认：保持会话继续持有机械臂，拒绝交给运动命令
+            raise self.limits_error()
         if not disable:
             bus = getattr(session, "bus", None)
             stop = getattr(bus, "stop", None)
@@ -995,6 +1096,8 @@ class ZeroingManager:
                 log.debug("清除标零保持标志失败", exc_info=True)
         self._close_session()
         self._publish_released()
+        if not disable and self.limits_fault():
+            raise self.limits_error()
         return True
 
     def abort_holding(self) -> None:
@@ -1010,7 +1113,12 @@ class ZeroingManager:
         if thread is not None and thread.is_alive():
             return
         if self._live_session is not None:
-            self.release_hold(disable=False)
+            try:
+                self.release_hold(disable=False)
+            except ZeroingError:
+                # 恢复未确认已记录故障；停止/失能仍必须收掉保持会话
+                self._close_session()
+                self._publish_released()
 
     def stop(self) -> Dict[str, Any]:
         with self._lock:
@@ -1034,6 +1142,7 @@ class ZeroingManager:
                 return
         self._close_session()
         with self._lock:
+            self._limits_fault = None
             rev = int(self._state.get("rev", 0)) + 1
             self._state = _initial_state()
             self._state["rev"] = rev

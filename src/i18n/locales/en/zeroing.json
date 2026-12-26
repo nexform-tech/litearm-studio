@@ -134,6 +134,7 @@
     "not_manual": "Manual zeroing is not active.",
     "out_of_range": "Outside the soft limits; move the joint back into range first.",
     "stop_timeout": "Stopping zeroing timed out. Use STOP or Disable.",
+    "limits_restore_failed": "Firmware RAM soft-limit restore is unconfirmed. Motion and new zeroing are blocked; stop or disable the arm and power-cycle.",
     "start_timeout": "Zeroing did not start in time. Try again.",
     "timeout": "The operation timed out. Try again.",
     "cancelled": "The operation was cancelled.",
