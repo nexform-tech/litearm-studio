@@ -21,19 +21,27 @@ vi.mock('sonner', () => ({
   toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn(), info: vi.fn() },
 }))
 
-vi.mock('@/lib/arm', () => ({
-  armClient: {
-    readPayload: mocks.readPayload,
-    setPayload: mocks.setPayload,
-    readGravityVector: mocks.readGravityVector,
-    setGravityVector: mocks.setGravityVector,
-    saveParams: mocks.saveParams,
-    kinBench: mocks.kinBench,
-  },
-  formatArmError: (e: unknown) => (e instanceof Error ? e.message : String(e)),
-  useArmConnection: () => ({ status: mocks.connectionStatus }),
-  useArmState: () => null,
-}))
+vi.mock('@/lib/arm', async () => {
+  const { EMPTY_ZEROING_STATE } = await import('@/lib/arm/zeroing')
+  return {
+    armClient: {
+      readPayload: mocks.readPayload,
+      setPayload: mocks.setPayload,
+      readGravityVector: mocks.readGravityVector,
+      setGravityVector: mocks.setGravityVector,
+      saveParams: mocks.saveParams,
+      kinBench: mocks.kinBench,
+      subscribeZeroing: () => () => {},
+      zeroing: EMPTY_ZEROING_STATE,
+    },
+    formatArmError: (e: unknown) => (e instanceof Error ? e.message : String(e)),
+    useArmConnection: () => ({ status: mocks.connectionStatus }),
+    useArmState: () => null,
+    firmwareSupportsZeroing: () => true,
+    zeroingErrorReason: () => null,
+    ZEROING_FW_MIN: '1.14.2',
+  }
+})
 
 const { SettingsPage } = await import('./SettingsPage')
 
@@ -44,6 +52,9 @@ vi.mock('./ActivationSection', () => ({
 }))
 vi.mock('./FirmwareSection', () => ({
   FirmwareSection: () => <div data-testid="firmware-section" />,
+}))
+vi.mock('../zeroing/ZeroingSection', () => ({
+  ZeroingSection: () => <div data-testid="zeroing-section" />,
 }))
 
 function primeArm() {
@@ -119,6 +130,15 @@ describe('SettingsPage tabs', () => {
     // 固件升级同样要有 URL 入口 —— 支持话术会让人直接跳过去。
     renderAt('/settings?tab=firmware')
     expect(screen.getByTestId('firmware-section')).toBeDefined()
+
+    cleanup()
+    // 标零从独立页面挪进了设置页；旧的 `/zero` 路由重定向到这里。
+    // 标零页签常驻挂载（forceMount），所以看页签选中与面板状态，而不是内容是否存在。
+    renderAt('/settings?tab=zeroing')
+    expect(screen.getByRole('tab', { name: /标零/ }).getAttribute('aria-selected')).toBe('true')
+    expect(
+      screen.getByTestId('zeroing-section').closest('[role="tabpanel"]')?.getAttribute('data-state'),
+    ).toBe('active')
 
     cleanup()
     // 认不出的值退回默认页签 —— 这个查询串是别人给的，拼错不该让整页打不开。

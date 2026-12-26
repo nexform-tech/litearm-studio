@@ -153,6 +153,26 @@ class TuningError(DaemonError):
         self.detail = dict(detail or {})
 
 
+class ZeroingError(DaemonError):
+    """Joint zero-calibration failure (``kind`` = ``ZeroingError``).
+
+    ``reason`` is a stable short code chosen by the page for bilingual copy;
+    ``detail`` carries structured fields (axis, current/required firmware,
+    per-axis problems).  ``message_en`` mirrors ``TuningError``.
+    """
+
+    def __init__(self, reason: str, message: str, *,
+                 message_en: Optional[str] = None,
+                 detail: Optional[dict] = None,
+                 axis: Optional[int] = None):
+        super().__init__(message)
+        self.reason = str(reason)
+        self.message_en = message_en or message
+        self.detail = dict(detail or {})
+        if axis is not None:
+            self.detail.setdefault("axis", int(axis))
+
+
 class UnknownCommandError(DaemonError):
     """`m` 不在命令白名单里 (`kind` = `UnknownCommandError`)。"""
 

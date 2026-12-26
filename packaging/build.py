@@ -283,6 +283,23 @@ def trajectory_tool_build_args() -> list[str]:
     return ["--collect-submodules", "litearm_tool_trajectory"]
 
 
+def zeroing_build_args() -> list[str]:
+    """标零库 (`litearm_auto_zero`) 的 PyInstaller 参数。
+
+    它是关节标零的引擎（MIT 撞挡 → 写零 → 校验），随本仓 submodule
+    (`sdk/litearm-auto-zero`) 安装，不在 PyPI 上。缺了要判失败：PyInstaller
+    会把解析不到的 import 当 WARNING 放行，产物一打开标零页就报
+    ModuleNotFoundError。
+    """
+    if not sdk_available("litearm_auto_zero"):
+        raise SystemExit(
+            "找不到标零库 `litearm_auto_zero` —— 发布出来的产物无法做关节标零。"
+            "它随本仓的 submodule 一起来（`sdk/litearm-auto-zero`）：\n"
+            "    make sdk        # 或 git submodule update --init --recursive")
+    print("[package] 收集标零库 litearm_auto_zero")
+    return ["--collect-submodules", "litearm_auto_zero"]
+
+
 def gripper_build_args() -> list[str]:
     """夹爪 SDK 的 PyInstaller 参数, 或一句"为什么没有它"。
 
@@ -850,6 +867,7 @@ def main() -> int:
             # SDK 不在 PyPI 上, 连数据文件一起收进来（缺了判失败, 见 arm_build_args）
             *arm_build_args(),
             *trajectory_tool_build_args(),
+            *zeroing_build_args(),
             *gripper_build_args(),
             *teleop_build_args(),
             *dfu_build_args(),

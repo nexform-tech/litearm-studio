@@ -1,7 +1,7 @@
 {
   "header": {
     "title": "控制器参数与标定",
-    "description": "读写固件真正暴露的参数：末端负载、安装方向、逐轴增益与软限位，以及固件自检。"
+    "description": "读写固件真正暴露的参数：末端负载、安装方向、逐轴增益与软限位、固件自检与关节标零。"
   },
   "actions": {
     "read": "从控制器读取",
@@ -11,6 +11,7 @@
     "payload": "末端负载",
     "installation": "安装方向",
     "diagnostics": "诊断",
+    "zeroing": "标零",
     "gripper": "夹爪与总线",
     "activation": "授权激活",
     "firmware": "固件升级",

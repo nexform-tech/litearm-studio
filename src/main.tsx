@@ -55,6 +55,7 @@ createRoot(document.getElementById('root')!).render(
               <Route path="/control" element={<SoloConsole />} />
               {/* 旧路径兼容重定向 */}
               <Route path="/solo" element={<Navigate to="/control" replace />} />
+              <Route path="/zero" element={<Navigate to="/settings?tab=zeroing" replace />} />
               <Route path="/tuning" element={<TuningPage />} />
               <Route path="/teleop" element={<TeleopConsole />} />
               <Route path="/log" element={<LogsPage />} />

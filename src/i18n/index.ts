@@ -22,6 +22,8 @@ import tuningZh from './locales/zh/tuning.json'
 import tuningEn from './locales/en/tuning.json'
 import teleopZh from './locales/zh/teleop.json'
 import teleopEn from './locales/en/teleop.json'
+import zeroingZh from './locales/zh/zeroing.json'
+import zeroingEn from './locales/en/zeroing.json'
 
 declare global {
   interface Window {
@@ -59,6 +61,7 @@ export const resources = {
     vr: vrZh,
     tuning: tuningZh,
     teleop: teleopZh,
+    zeroing: zeroingZh,
   },
   en: {
     common: commonEn,
@@ -71,6 +74,7 @@ export const resources = {
     vr: vrEn,
     tuning: tuningEn,
     teleop: teleopEn,
+    zeroing: zeroingEn,
   },
 } as const
 
@@ -82,7 +86,7 @@ export const i18nReady = i18n
     resources,
     fallbackLng: 'zh',
     defaultNS,
-    ns: ['common', 'nav', 'solo', 'settings', 'logs', 'gripper', 'update', 'vr', 'tuning', 'teleop'],
+    ns: ['common', 'nav', 'solo', 'settings', 'logs', 'gripper', 'update', 'vr', 'tuning', 'teleop', 'zeroing'],
     interpolation: {
       escapeValue: false,
     },

@@ -136,6 +136,7 @@ APT_GET = Path("/usr/bin/apt-get")
 REQUIRED_UPDATE_BLOCKED_COMMANDS = frozenset({
     "enable", "home", "movej", "movej_sync", "movel", "move_path", "reset", "zero_g_start",
     "trajectory_replay",
+    "zero_auto", "zero_manual_start", "zero_jog", "zero_manual_write",
     "gripper.enable", "gripper.open", "gripper.close", "gripper.grasp",
     "gripper.move_to", "gripper.release", "gripper.set_zero_gravity",
     "gripper.write_zero",

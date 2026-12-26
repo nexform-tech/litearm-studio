@@ -76,6 +76,7 @@ const KIND_KEYS: Record<string, string> = {
   UnsupportedByFirmwareError: 'unsupportedByFirmware',
   // 示教轨迹流式回放失败（结构化字段见 DaemonErrorInfo 的 stage/sampleIndex/cause*）。
   TrajectoryReplayError: 'trajectoryReplayFailed',
+  ZeroingError: 'zeroingFailed',
 }
 
 /**

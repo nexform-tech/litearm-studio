@@ -266,6 +266,7 @@ def test_the_preview_installs_the_same_sdk_submodules_as_a_release():
             "./sdk/litearm-python",
             "./sdk/litearm-tool-trajectory",
             "./sdk/litegrip-python",
+            "./sdk/litearm-auto-zero",
         ):
             assert module in text, f"workflow does not install {module}"
 

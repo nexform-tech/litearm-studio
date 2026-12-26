@@ -6,7 +6,7 @@ import { Card } from '@/components/ui/card'
 import { NumberField } from '@/components/ui/number-field'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { SegmentedControl } from '@/components/SegmentedControl'
-import { Check, Clock, Compass, Download, HardDriveDownload, Info, RefreshCw, Save, Scale, TriangleAlert, Upload, Activity, Grip, KeyRound } from 'lucide-react'
+import { Check, Clock, Compass, Crosshair, Download, HardDriveDownload, Info, RefreshCw, Save, Scale, TriangleAlert, Upload, Activity, Grip, KeyRound } from 'lucide-react'
 import { useSettingsState, type SettingsState } from './useSettingsState'
 import {
   gravityFromRpy,
@@ -24,6 +24,8 @@ import { ActivationSection } from './ActivationSection'
 import { FirmwareSection } from './FirmwareSection'
 import { UpdateSection } from './UpdateSection'
 import { TimeDisplaySection } from './TimeDisplaySection'
+import { ZeroingSection } from '../zeroing/ZeroingSection'
+import { useZeroing } from '../zeroing/useZeroing'
 
 function Section({
   title,
@@ -482,7 +484,7 @@ function DiagnosticsSection({ vm }: { vm: SettingsState }) {
 }
 
 /** 页签 id —— 与下面每个 `TabsTrigger value` 一一对应。 */
-const TAB_IDS = ['payload', 'installation', 'diagnostics', 'gripper', 'activation', 'firmware', 'display', 'about'] as const
+const TAB_IDS = ['payload', 'installation', 'diagnostics', 'gripper', 'activation', 'firmware', 'zeroing', 'display', 'about'] as const
 const DEFAULT_TAB = 'payload'
 
 /**
@@ -508,9 +510,17 @@ function initialTab(params: URLSearchParams): string {
 }
 
 export function SettingsPage() {
-  const { t } = useTranslation(['common', 'settings'])
+  const { t } = useTranslation(['common', 'settings', 'zeroing'])
   const [searchParams, setSearchParams] = useSearchParams()
   const vm = useSettingsState()
+  // 标零页签常驻挂载（见下方 forceMount），运行状态也在这里订阅：
+  // 操作员切到别的页签时仍能看到进行中提示并直接停止/失能。
+  const zeroingVm = useZeroing()
+  const zeroing = zeroingVm.zeroing
+  const zeroingBusy = zeroing.active || zeroing.holding
+  const zeroingBanner = zeroing.holding
+    ? t('zeroing:header.holdingBanner')
+    : t('zeroing:header.inProgress')
   const tab = initialTab(searchParams)
 
   /**
@@ -544,16 +554,44 @@ export function SettingsPage() {
             <h1 className="text-xl font-bold tracking-tight text-foreground">{t('settings:header.title')}</h1>
             <p className="mt-0.5 text-xs text-muted-foreground">{t('settings:header.description')}</p>
           </div>
-          <div className="flex items-center gap-2">
-            <Button size="sm" variant="outline" disabled={!vm.connected || vm.loading} onClick={() => void vm.refresh()}>
-              <RefreshCw className={vm.loading ? 'size-3.5 animate-spin' : 'size-3.5'} />
-              {t('settings:actions.read')}
-            </Button>
-          </div>
+          {/* 「从控制器读取」只刷新设置参数，对标零页签没有意义。 */}
+          {tab !== 'zeroing' ? (
+            <div className="flex items-center gap-2">
+              <Button size="sm" variant="outline" disabled={!vm.connected || vm.loading} onClick={() => void vm.refresh()}>
+                <RefreshCw className={vm.loading ? 'size-3.5 animate-spin' : 'size-3.5'} />
+                {t('settings:actions.read')}
+              </Button>
+            </div>
+          ) : null}
         </div>
 
+        {tab !== 'zeroing' && zeroingBusy ? (
+          <Card
+            className="flex flex-wrap items-center justify-between gap-3 rounded-[0.875rem] border-warn-line bg-warn-soft px-4 py-3 text-sm text-warn"
+            data-testid="zeroing-status-banner"
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <Crosshair className="size-4 flex-none" />
+              <span>{zeroingBanner}</span>
+            </div>
+            <div className="flex items-center gap-2">
+              <Button size="sm" variant="outline" onClick={() => selectTab('zeroing')}>
+                {t('zeroing:header.openTab')}
+              </Button>
+              <Button
+                size="sm"
+                variant="destructive"
+                disabled={zeroingVm.pending === 'stop'}
+                onClick={() => void zeroingVm.stop()}
+              >
+                {zeroing.holding ? t('zeroing:result.disable') : t('zeroing:running.stop')}
+              </Button>
+            </div>
+          </Card>
+        ) : null}
+
         <Tabs value={tab} onValueChange={selectTab} className="w-full space-y-4">
-          <TabsList className="grid h-auto w-full grid-cols-2 gap-1 rounded-xl bg-muted/60 p-1 sm:grid-cols-3 xl:grid-cols-8">
+          <TabsList className="flex h-auto w-full flex-wrap gap-1 rounded-xl bg-muted/60 p-1">
             <TabsTrigger value="payload" className="h-8 gap-1.5 rounded-lg text-xs font-semibold">
               <Scale className="size-3.5" />
               {t('settings:tabs.payload')}
@@ -577,6 +615,18 @@ export function SettingsPage() {
             <TabsTrigger value="firmware" className="h-8 gap-1.5 rounded-lg text-xs font-semibold">
               <HardDriveDownload className="size-3.5" />
               {t('settings:tabs.firmware')}
+            </TabsTrigger>
+            <TabsTrigger value="zeroing" className="h-8 gap-1.5 rounded-lg text-xs font-semibold">
+              <Crosshair className="size-3.5" />
+              {t('settings:tabs.zeroing')}
+              {zeroingBusy ? (
+                <span
+                  data-testid="zeroing-tab-dot"
+                  title={zeroingBanner}
+                  aria-hidden="true"
+                  className="size-1.5 flex-none animate-pulse rounded-full bg-[var(--info)]"
+                />
+              ) : null}
             </TabsTrigger>
             <TabsTrigger value="display" className="h-8 gap-1.5 rounded-lg text-xs font-semibold">
               <Clock className="size-3.5" />
@@ -605,6 +655,14 @@ export function SettingsPage() {
           </TabsContent>
           <TabsContent value="firmware" className="focus-visible:outline-none">
             <FirmwareSection />
+          </TabsContent>
+          {/* 标零运行中切换页签不能丢状态：forceMount 保持挂载，非激活时用 CSS 隐藏。 */}
+          <TabsContent
+            value="zeroing"
+            forceMount
+            className="focus-visible:outline-none data-[state=inactive]:hidden"
+          >
+            <ZeroingSection />
           </TabsContent>
           <TabsContent value="display" className="focus-visible:outline-none">
             <TimeDisplaySection />

@@ -1,7 +1,7 @@
 {
   "header": {
     "title": "Controller Parameters & Calibration",
-    "description": "Read and write the parameters the firmware actually exposes: payload, mounting direction, per-joint gains and soft limits, and the firmware self-test."
+    "description": "Read and write the parameters the firmware actually exposes: payload, mounting direction, per-joint gains and soft limits, firmware self-test and joint zeroing."
   },
   "actions": {
     "read": "Read from controller",
@@ -11,6 +11,7 @@
     "payload": "Payload",
     "installation": "Mounting",
     "diagnostics": "Diagnostics",
+    "zeroing": "Zeroing",
     "gripper": "Gripper & bus",
     "activation": "Activation",
     "firmware": "Firmware update",

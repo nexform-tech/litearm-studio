@@ -81,7 +81,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           # 这些包都不在 PyPI 上: 从本仓的 submodule 装, 与 `make sdk` 完全一致。
-          pip install ./sdk/litearm-python ./sdk/litegrip-python ./sdk/litearm-tool-trajectory
+          pip install ./sdk/litearm-python ./sdk/litegrip-python ./sdk/litearm-tool-trajectory ./sdk/litearm-auto-zero
           # ⚠ PyInstaller 不只是打包工具: `packaging/tests` 里四条断言 PyInstaller
           #   hook 行为的用例要 import 它, 而 `importorskip` 在缺它时会让那四条**跳过**
           #   —— 于是 hook 的回归只有到发布构建才看得见。发布任务本来就装它, 这里跟上。
@@ -130,7 +130,7 @@ jobs:
         # needs only litearm and the daemon's test extra.
         run: |
           python -m pip install --upgrade pip
-          pip install ./sdk/litearm-python ./sdk/litearm-tool-trajectory
+          pip install ./sdk/litearm-python ./sdk/litearm-tool-trajectory ./sdk/litearm-auto-zero
           pip install -e "daemon[test]"
 
       - name: State push rate (Windows)
