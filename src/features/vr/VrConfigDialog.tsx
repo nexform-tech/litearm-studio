@@ -644,10 +644,17 @@ function VectorEditor({
   baseRef.current = base
   const [texts, setTexts] = useState<string[]>(base)
   const [error, setError] = useState<string | null>(null)
+  // 首次挂载时 state 已经是 base，同步 effect 只在桥里的值或 dirty 真的变了时才跑：
+  // 否则 async 加载出来的行在挂载 effect 落地前就被改动时（单测里 findBy* 看到 DOM
+  // 就输入），刚输入的内容和校验错误会被这次多余的同步抹掉。
+  const syncedRef = useRef({ baseKey, dirty: row.dirty })
 
   // 没有未保存改动时跟着桥的当前生效值走（保存 / 重置 / 快照刷新后回到最新值）
   useEffect(() => {
+    const previous = syncedRef.current
+    syncedRef.current = { baseKey, dirty: row.dirty }
     if (row.dirty) return
+    if (previous.baseKey === baseKey && previous.dirty === row.dirty) return
     setTexts(baseRef.current)
     setError(null)
     onValidity(row.path, null)
