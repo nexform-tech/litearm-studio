@@ -565,20 +565,146 @@ describe('useSoloState custom ready/folded pose', () => {
     expect(storedRecord()).toEqual({ version: 1, custom: true, joints: CUSTOM })
   })
 
-  it('keeps the local custom pose when the daemon is unavailable', async () => {
+  it('keeps the local custom pose cached but does not dispatch it when the daemon is unavailable', async () => {
     localStorage.setItem(
       READY_POSE_STORAGE_KEY,
       JSON.stringify({ version: 1, custom: true, joints: CUSTOM }),
     )
+    mocks.conn = conn(1)
+    mocks.armState = armWith([0])
     vi.stubGlobal('fetch', vi.fn(async () => {
       throw new TypeError('Failed to fetch')
     }))
     const { result } = await renderSolo()
     await flushAsync()
 
-    expect(result.current.readyPoseCustom).toBe(true)
+    expect(result.current.readyPoseCustom).toBe(false)
     expect(result.current.readyPoseStoredCustom).toBe(true)
     expect(storedRecord()).toEqual({ version: 1, custom: true, joints: CUSTOM })
+
+    await act(async () => {
+      result.current.homeJoints()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(mocks.movejSync).not.toHaveBeenCalled()
+    expect(mocks.toastWarning).toHaveBeenCalledWith(
+      i18n.t('solo:controlBar.readyPoseUnavailable'),
+      { id: 'solo-ready-pose-unavailable' },
+    )
+  })
+
+  it('blocks dispatch when the daemon-resolved target does not match the arm joint count', async () => {
+    mocks.conn = conn(1)
+    mocks.armState = armWith([0])
+    vi.stubGlobal('fetch', vi.fn(async () =>
+      okJson({
+        ok: true,
+        pose: { version: 1, custom: true, joints: CUSTOM },
+        resolved: { joints: CUSTOM, custom: true },
+      }),
+    ))
+    const { result } = await renderSolo()
+    await flushAsync()
+
+    await act(async () => {
+      result.current.homeJoints()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(mocks.movejSync).not.toHaveBeenCalled()
+    expect(mocks.toastWarning).toHaveBeenCalledWith(
+      i18n.t('solo:controlBar.readyPoseUnavailable'),
+      { id: 'solo-ready-pose-unavailable' },
+    )
+  })
+
+  it('clears a resolved pose on reconnect and only dispatches after the current daemon response resolves', async () => {
+    const pending: Array<(value: Response) => void> = []
+    let hold = false
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
+      if (init?.method === 'PUT') return Promise.resolve(okJson({ ok: true }))
+      if (!hold) {
+        return Promise.resolve(okJson({
+          ok: true,
+          pose: { version: 1, custom: true, joints: CUSTOM },
+          resolved: { joints: CUSTOM, custom: true },
+        }))
+      }
+      return new Promise<Response>((resolve) => pending.push(resolve))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    mocks.armState = armWith(CUSTOM)
+    const { result, rerender } = await renderSolo()
+    await flushAsync()
+    expect(result.current.readyPoseCustom).toBe(true)
+
+    // 断线重连（轴数不变）：进入新上下文后先作废旧目标，GET 延迟返回期间不得下发。
+    hold = true
+    mocks.status = 'disconnected'
+    mocks.conn = null
+    await act(async () => {
+      rerender()
+    })
+    await flushAsync()
+    mocks.status = 'connected'
+    mocks.conn = conn(7)
+    await act(async () => {
+      rerender()
+    })
+    await flushAsync()
+
+    expect(result.current.readyPoseCustom).toBe(false)
+    await act(async () => {
+      result.current.homeJoints()
+      await Promise.resolve()
+    })
+    expect(mocks.movejSync).not.toHaveBeenCalled()
+    expect(mocks.toastWarning).toHaveBeenCalledWith(
+      i18n.t('solo:controlBar.readyPoseUnavailable'),
+      { id: 'solo-ready-pose-unavailable' },
+    )
+
+    // 当前 GET 返回 resolved: null 也视为空目标，仍不得下发。
+    await act(async () => {
+      for (const resolve of pending.splice(0)) {
+        resolve(okJson({
+          ok: true,
+          pose: { version: 1, custom: true, joints: CUSTOM },
+          resolved: null,
+        }))
+      }
+      for (let i = 0; i < 8; i++) await Promise.resolve()
+    })
+    expect(result.current.readyPoseCustom).toBe(false)
+    await act(async () => {
+      result.current.homeJoints()
+      await Promise.resolve()
+    })
+    expect(mocks.movejSync).not.toHaveBeenCalled()
+
+    // 下一次连接拿到当前臂的解析结果后才恢复可执行。
+    hold = false
+    mocks.status = 'disconnected'
+    mocks.conn = null
+    await act(async () => {
+      rerender()
+    })
+    await flushAsync()
+    mocks.status = 'connected'
+    mocks.conn = conn(7)
+    await act(async () => {
+      rerender()
+    })
+    await flushAsync()
+    expect(result.current.readyPoseCustom).toBe(true)
+    await act(async () => {
+      result.current.homeJoints()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(mocks.movejSync).toHaveBeenCalledTimes(1)
+    expect(mocks.movejSync.mock.calls[0][0]).toEqual(CUSTOM)
   })
 
   it('writes saves and restores through to the daemon', async () => {
@@ -614,7 +740,13 @@ describe('useSoloState custom ready/folded pose', () => {
     const other = [0.2, 0.1, -0.3, 0.4, -0.5, 0.6, -0.7]
     let resolveGet!: (value: Response) => void
     const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
-      if (init?.method === 'PUT') return Promise.resolve(okJson({ ok: true }))
+      if (init?.method === 'PUT') {
+        return Promise.resolve(okJson({
+          ok: true,
+          pose: { version: 1, custom: true, joints: CUSTOM },
+          resolved: { joints: CUSTOM, custom: true },
+        }))
+      }
       return new Promise<Response>((resolve) => {
         resolveGet = resolve
       })
@@ -636,6 +768,61 @@ describe('useSoloState custom ready/folded pose', () => {
     })
     expect(result.current.readyPoseCustom).toBe(true)
     expect(storedRecord()).toEqual({ version: 1, custom: true, joints: CUSTOM })
+  })
+
+  it('ignores a late save reply after the arm context changes', async () => {
+    let resolvePut!: (value: Response) => void
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
+      if (init?.method === 'PUT') {
+        return new Promise<Response>((resolve) => {
+          resolvePut = resolve
+        })
+      }
+      return Promise.resolve(okJson({
+        ok: true,
+        pose: null,
+        resolved: { joints: DEFAULT_JOINTS, custom: false },
+      }))
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    mocks.armState = armWith(CUSTOM)
+    const { result, rerender } = await renderSolo()
+    await flushAsync()
+
+    let saving: Promise<string | null> = Promise.resolve(null)
+    await act(async () => {
+      saving = result.current.saveReadyPose()
+      await Promise.resolve()
+    })
+    mocks.status = 'disconnected'
+    mocks.conn = null
+    await act(async () => {
+      rerender()
+    })
+    await flushAsync()
+    mocks.status = 'connected'
+    mocks.conn = conn(7)
+    await act(async () => {
+      rerender()
+    })
+    await flushAsync()
+
+    await act(async () => {
+      resolvePut(okJson({
+        ok: true,
+        pose: { version: 1, custom: true, joints: CUSTOM },
+        resolved: { joints: CUSTOM, custom: true },
+      }))
+      expect(await saving).toBeNull()
+    })
+    expect(result.current.readyPoseCustom).toBe(false)
+
+    await act(async () => {
+      result.current.homeJoints()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(mocks.movejSync.mock.calls[0][0]).toEqual(DEFAULT_JOINTS)
   })
 
   it('localizes the save rejection and blocked-state messages in English', async () => {

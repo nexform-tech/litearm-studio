@@ -134,6 +134,9 @@ function getInitialSoloState(): SoloState {
   return { ...INITIAL_STATE, speed: readStoredSpeed() }
 }
 
+/** 还没有当前机械臂的 daemon 解析结果：homeJoints 见到空目标只提示重试，不下发。 */
+const EMPTY_READY_POSE: ResolvedReadyPose = { joints: [], custom: false }
+
 function pillProps<T extends string>(current: T, id: T) {
   return {
     active: current === id,
@@ -168,7 +171,7 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
   const [storedReadyPose, setStoredReadyPose] = useState<StoredReadyPose>(() =>
     readStoredReadyPose(),
   )
-  const [readyPose, setReadyPose] = useState<ResolvedReadyPose>({ joints: [], custom: false })
+  const [readyPose, setReadyPose] = useState<ResolvedReadyPose>(EMPTY_READY_POSE)
   const readyPoseVersionRef = useRef(0)
   const readyPoseMountedRef = useRef(true)
 
@@ -266,35 +269,32 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
 
   // 向 daemon 读权威记录与解析结果（含默认姿态与校验）；daemon 为空而本地有自定义姿态时迁移上传。
   // 连接状态/轴数/限位变化时重读，让 daemon 按当前臂重新解析。迟到的读取不得覆盖期间发生的保存/恢复。
+  // 可执行目标只来自 daemon 对当前臂的解析：换臂/重连先清空，daemon 不可用或返回 null 时保持空。
   useEffect(() => {
     readyPoseMountedRef.current = true
     const gen = ++readyPoseVersionRef.current
+    setReadyPose(EMPTY_READY_POSE)
     const local = readStoredReadyPose()
     void (async () => {
       const result = await loadReadyPoseFromDaemon()
       if (!readyPoseMountedRef.current || readyPoseVersionRef.current !== gen) return
-      if (result.status === 'unavailable') {
-        if (local.custom && local.joints) setReadyPose({ joints: local.joints, custom: true })
-        return
-      }
+      if (result.status === 'unavailable') return
       if (result.status === 'empty') {
-        if (result.resolved) setReadyPose(result.resolved)
+        setReadyPose(result.resolved ?? EMPTY_READY_POSE)
         if (local.custom) {
           const saved = await saveReadyPoseToDaemon(local)
           if (!readyPoseMountedRef.current || readyPoseVersionRef.current !== gen) return
           if (saved.ok) {
-            readyPoseVersionRef.current += 1
             setStoredReadyPose(saved.pose ?? local)
-            if (saved.resolved) setReadyPose(saved.resolved)
+            setReadyPose(saved.resolved ?? EMPTY_READY_POSE)
             writeStoredReadyPose(saved.pose ?? local)
           }
         }
         return
       }
-      readyPoseVersionRef.current += 1
       setStoredReadyPose(result.pose)
       writeStoredReadyPose(result.pose)
-      if (result.resolved) setReadyPose(result.resolved)
+      setReadyPose(result.resolved ?? EMPTY_READY_POSE)
     })()
     return () => {
       readyPoseMountedRef.current = false
@@ -1121,8 +1121,10 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
       if (!Array.isArray(measured) || measured.length === 0) {
         message = t('solo:controlBar.readyPoseNoPose')
       } else {
+        const gen = readyPoseVersionRef.current
         const next: StoredReadyPose = { custom: true, joints: measured.slice() }
         const result = await saveReadyPoseToDaemon(next)
+        if (!readyPoseMountedRef.current || readyPoseVersionRef.current !== gen) return null
         if (!result.ok) {
           message = result.reason === 'invalid'
             ? describeReadyPoseError(t, result.detail)
@@ -1134,7 +1136,7 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
           } else {
             readyPoseVersionRef.current += 1
             setStoredReadyPose(stored)
-            setReadyPose(result.resolved ?? { joints: measured.slice(), custom: true })
+            setReadyPose(result.resolved ?? EMPTY_READY_POSE)
             toast.success(t('solo:controlBar.readyPoseSaved'), { id: 'solo-ready-pose-saved' })
             return null
           }
@@ -1148,8 +1150,10 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
   /** 恢复出厂就绪姿态；写本地缓存并写穿到 daemon，不发送运动指令。
    *  成功返回 null；daemon 或本地存储失败时返回原因（同时弹 warning），不改内存状态。 */
   const restoreDefaultReadyPose = async (): Promise<string | null> => {
+    const gen = readyPoseVersionRef.current
     const next: StoredReadyPose = { custom: false, joints: null }
     const result = await saveReadyPoseToDaemon(next)
+    if (!readyPoseMountedRef.current || readyPoseVersionRef.current !== gen) return null
     if (!result.ok) {
       const message = t('solo:controlBar.readyPoseRestoreFailed')
       toast.warning(message, { id: 'solo-ready-pose-restore-failed' })
@@ -1163,7 +1167,7 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
     }
     readyPoseVersionRef.current += 1
     setStoredReadyPose(stored)
-    if (result.resolved) setReadyPose(result.resolved)
+    setReadyPose(result.resolved ?? EMPTY_READY_POSE)
     toast.success(t('solo:controlBar.readyPoseRestored'), { id: 'solo-ready-pose-restored' })
     return null
   }
@@ -1282,7 +1286,10 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
       if (!ensureJointMotionAllowed()) return
       // 就绪/折叠姿态：daemon 解析后的目标（自定义或出厂默认）。
       const target = readyPose.joints
-      if (target.length === 0) return
+      if (target.length === 0 || target.length !== jointCount) {
+        toast.warning(t('solo:controlBar.readyPoseUnavailable'), { id: 'solo-ready-pose-unavailable' })
+        return
+      }
       // 就绪姿态本身也要在滑条上保持到落地：它和滑条松手一样是 supersede 接管，
       // 不能只写一下 jointPct 就被下一帧广播盖回实测（review finding）。
       // ⚠ 这里**只**发这条运动的倍率，不写固件调速器：后者是全局且持续的上限，

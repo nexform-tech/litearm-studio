@@ -251,6 +251,7 @@
     "readyPoseInvalidCount": "无法保存就绪/折叠姿态：机械臂有 {{expected}} 个关节，但当前姿态有 {{actual}} 个角度",
     "readyPoseInvalidNonFinite": "无法保存就绪/折叠姿态：关节 {{joint}} 的角度不是有限数值",
     "readyPoseInvalidLimits": "无法保存就绪/折叠姿态：关节 {{joint}} 的角度 {{value}} rad 超出软限位 [{{min}}, {{max}}] rad",
+    "readyPoseUnavailable": "无法移动至就绪/折叠姿态：尚未从 daemon 取得当前机械臂的姿态，请稍后重试",
     "readyPoseStorageFailed": "无法保存就绪/折叠姿态：本地存储不可用或空间已满",
     "readyPoseRestoreFailed": "无法恢复默认就绪/折叠姿态：本地存储不可用或空间已满",
     "speed": "速度",
