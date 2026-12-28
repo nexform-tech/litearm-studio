@@ -31,6 +31,19 @@ const ALL_AXES = [1, 2, 3, 4, 5, 6, 7] as const
 const SEEK_SPEED_MIN = 0.02
 const SEEK_SPEED_MAX = 3.0
 const SEEK_SPEED_DEFAULT = 0.3
+export const SEEK_SPEED_KEY = 'litearm.zeroing.speed'
+
+function readSeekSpeed() {
+  try {
+    const raw = localStorage.getItem(SEEK_SPEED_KEY)
+    if (!raw || !/^\d+(?:\.\d+)?$/.test(raw)) return SEEK_SPEED_DEFAULT
+    const speed = Number(raw)
+    if (speed >= SEEK_SPEED_MIN && speed <= SEEK_SPEED_MAX) return speed
+  } catch {
+    // Storage may be unavailable.
+  }
+  return SEEK_SPEED_DEFAULT
+}
 
 function formatRad(q: number | null | undefined): string {
   if (q == null || !Number.isFinite(q)) return '—'
@@ -196,7 +209,8 @@ export function ZeroingSection() {
   const { t } = useTranslation(['common', 'zeroing'])
   const vm = useZeroing()
   const z = vm.zeroing
-  const [speed, setSpeed] = useState(SEEK_SPEED_DEFAULT)
+  const [speed, setSpeed] = useState(readSeekSpeed)
+  const speedDigits = Math.max(2, String(speed).split('.')[1]?.length ?? 0)
   const [autoAxes, setAutoAxes] = useState<number[]>([...ALL_AXES])
   const [manualAxisChoice, setManualAxisChoice] = useState<number>(1)
   const [autoConfirmOpen, setAutoConfirmOpen] = useState(false)
@@ -204,6 +218,15 @@ export function ZeroingSection() {
   const [homeConfirmOpen, setHomeConfirmOpen] = useState(false)
   const [writeConfirmOpen, setWriteConfirmOpen] = useState(false)
   const [dismissedRev, setDismissedRev] = useState<number | null>(null)
+
+  const commitSpeed = (value: number) => {
+    setSpeed(value)
+    try {
+      localStorage.setItem(SEEK_SPEED_KEY, String(value))
+    } catch {
+      // Keep the selected speed usable without storage.
+    }
+  }
 
   // 全部关节走默认 J7 → J1；部分选择也按同一顺序执行。
   const scopeAxes = useMemo(() => {
@@ -318,8 +341,8 @@ export function ZeroingSection() {
                 min={SEEK_SPEED_MIN}
                 max={SEEK_SPEED_MAX}
                 step={0.02}
-                digits={2}
-                onCommit={setSpeed}
+                digits={speedDigits}
+                onCommit={commitSpeed}
                 className="w-[8rem] font-mono text-xs"
               />
             </label>
@@ -680,6 +703,7 @@ export function ZeroingSection() {
           <DialogBody className="flex flex-col gap-1.5 text-sm text-muted-foreground">
             <p>· {t('zeroing:auto.confirmPointIrreversible')}</p>
             <p>· {t('zeroing:auto.confirmPointRelease')}</p>
+            <p className="font-medium text-foreground">{t('zeroing:auto.confirmRemoveGripper')}</p>
             <p className="mt-1 font-medium text-foreground">{t('zeroing:auto.confirmCheck')}</p>
           </DialogBody>
           <DialogFooter>
@@ -719,7 +743,7 @@ export function ZeroingSection() {
           <DialogHeader>
             <DialogTitle>{t('zeroing:home.confirmTitle')}</DialogTitle>
             <DialogDescription>
-              {t('zeroing:home.confirmBody', { speed: speed.toFixed(2) })}
+              {t('zeroing:home.confirmBody', { speed: speed.toFixed(speedDigits) })}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
