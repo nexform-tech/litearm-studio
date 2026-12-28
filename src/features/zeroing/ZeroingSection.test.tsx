@@ -55,6 +55,8 @@ vi.mock('@/lib/arm', async (importOriginal) => {
 })
 
 const { ZeroingSection } = await import('./ZeroingSection')
+const autoZeroingReminder =
+  'The arm moves through a wide range during automatic zeroing. Make sure the surrounding area is safe, the end effector has been completely removed, and the arm is near its zero position.'
 
 function renderPage(state: Partial<ZeroingState> = {}) {
   mocks.zeroing = { ...EMPTY_ZEROING_STATE, ...state }
@@ -102,7 +104,7 @@ describe('ZeroingSection', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Start auto zeroing' }))
     const dialog = screen.getByTestId('zeroing-auto-confirm')
     expect(within(dialog).getByText(/Zeroes all 7 joints/)).toBeTruthy()
-    expect(within(dialog).getByText('Make sure the gripper has been removed.')).toBeTruthy()
+    expect(within(dialog).getByText(autoZeroingReminder)).toBeTruthy()
     expect(mocks.zeroAuto).not.toHaveBeenCalled()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Start auto zeroing' }))
     expect(mocks.zeroAuto).toHaveBeenCalledWith(undefined, 0.5)
@@ -123,7 +125,7 @@ describe('ZeroingSection', () => {
     expect(screen.getByDisplayValue(expected)).toBeTruthy()
   })
 
-  it('shows the gripper reminder for one joint and cancels without starting', async () => {
+  it('shows the safety reminder for one joint and cancels without starting', async () => {
     await i18n.changeLanguage('zh')
     renderPage()
     const scope = within(screen.getByRole('group', { name: '范围' }))
@@ -132,7 +134,7 @@ describe('ZeroingSection', () => {
     }
     fireEvent.click(screen.getByRole('button', { name: '开始自动标零' }))
     const dialog = within(screen.getByTestId('zeroing-auto-confirm'))
-    expect(dialog.getByText('请确保已卸下夹爪。')).toBeTruthy()
+    expect(dialog.getByText('自动标零机械臂移动幅度较大，请确保周边环境安全，末端执行器已完全卸下，且已将机械臂移动到近零位。')).toBeTruthy()
     fireEvent.click(dialog.getByRole('button', { name: '取消' }))
     expect(mocks.zeroAuto).not.toHaveBeenCalled()
   })
@@ -155,7 +157,7 @@ describe('ZeroingSection', () => {
     fireEvent.click(start)
     const dialog = screen.getByTestId('zeroing-auto-confirm')
     expect(within(dialog).getByText(/Zeroes J5 → J2 in order/)).toBeTruthy()
-    expect(within(dialog).getByText('Make sure the gripper has been removed.')).toBeTruthy()
+    expect(within(dialog).getByText(autoZeroingReminder)).toBeTruthy()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Start auto zeroing' }))
     expect(mocks.zeroAuto).toHaveBeenCalledWith([5, 2], 0.3)
   })
