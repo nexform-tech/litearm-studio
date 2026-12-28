@@ -22,6 +22,12 @@ initTheme()
 // `disconnect()` 在 socket 尚未打开时只重置本地状态并把 `_wantSession` 置假，
 // 随后的 `socket.connect()` 只开 WebSocket，不在 onOpen 发手动 `connect` 帧。
 void armClient.disconnect()
+// 网页版标签页标题与桌面窗口标题同口径，带上 daemon 版本号。
+armClient.socket.onFrame('hello', (msg) => {
+  if (typeof msg.daemon === 'string' && msg.daemon) {
+    document.title = `LiteArm Studio ${msg.daemon}`
+  }
+})
 armClient.socket.connect()
 
 // 启动两条**与所在页面无关**的记录通道：
