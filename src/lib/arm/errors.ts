@@ -1,4 +1,5 @@
 import i18n from '@/i18n'
+import errorCatalog from '../../../daemon/src/litearm_studio_daemon/error_catalog.json'
 
 /** daemon `res` 帧里 `err` 字段的形状（计划 3.1）。 */
 export type DaemonErrorInfo = {
@@ -32,52 +33,7 @@ export type DaemonErrorInfo = {
 }
 
 /** daemon 回传的 `err.kind` → i18n key（common:errors.*）。 */
-const KIND_KEYS: Record<string, string> = {
-  NotConnectedCommandError: 'notConnected',
-  NotConnectedError: 'notConnected',
-  UnknownCommandError: 'unknownCommand',
-  MotionBusyError: 'motionBusy',
-  UpdateRequiredError: 'updateRequired',
-  UpdateInProgressError: 'updateInProgress',
-  CommandTimeoutError: 'commandTimeout',
-  TransportError: 'transportError',
-  FirmwareMismatchError: 'firmwareMismatch',
-  MotorFaultError: 'motorFault',
-  CommandRejectedError: 'commandRejected',
-  MotionTimeoutError: 'motionTimeout',
-  BadMessage: 'badMessage',
-  // 设备选择：已连着时指了另一个口，daemon 拒了这次 connect 的 `res`（不是 `conn` 帧）。
-  PortChangeWhileConnectedError: 'portChangeWhileConnected',
-  // 设备所有权冲突（issue #334）：设备正被其它操作占用或上次异常释放。
-  OwnershipConflict: 'ownershipConflict',
-  // 夹爪 (§4.3)。daemon 的类名与这里的键一一对应。
-  GripperNotConnectedError: 'gripperNotConnected',
-  GripperLinkError: 'gripperLinkError',
-  GripperFaultActiveError: 'gripperFaultActive',
-  GripperCalibrationError: 'gripperCalibration',
-  GripperEstoppedError: 'gripperEstopped',
-  GripperBusyError: 'gripperBusy',
-  // 激活（凭据/注册）。具体原因看 `err.reason`（见下面的 REASON_KEYS）。
-  ActivationError: 'activationFailed',
-  LicenseFileError: 'licenseUnreadable',
-  // 固件升级。具体原因同样看 `err.reason`（短码表在下面，与激活共用一张）。
-  UpgradeBusyError: 'upgradeBusy',
-  FirmwareUpgradeError: 'firmwareUpgradeRefused',
-  ImageError: 'firmwareImageRejected',
-  UpgradeError: 'firmwareUpgradeFailed',
-  // 笛卡尔规划与固件命令门禁（SDK 异常类名，见 sdk/litearm-python/src/litearm/errors.py）。
-  CartesianPlanError: 'cartesianPlanFailed',
-  IKError: 'ikFailed',
-  CartReplyLostError: 'cartReplyLost',
-  InvalidCommandError: 'invalidCommand',
-  CartInFlightError: 'cartInFlight',
-  ZeroGActiveError: 'zeroGActive',
-  MotionSupersededError: 'motionSuperseded',
-  UnsupportedByFirmwareError: 'unsupportedByFirmware',
-  // 示教轨迹流式回放失败（结构化字段见 DaemonErrorInfo 的 stage/sampleIndex/cause*）。
-  TrajectoryReplayError: 'trajectoryReplayFailed',
-  ZeroingError: 'zeroingFailed',
-}
+const KIND_KEYS = errorCatalog.kindKeys as Record<string, string>
 
 /**
  * `err.reason` → i18n key（激活那条路的短码，契约见 `docs/ACTIVATION.md`）。
@@ -85,72 +41,7 @@ const KIND_KEYS: Record<string, string> = {
  * ⚠ 为什么不能拿 `err.msg` 当文案：那是**本地程序**写的中文，英文界面上必须换一句话。
  * 所以判据只能是短码，不能是那句话本身。
  */
-const REASON_KEYS: Record<string, string> = {
-  // 服务这一侧
-  unconfigured: 'activationUnconfigured',
-  unreachable: 'activationUnreachable',
-  not_found: 'activationNotFound',
-  rate_limited: 'activationRateLimited',
-  maintenance: 'activationMaintenance',
-  bad_response: 'activationBadResponse',
-  // ⚠ `server` 是**兜底码**：服务端回了我们没登记的 error code 时，daemon 一律折成它
-  //   （见 `activation._service_error` 的 `known` 集合）。最容易撞上的是服务端的
-  //   `invalid_request`（它那边表单判据与本地漂了）—— 不单列的话用户只会看到
-  //   "激活失败"，看不出该改哪个框。`code_required` 是服务端预留、今天不发的码。
-  server: 'activationServerError',
-  code_required: 'activationCodeRequired',
-  // ⚠ 服务端说"这个请求本身不成立"（体积过大 / JSON 坏 / 注册信息不合规）。它与
-  //   `server` 的区别就是下一步动作：这条要改注册信息，那条只能等或找供应商。
-  invalid_request: 'activationInvalidRequest',
-  invalid_uid: 'activationInvalidUid',
-  // 这次提交本身不成立。注册信息逐项分开，是为了让操作员知道该改哪个框，
-  // 而不是收到一句笼统的"格式不对"。判据与激活网站的表单同表（`activation._CONTACT_RULES`）。
-  consent_required: 'activationConsentRequired',
-  missing_contact: 'activationMissingContact',
-  bad_name: 'activationBadName',
-  bad_phone: 'activationBadPhone',
-  bad_email: 'activationBadEmail',
-  contact_too_long: 'activationContactTooLong',
-  // 本机读到的 UID 不该非法（界面直接填设备回读的 UID）；这条给直连 WS 的客户端兜底。
-  bad_uid: 'activationInvalidUid',
-  uid_mismatch: 'licenseUidMismatch',
-  // ⚠ 这两条是 daemon 在**出网之前**停下的两种情形：读不到授权记录（凭据没法绑到本机）
-  //   与固件根本没有授权功能。前者要用户查链路，后者要用户升级固件 —— 合成一句
-  //   "激活失败"等于把两个不同的下一步动作说成同一个。
-  device_uid_unavailable: 'activationDeviceUidUnavailable',
-  firmware_unsupported: 'activationFirmwareUnsupported',
-  // 凭据文件读不出来。缺字段 / 字段不对 / 不是 JSON 归成同一句：用户能做的动作是同一个
-  // —— 换一份文件。只有"格式版本认不出"要单独说（那是要升级上位机，不是换文件）。
-  not_json: 'licenseUnreadable',
-  missing_field: 'licenseUnreadable',
-  bad_field: 'licenseUnreadable',
-  unsupported_format: 'licenseUnsupportedFormat',
-  // ---- 固件升级（`daemon/dfu/job.py` 的 REASON_*） ----
-  // ⚠ 前四条是**选文件**的时候就会撞上的：镜像判据在 `image.inspect` 里，早于任何
-  //   硬件动作 —— 操作员的下一步动作是"换一份镜像"，不是"重试"。
-  image_unreadable: 'firmwareImageUnreadable',
-  image_not_at_app_base: 'firmwareImageNotAtBase',
-  image_too_large: 'firmwareImageTooLarge',
-  image_covers_protected: 'firmwareImageCoversProtected',
-  // 开跑之前就被拒。
-  confirm_required: 'firmwareConfirmRequired',
-  engine_unavailable: 'firmwareEngineUnavailable',
-  // ---- "没有应用态会话"的两种情形（`daemon/errors.py` 的 NOT_CONNECTED_*） ----
-  // ⚠ 两条的下一步动作相反，所以不许合成一句：一种是去查线/点「连接」，另一种是
-  //   **别去点「连接」**（板子停在 bootloader 里，根本没有应用态可连，去烧录或断电）。
-  dfu_present: 'notConnectedDfu',
-  // 流水线内部的失败。
-  arm_enabled: 'firmwareArmEnabled',
-  not_connected: 'notConnected',
-  dfu_not_entered: 'firmwareDfuNotEntered',
-  dfu_device_absent: 'firmwareDfuAbsent',
-  // ⚠ 这一条要**单独说**：设备明明在 bootloader 里，只是当前用户打不开它。操作员的
-  //   下一步是加 udev 规则，而不是"重试"或"检查 USB 线"。
-  dfu_permission_denied: 'firmwareDfuPermission',
-  flash_failed: 'firmwareFlashFailed',
-  reconnect_failed: 'firmwareReconnectFailed',
-  cancelled: 'firmwareCancelled',
-}
+const REASON_KEYS = errorCatalog.reasonKeys as Record<string, string>
 
 /**
  * 固件拒绝码 → i18n key（键是 `命令码:错误码`，**两个都要**）。
@@ -162,34 +53,7 @@ const REASON_KEYS: Record<string, string> = {
  * 全集的权威文本在 SDK 的 `errors.ERR_TEXT` 里（且它刻意不在包级公开面上），这里抄的是
  * 面向操作员的那一句。没登记的码照旧落到通用文案 + 原始码（见 `formatArmError`）。
  */
-const REJECTED_KEYS: Record<string, string> = {
-  // ---- 0x10 ENABLE：固件 `ctrl_enable()` 只回这五个码（真源见 SDK `errors.ERR_TEXT`）----
-  // ERR{0x10,0x00}：固件没有这条命令 —— 版本过旧（`usb_cmd.c` 的 default 分支）。
-  '16:0': 'enableUnsupportedFirmware',
-  // ERR{0x10,0x03}：**可重试档**（反馈未齐 / CMODE 首写）。SDK 在抛出前已经自动重试
-  // 12 次（3.3 s），所以文案要让操作员先查供电/通信，而不是盲目再按一次。
-  '16:3': 'enableFeedbackNotReady',
-  // ERR{0x10,0x06}：EMERGENCY / joint_fault 锁存 —— 重发无用，须先「复位」。
-  '16:6': 'enableFaultLatched',
-  // ERR{0x10,0x07}：CMODE 补写预算耗尽 —— 重发无用，须现场排查。
-  '16:7': 'enableControlModeFailed',
-  // ERR{0x10,0x08} ENABLE：`ctrl_enable()` 的第一条判据就是"没激活"，重发无用、无旁路。
-  '16:8': 'notActivated',
-  // ERR{0x3F,0x04} ACTIVATE：固件只在**失能**时接受写授权记录（与 save_params 同语义：
-  // 写 flash 期间电机不能在无监督下保持使能）。操作员的动作是"先失能"。
-  '63:4': 'activationMustDisable',
-  // ERR{0x3F,0x02} ACTIVATE：**聚合档** —— 已存在 / MAC 不符 / 密钥非法 / 写失败全折成
-  // 这一个码。⚠ docs/ACTIVATION.md §7 明写**不许**把它说成"凭据错误"：SDK 抛之前已经
-  // 回读过 `0x2F`，只有设备确实 `state == 0` 才会走到这里。所以文案只说"没写进去"这个
-  // 事实，并把操作员推去回读状态、核对 UID —— 不替他断言凭据是假的。
-  '63:2': 'activationWriteRejected',
-  // Tuning: flash save (0x25), model commit (0x32), factory reset (0x36),
-  // model revert (0x37) all require a disabled arm (ERR{cmd,0x04}).
-  '37:4': 'mustDisableFirst',
-  '50:4': 'mustDisableFirst',
-  '54:4': 'mustDisableFirst',
-  '55:4': 'mustDisableFirst',
-}
+const REJECTED_KEYS = errorCatalog.rejectedKeys as Record<string, string>
 
 /** i18n 缺失时的内置中文兜底（不依赖 i18n 初始化）。 */
 const FALLBACK_ZH: Record<string, string> = {

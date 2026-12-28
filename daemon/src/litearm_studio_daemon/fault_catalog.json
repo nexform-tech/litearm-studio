@@ -1,0 +1,32 @@
+{
+  "driverErrorCodes": {
+    "8": { "key": "overvoltage", "severity": "critical" },
+    "9": { "key": "undervoltage", "severity": "critical" },
+    "10": { "key": "overcurrent", "severity": "critical" },
+    "11": { "key": "mosOvertemp", "severity": "critical" },
+    "12": { "key": "coilOvertemp", "severity": "critical" },
+    "13": { "key": "commsLost", "severity": "critical" },
+    "14": { "key": "overload", "severity": "critical" }
+  },
+  "armFlags": {
+    "FAULT": { "key": "fault", "severity": "critical" },
+    "WD_TRIPPED": null,
+    "FB_STALE": { "key": "fbStale", "severity": "critical" },
+    "TEMP_WARN": { "key": "tempWarn", "severity": "warning" },
+    "POS_VIOL": { "key": "posViol", "severity": "critical" },
+    "OVERSPEED": { "key": "overspeed", "severity": "critical" }
+  },
+  "firmwareReasons": {
+    "1": "feedbackStale",
+    "2": "positionLimit",
+    "3": "overspeed",
+    "4": "motorSelfProtection",
+    "5": "overTemperature",
+    "6": "followingError",
+    "7": "nonFinite"
+  },
+  "dropHoldReasons": {
+    "1": "feedbackStale",
+    "2": "motorSelfProtection"
+  }
+}

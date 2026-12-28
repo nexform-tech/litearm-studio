@@ -1,5 +1,6 @@
 import type { GripperConnInfo, GripperState, RobotState } from '@/lib/arm'
 import type { ViewportFaultMarker, ViewportFaultSeverity } from '@/components/robotModel'
+import faultCatalog from '../../../daemon/src/litearm_studio_daemon/fault_catalog.json'
 import { describeFirmwareReason, faultReasonByJoint } from './soloUtils'
 
 /** Translate function passed by callers (same shape as i18next's `t`). */
@@ -31,15 +32,12 @@ type CodeInfo = { key: string; severity: FaultSeverity }
  * the same table). `0` = disabled and `1` = enabled are healthy; `>= 0x08` are
  * latched driver faults.
  */
-export const DRIVER_ERROR_CODES: Record<number, CodeInfo> = {
-  0x08: { key: 'solo:fault.motor.overvoltage', severity: 'critical' },
-  0x09: { key: 'solo:fault.motor.undervoltage', severity: 'critical' },
-  0x0a: { key: 'solo:fault.motor.overcurrent', severity: 'critical' },
-  0x0b: { key: 'solo:fault.motor.mosOvertemp', severity: 'critical' },
-  0x0c: { key: 'solo:fault.motor.coilOvertemp', severity: 'critical' },
-  0x0d: { key: 'solo:fault.motor.commsLost', severity: 'critical' },
-  0x0e: { key: 'solo:fault.motor.overload', severity: 'critical' },
-}
+export const DRIVER_ERROR_CODES: Record<number, CodeInfo> = Object.fromEntries(
+  Object.entries(faultCatalog.driverErrorCodes).map(([code, info]) => [
+    Number(code),
+    { key: `solo:fault.motor.${info.key}`, severity: info.severity as FaultSeverity },
+  ]),
+)
 
 /**
  * Firmware controller flags (`RobotState.flagNames`) are arm-level alerts: they
@@ -47,14 +45,12 @@ export const DRIVER_ERROR_CODES: Record<number, CodeInfo> = {
  * indicator that stays lit on a healthy enabled arm, so it is deliberately not a
  * fault.
  */
-export const ARM_FLAG_CODES: Record<string, CodeInfo | null> = {
-  FAULT: { key: 'solo:fault.flags.fault', severity: 'critical' },
-  WD_TRIPPED: null,
-  FB_STALE: { key: 'solo:fault.flags.fbStale', severity: 'critical' },
-  TEMP_WARN: { key: 'solo:fault.flags.tempWarn', severity: 'warning' },
-  POS_VIOL: { key: 'solo:fault.flags.posViol', severity: 'critical' },
-  OVERSPEED: { key: 'solo:fault.flags.overspeed', severity: 'critical' },
-}
+export const ARM_FLAG_CODES: Record<string, CodeInfo | null> = Object.fromEntries(
+  Object.entries(faultCatalog.armFlags).map(([flag, info]) => [
+    flag,
+    info ? { key: `solo:fault.flags.${info.key}`, severity: info.severity as FaultSeverity } : null,
+  ]),
+)
 
 const OK_ERROR_CODES = new Set([0, 1])
 
