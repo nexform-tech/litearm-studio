@@ -1331,6 +1331,17 @@ def test_main_always_starts_its_own_instance(monkeypatch) -> None:
             cli.main(["--no-open"])
 
 
+def test_main_prints_the_host_version_on_startup(monkeypatch, capsys) -> None:
+    from litearm_studio_daemon import __main__ as cli, __version__
+
+    _Started = _serve_must_run(monkeypatch, cli)
+    monkeypatch.setattr(cli, "build_gripper_session", lambda args: None)
+
+    with pytest.raises(_Started):
+        cli.main(["--no-open"])
+    assert f"LiteArm Studio {__version__}" in capsys.readouterr().out
+
+
 # ------------------------------------------------------------ 固件升级的帧
 
 def test_ws_receives_firmware_progress_and_result_frames() -> None:
