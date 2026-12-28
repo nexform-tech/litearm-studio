@@ -110,6 +110,8 @@ describe('ZeroingSection', () => {
 
   it.each([
     ['invalid', '0.30'],
+    ['0x03', '0.30'],
+    ['0b10', '0.30'],
     ['0.01', '0.30'],
     ['3.01', '0.30'],
     ['0.02', '0.02'],
@@ -177,13 +179,15 @@ describe('ZeroingSection', () => {
     expect(mocks.zeroManualStart).toHaveBeenCalledWith(4, 0.5)
   })
 
-  it('confirms before going home', () => {
+  it.each(['0.30', '0.125'])('confirms the exact home speed of %s rad/s', (speed) => {
+    localStorage.setItem('litearm.zeroing.speed', speed)
     renderPage()
+    expect(screen.getByDisplayValue(speed)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Go home' }))
     const dialog = screen.getByTestId('zeroing-home-confirm')
-    expect(within(dialog).getByText(/move to 0 rad at 0\.30 rad\/s/)).toBeTruthy()
+    expect(dialog.textContent).toContain(`move to 0 rad at ${speed} rad/s`)
     fireEvent.click(within(dialog).getByRole('button', { name: 'Go home' }))
-    expect(mocks.zeroHome).toHaveBeenCalledWith(0.3)
+    expect(mocks.zeroHome).toHaveBeenCalledWith(Number(speed))
   })
 
   it('blocks with a visible reason when firmware is too old', () => {

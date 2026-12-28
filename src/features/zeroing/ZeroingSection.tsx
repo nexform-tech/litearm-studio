@@ -35,7 +35,9 @@ const SEEK_SPEED_KEY = 'litearm.zeroing.speed'
 
 function readSeekSpeed() {
   try {
-    const speed = Number(localStorage.getItem(SEEK_SPEED_KEY))
+    const raw = localStorage.getItem(SEEK_SPEED_KEY)
+    if (!raw || !/^\d+(?:\.\d+)?$/.test(raw)) return SEEK_SPEED_DEFAULT
+    const speed = Number(raw)
     if (speed >= SEEK_SPEED_MIN && speed <= SEEK_SPEED_MAX) return speed
   } catch {
     // Storage may be unavailable.
@@ -208,6 +210,7 @@ export function ZeroingSection() {
   const vm = useZeroing()
   const z = vm.zeroing
   const [speed, setSpeed] = useState(readSeekSpeed)
+  const speedDigits = Math.max(2, String(speed).split('.')[1]?.length ?? 0)
   const [autoAxes, setAutoAxes] = useState<number[]>([...ALL_AXES])
   const [manualAxisChoice, setManualAxisChoice] = useState<number>(1)
   const [autoConfirmOpen, setAutoConfirmOpen] = useState(false)
@@ -338,7 +341,7 @@ export function ZeroingSection() {
                 min={SEEK_SPEED_MIN}
                 max={SEEK_SPEED_MAX}
                 step={0.02}
-                digits={Number(speed.toFixed(2)) === speed ? 2 : undefined}
+                digits={speedDigits}
                 onCommit={commitSpeed}
                 className="w-[8rem] font-mono text-xs"
               />
@@ -740,7 +743,7 @@ export function ZeroingSection() {
           <DialogHeader>
             <DialogTitle>{t('zeroing:home.confirmTitle')}</DialogTitle>
             <DialogDescription>
-              {t('zeroing:home.confirmBody', { speed: speed.toFixed(2) })}
+              {t('zeroing:home.confirmBody', { speed: speed.toFixed(speedDigits) })}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
