@@ -56,7 +56,7 @@ class FakeWebSocket {
   }
 }
 
-const { ArmClient, isMotionSuperseded, jointMoveTimeoutMs } = await import('./client')
+const { ArmClient, isMotionSuperseded } = await import('./client')
 
 /** 建一个已通过 WS 握手、daemon 报 connected 的客户端。 */
 function connectedClient() {
@@ -286,14 +286,27 @@ describe('ArmClient motion mutex and notify throttle', () => {
     expect(client.motionBusy).toBe(false)
   })
 
-  it('extends the request timeout for slow long joint moves', () => {
-    // 小行程 / 高速保留默认兜底。
-    expect(jointMoveTimeoutMs([0.1, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0], 0.5)).toBe(75_000)
-    // 1% 倍率走 3 rad：3 / (0.01 × 1.75) ≈ 171s，加上余量后必须远超 75s。
-    const slow = jointMoveTimeoutMs([-3, 0, 0, 0, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0], 0.01)
-    expect(slow).toBeGreaterThan(171_000)
-    // 缺当前关节角时按保守行程估算，不低于默认值。
-    expect(jointMoveTimeoutMs([-3, 0, 0, 0, 0, 0, 0], null, 0.01)).toBeGreaterThan(75_000)
+  it('uses the generous socket fallback for slow long joint moves', async () => {
+    vi.useFakeTimers()
+    const { client } = connectedClient()
+    const move = client.movej([-3, 0, 0, 0, 0, 0, 0], 0.01)
+    const outcome = move.then(() => 'ok', (e: unknown) => e)
+    let done = false
+    void outcome.then(() => {
+      done = true
+    })
+
+    // 默认 75s 兜底不会先把慢速运动判成超时。
+    await vi.advanceTimersByTimeAsync(75_000)
+    await Promise.resolve()
+    expect(done).toBe(false)
+
+    // 15 分钟兜底到点才放弃等待。
+    await vi.advanceTimersByTimeAsync(15 * 60_000 - 75_000)
+    const err = await outcome
+    expect(err).toBeInstanceOf(Error)
+    expect((err as Error).message).toContain('900')
+    expect(client.motionBusy).toBe(false)
   })
 
   it('recognizes a daemon MotionSupersededError as superseded, not a failure', async () => {

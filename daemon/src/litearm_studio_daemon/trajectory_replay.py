@@ -88,6 +88,35 @@ TRAJECTORY_HOLD_TIMEOUT_MARGIN_S = 1.5
 TRAJECTORY_FOLLOW_HOLD_S = 1.0
 
 
+def replay_timeout_s(params: Any) -> Optional[float]:
+    """`trajectory_replay` 的传输层等待预算：记录时长 / 倍率 + 余量。
+
+    参数畸形或倍率越界时返回 ``None``，由调用方回退到通用命令超时。
+    """
+    if not isinstance(params, dict):
+        return None
+    samples = params.get("samples")
+    if (not isinstance(samples, (list, tuple)) or len(samples) < 2
+            or not isinstance(samples[0], dict)
+            or not isinstance(samples[-1], dict)):
+        return None
+    t0 = samples[0].get("t")
+    t1 = samples[-1].get("t")
+    if (isinstance(t0, bool) or not isinstance(t0, (int, float))
+            or isinstance(t1, bool) or not isinstance(t1, (int, float))
+            or not math.isfinite(t0) or not math.isfinite(t1)
+            or t1 < t0):
+        return None
+    speed = params.get("speed")
+    if speed is None:
+        speed = 1.0
+    if (isinstance(speed, bool) or not isinstance(speed, (int, float))
+            or not math.isfinite(speed)
+            or not TRAJECTORY_MIN_SPEED <= float(speed) <= TRAJECTORY_MAX_SPEED):
+        return None
+    return (float(t1) - float(t0)) / float(speed) + TRAJECTORY_TIMEOUT_HEADROOM_S
+
+
 @dataclass(frozen=True)
 class TrajectoryPlan:
     """校验后的回放输入: 工具模型 + 回放倍率。"""

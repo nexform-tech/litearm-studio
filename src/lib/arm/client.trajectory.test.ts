@@ -1,13 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FakeWebSocket } from '@/test/fakeWebSocket'
-import { REQUEST_TIMEOUT_MS } from './socket'
 import {
   normalizeTrajectoryRecordProgress,
   normalizeTrajectoryRecordResult,
   normalizeTrajectoryReplayProgress,
   normalizeTrajectoryReplayResult,
   TRAJECTORY_RECORD_TIMEOUT_MS,
-  trajectoryReplayTimeoutMs,
   type TrajectoryReplaySample,
 } from './client'
 
@@ -29,24 +27,6 @@ function samples(durationS = 10): TrajectoryReplaySample[] {
     { t: durationS, q: [0.1, 0, 0, 0, 0, 0, 0], dq: [0.01, 0, 0, 0, 0, 0, 0] },
   ]
 }
-
-describe('trajectoryReplayTimeoutMs', () => {
-  it('adds 75s headroom to the scaled recorded duration', () => {
-    expect(trajectoryReplayTimeoutMs(samples(10), 1)).toBe(85_000)
-    expect(trajectoryReplayTimeoutMs(samples(10), 0.75)).toBe(88_333)
-    expect(trajectoryReplayTimeoutMs(samples(10), 0.5)).toBe(95_000)
-  })
-
-  it('falls back to the default request timeout for empty or invalid input', () => {
-    expect(trajectoryReplayTimeoutMs([], 1)).toBe(REQUEST_TIMEOUT_MS)
-    expect(trajectoryReplayTimeoutMs(null, 1)).toBe(REQUEST_TIMEOUT_MS)
-    expect(trajectoryReplayTimeoutMs([{ t: Number.NaN }], 1)).toBe(REQUEST_TIMEOUT_MS)
-    expect(trajectoryReplayTimeoutMs([{ t: 1 }, { t: 0 }], 1)).toBe(REQUEST_TIMEOUT_MS)
-    expect(trajectoryReplayTimeoutMs(samples(10), 0)).toBe(REQUEST_TIMEOUT_MS)
-    expect(trajectoryReplayTimeoutMs(samples(10), -1)).toBe(REQUEST_TIMEOUT_MS)
-    expect(trajectoryReplayTimeoutMs(samples(10), Number.NaN)).toBe(REQUEST_TIMEOUT_MS)
-  })
-})
 
 describe('trajectory progress/result normalizers', () => {
   it('normalizes valid progress and defaults unknown phases to stream', () => {
@@ -217,7 +197,7 @@ describe('ArmClient trajectory replay commands', () => {
     expect(client.motionBusy).toBe(false)
   })
 
-  it('uses the computed timeout for long replays', async () => {
+  it('uses the generous socket fallback for replays', async () => {
     vi.useFakeTimers()
     const { client } = connectedClient()
     const inFlight = client.trajectoryReplay(samples(10), 0.5)
@@ -227,15 +207,16 @@ describe('ArmClient trajectory replay commands', () => {
       done = true
     })
 
-    // 10s / 0.5 + 75s = 95s；94.999s 时还没超时。
-    await vi.advanceTimersByTimeAsync(94_999)
+    // 默认 75s 兜底不会先把回放判成超时。
+    await vi.advanceTimersByTimeAsync(75_000)
     await Promise.resolve()
     expect(done).toBe(false)
 
-    await vi.advanceTimersByTimeAsync(1)
+    // 2 小时兜底到点才放弃等待。
+    await vi.advanceTimersByTimeAsync(2 * 60 * 60_000 - 75_000)
     const err = await outcome
     expect(err).toBeInstanceOf(Error)
-    expect((err as Error).message).toContain('95')
+    expect((err as Error).message).toContain('7200')
     expect(client.motionBusy).toBe(false)
   })
 

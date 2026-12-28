@@ -54,9 +54,8 @@ from .statemap import jsonable
 from .session import (ENERGY_DOWN_COMMANDS, READ_COMMANDS, TAKEOVER_COMMANDS,
                       Session, is_gripper_command, joint_move_timeout_s)
 from .teleop.session import TeleopError, TeleopSession
-from .trajectory_replay import (TRAJECTORY_MAX_SPEED, TRAJECTORY_MIN_SPEED,
-                                TRAJECTORY_RECORD_TIMEOUT_S,
-                                TRAJECTORY_TIMEOUT_HEADROOM_S)
+from .trajectory_replay import (TRAJECTORY_RECORD_TIMEOUT_S,
+                                replay_timeout_s)
 
 log = logging.getLogger("litearm_studio_daemon.server")
 
@@ -123,30 +122,10 @@ def command_timeout_s(method: str, params: Optional[dict] = None,
             budget = joint_move_timeout_s(
                 0.0, q, current_q, 1.0 if speed is None else speed)
             return max(COMMAND_TIMEOUT_S, budget + COMMAND_TIMEOUT_HEADROOM_S)
-    if method == "trajectory_replay" and isinstance(params, dict):
-        samples = params.get("samples")
-        speed = params.get("speed")
-        if speed is None:
-            speed = 1.0
-        duration_s: Optional[float] = None
-        if (isinstance(samples, (list, tuple)) and len(samples) >= 2
-                and isinstance(samples[0], dict)
-                and isinstance(samples[-1], dict)):
-            t0 = samples[0].get("t")
-            t1 = samples[-1].get("t")
-            if (isinstance(t0, (int, float)) and not isinstance(t0, bool)
-                    and isinstance(t1, (int, float)) and not isinstance(t1, bool)
-                    and math.isfinite(t0) and math.isfinite(t1)
-                    and t1 >= t0):
-                duration_s = float(t1) - float(t0)
-        if (duration_s is not None
-                and isinstance(speed, (int, float))
-                and not isinstance(speed, bool)
-                and math.isfinite(speed)
-                and TRAJECTORY_MIN_SPEED <= float(speed) <= TRAJECTORY_MAX_SPEED):
-            return max(COMMAND_TIMEOUT_S,
-                       duration_s / float(speed)
-                       + TRAJECTORY_TIMEOUT_HEADROOM_S)
+    if method == "trajectory_replay":
+        budget = replay_timeout_s(params)
+        if budget is not None:
+            return max(COMMAND_TIMEOUT_S, budget)
     return COMMAND_TIMEOUT_S
 
 #: 每个客户端**上行**队列的上限, 与下行队列的 256 同一条纪律 (见 `_enqueue_uplink`)。
