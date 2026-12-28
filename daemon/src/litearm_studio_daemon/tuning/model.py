@@ -23,29 +23,6 @@ JM_N = C.MODEL_JM_N
 Result = Tuple[bool, Optional[int]]
 
 
-def err_text(code: Optional[int], lang: str = "zh") -> str:
-    if code is None:
-        return "timeout / no reply" if lang == "en" else "超时/无应答"
-    zh = {
-        0x00: "固件无此命令（未实现）",
-        0x01: "载荷过短",
-        0x02: "数值非法（NaN/超限/零模型），固件已拒绝",
-        0x04: "需先失能（模型 commit/回退要求失能态）",
-        0x05: "忙（flash 正在擦写）",
-        0x07: "掩码不符（本会话漏写或写错了 body）",
-    }
-    en = {
-        0x00: "firmware has no such command (not implemented)",
-        0x01: "payload too short",
-        0x02: "invalid value (NaN / out of range / zero model), rejected by firmware",
-        0x04: "must disable first (model commit/revert requires a disabled arm)",
-        0x05: "busy (flash is being erased)",
-        0x07: "mask mismatch (a body was missing or wrong in this session)",
-    }
-    table = en if lang == "en" else zh
-    return table.get(code, f"code 0x{code:02X}")
-
-
 def _call(fn: Callable[[], Any]) -> Result:
     try:
         fn()

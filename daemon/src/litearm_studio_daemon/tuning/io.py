@@ -26,34 +26,6 @@ Result = Tuple[bool, Optional[int]]
 PROBE_MAX_ITEM = 34
 
 
-def err_text(code: Optional[int], lang: str = "zh") -> str:
-    if code is None:
-        return "timeout / no reply" if lang == "en" else "超时/无应答"
-    table_zh = {
-        0x00: "固件无此命令（未实现）",
-        0x01: "载荷过短（参数校验不通过，未执行）",
-        0x02: "数值非法（NaN/超限），固件已拒绝",
-        0x03: "未就绪/未使能（反馈未齐可重试；运动命令需先 enable）",
-        0x04: "需先 disable（先失磁再做此操作）",
-        0x05: "忙（上一条命令/IK 求解仍在执行）",
-        0x06: "锁存中，须先 reset 复位（EMERGENCY/单轴故障，重试无效）",
-        0x07: "掩码不符（本会话漏写或写错了 body）",
-    }
-    table_en = {
-        0x00: "firmware has no such command (not implemented)",
-        0x01: "payload too short (parameter check failed, not executed)",
-        0x02: "invalid value (NaN/out of range), rejected by firmware",
-        0x03: "not ready / not enabled (retry once feedback is complete; motion needs enable)",
-        0x04: "must disable first (drop torque before this operation)",
-        0x05: "busy (previous command / IK still running)",
-        0x06: "latched, reset first (EMERGENCY / axis fault; retrying does nothing)",
-        0x07: "mask mismatch (a body was missing or wrong in this session)",
-    }
-    if lang == "en":
-        return table_en.get(code, f"code 0x{code:02X}")
-    return table_zh.get(code, f"code 0x{code:02X}")
-
-
 def _call(fn: Callable[[], Any]) -> Result:
     try:
         fn()
