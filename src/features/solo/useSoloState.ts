@@ -26,6 +26,7 @@ import {
   describeArmFault,
   describeFirmwareReason,
   describeReadyPoseError,
+  describeReadyPoseTargetError,
   faultReasonByJoint,
   fitJointPct,
   fitJoints,
@@ -243,6 +244,8 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
   const jointQueueEpoch = useRef(0)
   /** 关节长按点动的重复定时器；同一时刻只允许一个方向在跑。 */
   const jointJogTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  /** 就绪姿态下发请求代号：连续点击时只让最新一次刷新完成后下发（issue #363）。 */
+  const readyPoseRequestRef = useRef(0)
   /** 在途的 enterZeroGravity 请求；并发调用复用同一个 promise，避免重复发 zero_g_start。 */
   const zeroGEnterInFlightRef = useRef<Promise<boolean> | null>(null)
   /** 在途的 exitZeroGravity 请求；并发调用复用同一个 promise，避免重复发 zero_g_stop。 */
@@ -278,6 +281,13 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
     () => resolveReadyPose(storedReadyPose, jointCount, jointLimits),
     [storedReadyPose, jointCount, jointLimits],
   )
+
+  // 下发就绪姿态前会异步重读软限位（issue #363）；读回期间连接身份、轴数或
+  // 实机/仿真模式变了，旧的解析结果就不能再下发。
+  const armContextRef = useRef({ connected, conn, jointCount, real: s.real })
+  useEffect(() => {
+    armContextRef.current = { connected, conn, jointCount, real: s.real }
+  }, [connected, conn, jointCount, s.real])
 
   useEffect(() => {
     if (!connected) {
@@ -1270,18 +1280,64 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
     readyPoseSaveBlockedReason,
     saveReadyPose,
     restoreDefaultReadyPose,
-    homeJoints: () => {
+    homeJoints: async () => {
       // 未连接 / 仿真 / 零重力 / 未使能时不要把滑条先拨到目标再静默不动 —— 那会让
       // 操作员以为姿态已经变了。先给提示，再决定要不要下发。
       if (!ensureJointMotionAllowed()) return
-      // 就绪/折叠姿态：自定义姿态（校验通过时）或出厂默认 HOME_JOINTS（按轴数裁剪/补齐）。
-      const target = readyPose.joints
+      // 别的客户端可能改过软限位，挂载时读回的那份已经过期（issue #363）：下发前
+      // 重新读回当前软限位，再用新限位重新解析/校验就绪姿态。读不到或期间连接/
+      // 轴数/实机模式变了就拦下这次下发，不拿旧目标去冒越限的险。
+      const request = ++readyPoseRequestRef.current
+      const context = armContextRef.current
+      const seqAtCall = jointDispatchSeq.current
+      let raw: unknown
+      try {
+        raw = await armClient.getJointParams()
+      } catch (err) {
+        if (!readyPoseMountedRef.current || request !== readyPoseRequestRef.current) return
+        console.warn('get_joint_params failed; blocking ready-pose move', err)
+        toast.warning(t('solo:controlBar.readyPoseLimitRefreshFailed'), {
+          id: 'solo-ready-pose-limits-refresh-failed',
+        })
+        return
+      }
+      const latest = armContextRef.current
+      if (
+        !readyPoseMountedRef.current ||
+        request !== readyPoseRequestRef.current ||
+        jointDispatchSeq.current !== seqAtCall ||
+        latest.connected !== context.connected ||
+        latest.conn !== context.conn ||
+        latest.jointCount !== context.jointCount ||
+        latest.real !== context.real
+      ) return
+      const fresh = normalizeLimits(raw)
+      if (!fresh || fresh.length < context.jointCount) {
+        toast.warning(t('solo:controlBar.readyPoseLimitRefreshFailed'), {
+          id: 'solo-ready-pose-limits-refresh-failed',
+        })
+        return
+      }
+      setJointLimits(fresh)
+      // 就绪/折叠姿态：按最新软限位重新解析（自定义越限时回退出厂默认）。
+      const resolved = resolveReadyPose(storedReadyPose, context.jointCount, fresh)
+      const checked = validateReadyPose(resolved.joints, context.jointCount, fresh)
+      if (!checked.ok) {
+        toast.warning(describeReadyPoseTargetError(t, checked), {
+          id: 'solo-ready-pose-target-invalid',
+        })
+        return
+      }
+      const target = checked.joints
       // 就绪姿态本身也要在滑条上保持到落地：它和滑条松手一样是 supersede 接管，
       // 不能只写一下 jointPct 就被下一帧广播盖回实测（review finding）。
       // ⚠ 这里**只**发这条运动的倍率，不写固件调速器：后者是全局且持续的上限，
       // 回零/就绪姿态顺手写它会让之后的滑条被一个看不见的上限夹住（issue #236）。
       dispatchJointTarget(
-        target.map((rad, i) => toPct(rad, i)),
+        target.map((rad, i) => {
+          const lim = fresh[i] ?? JOINT_LIMITS[i] ?? { min: -Math.PI, max: Math.PI }
+          return Math.min(100, Math.max(0, ((rad - lim.min) / (lim.max - lim.min)) * 100))
+        }),
         () => armClient.movejSync(target, s.speed / 100, { supersede: true }),
         'solo:controlBar.readyPose',
       )

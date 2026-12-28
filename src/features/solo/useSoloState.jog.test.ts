@@ -515,7 +515,9 @@ describe('useSoloState cartesian jog', () => {
     mocks.armState = enabledArm({ state: 'zero_gravity' })
     const { result } = await renderSolo()
 
-    act(() => result.current.homeJoints())
+    await act(async () => {
+      await result.current.homeJoints()
+    })
     await settle()
     expect(mocks.movejSync).not.toHaveBeenCalled()
     expect(mocks.toastWarning).toHaveBeenCalledWith(
@@ -914,7 +916,9 @@ describe('useSoloState joint dispatch', () => {
 
     // 排队期间点 Ready Pose：显式命令是最新目标，排队的滑条目标必须作废，
     // 否则第一条落地后泵会把它发出去，覆盖掉 Ready Pose（PR #283 review）。
-    act(() => result.current.homeJoints())
+    await act(async () => {
+      await result.current.homeJoints()
+    })
     expect(mocks.movejSync).toHaveBeenCalledTimes(1)
     expect(mocks.movejSync.mock.calls[0][0]).toEqual([0, 0.5, 0, -1, 0, 0.6, 0])
     expectJointPct(result, [50, 75, 50, 0, 50, 80, 50])
@@ -998,7 +1002,9 @@ describe('useSoloState joint dispatch', () => {
     const move = deferred<unknown>()
     mocks.movejSync.mockReset().mockReturnValue(move.promise)
 
-    act(() => result.current.homeJoints())
+    await act(async () => {
+      await result.current.homeJoints()
+    })
 
     const [target] = mocks.movejSync.mock.calls[0]
     expect(target).toEqual([0, 0.5, 0, -1, 0, 0.6, 0])
@@ -1086,7 +1092,9 @@ describe('useSoloState joint dispatch', () => {
     mocks.movejSync.mockReturnValueOnce(move.promise)
     expect(result.current.motionActive).toBe(false)
 
-    act(() => result.current.homeJoints())
+    await act(async () => {
+      await result.current.homeJoints()
+    })
     // 广播还是 ready、client motionBusy 也未置位：在途关节目标本身就算有运动。
     expect(result.current.motionActive).toBe(true)
 
