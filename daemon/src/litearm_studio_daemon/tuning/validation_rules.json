@@ -1,0 +1,16 @@
+{
+  "modelValues": [0, 1, 2],
+  "relations": {
+    "limits": {
+      "leftKey": "q_min",
+      "rightKey": "q_max",
+      "strict": true,
+      "containsCurrentQ": true
+    },
+    "motion": {
+      "leftKey": "speed_limit",
+      "rightKey": "vel_max",
+      "strict": false
+    }
+  }
+}

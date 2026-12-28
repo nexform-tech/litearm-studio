@@ -4,6 +4,8 @@ import type {
   TuningGlobalParam,
   TuningJointParam,
   TuningMotionParam,
+  TuningRelationRule,
+  TuningValidationRules,
 } from '@/lib/arm'
 
 export type ValidationError =
@@ -47,13 +49,14 @@ export function validateValue(
     integer?: boolean
     choices?: number[] | null
     model?: boolean
+    modelValues?: readonly number[]
   },
 ): { value: number; error: null } | { value: null; error: ValidationError } {
   const parsed = parseNumber(raw)
   if ('error' in parsed) return { value: null, error: { kind: parsed.error } }
   const v = f32(parsed.value)
   if (spec.model) {
-    if (v === 0 || v === 1 || v === 2) return { value: parsed.value, error: null }
+    if (spec.modelValues?.some((m) => f32(m) === v)) return { value: parsed.value, error: null }
     return { value: null, error: { kind: 'model', value: v } }
   }
   if (spec.choices && spec.choices.length > 0) {
@@ -70,18 +73,13 @@ export function validateValue(
 }
 
 export function effectiveJointHi(
-  catalog: TuningCatalog,
   param: TuningJointParam,
   jointIdx: number,
 ): number {
-  let hi = param.hi
   if (param.hiByJoint && jointIdx >= 0 && jointIdx < param.hiByJoint.length) {
-    hi = param.hiByJoint[jointIdx]
+    return param.hiByJoint[jointIdx]
   }
-  if (param.key === 'tau_max' && jointIdx >= 0 && jointIdx < catalog.tauHardMax.length) {
-    hi = Math.min(hi, catalog.tauHardMax[jointIdx])
-  }
-  return hi
+  return param.hi
 }
 
 export function effectiveMotionHi(
@@ -95,14 +93,13 @@ export function effectiveMotionHi(
 }
 
 export function validateJointCell(
-  catalog: TuningCatalog,
   param: TuningJointParam,
   jointIdx: number,
   raw: string,
 ): { value: number; error: null } | { value: null; error: ValidationError } {
   return validateValue(raw, {
     lo: param.lo,
-    hi: effectiveJointHi(catalog, param, jointIdx),
+    hi: effectiveJointHi(param, jointIdx),
     integer: param.integer,
   })
 }
@@ -121,13 +118,48 @@ export function validateMotionCell(
 export function validateGlobalCell(
   param: TuningGlobalParam,
   raw: string,
+  rules: TuningValidationRules,
 ): { value: number; error: null } | { value: null; error: ValidationError } {
   return validateValue(raw, {
     lo: param.lo,
     hi: param.hi,
     choices: param.choices,
     model: param.model,
+    modelValues: rules.modelValues,
   })
+}
+
+function relationViolated(rule: TuningRelationRule, left: number, right: number): boolean {
+  return rule.strict ? left >= right : left > right
+}
+
+export function checkLimitsRelation(
+  rule: TuningRelationRule,
+  qmin: number,
+  qmax: number,
+): ValidationError | null {
+  if (!relationViolated(rule, qmin, qmax)) return null
+  return { kind: 'limitsRelation', qmin, qmax }
+}
+
+export function checkLimitsExcludeQ(
+  rule: TuningRelationRule,
+  qmin: number,
+  qmax: number,
+  q: number,
+): ValidationError | null {
+  if (!rule.containsCurrentQ) return null
+  if (q >= qmin && q <= qmax) return null
+  return { kind: 'limitsExcludeQ', q, qmin, qmax }
+}
+
+export function checkMotionRelation(
+  rule: TuningRelationRule,
+  speed: number,
+  vel: number,
+): ValidationError | null {
+  if (!relationViolated(rule, speed, vel)) return null
+  return { kind: 'motionRelation', speed, vel }
 }
 
 export function sameF32(a: number, b: number): boolean {

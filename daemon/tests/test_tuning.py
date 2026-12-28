@@ -63,6 +63,11 @@ def test_catalog_is_bilingual_and_matches_reference_rows():
     assert C.GLOBAL_BY_KEY["watchdog_timeout_s"]["safety"] is True
     assert C.GLOBAL_BY_KEY["status_rate_hz"]["choices"] == [100.0, 300.0]
     assert C.JOINT_BY_KEY["temp_warning_cycles"]["integer"] is True
+    assert wire["validation"]["modelValues"] == [0, 1, 2]
+    assert wire["validation"]["relations"]["limits"]["leftKey"] == "q_min"
+    assert wire["validation"]["relations"]["motion"]["rightKey"] == "vel_max"
+    tau_wire = next(p for p in wire["joints"] if p["key"] == "tau_max")
+    assert tau_wire["hiByJoint"] == list(C.TAU_HARD_MAX)
 
 
 def test_validation_covers_caps_relations_nan_inf_and_choices():

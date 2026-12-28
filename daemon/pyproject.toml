@@ -94,6 +94,7 @@ litearm_studio_daemon = [
     "py.typed",
     "gripper/factory_calibration.json",
     "tuning/catalog_data.json",
+    "tuning/validation_rules.json",
     "teleop/VENDORED.md",
 ]
 "litearm_studio_daemon.teleop.litegrip" = [
