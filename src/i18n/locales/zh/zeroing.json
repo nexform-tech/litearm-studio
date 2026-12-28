@@ -33,6 +33,7 @@
     "confirmTitle": "开始自动标零？",
     "confirmPointIrreversible": "写入后不可撤销",
     "confirmPointRelease": "每次写入时整臂会失能约 2 秒，可能下坠",
+    "confirmRemoveGripper": "请确保已卸下夹爪。",
     "confirmCheck": "请确认机械臂已固定、工作范围内无障碍物，并托住机械臂。",
     "confirmAll": "将按 J7 → J1 依次标零全部 7 个关节。每个关节会顶向两侧限位，然后写入新零点。",
     "confirmSingle": "将标零 J{{axis}}：顶向两侧限位后写入新零点。",

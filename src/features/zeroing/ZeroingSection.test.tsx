@@ -83,10 +83,11 @@ describe('ZeroingSection', () => {
 
   afterEach(() => {
     cleanup()
+    localStorage.removeItem('litearm.zeroing.speed')
   })
 
   it('shows the ready view and confirms before auto zeroing', () => {
-    renderPage()
+    const page = renderPage()
     expect(screen.getByText('Fix the arm and clear the workspace before you start.')).toBeTruthy()
     expect(screen.getByText('Auto zeroing')).toBeTruthy()
     expect(screen.getByText('Manual zeroing')).toBeTruthy()
@@ -94,13 +95,44 @@ describe('ZeroingSection', () => {
     const speed = screen.getByLabelText('Speed (rad/s)')
     fireEvent.change(speed, { target: { value: '0.5' } })
     fireEvent.blur(speed)
+    page.unmount()
+    renderPage()
+    expect(screen.getByDisplayValue('0.50')).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: 'Start auto zeroing' }))
     const dialog = screen.getByTestId('zeroing-auto-confirm')
     expect(within(dialog).getByText(/Zeroes all 7 joints/)).toBeTruthy()
+    expect(within(dialog).getByText('Make sure the gripper has been removed.')).toBeTruthy()
     expect(mocks.zeroAuto).not.toHaveBeenCalled()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Start auto zeroing' }))
     expect(mocks.zeroAuto).toHaveBeenCalledWith(undefined, 0.5)
+  })
+
+  it.each([
+    ['invalid', '0.30'],
+    ['0.01', '0.30'],
+    ['3.01', '0.30'],
+    ['0.02', '0.02'],
+    ['3', '3.00'],
+    ['0.125', '0.125'],
+  ])('displays stored speed %s as %s', (value, expected) => {
+    localStorage.setItem('litearm.zeroing.speed', value)
+    renderPage()
+    expect(screen.getByDisplayValue(expected)).toBeTruthy()
+  })
+
+  it('shows the gripper reminder for one joint and cancels without starting', async () => {
+    await i18n.changeLanguage('zh')
+    renderPage()
+    const scope = within(screen.getByRole('group', { name: '范围' }))
+    for (const axis of [2, 3, 4, 5, 6, 7]) {
+      fireEvent.click(scope.getByRole('button', { name: `J${axis}` }))
+    }
+    fireEvent.click(screen.getByRole('button', { name: '开始自动标零' }))
+    const dialog = within(screen.getByTestId('zeroing-auto-confirm'))
+    expect(dialog.getByText('请确保已卸下夹爪。')).toBeTruthy()
+    fireEvent.click(dialog.getByRole('button', { name: '取消' }))
+    expect(mocks.zeroAuto).not.toHaveBeenCalled()
   })
 
   it('multi-selects auto zeroing joints and rejects an empty selection', () => {
@@ -121,6 +153,7 @@ describe('ZeroingSection', () => {
     fireEvent.click(start)
     const dialog = screen.getByTestId('zeroing-auto-confirm')
     expect(within(dialog).getByText(/Zeroes J5 → J2 in order/)).toBeTruthy()
+    expect(within(dialog).getByText('Make sure the gripper has been removed.')).toBeTruthy()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Start auto zeroing' }))
     expect(mocks.zeroAuto).toHaveBeenCalledWith([5, 2], 0.3)
   })
