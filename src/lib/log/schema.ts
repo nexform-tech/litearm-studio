@@ -12,20 +12,17 @@
  * 一条形状不全的记录也必须能显示出来, 因为"显示不出来"正是最需要日志的那一刻。
  */
 
+import logRules from '../../../daemon/src/litearm_studio_daemon/obs/log_rules.json'
+
 /** OTLP 的六档严重性。名字取 OTLP (`WARN`), 不取 Python 的 `WARNING` 或 JS 的 `warning`。 */
 export type Severity = 'TRACE' | 'DEBUG' | 'INFO' | 'WARN' | 'ERROR' | 'FATAL'
 
-export const SEVERITIES: Severity[] = ['TRACE', 'DEBUG', 'INFO', 'WARN', 'ERROR', 'FATAL']
+export const SEVERITIES = logRules.severities as Severity[]
 
 /** OTLP 给每一档定的数字 —— 排序与过滤只认它。 */
-export const SEVERITY_NUMBERS: Record<Severity, number> = {
-  TRACE: 1,
-  DEBUG: 5,
-  INFO: 9,
-  WARN: 13,
-  ERROR: 17,
-  FATAL: 21,
-}
+export const SEVERITY_NUMBERS = logRules.severityNumbers as Record<Severity, number>
+
+const SEVERITY_ALIASES = logRules.severityAliases as Record<string, Severity>
 
 /** 事件分组 —— 页面用它做一级筛选, `event` 仍是精确身份。 */
 export type LogKind = 'session' | 'command' | 'gripper' | 'teleop' | 'firmware' | 'system' | 'sample'
@@ -63,9 +60,7 @@ export type LogEntry = LogRecord & {
   id?: number
 }
 
-const KIND_SET = new Set<string>([
-  'session', 'command', 'gripper', 'teleop', 'firmware', 'system', 'sample',
-])
+const KIND_SET = new Set<string>(logRules.kinds)
 
 /**
  * 任何严重性拼写 → 六档之一。
@@ -76,12 +71,7 @@ const KIND_SET = new Set<string>([
 export function normalizeSeverity(value: unknown, fallback: Severity = 'INFO'): Severity {
   if (typeof value === 'string') {
     const upper = value.trim().toUpperCase()
-    if ((SEVERITIES as string[]).includes(upper)) return upper as Severity
-    if (upper === 'WARNING') return 'WARN'
-    if (upper === 'ERR') return 'ERROR'
-    if (upper === 'CRITICAL') return 'FATAL'
-    if (upper === 'NOTICE') return 'INFO'
-    return fallback
+    return SEVERITY_ALIASES[upper] ?? fallback
   }
   if (typeof value === 'number') {
     const bucket = SEVERITIES.find((s) => SEVERITY_NUMBERS[s] === nearestBucket(value))

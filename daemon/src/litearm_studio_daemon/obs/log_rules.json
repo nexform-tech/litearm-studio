@@ -1,0 +1,24 @@
+{
+  "severities": ["TRACE", "DEBUG", "INFO", "WARN", "ERROR", "FATAL"],
+  "severityNumbers": {
+    "TRACE": 1,
+    "DEBUG": 5,
+    "INFO": 9,
+    "WARN": 13,
+    "ERROR": 17,
+    "FATAL": 21
+  },
+  "severityAliases": {
+    "TRACE": "TRACE",
+    "DEBUG": "DEBUG",
+    "INFO": "INFO",
+    "NOTICE": "INFO",
+    "WARN": "WARN",
+    "WARNING": "WARN",
+    "ERROR": "ERROR",
+    "ERR": "ERROR",
+    "CRITICAL": "FATAL",
+    "FATAL": "FATAL"
+  },
+  "kinds": ["session", "command", "gripper", "teleop", "firmware", "system", "sample"]
+}

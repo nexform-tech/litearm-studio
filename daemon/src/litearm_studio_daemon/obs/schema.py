@@ -30,7 +30,17 @@ contract (``REFACTOR_PLAN`` §3.1) and are not affected by this one.
 """
 from __future__ import annotations
 
+import json
+from importlib import resources
 from typing import Any, Dict, Final, Mapping, Tuple
+
+
+def _rules() -> Dict[str, Any]:
+    raw = resources.files(__package__).joinpath("log_rules.json").read_text("utf-8")
+    return json.loads(raw)
+
+
+_RULES: Dict[str, Any] = _rules()
 
 #: ``service.name`` — the OTLP resource attribute. One value per process.
 SERVICE_NAME: Final[str] = "litearm-studio-daemon"
@@ -40,36 +50,18 @@ SERVICE_NAME: Final[str] = "litearm-studio-daemon"
 #: OTLP's six severity buckets, most severe last. The *names* are OTLP's
 #: (`WARN`, not Python's `WARNING` and not JavaScript's `warning`), so a record
 #: carries one spelling whichever side produced it.
-SEVERITY_NAMES: Final[Tuple[str, ...]] = ("TRACE", "DEBUG", "INFO", "WARN", "ERROR", "FATAL")
+SEVERITY_NAMES: Final[Tuple[str, ...]] = tuple(_RULES["severities"])
 
 #: OTLP assigns each bucket a number; consumers sort and filter on this rather
 #: than parsing the text. Each bucket actually spans four values (INFO is 9-12),
 #: and the canonical value for "unqualified INFO" is the bucket's base.
-SEVERITY_NUMBERS: Final[Mapping[str, int]] = {
-    "TRACE": 1,
-    "DEBUG": 5,
-    "INFO": 9,
-    "WARN": 13,
-    "ERROR": 17,
-    "FATAL": 21,
-}
+SEVERITY_NUMBERS: Final[Mapping[str, int]] = dict(_RULES["severityNumbers"])
 
 #: Spellings that mean the same bucket. Python's `logging` says `WARNING`, the
 #: frontend's own normaliser has to cope with `warning` and `warn`, and OTLP says
 #: `WARN`; normalising here is what lets the frontend treat a daemon record and a
 #: browser-side record identically.
-SEVERITY_ALIASES: Final[Mapping[str, str]] = {
-    "TRACE": "TRACE",
-    "DEBUG": "DEBUG",
-    "INFO": "INFO",
-    "NOTICE": "INFO",
-    "WARN": "WARN",
-    "WARNING": "WARN",
-    "ERROR": "ERROR",
-    "ERR": "ERROR",
-    "CRITICAL": "FATAL",
-    "FATAL": "FATAL",
-}
+SEVERITY_ALIASES: Final[Mapping[str, str]] = dict(_RULES["severityAliases"])
 
 #: Python ``logging`` level → schema severity. The one mapping the daemon needs,
 #: because the file handler is a stdlib handler.
@@ -160,10 +152,7 @@ KIND_SYSTEM: Final[str] = "system"
 #: 也走同一条保留/查询/导出通道, 而不是再养第二套数据模型 (issue #79 第 5 点)。
 KIND_SAMPLE: Final[str] = "sample"
 
-KINDS: Final[Tuple[str, ...]] = (
-    KIND_SESSION, KIND_COMMAND, KIND_GRIPPER, KIND_TELEOP, KIND_FIRMWARE,
-    KIND_SYSTEM, KIND_SAMPLE,
-)
+KINDS: Final[Tuple[str, ...]] = tuple(_RULES["kinds"])
 
 #: Every event the daemon can emit, as (name, kind, default severity, summary).
 #:

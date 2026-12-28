@@ -95,6 +95,9 @@ litearm_studio_daemon = [
     "gripper/factory_calibration.json",
     "tuning/catalog_data.json",
     "tuning/validation_rules.json",
+    "obs/log_rules.json",
+    "fault_catalog.json",
+    "error_catalog.json",
     "teleop/VENDORED.md",
 ]
 "litearm_studio_daemon.teleop.litegrip" = [
