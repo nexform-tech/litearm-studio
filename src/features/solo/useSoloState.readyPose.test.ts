@@ -571,6 +571,60 @@ describe('useSoloState custom ready/folded pose', () => {
     expect(storedRecord()).toEqual({ version: 1, custom: true, joints: CUSTOM })
   })
 
+  it('blocks the default ready pose when current soft limits exclude it (#362)', async () => {
+    // J2 当前软限位收窄到 ±0.2 rad：出厂默认的 J2 = 0.5 rad 不可执行。
+    const narrow = LIMITS.map((limit, index) =>
+      index === 1 ? { ...limit, q_min: -0.2, q_max: 0.2 } : limit,
+    )
+    mocks.getJointParams.mockResolvedValue(narrow)
+    const { result } = await renderSolo()
+    await flushAsync()
+
+    await act(async () => {
+      result.current.homeJoints()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(mocks.movejSync).not.toHaveBeenCalled()
+    expect(mocks.toastWarning).toHaveBeenCalledWith(
+      expect.stringContaining('2'),
+      expect.objectContaining({ id: 'solo-ready-pose-target-invalid' }),
+    )
+    const [message] = mocks.toastWarning.mock.calls[0]
+    expect(message).toContain('0.500')
+    expect(message).toContain('-0.200')
+    expect(message).toContain('0.200')
+  })
+
+  it('blocks an invalid custom pose whose default fallback also violates limits (#362)', async () => {
+    const narrow = LIMITS.map((limit, index) =>
+      index === 1 ? { ...limit, q_min: -0.2, q_max: 0.2 } : limit,
+    )
+    mocks.getJointParams.mockResolvedValue(narrow)
+    const outside = [...CUSTOM]
+    outside[0] = 2
+    localStorage.setItem(
+      READY_POSE_STORAGE_KEY,
+      JSON.stringify({ version: 1, custom: true, joints: outside }),
+    )
+    const { result } = await renderSolo()
+    await flushAsync()
+
+    await act(async () => {
+      result.current.homeJoints()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(mocks.movejSync).not.toHaveBeenCalled()
+    expect(mocks.toastWarning).toHaveBeenCalledWith(
+      expect.stringContaining('-0.200'),
+      expect.objectContaining({ id: 'solo-ready-pose-target-invalid' }),
+    )
+    expect(result.current.readyPoseStoredCustom).toBe(true)
+  })
+
   it('localizes the save rejection and blocked-state messages in English', async () => {
     await i18n.changeLanguage('en')
     mocks.armState = armWith(CUSTOM.slice(0, 6))

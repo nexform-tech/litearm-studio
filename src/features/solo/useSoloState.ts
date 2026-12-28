@@ -26,6 +26,7 @@ import {
   describeArmFault,
   describeFirmwareReason,
   describeReadyPoseError,
+  describeReadyPoseTargetError,
   faultReasonByJoint,
   fitJointPct,
   fitJoints,
@@ -1275,7 +1276,15 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
       // 操作员以为姿态已经变了。先给提示，再决定要不要下发。
       if (!ensureJointMotionAllowed()) return
       // 就绪/折叠姿态：自定义姿态（校验通过时）或出厂默认 HOME_JOINTS（按轴数裁剪/补齐）。
+      // 连出厂默认都越出当前软限位时没有可执行目标：拦下下发并把越限轴与范围告诉
+      // 操作员，不能悄悄裁剪成另一个姿态（issue #362）。
       const target = readyPose.joints
+      if (!target) {
+        toast.warning(describeReadyPoseTargetError(t, readyPose.failure), {
+          id: 'solo-ready-pose-target-invalid',
+        })
+        return
+      }
       // 就绪姿态本身也要在滑条上保持到落地：它和滑条松手一样是 supersede 接管，
       // 不能只写一下 jointPct 就被下一帧广播盖回实测（review finding）。
       // ⚠ 这里**只**发这条运动的倍率，不写固件调速器：后者是全局且持续的上限，
