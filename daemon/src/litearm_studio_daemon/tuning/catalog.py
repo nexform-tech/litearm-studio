@@ -5,8 +5,9 @@ The table mirrors the firmware clamps (``litearm-stm32`` ``params.c`` /
 inline validation and daemon-side validation cannot diverge.
 
 Data lives in ``catalog_data.json`` (generated from ``litearm-tool-stm32``
-8c95e95, zh + en metadata).  This module adds the motion-limit catalog and the
-pure validation / normalization functions.
+8c95e95, zh + en metadata) and ``validation_rules.json`` (model values and
+relation rules shared with the UI).  This module adds the motion-limit catalog
+and the pure validation / normalization functions.
 """
 from __future__ import annotations
 
@@ -24,7 +25,18 @@ def _data() -> Dict[str, Any]:
     return json.loads(raw)
 
 
+@lru_cache(maxsize=1)
+def _validation_rules() -> Dict[str, Any]:
+    raw = resources.files(__package__).joinpath("validation_rules.json").read_text("utf-8")
+    return json.loads(raw)
+
+
 DATA: Dict[str, Any] = _data()
+VALIDATION_RULES: Dict[str, Any] = _validation_rules()
+MODEL_VALUES: Tuple[float, ...] = tuple(
+    float(v) for v in VALIDATION_RULES["modelValues"])
+LIMITS_RULE: Dict[str, Any] = dict(VALIDATION_RULES["relations"]["limits"])
+MOTION_RULE: Dict[str, Any] = dict(VALIDATION_RULES["relations"]["motion"])
 
 NUM_JOINTS: int = int(DATA["numJoints"])
 FF_ALL_MASK: int = int(DATA["ffAllMask"])
@@ -99,18 +111,37 @@ SCALAR_KEYS = {
 ARRAY_KEYS: set[str] = set()
 
 
+def _wire_joint(jp: Dict[str, Any]) -> Dict[str, Any]:
+    """Per-joint catalog entry with the effective upper caps baked in.
+
+    ``tau_max`` is also capped by :data:`TAU_HARD_MAX`; emitting that cap as
+    ``hiByJoint`` lets the UI use the same rule as :func:`check_joint` without
+    knowing the parameter by name.
+    """
+    out = dict(jp)
+    if jp["key"] == "tau_max":
+        base = jp.get("hiByJoint")
+        out["hiByJoint"] = [
+            min(float(base[i]) if base and i < len(base) else float(jp["hi"]),
+                float(TAU_HARD_MAX[i]))
+            for i in range(len(TAU_HARD_MAX))
+        ]
+    return out
+
+
 def catalog_wire() -> Dict[str, Any]:
-    """The payload served to the UI: the bilingual parameter catalog."""
+    """The payload served to the UI: the bilingual parameter catalog + rules."""
     return {
         "numJoints": NUM_JOINTS,
         "ffAllMask": FF_ALL_MASK,
         "ffBits": FF_BITS,
         "tauHardMax": list(TAU_HARD_MAX),
         "speedHwMax": list(SPEED_HW_MAX),
-        "joints": JOINT_PARAMS,
+        "joints": [_wire_joint(p) for p in JOINT_PARAMS],
         "globals": GLOBAL_PARAMS,
         "motion": MOTION_PARAMS,
         "model": MODEL,
+        "validation": VALIDATION_RULES,
     }
 
 
@@ -166,7 +197,7 @@ def check_value(lo: float, hi: float, v: Any, *, model: bool = False,
         return {"code": "not_finite", "label": label, "value": raw}
     f = f32(raw)
     if model:
-        if f in (0.0, 1.0, 2.0):
+        if f in tuple(f32(v) for v in MODEL_VALUES):
             return None
         return {"code": "model", "label": label, "value": f}
     if choices:
@@ -194,9 +225,15 @@ def check_joint(jp: Dict[str, Any], v: Any, joint_idx: int = 0) -> Optional[Dict
                        label=label)
 
 
+def _relation_violated(rule: Dict[str, Any], left: float, right: float) -> bool:
+    return left >= right if rule.get("strict") else left > right
+
+
 def check_joint_limits_relation(joint: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    qmin, qmax = joint.get("q_min"), joint.get("q_max")
-    if qmin is not None and qmax is not None and float(qmin) >= float(qmax):
+    qmin = joint.get(LIMITS_RULE["leftKey"])
+    qmax = joint.get(LIMITS_RULE["rightKey"])
+    if (qmin is not None and qmax is not None
+            and _relation_violated(LIMITS_RULE, float(qmin), float(qmax))):
         return {"code": "limits_relation", "qmin": float(qmin), "qmax": float(qmax)}
     return None
 
@@ -218,9 +255,10 @@ def check_motion(joint_idx: int, values: Dict[str, Any]) -> Optional[Dict[str, A
         if err:
             return err
         parsed[key] = float(values[key])
-    if parsed["speed_limit"] > parsed["vel_max"]:
+    left, right = MOTION_RULE["leftKey"], MOTION_RULE["rightKey"]
+    if _relation_violated(MOTION_RULE, parsed[left], parsed[right]):
         return {"code": "motion_relation", "label": f"J{joint_idx + 1}",
-                "speed_limit": parsed["speed_limit"], "vel_max": parsed["vel_max"]}
+                "speed_limit": parsed[left], "vel_max": parsed[right]}
     return None
 
 

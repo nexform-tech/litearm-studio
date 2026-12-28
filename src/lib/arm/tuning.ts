@@ -70,6 +70,21 @@ export type TuningModelCatalog = {
   maskWritten: number
 }
 
+export type TuningRelationRule = {
+  leftKey: string
+  rightKey: string
+  strict: boolean
+  containsCurrentQ?: boolean
+}
+
+export type TuningValidationRules = {
+  modelValues: number[]
+  relations: {
+    limits: TuningRelationRule
+    motion: TuningRelationRule
+  }
+}
+
 export type TuningCatalog = {
   numJoints: number
   ffAllMask: number
@@ -80,6 +95,7 @@ export type TuningCatalog = {
   globals: TuningGlobalParam[]
   motion: TuningMotionParam[]
   model: TuningModelCatalog
+  validation: TuningValidationRules
 }
 
 export type TuningModelStatus = {

@@ -1,9 +1,11 @@
 import catalogJson from '../../../daemon/src/litearm_studio_daemon/tuning/catalog_data.json'
+import validationRulesJson from '../../../daemon/src/litearm_studio_daemon/tuning/validation_rules.json'
 import type {
   TuningCatalog,
   TuningGlobalParam,
   TuningJointParam,
   TuningSnapshot,
+  TuningValidationRules,
 } from '@/lib/arm'
 
 export const MOTION_PARAMS: TuningCatalog['motion'] = [
@@ -32,7 +34,17 @@ export const MOTION_PARAMS: TuningCatalog['motion'] = [
 ]
 
 export function makeCatalog(): TuningCatalog {
-  return { ...(catalogJson as unknown as Omit<TuningCatalog, 'motion'>), motion: MOTION_PARAMS }
+  const raw = catalogJson as unknown as Omit<TuningCatalog, 'motion' | 'validation'>
+  // Mirror catalog_wire(): tau_max carries the effective per-joint caps.
+  const joints = raw.joints.map((p) =>
+    p.key === 'tau_max' ? { ...p, hiByJoint: raw.tauHardMax.slice() } : p,
+  )
+  return {
+    ...raw,
+    joints,
+    motion: MOTION_PARAMS,
+    validation: validationRulesJson as unknown as TuningValidationRules,
+  }
 }
 
 const JOINT_DEFAULTS: Record<string, number> = {

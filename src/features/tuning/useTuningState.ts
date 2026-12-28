@@ -17,6 +17,9 @@ import {
 } from '@/lib/arm'
 import { exportFile, type ExportOutcome } from '@/lib/export'
 import {
+  checkLimitsExcludeQ,
+  checkLimitsRelation,
+  checkMotionRelation,
   formatLeafValue,
   formatNumber,
   sameF32,
@@ -194,7 +197,7 @@ export function useTuningState() {
         let value: number | null = base
         let error: ValidationError | null = null
         if (edited) {
-          const res = validateJointCell(catalog, p, j, raw)
+          const res = validateJointCell(p, j, raw)
           if (res.error) {
             value = null
             error = res.error
@@ -204,25 +207,20 @@ export function useTuningState() {
         }
         temp[p.key] = { raw, value, error, base, edited }
       }
-      const qmin = temp.q_min
-      const qmax = temp.q_max
+      const limitsRule = catalog.validation.relations.limits
+      const qmin = temp[limitsRule.leftKey]
+      const qmax = temp[limitsRule.rightKey]
       if (qmin && qmax && !qmin.error && !qmax.error && qmin.value != null && qmax.value != null) {
-        if (qmin.value >= qmax.value) {
-          const err: ValidationError = { kind: 'limitsRelation', qmin: qmin.value, qmax: qmax.value }
+        let err = checkLimitsRelation(limitsRule, qmin.value, qmax.value)
+        if (!err && (qmin.edited || qmax.edited)) {
+          const q = robot?.q?.[j]
+          if (typeof q === 'number') {
+            err = checkLimitsExcludeQ(limitsRule, qmin.value, qmax.value, q)
+          }
+        }
+        if (err) {
           qmin.error = err
           qmax.error = err
-        } else if (qmin.edited || qmax.edited) {
-          const q = robot?.q?.[j]
-          if (typeof q === 'number' && (q < qmin.value || q > qmax.value)) {
-            const err: ValidationError = {
-              kind: 'limitsExcludeQ',
-              q,
-              qmin: qmin.value,
-              qmax: qmax.value,
-            }
-            qmin.error = err
-            qmax.error = err
-          }
         }
       }
       for (const p of visibleJointParams) {
@@ -265,7 +263,7 @@ export function useTuningState() {
           let value: number | null = base
           let error: ValidationError | null = null
           if (edited) {
-            const res = validateGlobalCell(gp, raw)
+            const res = validateGlobalCell(gp, raw, catalog.validation)
             if (res.error) {
               value = null
               error = res.error
@@ -293,7 +291,7 @@ export function useTuningState() {
         let value: number | null = base
         let error: ValidationError | null = null
         if (edited) {
-          const res = validateGlobalCell(gp, raw)
+          const res = validateGlobalCell(gp, raw, catalog.validation)
           if (res.error) {
             value = null
             error = res.error
@@ -344,12 +342,15 @@ export function useTuningState() {
         }
         temp[mp.key] = { raw, value, error, base, edited }
       }
-      const sp = temp.speed_limit
-      const vm = temp.vel_max
-      if (sp && vm && !sp.error && !vm.error && sp.value != null && vm.value != null && sp.value > vm.value) {
-        const err: ValidationError = { kind: 'motionRelation', speed: sp.value, vel: vm.value }
-        sp.error = err
-        vm.error = err
+      const motionRule = catalog.validation.relations.motion
+      const sp = temp[motionRule.leftKey]
+      const vm = temp[motionRule.rightKey]
+      if (sp && vm && !sp.error && !vm.error && sp.value != null && vm.value != null) {
+        const err = checkMotionRelation(motionRule, sp.value, vm.value)
+        if (err) {
+          sp.error = err
+          vm.error = err
+        }
       }
       for (const mp of catalog.motion) {
         const label = `motion.J${j + 1}.${mp.key}`

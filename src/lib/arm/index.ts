@@ -88,7 +88,9 @@ export type {
   TuningMotionParam,
   TuningMotionRow,
   TuningPresetPreview,
+  TuningRelationRule,
   TuningSnapshot,
+  TuningValidationRules,
 } from './tuning'
 export type {
   CalibrationSource,
