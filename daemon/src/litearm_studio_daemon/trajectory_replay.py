@@ -806,55 +806,6 @@ def stream_trajectory(
 
 # ---------------------------------------------------------------------- 录制代理
 
-class _RecordArm(_ArmProxy):
-    """交给 `litearm_tool_trajectory.record()` 的 Arm 代理。
-
-    录制由工具在 daemon 侧按 100Hz 轮询 SDK 被动状态帧 (带 SDK 帧时间戳),
-    代理只观察新鲜帧来广播进度并在达到采样上限时置停止事件。
-    """
-
-    def __init__(self, arm: Any, *,
-                 stop_event: Optional[threading.Event],
-                 on_progress: Optional[Callable[[dict], None]],
-                 max_samples: Optional[int]) -> None:
-        super().__init__(arm)
-        self._stop_event = stop_event
-        self._on_progress = on_progress
-        self._max_samples = max_samples
-        self._probed = False
-        self._first_stamp: Optional[float] = None
-        self._last_stamp: Optional[float] = None
-        self.count = 0
-
-    def get_state(self, refresh: bool = False, timeout: float = 0.5) -> Any:
-        msg = self._arm.get_state(refresh=refresh, timeout=timeout)
-        if not refresh:
-            return msg
-        if not self._probed:
-            # 工具进入循环前会先读一帧做使能/重力检查, 不算采样点。
-            self._probed = True
-            return msg
-        stamp = getattr(msg, "timestamp", 0.0) or 0.0
-        if self._last_stamp is not None and stamp <= self._last_stamp:
-            # 被动流停顿时 SDK 会回旧缓存帧; 工具也会跳过它, 这里不计数。
-            return msg
-        if self._first_stamp is None:
-            self._first_stamp = stamp
-        self._last_stamp = stamp
-        self.count += 1
-        elapsed_ms = int(round(max(0.0, stamp - self._first_stamp) * 1000.0))
-        _emit_progress(self._on_progress, {
-            "t": "trajectory_record_progress",
-            "count": int(self.count),
-            "elapsedMs": int(elapsed_ms),
-        })
-        if (self._max_samples is not None
-                and self.count >= self._max_samples
-                and self._stop_event is not None):
-            self._stop_event.set()
-        return msg
-
-
 def record_trajectory(
     arm: Any,
     *,
@@ -874,19 +825,28 @@ def record_trajectory(
     sleep = time.sleep if sleep is None else sleep
     if stop_event is None:
         stop_event = threading.Event()
-    proxy = _RecordArm(
-        arm, stop_event=stop_event, on_progress=on_progress,
-        max_samples=max_samples)
+    count = 0
+
+    def on_sample(sample: Any) -> None:
+        nonlocal count
+        count += 1
+        _emit_progress(on_progress, {
+            "t": "trajectory_record_progress",
+            "count": int(count),
+            "elapsedMs": int(round(max(0.0, float(sample.t)) * 1000.0)),
+        })
+        if max_samples is not None and count >= max_samples:
+            stop_event.set()
+
     try:
         trajectory = tool_record(
-            proxy, rate_hz=rate_hz, zero_g=False, stop_event=stop_event,
-            clock=clock, sleep=sleep)
+            arm, rate_hz=rate_hz, zero_g=False, stop_event=stop_event,
+            clock=clock, sleep=sleep, on_sample=on_sample)
     except ToolRecordingError as exc:
         cause = exc.__cause__
         if isinstance(cause, litearm.TransportError):
             raise cause
-        if (stop_event is not None and stop_event.is_set()
-                and proxy.count == 0):
+        if stop_event.is_set() and count == 0:
             return {"samples": [], "count": 0, "durationMs": 0}
         raise TrajectoryRecordError(f"轨迹录制失败: {exc}") from exc
     except litearm.TransportError:
