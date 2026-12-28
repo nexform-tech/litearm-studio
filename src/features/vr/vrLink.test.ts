@@ -398,9 +398,10 @@ describe('vrLink · 逐臂视图', () => {
       online: true,
       snapshots: {
         armA: SNAP_FOLLOWING,
-        // 第二条臂：不跟随（头显那一份里）
+        // 第二条臂：不跟随（头显那一份里），装在哪一侧由桥的 arm.side 报
         armB: {
           ...SNAP_FOLLOWING,
+          arm: { ...SNAP_FOLLOWING.arm, side: 'right' },
           headset: { ...SNAP_FOLLOWING.headset, following: false },
         },
       },
@@ -415,17 +416,48 @@ describe('vrLink · 逐臂视图', () => {
     await waitFor(() => expect(vrLink.arms).toHaveLength(2))
     const [a, b] = vrLink.arms
     expect(a.arm).toBe('armA')
+    expect(a.side).toBe('left')
     expect(a.device).toBe('/dev/ttyACM0')
     expect(a.q).toEqual(Q_A)
     expect(a.following).toBe(true)
     expect(a.armFault).toEqual([])
     expect(b.arm).toBe('armB')
+    expect(b.side).toBe('right')
     expect(b.device).toBe('can0')
     expect(b.q).toEqual(Q_B)
     expect(b.following).toBe(false)
     expect(b.armFault).toEqual(['FB_STALE'])
     // 整机那一份是第一条臂：控制卡与链路卡的既有口径不动
     expect(vrLink.snapshot.q).toEqual(Q_A)
+  })
+
+  it('桥重启后 armB 才开始发布：不用刷新页面，下一条快照就到了逐臂视图里', async () => {
+    fake.feed({
+      online: true,
+      snapshots: { armA: SNAP_FOLLOWING },
+      armStates: { armA: { device: '/dev/ttyACM0', connected: true, q: Q_A } },
+    })
+    vrLink.start()
+    await waitFor(() => expect(vrLink.arms.map((view) => view.arm)).toEqual(['armA']))
+
+    fake.feed({
+      online: true,
+      snapshots: {
+        armA: SNAP_FOLLOWING,
+        armB: {
+          ...SNAP_FOLLOWING,
+          arm: { ...SNAP_FOLLOWING.arm, side: 'right' },
+        },
+      },
+      armStates: {
+        armA: { device: '/dev/ttyACM0', connected: true, q: Q_A },
+        armB: { device: '/dev/ttyACM1', connected: true, q: Q_B },
+      },
+    })
+
+    await waitFor(() => expect(vrLink.arms.map((view) => view.arm)).toEqual(['armA', 'armB']))
+    expect(vrLink.armFor('armB')?.side).toBe('right')
+    expect(vrLink.poseFor('armB')).toEqual(Q_B)
   })
 
   it('臂的字段一律取真机状态那一份（桥的快照里只剩身份）', async () => {

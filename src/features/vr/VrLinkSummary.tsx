@@ -12,7 +12,7 @@ import {
 } from '@/components/ui/dialog'
 import type { VrLinkView } from './useVrLink'
 import { VrEventsPanel } from './VrEventsPanel'
-import { VrLinkAlerts, VrLinkPanel } from './VrLinkPanel'
+import { VrArmRows, VrLinkAlerts, VrLinkPanel } from './VrLinkPanel'
 
 /**
  * 主页面上的链路概要：只留五跳通断与真正要立刻看见的告警。
@@ -106,6 +106,8 @@ export function VrLinkSummary({ vm }: { vm: VrLinkView }) {
           </div>
         ))}
       </div>
+
+      {vm.arms.length > 1 ? <VrArmRows arms={vm.arms} /> : null}
 
       <VrLinkAlerts vm={vm} />
 

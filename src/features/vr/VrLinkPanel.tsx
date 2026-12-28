@@ -315,13 +315,7 @@ export function VrLinkPanel({ vm }: { vm: VrLinkView }) {
           一条臂时整张卡的字段本来就是它的（控制卡与链路卡共用一个整机视图），再说一遍
           就是"同一句话在一张卡片里说两遍"；两条臂时则必须分开报 —— 跟随态与故障都是每条臂
           各自的，挤成一份会让人以为两条臂是同一个状态。 */}
-      {vm.arms.length > 1 ? (
-        <div data-testid="vr-arm-rows" className="flex flex-col gap-1.5">
-          {vm.arms.map((arm) => (
-            <ArmRow key={arm.arm} arm={arm} />
-          ))}
-        </div>
-      ) : null}
+      {vm.arms.length > 1 ? <VrArmRows arms={vm.arms} /> : null}
 
       {/* 指标铺底：链路四个在上、桥自身三个在下。卡片余下的高度由 justify-between
           均分到各段之间，指标卡自己保持自然高度（拉高会变成一排空盒子） */}
@@ -432,6 +426,16 @@ function formatUptime(seconds: number): string {
   return `${Math.floor(seconds / 3600)}h${Math.floor((seconds % 3600) / 60)}m`
 }
 
+export function VrArmRows({ arms }: { arms: VrArmView[] }) {
+  return (
+    <div data-testid="vr-arm-rows" className="flex flex-col gap-1.5">
+      {arms.map((arm) => (
+        <ArmRow key={arm.arm} arm={arm} />
+      ))}
+    </div>
+  )
+}
+
 /**
  * 一条臂自己的状态：身份、设备名、跟随服务报的状态，以及它的故障与错误。
  *
@@ -442,9 +446,21 @@ function ArmRow({ arm }: { arm: VrArmView }) {
   const { t } = useTranslation('vr')
   const live = arm.armConnected
   const dot = !live ? IDLE : arm.following ? OK : WARN
+  const linkKey = linkStateLabelKey(arm)
+  const linkLabel = linkKey ? t(linkKey) : t('link.diagOff')
+  const ownerLabel = arm.owner
+    ? t(`control.owner_${arm.owner}`, { defaultValue: arm.owner })
+    : '—'
+  const followProc =
+    arm.processes.find((proc) => proc.name === `follow_server_${arm.arm}`) ??
+    arm.processes.find((proc) => proc.name === 'follow_server')
 
   return (
-    <div className="flex flex-col gap-1 rounded-[0.625rem] border border-line-soft px-2.5 py-2">
+    <div
+      data-testid="link-arm"
+      data-arm={arm.arm}
+      className="flex flex-col gap-1 rounded-[0.625rem] border border-line-soft px-2.5 py-2"
+    >
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-1.5">
           <div className="size-[0.4375rem] flex-none rounded-full" style={{ background: dot }} />
@@ -459,6 +475,19 @@ function ArmRow({ arm }: { arm: VrArmView }) {
         >
           {live ? (arm.armState ?? t('link.diagOn')) : t('link.diagOff')}
         </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[0.65625rem] text-ink-muted">
+        <span>{t('link.armLinkState')}: {linkLabel}</span>
+        <span>{t('link.armOwner')}: {ownerLabel}</span>
+        {followProc ? (
+          <span className="font-mono">
+            {followProc.name} ·{' '}
+            {PROCESS_STATUS_KEY[followProc.status]
+              ? t(PROCESS_STATUS_KEY[followProc.status])
+              : followProc.status || t('processes.status.unknown')}
+          </span>
+        ) : null}
       </div>
 
       {arm.armFault && arm.armFault.length > 0 ? (

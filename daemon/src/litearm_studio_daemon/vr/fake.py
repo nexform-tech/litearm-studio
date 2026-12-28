@@ -63,6 +63,8 @@ FAKE_VERSION = "0.1.0-fake"
 #: 一条臂既看不出左右、也试不出"同一个口指给两条臂"那条拒绝。
 FAKE_ARMS: tuple[tuple[str, str], ...] = (("armA", "left"), ("armB", "right"))
 
+_FAKE_FOLLOW = {"armA": "127.0.0.1:9001", "armB": "127.0.0.1:9002"}
+
 #: 开机时两个口：两条臂各占一个 CDC 串口。
 #:
 #: ⚠ 这里**故意不给 `/dev/serial/by-id/…`**（那是桥的候选列表里"稳定的名字"那一类，
@@ -128,9 +130,13 @@ FAKE_CONFIG: tuple[dict[str, Any], ...] = (
     _config_entry("follow.ctrl_mode", "text", "restart", "jf",
                   doc="上游 --mode：jf | js | j | mit；jf 需要板上固件 ≥ 1.9.0"),
     _config_entry("follow.serial", "text", "restart", "/dev/ttyACM0",
-                  doc="STM32 串口；留空 = 上游自动发现。臂映射卡确认过的口**优先于**这里"),
+                  doc="STM32 串口（单臂或双臂左臂）；留空 = 上游自动发现。臂映射卡确认过的口**优先于**这里"),
+    _config_entry("follow.right_serial", "text", "restart", "/dev/ttyACM1",
+                  doc="双臂右臂 STM32 串口（dual 构型使用）；默认 /dev/ttyACM1。臂映射卡确认过的口**优先于**这里"),
     _config_entry("follow.can", "text", "restart", "can0",
-                  doc="sdk 模式的 CAN 接口（can0）"),
+                  doc="sdk 模式的 CAN 接口（单臂或双臂左臂，默认 can0）"),
+    _config_entry("follow.right_can", "text", "restart", "can1",
+                  doc="双臂右臂 sdk 模式的 CAN 接口（dual 构型使用，默认 can1）"),
     _config_entry("bridge.log_level", "enum", "live", "INFO",
                   values=("DEBUG", "INFO", "WARNING", "ERROR"), doc="修改后立即生效"),
     _config_entry("bridge.status_hz", "int", "restart", 10,
@@ -141,6 +147,8 @@ FAKE_CONFIG: tuple[dict[str, Any], ...] = (
                   locked_why="改了头显就连不上这台桥；现场只能改 EnvironmentFile 再重启服务。"),
     _config_entry("bridge.zenoh_arm_id", "text", "locked", "armA", writable=False,
                   locked_why="话题中段；改了上位机就订不到快照，连回执都送不回来。"),
+    _config_entry("bridge.zenoh_right_arm_id", "text", "locked", "armB", writable=False,
+                  locked_why="双臂右臂话题中段（默认 armB）；改了上位机与汇总服务会对不上。"),
     _config_entry("bridge.zenoh_listen", "text", "locked", "tcp/0.0.0.0:7447", writable=False,
                   locked_why="改了会把上位机自己踢下线：端点换一个，连回执都送不回来。"),
     _config_entry("bridge.zenoh_connect", "text", "locked", "", writable=False,
@@ -454,7 +462,7 @@ class FakeVrSession:
                     self._gripper_running = True
                 elif name == "effector":
                     self._effector_running = True
-                elif name in ("teleop", "follow_server", "status_aggregator"):
+                elif name in ("teleop", "status_aggregator") or name.startswith("follow_server"):
                     self._running = True
                 results.append({"name": name, "ok": True})
         self._publish_frames()
@@ -469,7 +477,7 @@ class FakeVrSession:
                 self._gripper_running = False
             if "effector" in requested:
                 self._effector_running = False
-            if any(name in ("teleop", "follow_server", "status_aggregator")
+            if any(name in ("teleop", "status_aggregator") or name.startswith("follow_server")
                    for name in requested):
                 self._running = False
                 self._following = False
@@ -796,7 +804,7 @@ class FakeVrSession:
                     },
                     "device_source": self._devices[arm]["source"],
                     "device_confirmed_at": self._devices[arm]["confirmed_at"],
-                    "follow": "127.0.0.1:9001",
+                    "follow": _FAKE_FOLLOW[arm],
                 }
                 for arm in _ARM_IDS
             ]
@@ -893,7 +901,7 @@ class FakeVrSession:
                 "device": device["device"],
                 "device_source": device["source"],
                 "device_confirmed_at": device["confirmed_at"],
-                "follow": "127.0.0.1:9001",
+                "follow": _FAKE_FOLLOW[arm],
                 # 夹爪的 CAN 口（空 = 这条臂没有夹爪）：它只喂给汇总服务的 `--gripper`
                 # 对拍，但错了界面上那个夹爪的身份就错了 —— 所以照样报出来确认
                 "gripper": device["gripper"],
@@ -941,7 +949,8 @@ class FakeVrSession:
             "owner": "vr" if following else "none",
             "processes": {
                 "teleop": "running" if running else "stopped",
-                "follow_server": "running" if running else "stopped",
+                "follow_server_armA": "running" if running else "stopped",
+                "follow_server_armB": "running" if running else "stopped",
                 "status_aggregator": "running" if running else "stopped",
                 "effector": "running" if self._effector_running else "stopped",
                 "gripper_server": "running" if self._gripper_running else "stopped",
