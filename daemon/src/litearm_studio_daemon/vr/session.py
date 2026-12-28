@@ -297,13 +297,14 @@ class VrSession:
         arm = str(snap.get("arm_id") or _arm_of(str(sample.key_expr)) or self._arm_hint)
         now = time.monotonic()
         with self._lock:
+            new_arm = arm not in self._snapshots
             self._snapshots[arm] = snap
             self._last_rx = now
             became_online = self._status != "connected"
             if became_online:
                 self._status = "connected"
                 self._error = None
-        if became_online:
+        if became_online or new_arm:
             self._publish_conn()
         self._broadcast({"t": "vr_state", "stamp": round(now, 4), "arm": arm,
                          "state": snap})

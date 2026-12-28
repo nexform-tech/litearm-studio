@@ -66,7 +66,9 @@
     "gripperServiceWaiting": "Waiting for gripper status from the bridge (the status service starts with Teleop).",
     "gripperControlledByHeadset": "Open/close is driven by the headset trigger (press to close / release to open).",
     "detailOpen": "Link details",
-    "detailTitle": "VR link details"
+    "detailTitle": "VR link details",
+    "armLinkState": "Link state",
+    "armOwner": "Control"
   },
   "load": {
     "title": "Motor Load",
@@ -214,7 +216,9 @@
       "upstream.manage": "Managed processes",
       "effector.gripper_tcp_offset": "Gripper TCP offset (x / y / z, metres)",
       "teleop.q_home": "Home pose · side mount (q_home)",
-      "teleop.single_q_home": "Home pose · upright mount (single_q_home)"
+      "teleop.single_q_home": "Home pose · upright mount (single_q_home)",
+      "follow.right_serial": "Right arm serial port",
+      "follow.right_can": "Right arm CAN interface"
     },
     "bool": {
       "machine.real": [
