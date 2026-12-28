@@ -54,7 +54,7 @@ vi.mock('@/lib/arm', async (importOriginal) => {
   }
 })
 
-const { ZeroingSection } = await import('./ZeroingSection')
+const { SEEK_SPEED_KEY, ZeroingSection } = await import('./ZeroingSection')
 const autoZeroingReminder =
   'The arm moves through a wide range during automatic zeroing. Make sure the surrounding area is safe, the end effector has been completely removed, and the arm is near its zero position.'
 
@@ -85,7 +85,7 @@ describe('ZeroingSection', () => {
 
   afterEach(() => {
     cleanup()
-    localStorage.removeItem('litearm.zeroing.speed')
+    localStorage.removeItem(SEEK_SPEED_KEY)
   })
 
   it('shows the ready view and confirms before auto zeroing', () => {
@@ -112,6 +112,7 @@ describe('ZeroingSection', () => {
 
   it.each([
     ['invalid', '0.30'],
+    ['0.5\n', '0.30'],
     ['0x03', '0.30'],
     ['0b10', '0.30'],
     ['0.01', '0.30'],
@@ -120,7 +121,7 @@ describe('ZeroingSection', () => {
     ['3', '3.00'],
     ['0.125', '0.125'],
   ])('displays stored speed %s as %s', (value, expected) => {
-    localStorage.setItem('litearm.zeroing.speed', value)
+    localStorage.setItem(SEEK_SPEED_KEY, value)
     renderPage()
     expect(screen.getByDisplayValue(expected)).toBeTruthy()
   })
@@ -182,7 +183,7 @@ describe('ZeroingSection', () => {
   })
 
   it.each(['0.30', '0.125'])('confirms the exact home speed of %s rad/s', (speed) => {
-    localStorage.setItem('litearm.zeroing.speed', speed)
+    localStorage.setItem(SEEK_SPEED_KEY, speed)
     renderPage()
     expect(screen.getByDisplayValue(speed)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Go home' }))

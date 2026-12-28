@@ -31,7 +31,7 @@ const ALL_AXES = [1, 2, 3, 4, 5, 6, 7] as const
 const SEEK_SPEED_MIN = 0.02
 const SEEK_SPEED_MAX = 3.0
 const SEEK_SPEED_DEFAULT = 0.3
-const SEEK_SPEED_KEY = 'litearm.zeroing.speed'
+export const SEEK_SPEED_KEY = 'litearm.zeroing.speed'
 
 function readSeekSpeed() {
   try {
