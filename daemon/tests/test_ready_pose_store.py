@@ -10,9 +10,12 @@ from fastapi.testclient import TestClient
 
 from litearm_studio_daemon import ready_pose_store
 from litearm_studio_daemon.ready_pose_store import (
+    DEFAULT_JOINTS,
     MAX_BODY_BYTES,
     ReadyPoseStore,
     default_store_path,
+    resolve_ready_pose,
+    validate_joints,
     validate_pose,
 )
 from litearm_studio_daemon.server import create_app
@@ -60,6 +63,25 @@ def test_validate_pose_normalizes_default_and_custom_records() -> None:
     assert validate_pose({**CUSTOM, "junk": 1}) == CUSTOM
 
 
+def test_resolve_ready_pose_validates_against_count_and_limits() -> None:
+    limits = [{"min": -1.0, "max": 1.0}] * 3
+    assert validate_joints(CUSTOM["joints"], 3, limits) is None
+    assert validate_joints([0.1, 0.2], 3, limits) == {
+        "reason": "count", "expected": 3, "actual": 2}
+    assert validate_joints([0.1, float("nan"), 0.3], 3, limits) == {
+        "reason": "nonFinite", "joint": 2}
+    assert validate_joints([0.1, 2.0, 0.3], 3, limits) == {
+        "reason": "outOfLimits", "joint": 2, "value": 2.0, "min": -1.0, "max": 1.0}
+
+    resolved = resolve_ready_pose(CUSTOM, 3, limits)
+    assert resolved == {"joints": CUSTOM["joints"], "custom": True}
+    # Out of limits or wrong joint count falls back to the fitted factory default.
+    assert resolve_ready_pose({"custom": True, "joints": [0.1, 2.0, 0.3]}, 3, limits) == {
+        "joints": list(DEFAULT_JOINTS[:3]), "custom": False}
+    assert resolve_ready_pose(CUSTOM, 1, limits) == {
+        "joints": [DEFAULT_JOINTS[0]], "custom": False}
+
+
 @pytest.mark.parametrize("value", [
     None, [], "x",
     {"custom": False},
@@ -96,16 +118,22 @@ def test_api_put_then_get_round_trips_across_restarts(tmp_path: Path) -> None:
     with _client(ReadyPoseStore(path)) as client:
         initial = client.get("/api/ready-pose")
         assert initial.status_code == 200
-        assert initial.json() == {"ok": True, "pose": None}
+        assert initial.json() == {
+            "ok": True, "pose": None, "resolved": None,
+            "defaultJoints": list(DEFAULT_JOINTS),
+        }
         assert initial.headers["cache-control"] == "no-store"
         saved = client.put("/api/ready-pose", json={"pose": CUSTOM})
         assert saved.status_code == 200
-        assert saved.json() == {"ok": True}
+        assert saved.json() == {"ok": True, "pose": CUSTOM, "resolved": None}
         loaded = client.get("/api/ready-pose")
-        assert loaded.json() == {"ok": True, "pose": CUSTOM}
+        assert loaded.json() == {
+            "ok": True, "pose": CUSTOM, "resolved": None,
+            "defaultJoints": list(DEFAULT_JOINTS),
+        }
     with _client(ReadyPoseStore(path)) as other:
         response = other.get("/api/ready-pose")
-    assert response.json() == {"ok": True, "pose": CUSTOM}
+    assert response.json()["pose"] == CUSTOM
 
 
 def test_api_rejects_bad_json_shape_origin_and_oversized_body(tmp_path: Path) -> None:

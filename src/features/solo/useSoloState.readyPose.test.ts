@@ -1,7 +1,7 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
-import { HOME_JOINTS, READY_POSE_STORAGE_KEY } from './soloUtils'
+import { READY_POSE_STORAGE_KEY } from './soloUtils'
 
 // 就绪/折叠姿态自定义（issue #291）：保存当前实测姿态只写本地存储、不下发运动；
 // 移动到就绪姿态仍走 #269 的同步 `movej_sync` 路径（带接管）。
@@ -53,6 +53,9 @@ vi.mock('@/lib/arm', () => ({
 
 const { useSoloState } = await import('./useSoloState')
 
+/** 出厂默认姿态（由 daemon 拥有；测试里的假 daemon 用同一组值）。 */
+const DEFAULT_JOINTS = [0, 0.5, 0, -1, 0, 0.6, 0]
+
 /** 每根轴范围都是 [-1, 1]，与 daemon get_joint_params 的实测软限位一致。 */
 const LIMITS = Array.from({ length: 7 }, (_, i) => ({ idx: i, kp: 1, kd: 1, tau_max: 1, q_min: -1, q_max: 1 }))
 const conn = (n: number) => ({ status: 'connected', port: null, firmware: '', n, cart: true, error: null })
@@ -99,6 +102,66 @@ async function flushAsync() {
   })
 }
 
+type DaemonRecord = { version: number; custom: boolean; joints?: number[] }
+let daemonPose: DaemonRecord | null = null
+
+function daemonJointCount(): number {
+  const c = mocks.conn as { n?: number } | null
+  return typeof c?.n === 'number' ? c.n : 7
+}
+
+function daemonLimits(): { min: number; max: number }[] {
+  return Array.from({ length: daemonJointCount() }, () => ({ min: -1, max: 1 }))
+}
+
+function daemonResolve(pose: DaemonRecord | null) {
+  const count = daemonJointCount()
+  const limits = daemonLimits()
+  if (pose?.custom && Array.isArray(pose.joints) && pose.joints.length === count) {
+    const ok = pose.joints.every(
+      (v, i) => Number.isFinite(v) && v >= limits[i].min && v <= limits[i].max,
+    )
+    if (ok) return { joints: [...pose.joints], custom: true }
+  }
+  return {
+    joints: Array.from({ length: count }, (_, i) => DEFAULT_JOINTS[i] ?? 0),
+    custom: false,
+  }
+}
+
+function fakeDaemonFetch() {
+  return vi.fn(async (_url: string, init?: RequestInit) => {
+    if (init?.method === 'PUT') {
+      const body = JSON.parse(String(init.body)) as { pose: DaemonRecord }
+      const pose = body.pose
+      if (pose.custom) {
+        const count = daemonJointCount()
+        const limits = daemonLimits()
+        if (!Array.isArray(pose.joints) || pose.joints.length !== count) {
+          return okJson({ ok: false, error: 'invalid',
+            detail: { reason: 'count', expected: count, actual: pose.joints?.length ?? 0 } }, false, 400)
+        }
+        for (let i = 0; i < count; i++) {
+          const v = pose.joints[i]
+          if (typeof v !== 'number' || !Number.isFinite(v)) {
+            return okJson({ ok: false, error: 'invalid',
+              detail: { reason: 'nonFinite', joint: i + 1 } }, false, 400)
+          }
+          if (v < limits[i].min || v > limits[i].max) {
+            return okJson({ ok: false, error: 'invalid',
+              detail: { reason: 'outOfLimits', joint: i + 1, value: v,
+                min: limits[i].min, max: limits[i].max } }, false, 400)
+          }
+        }
+      }
+      daemonPose = pose
+      return okJson({ ok: true, pose, resolved: daemonResolve(pose) })
+    }
+    return okJson({ ok: true, pose: daemonPose, resolved: daemonResolve(daemonPose),
+      defaultJoints: DEFAULT_JOINTS })
+  })
+}
+
 function storedRecord() {
   const raw = localStorage.getItem(READY_POSE_STORAGE_KEY)
   return raw ? JSON.parse(raw) : null
@@ -126,6 +189,8 @@ describe('useSoloState custom ready/folded pose', () => {
     mocks.conn = conn(7)
     mocks.armState = armWith(Array.from({ length: 7 }, () => 0))
     mocks.motionBusy = false
+    daemonPose = null
+    vi.stubGlobal('fetch', fakeDaemonFetch())
   })
 
   it('saves the current measured pose locally without sending any motion', async () => {
@@ -134,8 +199,8 @@ describe('useSoloState custom ready/folded pose', () => {
     expect(result.current.readyPoseCustom).toBe(false)
 
     let outcome: string | null = null
-    act(() => {
-      outcome = result.current.saveReadyPose()
+    await act(async () => {
+      outcome = await result.current.saveReadyPose()
     })
 
     expect(outcome).toBeNull()
@@ -150,8 +215,8 @@ describe('useSoloState custom ready/folded pose', () => {
   it('persists the custom pose across a remount and moves to it via movej_sync', async () => {
     mocks.armState = armWith(CUSTOM)
     const first = await renderSolo()
-    act(() => {
-      first.result.current.saveReadyPose()
+    await act(async () => {
+      await first.result.current.saveReadyPose()
     })
     first.unmount()
 
@@ -178,8 +243,8 @@ describe('useSoloState custom ready/folded pose', () => {
   it('restores the factory default pose and sends no motion', async () => {
     mocks.armState = armWith(CUSTOM)
     const { result } = await renderSolo()
-    act(() => {
-      result.current.saveReadyPose()
+    await act(async () => {
+      await result.current.saveReadyPose()
     })
     expect(result.current.readyPoseCustom).toBe(true)
     mocks.movej.mockClear()
@@ -187,8 +252,8 @@ describe('useSoloState custom ready/folded pose', () => {
     mocks.home.mockClear()
 
     let restored: string | null = 'unset'
-    act(() => {
-      restored = result.current.restoreDefaultReadyPose()
+    await act(async () => {
+      restored = await result.current.restoreDefaultReadyPose()
     })
 
     expect(restored).toBeNull()
@@ -204,18 +269,18 @@ describe('useSoloState custom ready/folded pose', () => {
       await Promise.resolve()
       await Promise.resolve()
     })
-    expect(mocks.movejSync.mock.calls[0][0]).toEqual(HOME_JOINTS)
+    expect(mocks.movejSync.mock.calls[0][0]).toEqual(DEFAULT_JOINTS)
   })
 
   it('persists restoring the default across a remount', async () => {
     mocks.armState = armWith(CUSTOM)
     const first = await renderSolo()
-    act(() => {
-      first.result.current.saveReadyPose()
+    await act(async () => {
+      await first.result.current.saveReadyPose()
     })
     expect(first.result.current.readyPoseCustom).toBe(true)
-    act(() => {
-      first.result.current.restoreDefaultReadyPose()
+    await act(async () => {
+      await first.result.current.restoreDefaultReadyPose()
     })
     first.unmount()
 
@@ -230,7 +295,7 @@ describe('useSoloState custom ready/folded pose', () => {
       await Promise.resolve()
       await Promise.resolve()
     })
-    expect(mocks.movejSync.mock.calls[0][0]).toEqual(HOME_JOINTS)
+    expect(mocks.movejSync.mock.calls[0][0]).toEqual(DEFAULT_JOINTS)
   })
 
   it('reports a storage write failure instead of claiming the pose was saved', async () => {
@@ -247,8 +312,8 @@ describe('useSoloState custom ready/folded pose', () => {
     })
 
     let outcome: string | null = null
-    act(() => {
-      outcome = result.current.saveReadyPose()
+    await act(async () => {
+      outcome = await result.current.saveReadyPose()
     })
     expect(outcome).toBe(i18n.t('solo:controlBar.readyPoseStorageFailed'))
     expect(result.current.readyPoseCustom).toBe(false)
@@ -257,8 +322,8 @@ describe('useSoloState custom ready/folded pose', () => {
     spy.mockRestore()
 
     // 先正常保存一条自定义姿态，再让恢复默认时的写入失败：不能丢掉自定义状态。
-    act(() => {
-      result.current.saveReadyPose()
+    await act(async () => {
+      await result.current.saveReadyPose()
     })
     expect(result.current.readyPoseCustom).toBe(true)
     const restoreSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
@@ -270,8 +335,8 @@ describe('useSoloState custom ready/folded pose', () => {
       original.call(this, key, value)
     })
     let restored: string | null = null
-    act(() => {
-      restored = result.current.restoreDefaultReadyPose()
+    await act(async () => {
+      restored = await result.current.restoreDefaultReadyPose()
     })
     expect(restored).toBe(i18n.t('solo:controlBar.readyPoseRestoreFailed'))
     expect(result.current.readyPoseCustom).toBe(true)
@@ -284,8 +349,8 @@ describe('useSoloState custom ready/folded pose', () => {
     const { result } = await renderSolo()
 
     let outcome: string | null = null
-    act(() => {
-      outcome = result.current.saveReadyPose(true)
+    await act(async () => {
+      outcome = await result.current.saveReadyPose(true)
     })
     expect(outcome).toBe(i18n.t('solo:trajectory.motionLocked'))
     expect(result.current.readyPoseCustom).toBe(false)
@@ -298,8 +363,8 @@ describe('useSoloState custom ready/folded pose', () => {
     mocks.armState = armWith(CUSTOM.slice(0, 6))
     const first = await renderSolo()
     let outcome: string | null = null
-    act(() => {
-      outcome = first.result.current.saveReadyPose()
+    await act(async () => {
+      outcome = await first.result.current.saveReadyPose()
     })
     expect(outcome).toContain('7')
     expect(outcome).toContain('6')
@@ -311,8 +376,8 @@ describe('useSoloState custom ready/folded pose', () => {
     // 实测数组比当前轴数多：不能悄悄截掉多余轴再接受。
     mocks.armState = armWith([...CUSTOM, 0.1])
     const second = await renderSolo()
-    act(() => {
-      outcome = second.result.current.saveReadyPose()
+    await act(async () => {
+      outcome = await second.result.current.saveReadyPose()
     })
     expect(outcome).toContain('7')
     expect(outcome).toContain('8')
@@ -326,8 +391,8 @@ describe('useSoloState custom ready/folded pose', () => {
     mocks.armState = armWith(nonFinite)
     const first = await renderSolo()
     let outcome: string | null = null
-    act(() => {
-      outcome = first.result.current.saveReadyPose()
+    await act(async () => {
+      outcome = await first.result.current.saveReadyPose()
     })
     expect(outcome).toContain('3')
     expect(storedRecord()).toBeNull()
@@ -338,8 +403,8 @@ describe('useSoloState custom ready/folded pose', () => {
     outside[0] = 2 // LIMITS are [-1, 1]
     mocks.armState = armWith(outside)
     const second = await renderSolo()
-    act(() => {
-      outcome = second.result.current.saveReadyPose()
+    await act(async () => {
+      outcome = await second.result.current.saveReadyPose()
     })
     expect(outcome).toContain('1')
     expect(storedRecord()).toBeNull()
@@ -402,8 +467,8 @@ describe('useSoloState custom ready/folded pose', () => {
       expect(result.current.readyPoseSaveBlockedReason).toBe(c.reason)
 
       let outcome: string | null = null
-      act(() => {
-        outcome = result.current.saveReadyPose()
+      await act(async () => {
+        outcome = await result.current.saveReadyPose()
       })
       expect(outcome).toBeTruthy()
       expect(result.current.readyPoseCustom).toBe(false)
@@ -421,8 +486,8 @@ describe('useSoloState custom ready/folded pose', () => {
 
     expect(result.current.readyPoseSaveBlockedReason).toBe('sim')
     let outcome: string | null = null
-    act(() => {
-      outcome = result.current.saveReadyPose()
+    await act(async () => {
+      outcome = await result.current.saveReadyPose()
     })
     expect(outcome).toBeTruthy()
     expect(storedRecord()).toBeNull()
@@ -446,10 +511,10 @@ describe('useSoloState custom ready/folded pose', () => {
       await Promise.resolve()
       await Promise.resolve()
     })
-    expect(mocks.movejSync.mock.calls[0][0]).toEqual([HOME_JOINTS[0]])
+    expect(mocks.movejSync.mock.calls[0][0]).toEqual([DEFAULT_JOINTS[0]])
 
-    act(() => {
-      expect(result.current.restoreDefaultReadyPose()).toBeNull()
+    await act(async () => {
+      expect(await result.current.restoreDefaultReadyPose()).toBeNull()
     })
     expect(result.current.readyPoseStoredCustom).toBe(false)
     expect(storedRecord()).toEqual({ version: 1, custom: false })
@@ -462,7 +527,8 @@ describe('useSoloState custom ready/folded pose', () => {
       JSON.stringify({ version: 1, custom: true, joints: CUSTOM }),
     )
     const fetchMock = vi.fn(async () =>
-      okJson({ ok: true, pose: { version: 1, custom: true, joints: other } }),
+      okJson({ ok: true, pose: { version: 1, custom: true, joints: other },
+        resolved: { joints: other, custom: true }, defaultJoints: DEFAULT_JOINTS }),
     )
     vi.stubGlobal('fetch', fetchMock)
     const { result } = await renderSolo()
@@ -488,11 +554,12 @@ describe('useSoloState custom ready/folded pose', () => {
     await renderSolo()
     await flushAsync()
 
-    expect(fetchMock).toHaveBeenCalledTimes(2)
-    const [url, init] = fetchMock.mock.calls[1] as unknown as [string, RequestInit]
-    expect(url).toBe('/api/ready-pose')
-    expect(init.method).toBe('PUT')
-    expect(JSON.parse(init.body as string)).toEqual({
+    const putCall = fetchMock.mock.calls.find(
+      ([, init]) => (init as RequestInit | undefined)?.method === 'PUT',
+    ) as unknown as [string, RequestInit] | undefined
+    expect(putCall).toBeTruthy()
+    expect(putCall![0]).toBe('/api/ready-pose')
+    expect(JSON.parse(putCall![1].body as string)).toEqual({
       pose: { version: 1, custom: true, joints: CUSTOM },
     })
     expect(storedRecord()).toEqual({ version: 1, custom: true, joints: CUSTOM })
@@ -523,8 +590,8 @@ describe('useSoloState custom ready/folded pose', () => {
     const { result } = await renderSolo()
     await flushAsync()
 
-    act(() => {
-      result.current.saveReadyPose()
+    await act(async () => {
+      await result.current.saveReadyPose()
     })
     await flushAsync()
     const last = () => fetchMock.mock.calls[fetchMock.mock.calls.length - 1] as unknown as [string, RequestInit]
@@ -533,8 +600,8 @@ describe('useSoloState custom ready/folded pose', () => {
       pose: { version: 1, custom: true, joints: CUSTOM },
     })
 
-    act(() => {
-      result.current.restoreDefaultReadyPose()
+    await act(async () => {
+      await result.current.restoreDefaultReadyPose()
     })
     await flushAsync()
     expect(last()[1].method).toBe('PUT')
@@ -557,8 +624,8 @@ describe('useSoloState custom ready/folded pose', () => {
     const { result } = await renderSolo()
 
     let outcome: string | null = null
-    act(() => {
-      outcome = result.current.saveReadyPose()
+    await act(async () => {
+      outcome = await result.current.saveReadyPose()
     })
     expect(outcome).toBeNull()
     expect(result.current.readyPoseCustom).toBe(true)
@@ -576,8 +643,8 @@ describe('useSoloState custom ready/folded pose', () => {
     mocks.armState = armWith(CUSTOM.slice(0, 6))
     const first = await renderSolo()
     let outcome: string | null = null
-    act(() => {
-      outcome = first.result.current.saveReadyPose()
+    await act(async () => {
+      outcome = await first.result.current.saveReadyPose()
     })
     expect(outcome).toContain('Cannot save the ready/folded pose')
     expect(outcome).toContain('7')
@@ -585,8 +652,8 @@ describe('useSoloState custom ready/folded pose', () => {
 
     mocks.armState = armWith(CUSTOM, { state: 'moving' })
     const second = await renderSolo()
-    act(() => {
-      outcome = second.result.current.saveReadyPose()
+    await act(async () => {
+      outcome = await second.result.current.saveReadyPose()
     })
     expect(outcome).toBe(i18n.t('solo:controlBar.readyPoseSaveDisabledMoving'))
     expect(outcome).toBe('Wait until the arm stops moving')

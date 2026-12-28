@@ -112,6 +112,17 @@ function deferred<T = unknown>(): Deferred<T> {
   return { promise, resolve, reject }
 }
 
+/** 固件出厂软限位（daemon get_joint_params 会回报这组值）。 */
+const FIRMWARE_LIMITS = [
+  { min: -2.809547, max: 2.809547 },
+  { min: -1.727547, max: 1.727547 },
+  { min: -2.809547, max: 2.809547 },
+  { min: -3.071547, max: 0.017547 },
+  { min: -2.809547, max: 2.809547 },
+  { min: -1.553547, max: 1.553547 },
+  { min: -1.553547, max: 1.553547 },
+]
+
 function renderPanel(overrides: Partial<Parameters<typeof TrajectoryPanel>[0]> = {}) {
   return render(
     <TrajectoryPanel
@@ -2116,7 +2127,7 @@ describe('TrajectoryPanel editor', () => {
 
   it('rejects invalid numbers and out-of-soft-limit values before applying an edit', () => {
     seed([saved])
-    renderPanel({ zeroGravity: false })
+    renderPanel({ zeroGravity: false, jointLimits: FIRMWARE_LIMITS })
     fireEvent.click(screen.getByTestId('trajectory-edit-saved'))
     fireEvent.click(screen.getByTestId('trajectory-editor-row-2'))
 
@@ -2319,9 +2330,12 @@ describe('TrajectoryPanel editor', () => {
     expect(screen.getByTestId('trajectory-editor-dialog')).toBeTruthy()
   })
 
-  it('validates edits against daemon-reported joint limits with built-in fallback', () => {
+  it('validates edits against daemon-reported joint limits', () => {
     seed([saved])
-    renderPanel({ zeroGravity: false, jointLimits: [{ min: -0.5, max: 0.5 }] })
+    renderPanel({
+      zeroGravity: false,
+      jointLimits: [{ min: -0.5, max: 0.5 }, ...FIRMWARE_LIMITS.slice(1)],
+    })
     fireEvent.click(screen.getByTestId('trajectory-edit-saved'))
     fireEvent.click(screen.getByTestId('trajectory-editor-row-2'))
     expect(screen.getByTestId('trajectory-editor-q-1').closest('label')?.title).toBe(
@@ -2341,7 +2355,7 @@ describe('TrajectoryPanel editor', () => {
     )
     expect(screen.queryByTestId('trajectory-editor-dirty')).toBeNull()
 
-    // 自定义限位内可应用；未提供限位的 J2 回退到内置 JOINT_LIMITS。
+    // 自定义限位内可应用；J2 用 daemon 回报的固件限位。
     fireEvent.change(input, { target: { value: '0.2' } })
     fireEvent.click(screen.getByTestId('trajectory-editor-apply'))
     expect(screen.queryByTestId('trajectory-editor-error')).toBeNull()

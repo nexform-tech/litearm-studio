@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
 import { ControlBar } from './ControlBar'
@@ -172,7 +172,7 @@ describe('ControlBar ready/folded pose customization', () => {
     expect(ready().getAttribute('title')).toBe(i18n.t('solo:controlBar.readyPoseTitleCustom'))
   })
 
-  it('confirms before overwriting the ready pose and calls the save handler', () => {
+  it('confirms before overwriting the ready pose and calls the save handler', async () => {
     const onSaveReadyPose = vi.fn(() => null)
     renderBar({ readyPoseCustom: true, onSaveReadyPose })
 
@@ -187,9 +187,9 @@ describe('ControlBar ready/folded pose customization', () => {
     )
 
     fireEvent.click(screen.getByTestId('ready-pose-confirm-save'))
+    await waitFor(() => expect(screen.queryByTestId('ready-pose-dialog')).toBeNull())
     expect(onSaveReadyPose).toHaveBeenCalledTimes(1)
     expect(onSaveReadyPose).toHaveBeenCalledWith(false)
-    expect(screen.queryByTestId('ready-pose-dialog')).toBeNull()
   })
 
   it('asks to save (not overwrite) on the first save and disables confirm during replay', () => {
@@ -227,7 +227,7 @@ describe('ControlBar ready/folded pose customization', () => {
     expect(screen.getByTestId('ready-pose-save-current')).toBeTruthy()
   })
 
-  it('shows a validation error from the save handler and keeps the dialog open', () => {
+  it('shows a validation error from the save handler and keeps the dialog open', async () => {
     const message = i18n.t('solo:controlBar.readyPoseInvalidLimits', {
       joint: 4, value: '1.000', min: '-3.072', max: '0.018',
     })
@@ -238,11 +238,13 @@ describe('ControlBar ready/folded pose customization', () => {
     fireEvent.click(screen.getByTestId('ready-pose-save-current'))
     fireEvent.click(screen.getByTestId('ready-pose-confirm-save'))
 
-    expect(screen.getByTestId('ready-pose-error').textContent).toBe(message)
+    await waitFor(() =>
+      expect(screen.getByTestId('ready-pose-error').textContent).toBe(message),
+    )
     expect(screen.getByTestId('ready-pose-dialog')).toBeTruthy()
   })
 
-  it('confirms restoring the default and allows clearing a stale custom pose', () => {
+  it('confirms restoring the default and allows clearing a stale custom pose', async () => {
     const onRestoreDefaultReadyPose = vi.fn(() => null)
     const { rerender, props } = renderBar({ onRestoreDefaultReadyPose })
 
@@ -268,8 +270,8 @@ describe('ControlBar ready/folded pose customization', () => {
       i18n.t('solo:controlBar.readyPoseRestoreConfirmTitle'),
     )
     fireEvent.click(screen.getByTestId('ready-pose-confirm-restore'))
+    await waitFor(() => expect(screen.queryByTestId('ready-pose-dialog')).toBeNull())
     expect(onRestoreDefaultReadyPose).toHaveBeenCalledTimes(1)
-    expect(screen.queryByTestId('ready-pose-dialog')).toBeNull()
 
     // 存储里留着与当前臂不匹配的过期自定义记录：生效的是默认姿态，但仍可清除它。
     rerender(
@@ -287,7 +289,7 @@ describe('ControlBar ready/folded pose customization', () => {
     expect((screen.getByTestId('ready-pose-restore-default') as HTMLButtonElement).disabled).toBe(false)
   })
 
-  it('shows a restore failure from the handler and keeps the dialog open', () => {
+  it('shows a restore failure from the handler and keeps the dialog open', async () => {
     const message = i18n.t('solo:controlBar.readyPoseRestoreFailed')
     const onRestoreDefaultReadyPose = vi.fn(() => message)
     renderBar({
@@ -300,7 +302,9 @@ describe('ControlBar ready/folded pose customization', () => {
     fireEvent.click(screen.getByTestId('ready-pose-restore-default'))
     fireEvent.click(screen.getByTestId('ready-pose-confirm-restore'))
 
-    expect(screen.getByTestId('ready-pose-error').textContent).toBe(message)
+    await waitFor(() =>
+      expect(screen.getByTestId('ready-pose-error').textContent).toBe(message),
+    )
     expect(screen.getByTestId('ready-pose-dialog')).toBeTruthy()
   })
 

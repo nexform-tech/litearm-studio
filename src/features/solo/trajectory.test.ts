@@ -325,8 +325,14 @@ describe('trajectory editing helpers', () => {
   })
 
   it('rejects joint values outside the controller soft limits', () => {
+    const limits = [
+      { min: -2.809547, max: 2.809547 },
+      { min: -1.727547, max: 1.727547 },
+      { min: -2.809547, max: 2.809547 },
+      { min: -3.071547, max: 0.017547 },
+    ]
     expect(
-      validateTrajectorySamples([sample(0, [0, 0, 0]), sample(0.5, [2.9, 0, 0])]),
+      validateTrajectorySamples([sample(0, [0, 0, 0]), sample(0.5, [2.9, 0, 0])], { limits }),
     ).toEqual({
       code: 'outOfLimit',
       index: 1,
@@ -339,7 +345,7 @@ describe('trajectory editing helpers', () => {
       validateTrajectorySamples([
         sample(0, [0, 0, 0, 0]),
         sample(0.5, [0, 0, 0, 0.02]),
-      ]),
+      ], { limits }),
     ).toEqual({
       code: 'outOfLimit',
       index: 1,
@@ -349,11 +355,11 @@ describe('trajectory editing helpers', () => {
     })
   })
 
-  it('uses daemon-reported joint limits with per-joint built-in fallback', () => {
+  it('uses daemon-reported joint limits and ±π fallback', () => {
     const custom = [{ min: -0.5, max: 0.5 }]
     expect(jointLimitFor(0, custom)).toEqual({ min: -0.5, max: 0.5 })
-    expect(jointLimitFor(1, custom)).toEqual({ min: -1.727547, max: 1.727547 })
-    expect(jointLimitFor(0, null)).toEqual({ min: -2.809547, max: 2.809547 })
+    expect(jointLimitFor(1, custom)).toEqual({ min: -Math.PI, max: Math.PI })
+    expect(jointLimitFor(0, null)).toEqual({ min: -Math.PI, max: Math.PI })
     expect(
       validateTrajectorySamples([sample(0, [0.6, 0]), sample(0.5, [0, 0])], {
         limits: custom,
@@ -364,12 +370,12 @@ describe('trajectory editing helpers', () => {
         limits: custom,
       }),
     ).toBeNull()
-    // 第 2 轴没有自定义限位时回退到内置 JOINT_LIMITS。
+    // 第 2 轴没有自定义限位时回退到 ±π。
     expect(
-      validateTrajectorySamples([sample(0, [0, 2]), sample(0.5, [0, 0])], {
+      validateTrajectorySamples([sample(0, [0, 4]), sample(0.5, [0, 0])], {
         limits: custom,
       }),
-    ).toEqual({ code: 'outOfLimit', index: 0, joint: 1, min: -1.727547, max: 1.727547 })
+    ).toEqual({ code: 'outOfLimit', index: 0, joint: 1, min: -Math.PI, max: Math.PI })
   })
 
   it('parses finite decimal joint inputs and rejects malformed text', () => {

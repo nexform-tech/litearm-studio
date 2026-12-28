@@ -1,4 +1,5 @@
 import type { RobotState } from '@/lib/arm/client'
+import faultCatalog from '../../../daemon/src/litearm_studio_daemon/fault_catalog.json'
 import { DAEMON_STORE_TIMEOUT_MS, daemonStoreRequest } from '@/lib/daemonStore'
 
 export type JointLimits = { min: number; max: number }
@@ -26,7 +27,6 @@ export function readStoredSpeed(): number {
   }
 }
 
-export const HOME_JOINTS = [0, 0.5, 0, -1, 0, 0.6, 0]
 export const ZERO_JOINTS = [0, 0, 0, 0, 0, 0, 0]
 
 /**
@@ -180,15 +180,9 @@ export type Translate = (key: string, options?: Record<string, unknown>) => stri
 /** 达妙驱动的状态码（与 dm-motor-tool 的表一致）：0/1 是正常的失能/使能，≥8 才是故障。
  *  值是它在 `solo:fault.motor.*` 下的词条名 —— 中文曾经写死在这里，于是英文界面上
  *  故障灯旁边冒出的还是「关节 3 驱动过流」。 */
-const MOTOR_ERR_KEY: Record<number, string> = {
-  8: 'overvoltage',
-  9: 'undervoltage',
-  0xa: 'overcurrent',
-  0xb: 'mosOvertemp',
-  0xc: 'coilOvertemp',
-  0xd: 'commsLost',
-  0xe: 'overload',
-}
+const MOTOR_ERR_KEY: Record<number, string> = Object.fromEntries(
+  Object.entries(faultCatalog.driverErrorCodes).map(([code, info]) => [Number(code), info.key]),
+)
 
 /** 把广播里的故障线索翻成人话——故障灯只给一个布尔值时，现场只能去翻日志。
  *  daemon 保证字段齐全，但缺失时一律按空处理。 */
@@ -209,22 +203,15 @@ export function cartUnsupportedHintKey(probeSilent: boolean): string {
 }
 
 /** 固件按轴故障原因码 (`FAULT_R_*`) -> `solo:fault.reason.*` 词条名。 */
-const FAULT_REASON_KEY: Record<number, string> = {
-  1: 'feedbackStale',
-  2: 'positionLimit',
-  3: 'overspeed',
-  4: 'motorSelfProtection',
-  5: 'overTemperature',
-  6: 'followingError',
-  7: 'nonFinite',
-}
+const FAULT_REASON_KEY: Record<number, string> = Object.fromEntries(
+  Object.entries(faultCatalog.firmwareReasons).map(([code, key]) => [Number(code), key]),
+)
 
 /** 整臂掉线刚性持位原因码 (`DROP_R_*`) -> `solo:fault.dropHold.*` 词条名。
  *  与 `FAULT_R_*` 是两个枚举: 2 是电机自保护失能, 不是位置越限。 */
-const DROP_HOLD_KEY: Record<number, string> = {
-  1: 'feedbackStale',
-  2: 'motorSelfProtection',
-}
+const DROP_HOLD_KEY: Record<number, string> = Object.fromEntries(
+  Object.entries(faultCatalog.dropHoldReasons).map(([code, key]) => [Number(code), key]),
+)
 
 /** 固件按轴原因（1 基轴号 → 原因码）；缺失/非法项一律忽略。 */
 export function faultReasonByJoint(st: RobotState | null): Map<number, number> {
@@ -347,37 +334,16 @@ export function describeArmFault(st: RobotState | null, t: Translate): string | 
   return parts.length ? parts.map((p) => p.text).join(t('solo:fault.listSeparator')) : null
 }
 
-/** 关节滑条的**回退**量程（rad）—— 连上后优先用 daemon `get_joint_params` 报的实际软限位
- *  （见 `useSoloState`），只有那条路拿不到时才用这张表。
- *
- *  数字 = 固件出厂默认的 7J 软限位，两份上游拷贝一致：
- *  `litearm-tool-for-stm32/presets/current_master_defaults.yaml`（由固件 `defaults.c` 的
- *  7J 表生成）与 `pylitearm/src/pylitearm/config/litearm.yaml`。各轴范围不同，J4 非对称。
- *
- *  ⚠ 这张表从前更宽（J4 上限 0.647 rad ≈ 37°，固件在 0.017547 rad ≈ 1° 就停）：滑条推到底
- *  等于要求一个固件会拒绝或钳住的角度，于是"命令目标"与"读数"从此对不上，而界面上看不出
- *  哪边错了（issue #133）。刷新时照上面两个文件抄，别凭手感收窄 —— `soloUtils.test.ts`
- *  逐轴钉着它们。 */
-export const JOINT_LIMITS: JointLimits[] = [
-  { min: -2.809547, max: 2.809547 },
-  { min: -1.727547, max: 1.727547 },
-  { min: -2.809547, max: 2.809547 },
-  { min: -3.071547, max: 0.017547 },
-  { min: -2.809547, max: 2.809547 },
-  { min: -1.553547, max: 1.553547 },
-  { min: -1.553547, max: 1.553547 },
-]
-
-/** 当前实测关节角是否越出软限位。用于回零：`movej_sync` 可能不接受越限起点，
- *  此时必须退回固件 `home`（它明确允许从越软限/贴端发起）。 */
+/** 当前实测关节角是否越出软限位（仅当 daemon 已回报限位时判断）。 */
 export function isOutsideJointLimits(q: readonly number[], limits: JointLimits[] | null): boolean {
+  if (!limits) return false
   return q.some((v, i) => {
-    const lim = limits?.[i] ?? JOINT_LIMITS[i]
+    const lim = limits[i]
     return !!lim && (v < lim.min || v > lim.max)
   })
 }
 
-/** 就绪/折叠姿态的持久化记录。`custom: false` 表示使用出厂默认 {@link HOME_JOINTS}；
+/** 就绪/折叠姿态的持久化记录。`custom: false` 表示使用出厂默认；
  *  `custom: true` 时 `joints` 是操作员保存的实测关节角（rad）。 */
 export type StoredReadyPose = {
   custom: boolean
@@ -391,42 +357,11 @@ export type ResolvedReadyPose = {
 }
 
 export type ReadyPoseValidationFailure =
-  | { ok: false; reason: 'count'; expected: number; actual: number }
-  | { ok: false; reason: 'nonFinite'; joint: number }
-  | { ok: false; reason: 'outOfLimits'; joint: number; value: number; min: number; max: number }
+  | { reason: 'count'; expected: number; actual: number }
+  | { reason: 'nonFinite'; joint: number }
+  | { reason: 'outOfLimits'; joint: number; value: number; min: number; max: number }
 
-export type ReadyPoseValidationResult =
-  | { ok: true; joints: number[] }
-  | ReadyPoseValidationFailure
-
-/** 校验一组候选就绪姿态：轴数匹配、全为有限数、且落在软限位内（issue #291）。
- *  `limits` 为 daemon `get_joint_params` 读回的实测软限位；缺失时退回内置 {@link JOINT_LIMITS}。
- *  轴号从 1 开始，与界面上的 J1–J7 一致。 */
-export function validateReadyPose(
-  joints: unknown,
-  jointCount: number,
-  limits?: readonly JointLimits[] | null,
-): ReadyPoseValidationResult {
-  if (!Array.isArray(joints)) {
-    return { ok: false, reason: 'count', expected: jointCount, actual: 0 }
-  }
-  if (joints.length !== jointCount) {
-    return { ok: false, reason: 'count', expected: jointCount, actual: joints.length }
-  }
-  for (let i = 0; i < jointCount; i++) {
-    const value: unknown = joints[i]
-    if (typeof value !== 'number' || !Number.isFinite(value)) {
-      return { ok: false, reason: 'nonFinite', joint: i + 1 }
-    }
-    const lim = limits?.[i] ?? JOINT_LIMITS[i]
-    if (lim && (value < lim.min || value > lim.max)) {
-      return { ok: false, reason: 'outOfLimits', joint: i + 1, value, min: lim.min, max: lim.max }
-    }
-  }
-  return { ok: true, joints: joints.slice() as number[] }
-}
-
-/** 把校验失败翻成给操作员看的那句话（i18n 查表由调用方传入）。 */
+/** 把 daemon 返回的校验失败翻成给操作员看的那句话（i18n 查表由调用方传入）。 */
 export function describeReadyPoseError(t: Translate, failure: ReadyPoseValidationFailure): string {
   switch (failure.reason) {
     case 'count':
@@ -469,6 +404,18 @@ export function normalizeStoredReadyPose(value: unknown): StoredReadyPose | null
   return { custom: true, joints }
 }
 
+function normalizeResolvedReadyPose(value: unknown): ResolvedReadyPose | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const r = value as Record<string, unknown>
+  if (typeof r.custom !== 'boolean' || !Array.isArray(r.joints)) return null
+  const joints: number[] = []
+  for (const v of r.joints) {
+    if (typeof v !== 'number' || !Number.isFinite(v)) return null
+    joints.push(v)
+  }
+  return { joints, custom: r.custom }
+}
+
 /** 读回本地保存的就绪姿态记录。没存过、版本不符、JSON 损坏、字段不合法一律回退默认。
  *  ⚠ 默认参数不能写成 `= globalThis.localStorage`：某些隐私模式下连读这个属性都会抛，
  *  求值发生在函数体之外，try/catch 接不住，渲染会直接崩。属性访问放在 try 里面。 */
@@ -509,10 +456,10 @@ export const READY_POSE_STORE_TIMEOUT_MS = DAEMON_STORE_TIMEOUT_MS
 /** daemon 读取结果：不可用（离线/纯浏览器）与"确实没有记录"必须分开，后者才触发迁移。 */
 export type DaemonReadyPose =
   | { status: 'unavailable' }
-  | { status: 'empty' }
-  | { status: 'stored'; pose: StoredReadyPose }
+  | { status: 'empty'; resolved: ResolvedReadyPose | null }
+  | { status: 'stored'; pose: StoredReadyPose; resolved: ResolvedReadyPose | null }
 
-/** 从本地 daemon 读取就绪姿态记录；不可用、非 2xx、坏应答或超时返回 unavailable。 */
+/** 从本地 daemon 读取就绪姿态记录与解析结果；不可用、非 2xx、坏应答或超时返回 unavailable。 */
 export function loadReadyPoseFromDaemon(): Promise<DaemonReadyPose> {
   return daemonStoreRequest<DaemonReadyPose>(
     READY_POSE_STORE_URL,
@@ -522,42 +469,51 @@ export function loadReadyPoseFromDaemon(): Promise<DaemonReadyPose> {
       if (!body || typeof body !== 'object') return { status: 'unavailable' }
       const r = body as Record<string, unknown>
       if (r.ok !== true) return { status: 'unavailable' }
-      if (r.pose === null) return { status: 'empty' }
+      const resolved = normalizeResolvedReadyPose(r.resolved)
+      if (r.pose === null) return { status: 'empty', resolved }
       const pose = normalizeStoredReadyPose(r.pose)
-      return pose ? { status: 'stored', pose } : { status: 'unavailable' }
+      return pose ? { status: 'stored', pose, resolved } : { status: 'unavailable' }
     },
     READY_POSE_STORE_TIMEOUT_MS,
   )
 }
 
-/** 把就绪姿态记录写入本地 daemon；仅当 HTTP 成功且应答 `ok === true` 时返回 true。 */
-export function saveReadyPoseToDaemon(pose: StoredReadyPose): Promise<boolean> {
-  return daemonStoreRequest(
-    READY_POSE_STORE_URL,
-    {
+export type ReadyPoseSaveResult =
+  | { ok: true; pose: StoredReadyPose | null; resolved: ResolvedReadyPose | null }
+  | { ok: false; reason: 'invalid'; detail: ReadyPoseValidationFailure }
+  | { ok: false; reason: 'failed' }
+
+/** 把就绪姿态记录写入本地 daemon；由 daemon 校验并返回解析结果。 */
+export async function saveReadyPoseToDaemon(pose: StoredReadyPose): Promise<ReadyPoseSaveResult> {
+  const doFetch = typeof fetch === 'function' ? fetch : null
+  if (!doFetch) return { ok: false, reason: 'failed' }
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), READY_POSE_STORE_TIMEOUT_MS)
+  try {
+    const res = await doFetch(READY_POSE_STORE_URL, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ pose: readyPoseRecord(pose) }),
-    },
-    false,
-    (body) =>
-      !!body && typeof body === 'object' && (body as Record<string, unknown>).ok === true,
-    READY_POSE_STORE_TIMEOUT_MS,
-  )
-}
-
-/** 按当前臂的轴数与软限位解析出生效的就绪姿态：自定义姿态不合法（轴数变了、越限）时
- *  回退到按轴数裁剪/补齐的出厂默认 {@link HOME_JOINTS}。 */
-export function resolveReadyPose(
-  stored: StoredReadyPose,
-  jointCount: number,
-  limits?: readonly JointLimits[] | null,
-): ResolvedReadyPose {
-  if (stored.custom && stored.joints) {
-    const checked = validateReadyPose(stored.joints, jointCount, limits)
-    if (checked.ok) return { joints: checked.joints, custom: true }
+      cache: 'no-store',
+      signal: controller.signal,
+    })
+    const body = (await res.json().catch(() => null)) as Record<string, unknown> | null
+    if (body && body.ok === true) {
+      return {
+        ok: true,
+        pose: normalizeStoredReadyPose(body.pose),
+        resolved: normalizeResolvedReadyPose(body.resolved),
+      }
+    }
+    if (body && body.error === 'invalid' && body.detail && typeof body.detail === 'object') {
+      return { ok: false, reason: 'invalid', detail: body.detail as ReadyPoseValidationFailure }
+    }
+    return { ok: false, reason: 'failed' }
+  } catch {
+    return { ok: false, reason: 'failed' }
+  } finally {
+    clearTimeout(timer)
   }
-  return { joints: fitJoints(HOME_JOINTS, jointCount), custom: false }
 }
 
 /** 把关节限位归一化成 {min,max}[]；兼容 daemon get_joint_params 的
@@ -591,21 +547,21 @@ export function normalizeLimits(raw: unknown): JointLimits[] | null {
   return out
 }
 
-export function jointRange(joint: number) {
-  return JOINT_LIMITS[joint] ?? { min: -Math.PI, max: Math.PI }
+export function jointRange(joint: number, limits?: readonly JointLimits[] | null) {
+  return limits?.[joint] ?? { min: -Math.PI, max: Math.PI }
 }
 
-export function pctToRadNum(pct: number, joint: number) {
-  const { min, max } = jointRange(joint)
+export function pctToRadNum(pct: number, joint: number, limits?: readonly JointLimits[] | null) {
+  const { min, max } = jointRange(joint, limits)
   return min + ((max - min) * pct) / 100
 }
 
-export function pctToRad(pct: number, joint: number) {
-  return pctToRadNum(pct, joint).toFixed(3)
+export function pctToRad(pct: number, joint: number, limits?: readonly JointLimits[] | null) {
+  return pctToRadNum(pct, joint, limits).toFixed(3)
 }
 
 /** Inverse of pctToRad — real joint radians back to a 0–100 slider position. */
-export function radToPct(rad: number, joint: number) {
-  const { min, max } = jointRange(joint)
+export function radToPct(rad: number, joint: number, limits?: readonly JointLimits[] | null) {
+  const { min, max } = jointRange(joint, limits)
   return Math.min(100, Math.max(0, ((rad - min) / (max - min)) * 100))
 }

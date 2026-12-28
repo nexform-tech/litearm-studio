@@ -993,6 +993,8 @@ class Session:
         self._last_error: Optional[str] = None
         self._state: Any = None                # 最近一帧 RobotState
         self._state_dict: Optional[dict] = None
+        #: `get_joint_params` 的最近一次读回（逐轴软限位）—— 就绪姿态校验要用。
+        self._joint_limits: Optional[List[Dict[str, float]]] = None
         #: 最近一次**看到**的使能位。断链会清掉 `_state_dict`, 但更新安装的安全
         #: 确认不能因此以为"臂没使能": 退出不会主动失能, 重启后会带着能量回来。
         self._last_arm_enabled = False
@@ -1417,6 +1419,24 @@ class Session:
         with self._lock:
             return None if self._state_dict is None else dict(self._state_dict)
 
+    def joint_count(self) -> Optional[int]:
+        """当前机械臂轴数（来自状态帧或已打开的 SDK 会话）；未知时 `None`。"""
+        with self._lock:
+            doc = self._state_dict
+            q = doc.get("q") if isinstance(doc, dict) else None
+            if isinstance(q, list) and q:
+                return len(q)
+            arm = self._arm
+            n = int(getattr(arm, "n", 0) or 0) if arm is not None else 0
+            return n if n > 0 else None
+
+    def joint_limits(self) -> Optional[List[Dict[str, float]]]:
+        """最近一次 `get_joint_params` 读回的逐轴软限位；未读回时为 `None`。"""
+        with self._lock:
+            if self._joint_limits is None:
+                return None
+            return [dict(item) for item in self._joint_limits]
+
     # ------------------------------------------------------------------ 连接/断开
     def connect(self, port: Optional[str] = None, *,
                 trace: Optional[str] = None) -> bool:
@@ -1823,6 +1843,7 @@ class Session:
         with self._lock:
             self._state = None
             self._state_dict = None
+            self._joint_limits = None
             self._state_stamp = 0.0
             self._last_emit_key = None
             self._zero_g_since = None
@@ -1969,6 +1990,7 @@ class Session:
             # 清掉最后一帧好数据: 断线之后不许再有人拿它当"现在"。
             self._state = None
             self._state_dict = None
+            self._joint_limits = None
             self._state_stamp = 0.0
             self._last_emit_key = None
             self._zero_g_since = None
@@ -3610,7 +3632,13 @@ class Session:
             if m == "get_joint_params":
                 # ⚠ SDK 的 `all_joint_params()` 是 **N 次往返的聚合** (每轴一发一收),
                 # 在本执行器线程上串行, 不会与别的 SDK 调用交错。
-                return [_joint_param_dict(jp) for jp in arm.params.all_joint_params()]
+                params = arm.params.all_joint_params()
+                with self._lock:
+                    self._joint_limits = [
+                        {"min": float(jp.q_min), "max": float(jp.q_max)}
+                        for jp in params
+                    ]
+                return [_joint_param_dict(jp) for jp in params]
             if m == "set_joint_param":
                 idx = _idx(p)
                 vals = {k: _num(p, k) for k in ("kp", "kd", "tau_max")}
@@ -4272,6 +4300,7 @@ class Session:
             # 最后一帧好数据也要清掉: 设备已经不在应用态了。
             self._state = None
             self._state_dict = None
+            self._joint_limits = None
             self._state_stamp = 0.0
             self._last_emit_key = None
         # 既有交棒路径 (失能 → 进 DFU) 已完成, CDC 会话已关; 现在把租约从

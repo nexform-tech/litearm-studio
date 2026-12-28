@@ -15,7 +15,6 @@ import {
   JOINT_JOG_INTERVAL_MS,
   JOINT_JOG_SPEED,
   JOINT_JOG_STEP_PCT,
-  JOINT_LIMITS,
   MODE_INTENT_TIMEOUT_MS,
   ROT_STEPS,
   SEED_JOINT_PCT,
@@ -39,17 +38,15 @@ import {
   parseJog,
   readStoredReadyPose,
   readStoredSpeed,
-  resolveReadyPose,
   saveReadyPoseToDaemon,
-  validateReadyPose,
   writeStoredReadyPose,
 } from './soloUtils'
-import type { JointLimits, StoredReadyPose } from './soloUtils'
+import type { JointLimits, ResolvedReadyPose, StoredReadyPose } from './soloUtils'
 import { collectArmFaults } from './faults'
 
 // 兼容旧公开入口：纯函数/常量已迁移到 ./soloUtils，这里保持 re-export，
 // 避免外部（含测试）在拆分后改动 import 路径。
-export { HOME_JOINTS, JOINT_LIMITS, ZERO_JOINTS, normalizeLimits, pctToRad, pctToRadNum, radToPct, readStoredSpeed } from './soloUtils'
+export { ZERO_JOINTS, normalizeLimits, pctToRad, pctToRadNum, radToPct, readStoredSpeed } from './soloUtils'
 
 type Frame = 'base' | 'tool'
 type ArmMode = '位置' | '零重力'
@@ -167,43 +164,13 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
   }, [s.speed])
 
   // ── 就绪/折叠姿态持久化（issue #291）：daemon 是权威副本（与端口/origin 无关），
-  //    localStorage 作缓存与离线兜底；保存/恢复写穿到 daemon，只写存储、不发运动指令 ──
+  //    负责默认姿态与校验；localStorage 只作缓存。保存/恢复只写存储、不发运动指令 ──
   const [storedReadyPose, setStoredReadyPose] = useState<StoredReadyPose>(() =>
     readStoredReadyPose(),
   )
+  const [readyPose, setReadyPose] = useState<ResolvedReadyPose>({ joints: [], custom: false })
   const readyPoseVersionRef = useRef(0)
   const readyPoseMountedRef = useRef(true)
-  const readyPosePersistRef = useRef<Promise<unknown>>(Promise.resolve())
-
-  const persistReadyPoseToDaemon = (pose: StoredReadyPose) => {
-    readyPosePersistRef.current = readyPosePersistRef.current
-      .then(() => saveReadyPoseToDaemon(pose))
-      .catch(() => false)
-  }
-
-  // 首次挂载：先用 localStorage 同步渲染，再向本地 daemon 读权威记录。
-  // daemon 有记录时以它为准并回写缓存；daemon 为空而本地有自定义姿态时迁移上传；
-  // 读不到（纯浏览器/离线）就继续用本地缓存。迟到的读取不得覆盖期间发生的保存/恢复。
-  useEffect(() => {
-    readyPoseMountedRef.current = true
-    const gen = readyPoseVersionRef.current
-    const local = readStoredReadyPose()
-    void (async () => {
-      const result = await loadReadyPoseFromDaemon()
-      if (!readyPoseMountedRef.current || readyPoseVersionRef.current !== gen) return
-      if (result.status === 'unavailable') return
-      if (result.status === 'empty') {
-        if (local.custom) persistReadyPoseToDaemon(local)
-        return
-      }
-      readyPoseVersionRef.current += 1
-      setStoredReadyPose(result.pose)
-      writeStoredReadyPose(result.pose)
-    })()
-    return () => {
-      readyPoseMountedRef.current = false
-    }
-  }, [])
 
   const { status: armStatus, conn, motionBusy } = useArmConnection()
   const armState = useArmState()
@@ -268,16 +235,9 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
     ? cartUnsupportedHintKey(cartProbeSilent)
     : null
 
-  // 滑条 0–100 的弧度映射：优先用 daemon get_joint_params 的实际软限位，
-  // 未连接/拿不到时回退到固件出厂默认那张表（见 `soloUtils.JOINT_LIMITS`）。
+  // 滑条 0–100 的弧度映射：用 daemon get_joint_params 回报的实际软限位；
+  // 未连接/拿不到时用通用 ±π 量程（不内置固件限位表）。
   const [jointLimits, setJointLimits] = useState<JointLimits[] | null>(null)
-
-  // 当前生效的就绪/折叠姿态：保存的自定义姿态按当前轴数与软限位重新校验，
-  // 轴数不匹配或越限时回退出厂默认 HOME_JOINTS（按轴数裁剪/补齐）。
-  const readyPose = useMemo(
-    () => resolveReadyPose(storedReadyPose, jointCount, jointLimits),
-    [storedReadyPose, jointCount, jointLimits],
-  )
 
   useEffect(() => {
     if (!connected) {
@@ -304,6 +264,43 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
     }
   }, [connected, t])
 
+  // 向 daemon 读权威记录与解析结果（含默认姿态与校验）；daemon 为空而本地有自定义姿态时迁移上传。
+  // 连接状态/轴数/限位变化时重读，让 daemon 按当前臂重新解析。迟到的读取不得覆盖期间发生的保存/恢复。
+  useEffect(() => {
+    readyPoseMountedRef.current = true
+    const gen = ++readyPoseVersionRef.current
+    const local = readStoredReadyPose()
+    void (async () => {
+      const result = await loadReadyPoseFromDaemon()
+      if (!readyPoseMountedRef.current || readyPoseVersionRef.current !== gen) return
+      if (result.status === 'unavailable') {
+        if (local.custom && local.joints) setReadyPose({ joints: local.joints, custom: true })
+        return
+      }
+      if (result.status === 'empty') {
+        if (result.resolved) setReadyPose(result.resolved)
+        if (local.custom) {
+          const saved = await saveReadyPoseToDaemon(local)
+          if (!readyPoseMountedRef.current || readyPoseVersionRef.current !== gen) return
+          if (saved.ok) {
+            readyPoseVersionRef.current += 1
+            setStoredReadyPose(saved.pose ?? local)
+            if (saved.resolved) setReadyPose(saved.resolved)
+            writeStoredReadyPose(saved.pose ?? local)
+          }
+        }
+        return
+      }
+      readyPoseVersionRef.current += 1
+      setStoredReadyPose(result.pose)
+      writeStoredReadyPose(result.pose)
+      if (result.resolved) setReadyPose(result.resolved)
+    })()
+    return () => {
+      readyPoseMountedRef.current = false
+    }
+  }, [connected, jointCount, jointLimits])
+
   // 固件调速器（`set_speed` 0x21）是**全局且持续**的速度上限：它一直夹着之后每一条
   // 运动，直到复位或断电，而且协议没有回读 —— 界面上看不见它。本页的速度滑条只是
   // 单条轨迹的倍率（`movej(q, speed)`）。旧版本的就绪姿态/回零会把滑条值写进调速器，
@@ -318,7 +315,7 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
   }, [connected, s.real])
 
   const limitsOf = useCallback(
-    (i: number) => jointLimits?.[i] ?? JOINT_LIMITS[i] ?? { min: -Math.PI, max: Math.PI },
+    (i: number) => jointLimits?.[i] ?? { min: -Math.PI, max: Math.PI },
     [jointLimits],
   )
   const toRad = useCallback((pct: number, i: number) => {
@@ -1094,7 +1091,7 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
    *  成功返回 null；被拒时返回给操作员看的原因（同时弹 warning）。
    *  `motionLocked` 由调用方传入（示教轨迹回放进行中）：确认框打开期间若回放开始，
    *  hook 自己也要拦住保存，不能只靠按钮置灰。 */
-  const saveReadyPose = (motionLocked = false): string | null => {
+  const saveReadyPose = async (motionLocked = false): Promise<string | null> => {
     let message: string | null = null
     if (motionLocked) {
       message = t('solo:trajectory.motionLocked')
@@ -1124,18 +1121,20 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
       if (!Array.isArray(measured) || measured.length === 0) {
         message = t('solo:controlBar.readyPoseNoPose')
       } else {
-        // 校验完整实测数组：不能先 slice(0, jointCount) 把多出来的轴悄悄截掉。
-        const checked = validateReadyPose(measured, jointCount, jointLimits)
-        if (!checked.ok) {
-          message = describeReadyPoseError(t, checked)
+        const next: StoredReadyPose = { custom: true, joints: measured.slice() }
+        const result = await saveReadyPoseToDaemon(next)
+        if (!result.ok) {
+          message = result.reason === 'invalid'
+            ? describeReadyPoseError(t, result.detail)
+            : t('solo:controlBar.readyPoseStorageFailed')
         } else {
-          const next: StoredReadyPose = { custom: true, joints: checked.joints }
-          if (!writeStoredReadyPose(next)) {
+          const stored = result.pose ?? next
+          if (!writeStoredReadyPose(stored)) {
             message = t('solo:controlBar.readyPoseStorageFailed')
           } else {
             readyPoseVersionRef.current += 1
-            setStoredReadyPose(next)
-            persistReadyPoseToDaemon(next)
+            setStoredReadyPose(stored)
+            setReadyPose(result.resolved ?? { joints: measured.slice(), custom: true })
             toast.success(t('solo:controlBar.readyPoseSaved'), { id: 'solo-ready-pose-saved' })
             return null
           }
@@ -1146,18 +1145,25 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
     return message
   }
 
-  /** 恢复出厂就绪姿态（HOME_JOINTS）；写本地缓存并写穿到 daemon，不发送运动指令。
-   *  成功返回 null；本地存储写入失败时返回原因（同时弹 warning），不改内存状态。 */
-  const restoreDefaultReadyPose = (): string | null => {
+  /** 恢复出厂就绪姿态；写本地缓存并写穿到 daemon，不发送运动指令。
+   *  成功返回 null；daemon 或本地存储失败时返回原因（同时弹 warning），不改内存状态。 */
+  const restoreDefaultReadyPose = async (): Promise<string | null> => {
     const next: StoredReadyPose = { custom: false, joints: null }
-    if (!writeStoredReadyPose(next)) {
+    const result = await saveReadyPoseToDaemon(next)
+    if (!result.ok) {
+      const message = t('solo:controlBar.readyPoseRestoreFailed')
+      toast.warning(message, { id: 'solo-ready-pose-restore-failed' })
+      return message
+    }
+    const stored = result.pose ?? next
+    if (!writeStoredReadyPose(stored)) {
       const message = t('solo:controlBar.readyPoseRestoreFailed')
       toast.warning(message, { id: 'solo-ready-pose-restore-failed' })
       return message
     }
     readyPoseVersionRef.current += 1
-    setStoredReadyPose(next)
-    persistReadyPoseToDaemon(next)
+    setStoredReadyPose(stored)
+    if (result.resolved) setReadyPose(result.resolved)
     toast.success(t('solo:controlBar.readyPoseRestored'), { id: 'solo-ready-pose-restored' })
     return null
   }
@@ -1274,8 +1280,9 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
       // 未连接 / 仿真 / 零重力 / 未使能时不要把滑条先拨到目标再静默不动 —— 那会让
       // 操作员以为姿态已经变了。先给提示，再决定要不要下发。
       if (!ensureJointMotionAllowed()) return
-      // 就绪/折叠姿态：自定义姿态（校验通过时）或出厂默认 HOME_JOINTS（按轴数裁剪/补齐）。
+      // 就绪/折叠姿态：daemon 解析后的目标（自定义或出厂默认）。
       const target = readyPose.joints
+      if (target.length === 0) return
       // 就绪姿态本身也要在滑条上保持到落地：它和滑条松手一样是 supersede 接管，
       // 不能只写一下 jointPct 就被下一帧广播盖回实测（review finding）。
       // ⚠ 这里**只**发这条运动的倍率，不写固件调速器：后者是全局且持续的上限，

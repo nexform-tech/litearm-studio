@@ -83,8 +83,21 @@ async function renderSolo() {
 }
 
 describe('useSoloState speed governor', () => {
+
+function readyPoseFetch() {
+  const joints = [0, 0.5, 0, -1, 0, 0.6, 0]
+  return vi.fn(async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      ok: true, pose: null, resolved: { joints, custom: false }, defaultJoints: joints,
+    }),
+  }))
+}
+
   beforeEach(async () => {
     await i18n.changeLanguage('zh')
+    vi.stubGlobal('fetch', readyPoseFetch())
     localStorage.clear()
     mocks.getJointParams.mockReset().mockResolvedValue(LIMITS)
     mocks.getTcpPose.mockReset().mockResolvedValue([0.32, 0, 0.45, 0, 1.57, 0])

@@ -106,9 +106,9 @@ export function ControlBar({
   readyPoseSaveBlockedReason?: 'sim' | 'notConnected' | 'faulted' | 'notEnabled' | 'zeroGravity' | 'moving' | null
   /** 保存当前实测姿态为就绪/折叠姿态；成功返回 null，被拒返回给操作员看的原因。
    *  `motionLocked` 为 true（轨迹回放中）时 hook 也必须拒绝保存。 */
-  onSaveReadyPose?: (motionLocked?: boolean) => string | null
+  onSaveReadyPose?: (motionLocked?: boolean) => Promise<string | null> | string | null
   /** 恢复出厂就绪姿态；成功返回 null，写入失败返回原因。不发送运动指令。 */
-  onRestoreDefaultReadyPose?: () => string | null
+  onRestoreDefaultReadyPose?: () => Promise<string | null> | string | null
 }) {
   const { t } = useTranslation('solo')
   const lockedTitle = t('trajectory.motionLocked')
@@ -161,8 +161,8 @@ export function ControlBar({
   const saveDisabled = motionLocked || readyPoseSaveBlockedReason !== null
   const saveDisabledTitle = motionLocked ? lockedTitle : (saveBlockedTitle ?? undefined)
 
-  const confirmSave = () => {
-    const error = onSaveReadyPose?.(motionLocked) ?? null
+  const confirmSave = async () => {
+    const error = (await onSaveReadyPose?.(motionLocked)) ?? null
     if (error) {
       setSaveError(error)
       return
@@ -170,8 +170,8 @@ export function ControlBar({
     closeReadyDialog()
   }
 
-  const confirmRestore = () => {
-    const error = onRestoreDefaultReadyPose?.() ?? null
+  const confirmRestore = async () => {
+    const error = (await onRestoreDefaultReadyPose?.()) ?? null
     if (error) {
       setSaveError(error)
       return

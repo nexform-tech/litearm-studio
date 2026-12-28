@@ -24,6 +24,15 @@ const mocks = vi.hoisted(() => {
 vi.mock('./vrLink', () => ({
   vrLink: { subscribe: () => () => {}, snapshot: mocks.snapshot },
 }))
+vi.mock('@/lib/arm', () => ({
+  armClient: {
+    getJointParams: vi.fn(async () => [
+      [-2.809547, 2.809547], [-1.727547, 1.727547], [-2.809547, 2.809547],
+      [-3.071547, 0.017547], [-2.809547, 2.809547], [-1.553547, 1.553547],
+      [-1.553547, 1.553547],
+    ].map(([q_min, q_max], idx) => ({ idx, kp: 1, kd: 1, tau_max: 1, q_min, q_max }))),
+  },
+}))
 vi.mock('./vrDaemonClient', () => ({
   vrBridge: {
     subscribe: () => () => {},

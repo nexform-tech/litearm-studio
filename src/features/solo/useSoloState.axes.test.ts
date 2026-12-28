@@ -78,6 +78,25 @@ const conn = (n: number) => ({ status: 'connected', port: null, firmware: '', n,
 /** 每根轴的范围都取 [-1, 1]，好让百分比换算能一眼算出来。 */
 const LIMITS = Array.from({ length: 7 }, (_, i) => ({ idx: i, kp: 1, kd: 1, tau_max: 1, q_min: -1, q_max: 1 }))
 
+const DEFAULT_JOINTS = [0, 0.5, 0, -1, 0, 0.6, 0]
+
+function readyPoseFetch() {
+  return vi.fn(async () => {
+    const c = mocks.conn as { n?: number } | null
+    const st = mocks.armState as { q?: number[] } | null
+    const n = (typeof c?.n === 'number' && c.n > 0) ? c.n : (st?.q?.length || 7)
+    const joints = Array.from({ length: n }, (_, i) => DEFAULT_JOINTS[i] ?? 0)
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true, pose: null, resolved: { joints, custom: false },
+        defaultJoints: DEFAULT_JOINTS,
+      }),
+    }
+  })
+}
+
 async function renderSolo() {
   const rendered = renderHook(() => useSoloState())
   await act(async () => {}) // 冲掉挂载时的 effect 与在途的关节限位读取
@@ -99,6 +118,7 @@ describe('useSoloState axis count', () => {
     mocks.status = 'connected'
     mocks.conn = conn(1)
     mocks.armState = armWith(1)
+    vi.stubGlobal('fetch', readyPoseFetch())
   })
 
   it('renders exactly the reported number of joint sliders and readouts', async () => {
@@ -161,7 +181,7 @@ describe('useSoloState axis count', () => {
     })
 
     const [target] = mocks.movejSync.mock.calls[0]
-    expect(target).toEqual([0]) // HOME_JOINTS[0] = 0，第 2..7 轴不再跟着下发
+    expect(target).toEqual([0]) // 出厂默认第 1 轴为 0，第 2..7 轴不再跟着下发
   })
 
   it('keeps the full home pose on a seven-axis arm', async () => {

@@ -2741,13 +2741,25 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
         return JSONResponse({"ok": True})
 
     # ── 就绪/折叠姿态: 与示教轨迹库/路点同一套同源/落盘规则 (PR #318 review) ──
+    def _ready_pose_arm_context() -> tuple[Optional[int], Optional[list]]:
+        count = session.joint_count() if hasattr(session, "joint_count") else None
+        limits = session.joint_limits() if hasattr(session, "joint_limits") else None
+        return count, limits
+
     @app.api_route("/api/ready-pose", methods=["GET"])
     async def _ready_pose_get(request: Request) -> JSONResponse:
         if not _origin_ok(request):
             return JSONResponse({"ok": False, "error": "cross-origin"}, status_code=403)
         pose = await asyncio.to_thread(ready_pose_store_obj.load)
-        return JSONResponse({"ok": True, "pose": pose},
-                            headers={"cache-control": "no-store"})
+        count, limits = _ready_pose_arm_context()
+        resolved = (ready_pose_store.resolve_ready_pose(pose, count, limits)
+                    if count is not None else None)
+        return JSONResponse({
+            "ok": True,
+            "pose": pose,
+            "resolved": resolved,
+            "defaultJoints": list(ready_pose_store.DEFAULT_JOINTS),
+        }, headers={"cache-control": "no-store"})
 
     @app.api_route("/api/ready-pose", methods=["PUT"])
     async def _ready_pose_save(request: Request) -> JSONResponse:
@@ -2768,14 +2780,28 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
             return JSONResponse({"ok": False, "error": "bad-request",
                                  "detail": "请求体需为 {pose: {...}}"}, status_code=400)
         try:
-            await asyncio.to_thread(ready_pose_store_obj.save, payload["pose"])
+            item = ready_pose_store.validate_pose(payload["pose"])
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": "bad-request",
+                                 "detail": str(exc)}, status_code=400)
+        count, limits = _ready_pose_arm_context()
+        if item["custom"] and count is not None:
+            invalid = ready_pose_store.validate_joints(
+                item["joints"], count, limits)
+            if invalid is not None:
+                return JSONResponse({"ok": False, "error": "invalid",
+                                     "detail": invalid}, status_code=400)
+        try:
+            saved = await asyncio.to_thread(ready_pose_store_obj.save, item)
         except ValueError as exc:
             return JSONResponse({"ok": False, "error": "bad-request",
                                  "detail": str(exc)}, status_code=400)
         except OSError as exc:
             return JSONResponse({"ok": False, "error": "write-failed",
                                  "detail": str(exc)}, status_code=500)
-        return JSONResponse({"ok": True})
+        resolved = (ready_pose_store.resolve_ready_pose(saved, count, limits)
+                    if count is not None else None)
+        return JSONResponse({"ok": True, "pose": saved, "resolved": resolved})
 
     # ── 日志历史回读 (issue #79 第 5 点 / #80) ──────────────────────────────
     #

@@ -1,11 +1,9 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import i18n from '@/i18n'
 import {
-  HOME_JOINTS,
   JOINT_JOG_INTERVAL_MS,
   JOINT_JOG_SPEED,
   JOINT_JOG_STEP_PCT,
-  JOINT_LIMITS,
   NEXT_SEGMENT_MAX_ROT_RAD,
   NEXT_SEGMENT_MAX_TRANS_M,
   NEXT_SEGMENT_POINTS,
@@ -23,8 +21,6 @@ import {
   nextSegmentPoints,
   pctToRadNum,
   readStoredReadyPose,
-  resolveReadyPose,
-  validateReadyPose,
   writeStoredReadyPose,
 } from './soloUtils'
 
@@ -135,7 +131,7 @@ describe('joint jog step rate', () => {
     // 固件 speed_limit 1.75 rad/s × 点动倍率上限 10% = 0.175 rad/s；最广的关节量程
     // 约 5.62 rad（J3）。目标推进速度超过它，长按目标就会跑在手臂前面、松手拖尾
     // （PR #292 实机观察约 2 s）。
-    const maxRangeRad = Math.max(...JOINT_LIMITS.map((r) => r.max - r.min))
+    const maxRangeRad = 2 * 2.809547
     const pctPerSec = (JOINT_JOG_STEP_PCT * 1000) / JOINT_JOG_INTERVAL_MS
     const targetRadPerSec = (pctPerSec / 100) * maxRangeRad
     const trackableRadPerSec = 1.75 * JOINT_JOG_SPEED
@@ -144,38 +140,20 @@ describe('joint jog step rate', () => {
   })
 })
 
-describe('fallback joint limits', () => {
-  //: 固件出厂默认的 7J 软限位。抄自 `litearm-tool-for-stm32/presets/current_master_defaults.yaml`
-  //: （由固件 `defaults.c` 的 7J 表生成）与 `pylitearm/src/pylitearm/config/litearm.yaml` ——
-  //: 就是说，回退量程必须**不比固件允许的范围宽**，否则滑条推到底就是在要求一个固件会拒绝
-  //: 或钳住的角度（issue #133）。
-  const FIRMWARE_SOFT_LIMITS: [number, number][] = [
-    [-2.809547, 2.809547],
-    [-1.727547, 1.727547],
-    [-2.809547, 2.809547],
-    [-3.071547, 0.017547],
-    [-2.809547, 2.809547],
-    [-1.553547, 1.553547],
-    [-1.553547, 1.553547],
-  ]
+describe('slider range mapping', () => {
+  const limits = Array.from({ length: 7 }, () => ({ min: -1, max: 1 }))
 
-  it('is the firmware default table, axis by axis', () => {
-    expect(JOINT_LIMITS).toHaveLength(FIRMWARE_SOFT_LIMITS.length)
-    JOINT_LIMITS.forEach((range, i) => {
-      expect([range.min, range.max]).toEqual(FIRMWARE_SOFT_LIMITS[i])
-    })
+  it('maps 0..100% onto the supplied limits', () => {
+    for (let i = 0; i < limits.length; i++) {
+      expect(pctToRadNum(0, i, limits)).toBeCloseTo(-1, 9)
+      expect(pctToRadNum(100, i, limits)).toBeCloseTo(1, 9)
+    }
+    expect(pctToRadNum(50, 3, limits)).toBeCloseTo(0, 9)
   })
 
-  it('maps a slider at 100% onto the firmware limit, not past it', () => {
-    // 最坏的一轴：旧表给到 0.647 rad（37°），而固件在 0.017547 rad（1°）就停下。
-    JOINT_LIMITS.forEach((_range, i) => {
-      expect(pctToRadNum(0, i)).toBeCloseTo(FIRMWARE_SOFT_LIMITS[i][0], 9)
-      expect(pctToRadNum(100, i)).toBeCloseTo(FIRMWARE_SOFT_LIMITS[i][1], 9)
-      // 端点用浮点算出来会差最后一位（`min + (max - min)` 不保证退回 max），所以给个容差。
-      expect(pctToRadNum(100, i)).toBeLessThanOrEqual(FIRMWARE_SOFT_LIMITS[i][1] + 1e-9)
-      expect(pctToRadNum(0, i)).toBeGreaterThanOrEqual(FIRMWARE_SOFT_LIMITS[i][0] - 1e-9)
-    })
-    expect(JOINT_LIMITS[3].max).toBeLessThan(0.02)
+  it('uses ±π when no limits are available', () => {
+    expect(pctToRadNum(0, 0)).toBeCloseTo(-Math.PI, 9)
+    expect(pctToRadNum(100, 0)).toBeCloseTo(Math.PI, 9)
   })
 })
 
@@ -251,63 +229,16 @@ describe('describeArmFault with daemon state shapes', () => {
   })
 })
 
-describe('ready/folded pose validation and persistence (issue #291)', () => {
+describe('ready/folded pose messages and persistence (issue #291)', () => {
   const custom = [0.1, -0.2, 0.3, -0.4, 0.5, -0.6, 0.7]
 
-  it('accepts a finite pose whose length matches the arm and is inside the soft limits', () => {
-    const result = validateReadyPose(custom, 7)
-    expect(result).toEqual({ ok: true, joints: custom })
-  })
-
-  it('rejects a pose with the wrong joint count', () => {
-    expect(validateReadyPose([0, 0, 0], 7)).toEqual({
-      ok: false, reason: 'count', expected: 7, actual: 3,
-    })
-    expect(validateReadyPose(null, 7)).toEqual({
-      ok: false, reason: 'count', expected: 7, actual: 0,
-    })
-  })
-
-  it('rejects non-finite values and reports the 1-based joint', () => {
-    const bad = [...custom]
-    bad[2] = Number.NaN
-    expect(validateReadyPose(bad, 7)).toEqual({ ok: false, reason: 'nonFinite', joint: 3 })
-    const inf = [...custom]
-    inf[0] = Number.POSITIVE_INFINITY
-    expect(validateReadyPose(inf, 7)).toEqual({ ok: false, reason: 'nonFinite', joint: 1 })
-  })
-
-  it('rejects values outside the soft limits, honouring runtime limits when given', () => {
-    const out = [...HOME_JOINTS]
-    out[3] = 0.5 // J4 upper soft limit is 0.017547 rad
-    const result = validateReadyPose(out, 7)
-    expect(result).toMatchObject({
-      ok: false,
-      reason: 'outOfLimits',
-      joint: 4,
-      min: JOINT_LIMITS[3].min,
-      max: JOINT_LIMITS[3].max,
-    })
-
-    // get_joint_params 读回的限位比内置表更窄时按实测限位判定。
-    const narrow = Array.from({ length: 7 }, () => ({ min: -1, max: 1 }))
-    expect(validateReadyPose(custom, 7, narrow).ok).toBe(true)
-    const overNarrow = [...custom]
-    overNarrow[0] = 1.2
-    expect(validateReadyPose(overNarrow, 7, narrow)).toMatchObject({
-      ok: false, reason: 'outOfLimits', joint: 1, value: 1.2,
-    })
-  })
-
-  it('describes validation failures in the interface language', () => {
-    const count = describeReadyPoseError(t, {
-      ok: false, reason: 'count', expected: 7, actual: 6,
-    })
+  it('describes daemon validation failures in the interface language', () => {
+    const count = describeReadyPoseError(t, { reason: 'count', expected: 7, actual: 6 })
     expect(count).toContain('7')
     expect(count).toContain('6')
-    expect(describeReadyPoseError(t, { ok: false, reason: 'nonFinite', joint: 3 })).toContain('3')
+    expect(describeReadyPoseError(t, { reason: 'nonFinite', joint: 3 })).toContain('3')
     const limits = describeReadyPoseError(t, {
-      ok: false, reason: 'outOfLimits', joint: 4, value: 0.5, min: -3.071547, max: 0.017547,
+      reason: 'outOfLimits', joint: 4, value: 0.5, min: -3.071547, max: 0.017547,
     })
     expect(limits).toContain('0.500')
     expect(limits).toContain('-3.072')
@@ -371,21 +302,5 @@ describe('ready/folded pose validation and persistence (issue #291)', () => {
     } finally {
       if (descriptor) Object.defineProperty(globalThis, 'localStorage', descriptor)
     }
-  })
-
-  it('resolves a custom pose for the matching arm and falls back to HOME_JOINTS otherwise', () => {
-    const stored = { custom: true, joints: custom }
-    expect(resolveReadyPose(stored, 7)).toEqual({ joints: custom, custom: true })
-    // 轴数不匹配：回退到按当前轴数裁剪的出厂默认姿态。
-    expect(resolveReadyPose(stored, 1)).toEqual({ joints: [HOME_JOINTS[0]], custom: false })
-    expect(resolveReadyPose(stored, 9)).toEqual({
-      joints: [...HOME_JOINTS, 0, 0], custom: false,
-    })
-    // 存储里的自定义姿态越限时也回退默认。
-    const outOfLimits = { custom: true, joints: [...custom.slice(0, 3), 0.5, ...custom.slice(4)] }
-    expect(resolveReadyPose(outOfLimits, 7)).toEqual({ joints: HOME_JOINTS, custom: false })
-    expect(resolveReadyPose({ custom: false, joints: null }, 7)).toEqual({
-      joints: HOME_JOINTS, custom: false,
-    })
   })
 })

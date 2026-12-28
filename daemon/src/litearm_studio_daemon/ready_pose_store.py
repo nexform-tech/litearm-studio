@@ -18,7 +18,7 @@ import os
 import tempfile
 import threading
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, List, Optional, Sequence, Tuple
 
 log = logging.getLogger("litearm_studio_daemon.ready_pose_store")
 
@@ -29,6 +29,9 @@ STORE_ENV = "LITEARM_STUDIO_READY_POSE_PATH"
 RECORD_VERSION = 1
 #: `PUT /api/ready-pose` 收得下的请求体上限 (字节) —— 一条记录只有几十字节。
 MAX_BODY_BYTES = 4096
+
+#: 出厂默认的就绪/折叠姿态（rad），按当前臂轴数裁剪/补 0。
+DEFAULT_JOINTS: Tuple[float, ...] = (0.0, 0.5, 0.0, -1.0, 0.0, 0.6, 0.0)
 
 
 def default_store_path() -> Path:
@@ -51,6 +54,43 @@ def _finite_number(value: Any) -> Any:
     except OverflowError:
         return None
     return value
+
+
+def fit_joints(values: Sequence[float], count: int, fill: float = 0.0) -> List[float]:
+    """把默认姿态裁剪/补齐到 ``count`` 个关节。"""
+    n = max(0, int(count))
+    return [float(values[i]) if i < len(values) else float(fill) for i in range(n)]
+
+
+def validate_joints(joints: Any, joint_count: int, limits: Any = None) -> Optional[dict]:
+    """校验候选姿态：轴数、有限数、软限位；合法返回 ``None``，否则返回原因。"""
+    expected = int(joint_count)
+    if not isinstance(joints, (list, tuple)):
+        return {"reason": "count", "expected": expected, "actual": 0}
+    if len(joints) != expected:
+        return {"reason": "count", "expected": expected, "actual": len(joints)}
+    for i in range(expected):
+        value = joints[i]
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(float(value))):
+            return {"reason": "nonFinite", "joint": i + 1}
+        limit = limits[i] if limits and i < len(limits) else None
+        if limit is not None:
+            lo = limit.get("min") if isinstance(limit, dict) else limit[0]
+            hi = limit.get("max") if isinstance(limit, dict) else limit[1]
+            if float(value) < float(lo) or float(value) > float(hi):
+                return {"reason": "outOfLimits", "joint": i + 1,
+                        "value": float(value), "min": float(lo), "max": float(hi)}
+    return None
+
+
+def resolve_ready_pose(stored: Any, joint_count: int, limits: Any = None) -> dict:
+    """按当前臂的轴数与软限位解析生效姿态；自定义不合法时回退出厂默认。"""
+    count = int(joint_count)
+    if isinstance(stored, dict) and stored.get("custom") and stored.get("joints"):
+        if validate_joints(stored["joints"], count, limits) is None:
+            return {"joints": [float(v) for v in stored["joints"]], "custom": True}
+    return {"joints": fit_joints(DEFAULT_JOINTS, count), "custom": False}
 
 
 def validate_pose(value: Any) -> dict:

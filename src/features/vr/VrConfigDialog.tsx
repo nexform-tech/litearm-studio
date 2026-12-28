@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { SlidersHorizontal, TriangleAlert } from 'lucide-react'
@@ -20,7 +20,8 @@ import {
 import { SegmentedControl } from '@/components/SegmentedControl'
 import { useBridgeConfig } from './useBridgeConfig'
 import type { BridgeConfigRow } from './useBridgeConfig'
-import { JOINT_LIMITS } from '../solo/soloUtils'
+import { armClient } from '@/lib/arm'
+import { normalizeLimits, type JointLimits } from '../solo/soloUtils'
 import { vrLink } from './vrLink'
 import type { VrLinkSnapshot } from './vrTypes'
 
@@ -115,12 +116,14 @@ const JOINT_LABELS = ['J1', 'J2', 'J3', 'J4', 'J5', 'J6', 'J7']
 const RAD2DEG = 180 / Math.PI
 const DEG2RAD = Math.PI / 180
 
-/** 7J 固件出厂软限位（与关节页同一张表），换算成度并向内取两位小数。
- *  显示出来的范围就是校验用的范围 —— 不会出现「界面写着 161° 允许、输入 161° 却报超限」。 */
-const HOME_SOFT_LIMITS_DEG = JOINT_LIMITS.map(({ min, max }) => ({
-  min: Math.ceil(min * RAD2DEG * 100) / 100,
-  max: Math.floor(max * RAD2DEG * 100) / 100,
-}))
+/** 软限位（弧度）换算成度并向内取两位小数；范围显示与校验用同一组值。 */
+function softLimitsDeg(limits: JointLimits[] | null): { min: number; max: number }[] | null {
+  if (!limits) return null
+  return limits.map(({ min, max }) => ({
+    min: Math.ceil(min * RAD2DEG * 100) / 100,
+    max: Math.floor(max * RAD2DEG * 100) / 100,
+  }))
+}
 
 function rangeText(range: { min: number; max: number }): string {
   const lo = fmtNum(range.min, 2)
@@ -197,6 +200,25 @@ export function VrConfigDialog({
     teleopSingleQHome: snap.teleopSingleQHome,
   }
   const [invalid, setInvalid] = useState<Record<string, string>>({})
+  const [jointLimits, setJointLimits] = useState<JointLimits[] | null>(null)
+  useEffect(() => {
+    if (!open) return
+    let cancelled = false
+    armClient
+      .getJointParams()
+      .then((raw) => {
+        if (cancelled) return
+        const normalized = normalizeLimits(raw)
+        if (normalized) setJointLimits(normalized)
+      })
+      .catch(() => {
+        // 手动臂未连接时读不到限位：范围与预校验留空，由桥侧拒绝超限值。
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [open])
+  const homeLimitsDeg = useMemo(() => softLimitsDeg(jointLimits), [jointLimits])
   const setValidity = useCallback((path: string, message: string | null) => {
     setInvalid((prev) => {
       if (message === null) {
@@ -237,6 +259,7 @@ export function VrConfigDialog({
                     key={row.path}
                     row={row}
                     teleop={teleop}
+                    homeLimitsDeg={homeLimitsDeg}
                     disabled={!v.canEdit || !row.writable}
                     onChange={(next) => v.set(row.path, next)}
                     onRevert={() => {
@@ -346,6 +369,7 @@ type ValidityReporter = (path: string, message: string | null) => void
 function ConfigRow({
   row,
   teleop,
+  homeLimitsDeg,
   disabled,
   onChange,
   onRevert,
@@ -354,6 +378,7 @@ function ConfigRow({
 }: {
   row: BridgeConfigRow
   teleop: TeleopInfo
+  homeLimitsDeg: { min: number; max: number }[] | null
   disabled: boolean
   onChange: (value: unknown) => void
   onRevert: () => void
@@ -383,6 +408,7 @@ function ConfigRow({
       <Control
         row={row}
         teleop={teleop}
+        homeLimitsDeg={homeLimitsDeg}
         disabled={disabled}
         onChange={onChange}
         onValidity={onValidity}
@@ -425,12 +451,14 @@ function ConfigRow({
 function Control({
   row,
   teleop,
+  homeLimitsDeg,
   disabled,
   onChange,
   onValidity,
 }: {
   row: BridgeConfigRow
   teleop: TeleopInfo
+  homeLimitsDeg: { min: number; max: number }[] | null
   disabled: boolean
   onChange: (value: unknown) => void
   onValidity: ValidityReporter
@@ -493,7 +521,7 @@ function Control({
         }}
         validate={(numbers) => {
           for (let i = 0; i < numbers.length; i++) {
-            const lim = HOME_SOFT_LIMITS_DEG[i]
+            const lim = homeLimitsDeg?.[i]
             const degrees = numbers[i] * RAD2DEG
             if (lim && (degrees < lim.min - 1e-9 || degrees > lim.max + 1e-9)) {
               return t('config.homeOutOfLimits', {
@@ -506,7 +534,7 @@ function Control({
           }
           return null
         }}
-        ranges={HOME_SOFT_LIMITS_DEG}
+        ranges={homeLimitsDeg ?? undefined}
         invalidMessage={t('config.homeInvalid')}
         hint={hint}
         disabled={disabled}

@@ -154,8 +154,21 @@ function expectJointPct(result: { current: ReturnType<typeof useSoloState> }, ex
   actual.forEach((pct, i) => expect(pct).toBeCloseTo(expected[i], 10))
 }
 
+
+function readyPoseFetch() {
+  const joints = [0, 0.5, 0, -1, 0, 0.6, 0]
+  return vi.fn(async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      ok: true, pose: null, resolved: { joints, custom: false }, defaultJoints: joints,
+    }),
+  }))
+}
+
 beforeEach(async () => {
   await i18n.changeLanguage('zh')
+  vi.stubGlobal('fetch', readyPoseFetch())
   // 点动链路里的 `getTcpPose` 由用例逐段放行，同时要挡住 100ms 的 TCP 轮询：否则
   // 轮询会往同一串 deferred 里插队，测出来的就不再是点动链路的调用序列。
   vi.useFakeTimers()
