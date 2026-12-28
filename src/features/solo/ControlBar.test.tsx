@@ -267,6 +267,7 @@ describe('ControlBar ready/folded pose customization', () => {
     expect(screen.getByTestId('ready-pose-dialog').textContent).toContain(
       i18n.t('solo:controlBar.readyPoseRestoreConfirmTitle'),
     )
+    expect(screen.queryByTestId('ready-pose-default-warning')).toBeNull()
     fireEvent.click(screen.getByTestId('ready-pose-confirm-restore'))
     expect(onRestoreDefaultReadyPose).toHaveBeenCalledTimes(1)
     expect(screen.queryByTestId('ready-pose-dialog')).toBeNull()
@@ -285,6 +286,25 @@ describe('ControlBar ready/folded pose customization', () => {
       i18n.t('solo:controlBar.readyPoseStateStale'),
     )
     expect((screen.getByTestId('ready-pose-restore-default') as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('warns before clearing a usable custom pose and allows either choice', () => {
+    const onRestoreDefaultReadyPose = vi.fn(() => null)
+    const message = 'J2 exceeds the current limit'
+    renderBar({ readyPoseCustom: true, readyPoseDefaultError: message, onRestoreDefaultReadyPose })
+
+    const dialog = openReadyOptions()
+    expect(dialog.textContent).not.toContain(message)
+    fireEvent.click(screen.getByTestId('ready-pose-restore-default'))
+    expect(dialog.textContent).toContain(i18n.t('solo:controlBar.readyPoseRestoreConfirmBody'))
+    expect(dialog.textContent).toContain(message)
+    fireEvent.click(screen.getByTestId('ready-pose-confirm-cancel'))
+    expect(onRestoreDefaultReadyPose).not.toHaveBeenCalled()
+    expect(dialog.textContent).not.toContain(message)
+
+    fireEvent.click(screen.getByTestId('ready-pose-restore-default'))
+    fireEvent.click(screen.getByTestId('ready-pose-confirm-restore'))
+    expect(onRestoreDefaultReadyPose).toHaveBeenCalledTimes(1)
   })
 
   it('shows a restore failure from the handler and keeps the dialog open', () => {

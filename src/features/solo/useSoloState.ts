@@ -280,6 +280,12 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
     [storedReadyPose, jointCount, jointLimits],
   )
 
+  // 自定义姿态有效时，仍需单独检查恢复默认后能否执行。
+  const readyPoseDefaultError = useMemo(() => {
+    const resolved = resolveReadyPose({ custom: false, joints: null }, jointCount, jointLimits)
+    return resolved.joints === null ? describeReadyPoseTargetError(t, resolved.failure) : null
+  }, [jointCount, jointLimits, t])
+
   useEffect(() => {
     if (!connected) {
       setJointLimits(null)
@@ -1267,6 +1273,7 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
     readyPoseCustom: readyPose.custom,
     /** 本地是否存着一条自定义记录（即使它与当前臂的轴数/限位不匹配而被忽略）。 */
     readyPoseStoredCustom: storedReadyPose.custom,
+    readyPoseDefaultError,
     /** 「保存当前姿态」被禁用的原因；null 表示可以保存。 */
     readyPoseSaveBlockedReason,
     saveReadyPose,

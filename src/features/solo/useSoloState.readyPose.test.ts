@@ -132,6 +132,7 @@ describe('useSoloState custom ready/folded pose', () => {
     mocks.armState = armWith(CUSTOM)
     const { result } = await renderSolo()
     expect(result.current.readyPoseCustom).toBe(false)
+    expect(result.current.readyPoseDefaultError).toBeNull()
 
     let outcome: string | null = null
     act(() => {
@@ -595,6 +596,26 @@ describe('useSoloState custom ready/folded pose', () => {
     expect(message).toContain('0.500')
     expect(message).toContain('-0.200')
     expect(message).toContain('0.200')
+  })
+
+  it('reports an invalid default even when the current custom pose is valid', async () => {
+    // J2 软限位 ±0.2：CUSTOM 的 J2 = -0.2 刚好合法，但默认 J2 = 0.5 越限。
+    const narrow = LIMITS.map((limit, index) =>
+      index === 1 ? { ...limit, q_min: -0.2, q_max: 0.2 } : limit,
+    )
+    mocks.getJointParams.mockResolvedValue(narrow)
+    localStorage.setItem(
+      READY_POSE_STORAGE_KEY,
+      JSON.stringify({ version: 1, custom: true, joints: CUSTOM }),
+    )
+    const { result } = await renderSolo()
+    await flushAsync()
+
+    expect(result.current.readyPoseCustom).toBe(true)
+    expect(result.current.readyPoseDefaultError).toContain('2')
+    expect(result.current.readyPoseDefaultError).toContain('0.500')
+    expect(result.current.readyPoseDefaultError).toContain('-0.200')
+    expect(result.current.readyPoseDefaultError).toContain('0.200')
   })
 
   it('blocks an invalid custom pose whose default fallback also violates limits (#362)', async () => {

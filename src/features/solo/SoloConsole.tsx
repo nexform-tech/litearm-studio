@@ -87,6 +87,7 @@ export function SoloConsole() {
           motionActive={vm.motionActive}
           readyPoseCustom={vm.readyPoseCustom}
           readyPoseStoredCustom={vm.readyPoseStoredCustom}
+          readyPoseDefaultError={vm.readyPoseDefaultError}
           readyPoseSaveBlockedReason={vm.readyPoseSaveBlockedReason}
           onSaveReadyPose={vm.saveReadyPose}
           onRestoreDefaultReadyPose={vm.restoreDefaultReadyPose}

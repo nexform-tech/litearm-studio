@@ -418,4 +418,18 @@ describe('ready/folded pose validation and persistence (issue #291)', () => {
     expect(message).toContain('-0.200')
     expect(message).toContain('0.200')
   })
+
+  it.each([
+    [0.5, 0.49985, 0.4999],
+    [-0.5, -0.4999, -0.49985],
+    [0.0001, -1, 0],
+    [-0.0001, 0, 1],
+  ])('keeps target %s distinguishable from the rounded limits [%s, %s]', (value, min, max) => {
+    const message = describeReadyPoseTargetError(t, {
+      ok: false, reason: 'outOfLimits', joint: 2, value, min, max,
+    })
+    expect(message).toBe(t('solo:controlBar.readyPoseTargetInvalidLimits', {
+      joint: 2, value: String(value), min: String(min), max: String(max),
+    }))
+  })
 })

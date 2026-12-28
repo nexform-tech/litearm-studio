@@ -453,11 +453,13 @@ export function describeReadyPoseTargetError(
   failure: ReadyPoseValidationFailure,
 ): string {
   if (failure.reason !== 'outOfLimits') return describeReadyPoseError(t, failure)
+  const { joint, value, min, max } = failure
+  const boundary = value > max ? max : min
+  // 舍入后无法区分目标与边界时，三者一起保留精度，避免窄区间显示成上下限倒置。
+  const exact = Number(value.toFixed(3)) === Number(boundary.toFixed(3))
+  const format = (v: number) => exact ? String(v) : v.toFixed(3)
   return t('solo:controlBar.readyPoseTargetInvalidLimits', {
-    joint: failure.joint,
-    value: failure.value.toFixed(3),
-    min: failure.min.toFixed(3),
-    max: failure.max.toFixed(3),
+    joint, value: format(value), min: format(min), max: format(max),
   })
 }
 

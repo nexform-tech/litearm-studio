@@ -79,6 +79,7 @@ export function ControlBar({
   motionActive = false,
   readyPoseCustom = false,
   readyPoseStoredCustom = false,
+  readyPoseDefaultError = null,
   readyPoseSaveBlockedReason = null,
   onSaveReadyPose,
   onRestoreDefaultReadyPose,
@@ -102,6 +103,8 @@ export function ControlBar({
   readyPoseCustom?: boolean
   /** 本地是否存着自定义记录（含与当前臂不匹配而被忽略的旧记录，供清除）。 */
   readyPoseStoredCustom?: boolean
+  /** 拟恢复的出厂默认就绪姿态当前越限时的具体警告；合法时为 null。 */
+  readyPoseDefaultError?: string | null
   /** 「将当前姿态设为就绪/折叠姿态」被禁用的原因；null 表示可保存。 */
   readyPoseSaveBlockedReason?: 'sim' | 'notConnected' | 'faulted' | 'notEnabled' | 'zeroGravity' | 'moving' | null
   /** 保存当前实测姿态为就绪/折叠姿态；成功返回 null，被拒返回给操作员看的原因。
@@ -321,6 +324,15 @@ export function ControlBar({
             <DialogTitle>{dialogTitle}</DialogTitle>
             <DialogDescription>{dialogDescription}</DialogDescription>
           </DialogHeader>
+          {confirmAction === 'restore' && readyPoseDefaultError ? (
+            <p
+              role="alert"
+              data-testid="ready-pose-default-warning"
+              className="rounded-[0.5rem] bg-danger-soft px-2.5 py-1.5 text-[0.84375rem] leading-[1.4] text-danger"
+            >
+              {readyPoseDefaultError}
+            </p>
+          ) : null}
           {/* 内嵌 WebKitGTK 窗口不显示禁用按钮的原生 title 悬停提示，原因必须可见。 */}
           {saveDisabled && saveDisabledTitle ? (
             <p
