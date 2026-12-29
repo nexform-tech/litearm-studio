@@ -99,14 +99,13 @@ the program: **closing it quits the program** and releases the serial port. The 
 **Disable** first if you want the motors released. Reloading the page does not quit — only
 closing the window does.
 
-Starting `litearm-studio` again while an instance is already running **raises that
-instance's window** instead of starting a second program. This matters: a second program
-cannot reach the arm, because the first one holds the serial port. Options that ask for a
-specific session — `--port`, `--fake`, `--can-channel`, `--ui-dir` and the other session
-flags — start a separate instance instead, since reusing the running one would silently
-discard them. A running instance of a *different* version is not reused either, so after a
-package upgrade the new launch starts normally. Run `litearm-studio --no-open` to start
-without a window (the UI is then reachable in a browser at the printed address).
+Starting `litearm-studio` again opens a second instance on the next free port. Multiple
+instances can run side by side as long as they do not use the same arm or gripper: a real
+arm (identified by its USB serial number) or gripper (CAN channel + CAN id) is held by at
+most one Studio instance at a time. Automatic arm connection skips a device the other
+instance holds and picks another free arm; choosing an occupied port or channel explicitly
+is refused with a message naming the other instance. Run `litearm-studio --no-open` to
+start without a window (the UI is then reachable in a browser at the printed address).
 
 ### 2.4 What the package sets up
 

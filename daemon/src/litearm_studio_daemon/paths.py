@@ -26,6 +26,10 @@ from typing import Optional, Tuple
 
 log = logging.getLogger("litearm_studio_daemon.paths")
 
+#: Environment override for the per-user state directory (bridge owner records,
+#: device locks). Tests and operators who keep state elsewhere use it.
+STATE_DIR_ENV = "LITEARM_STUDIO_STATE_DIR"
+
 
 def data_dir_choice(platform: str, os_name: str) -> Tuple[Optional[str], Tuple[str, ...], Tuple[str, ...]]:
     """``(base env var, base fallback parts, trailing parts)`` for user data.
@@ -49,6 +53,23 @@ def default_data_dir() -> Path:
         if base:
             return Path(base).expanduser().joinpath(*trailing)
     return Path.home().joinpath(*fallback).joinpath(*trailing)
+
+
+def default_state_dir() -> Path:
+    """Per-user state directory (Linux: ``$XDG_STATE_HOME/litearm-studio``)."""
+    override = (os.environ.get(STATE_DIR_ENV) or "").strip()
+    if override:
+        return Path(override).expanduser()
+    home = Path.home()
+    if sys.platform == "darwin":
+        return home / "Library" / "Application Support" / "litearm-studio"
+    if os.name == "nt":
+        base = (os.environ.get("LOCALAPPDATA") or "").strip()
+        root = Path(base).expanduser() if base else home / "AppData" / "Local"
+        return root / "litearm-studio"
+    base = (os.environ.get("XDG_STATE_HOME") or "").strip()
+    root = Path(base).expanduser() if base else home / ".local" / "state"
+    return root / "litearm-studio"
 
 
 def legacy_config_dir() -> Path:

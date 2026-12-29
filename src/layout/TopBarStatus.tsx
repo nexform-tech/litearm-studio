@@ -67,7 +67,10 @@ function buildTopBarAlert(input: {
       const label = t(`common:ownership.holders.${owner}`, {
         defaultValue: holder.label || owner,
       })
-      body = `${t('common:ownership.heldBy', { holder: label })} — ${t('common:ownership.needsTakeover')}`
+      const hint = owner === 'external'
+        ? t('common:ownership.heldElsewhere')
+        : t('common:ownership.needsTakeover')
+      body = `${t('common:ownership.heldBy', { holder: label })} — ${hint}`
     } else if (abnormal) {
       title = t('common:ownership.abnormalTitle')
       const reason = t(`common:ownership.abnormalReasons.${abnormal.reason ?? ''}`, {
@@ -82,7 +85,9 @@ function buildTopBarAlert(input: {
       title,
       body,
       dismiss: 'connect',
-      action: { label: t('common:ownership.takeover'), kind: 'takeover' },
+      action: holder?.owner === 'external'
+        ? undefined
+        : { label: t('common:ownership.takeover'), kind: 'takeover' },
     })
   } else if (status === 'disconnected') {
     danger = true
