@@ -183,6 +183,22 @@ def test_validation_speed_defaults_and_boundaries() -> None:
         {"samples": _samples_basic(), "speed": 1.0}).speed == 1.0
 
 
+def test_validation_bounds_recorded_duration() -> None:
+    max_s = tr.TRAJECTORY_MAX_DURATION_S
+    assert max_s == pytest.approx(600.0)
+    plan = tr.validate_trajectory_params({"samples": [
+        {"t": 0.0, "q": [0.0], "dq": [0.0]},
+        {"t": max_s, "q": [0.0], "dq": [0.0]},
+    ]})
+    assert plan.duration == pytest.approx(max_s)
+    with pytest.raises(ValueError) as exc:
+        tr.validate_trajectory_params({"samples": [
+            {"t": 0.0, "q": [0.0], "dq": [0.0]},
+            {"t": max_s + 0.01, "q": [0.0], "dq": [0.0]},
+        ]})
+    assert "时长" in str(exc.value)
+
+
 def test_validation_checks_arm_joint_count() -> None:
     with pytest.raises(ValueError) as exc:
         tr.validate_trajectory_params(

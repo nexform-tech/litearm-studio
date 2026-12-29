@@ -197,23 +197,23 @@ describe('ArmClient trajectory replay commands', () => {
     expect(client.motionBusy).toBe(false)
   })
 
-  it('uses the generous socket fallback for replays', async () => {
+  it('keeps the socket deadline beyond the longest supported replay', async () => {
     vi.useFakeTimers()
     const { client } = connectedClient()
-    const inFlight = client.trajectoryReplay(samples(10), 0.5)
+    // 支持的上限：600s 记录在 0.1x 下 6000s + daemon 60s 余量 = 6060s。
+    const inFlight = client.trajectoryReplay(samples(600), 0.1)
     const outcome = inFlight.then(() => 'ok', (e: unknown) => e)
     let done = false
     void outcome.then(() => {
       done = true
     })
 
-    // 默认 75s 兜底不会先把回放判成超时。
-    await vi.advanceTimersByTimeAsync(75_000)
+    await vi.advanceTimersByTimeAsync(6060_000)
     await Promise.resolve()
     expect(done).toBe(false)
 
     // 2 小时兜底到点才放弃等待。
-    await vi.advanceTimersByTimeAsync(2 * 60 * 60_000 - 75_000)
+    await vi.advanceTimersByTimeAsync(2 * 60 * 60_000 - 6060_000)
     const err = await outcome
     expect(err).toBeInstanceOf(Error)
     expect((err as Error).message).toContain('7200')

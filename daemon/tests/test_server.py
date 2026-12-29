@@ -35,6 +35,10 @@ from litearm_studio_daemon.server import (
     resolve_ui_dir,
 )
 from litearm_studio_daemon.session import Session
+from litearm_studio_daemon.trajectory_replay import (
+    TRAJECTORY_MAX_DURATION_S,
+    TRAJECTORY_MIN_SPEED,
+)
 
 VERSION = "9.9.9-test"
 
@@ -915,6 +919,14 @@ def test_command_timeout_covers_long_trajectory_replay() -> None:
         "trajectory_replay", _trajectory_params(5.0)) == pytest.approx(65.0)
     assert command_timeout_s(
         "trajectory_replay", _trajectory_params(0.0)) == COMMAND_TIMEOUT_S
+    # 支持的最长记录时长在最小倍率下 6060s；超时长上限的输入回退默认超时。
+    assert command_timeout_s(
+        "trajectory_replay",
+        _trajectory_params(TRAJECTORY_MAX_DURATION_S, TRAJECTORY_MIN_SPEED),
+    ) == pytest.approx(6060.0)
+    assert command_timeout_s(
+        "trajectory_replay", _trajectory_params(1801.0, 0.25)
+    ) == COMMAND_TIMEOUT_S
     # 参数畸形/倍率非法时防御性回退默认值, 不抛异常
     assert command_timeout_s("trajectory_replay") == COMMAND_TIMEOUT_S
     assert command_timeout_s(

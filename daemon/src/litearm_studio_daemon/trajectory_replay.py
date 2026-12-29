@@ -72,6 +72,8 @@ TRAJECTORY_SPEED_LIMIT_RAD_S = 1.75
 #: 采样点数量上限 —— 60000 ≈ 100Hz × 10 分钟。
 TRAJECTORY_MIN_SAMPLES = 2
 TRAJECTORY_MAX_SAMPLES = 60000
+#: 支持的回放记录时长上限 (秒): 有界的最长等待 = 上限 / 最小倍率 + 余量 (≤ 6060s)。
+TRAJECTORY_MAX_DURATION_S = TRAJECTORY_MAX_SAMPLES / TRAJECTORY_STREAM_RATE_HZ
 #: 回放倍率范围 (1.0 = 记录时节奏)。只允许放慢: >1 会压缩时间轴并放大 dq 前馈,
 #: 固件 joint-follow 的速度表跟不上时轨迹会变形 (PR #292 review)。
 TRAJECTORY_MIN_SPEED = 0.1
@@ -114,7 +116,10 @@ def replay_timeout_s(params: Any) -> Optional[float]:
             or not math.isfinite(speed)
             or not TRAJECTORY_MIN_SPEED <= float(speed) <= TRAJECTORY_MAX_SPEED):
         return None
-    return (float(t1) - float(t0)) / float(speed) + TRAJECTORY_TIMEOUT_HEADROOM_S
+    duration = float(t1) - float(t0)
+    if duration > TRAJECTORY_MAX_DURATION_S:
+        return None
+    return duration / float(speed) + TRAJECTORY_TIMEOUT_HEADROOM_S
 
 
 @dataclass(frozen=True)
@@ -280,6 +285,10 @@ def validate_trajectory_params(params: Any, *, n_joints: int = 0) -> TrajectoryP
     if n_joints > 0 and trajectory.n_joints != n_joints:
         raise ValueError(
             f"轨迹关节数 {trajectory.n_joints} 与机械臂 {n_joints} 不一致")
+    if trajectory.duration > TRAJECTORY_MAX_DURATION_S:
+        raise ValueError(
+            f"trajectory_replay 的轨迹时长 {trajectory.duration:.2f}s 超过上限 "
+            f"{TRAJECTORY_MAX_DURATION_S:g}s")
     return TrajectoryPlan(trajectory=trajectory, speed=speed)
 
 

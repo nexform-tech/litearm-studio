@@ -293,6 +293,7 @@ type Listener = () => void
  * 复算同一套公式，只在应答彻底丢失时用这个宽上限兜底。
  */
 const MOTION_FALLBACK_TIMEOUT_MS = 15 * 60_000
+// daemon 把回放记录时长限制在 600s、倍率下限 0.1 ⇒ 最长等待 6060s，2h 兜底覆盖。
 const TRAJECTORY_REPLAY_FALLBACK_TIMEOUT_MS = 2 * 60 * 60_000
 
 /** 归一化 `trajectory_progress` 帧；认不出的相位退成 `stream`，字段全部防守式取数。 */
