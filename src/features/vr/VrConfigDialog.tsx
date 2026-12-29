@@ -219,6 +219,37 @@ export function VrConfigDialog({
     }
   }, [open])
   const homeLimitsDeg = useMemo(() => softLimitsDeg(jointLimits), [jointLimits])
+  const validateHomePose = useCallback(
+    (numbers: number[]) => {
+      for (let i = 0; i < numbers.length; i++) {
+        const lim = homeLimitsDeg?.[i]
+        const degrees = numbers[i] * RAD2DEG
+        if (lim && (degrees < lim.min - 1e-9 || degrees > lim.max + 1e-9)) {
+          return t('config.homeOutOfLimits', {
+            joint: i + 1,
+            value: fmtNum(degrees, 2),
+            min: fmtNum(lim.min, 2),
+            max: fmtNum(lim.max, 2),
+          })
+        }
+      }
+      return null
+    },
+    [homeLimitsDeg, t],
+  )
+  // 限位异步读回：提交前按当前限位复检已改的 home 位姿，刚到的限位不会放行超限草稿。
+  const homeLimitErrors = useMemo(() => {
+    const out: Record<string, string> = {}
+    for (const row of v.rows) {
+      if (row.path !== HOME_SIDE_PATH && row.path !== HOME_UPRIGHT_PATH) continue
+      if (!row.dirty) continue
+      const numbers = parseVector(row.draft, 7)
+      if (!numbers) continue
+      const problem = validateHomePose(numbers)
+      if (problem) out[row.path] = problem
+    }
+    return out
+  }, [v.rows, validateHomePose])
   const setValidity = useCallback((path: string, message: string | null) => {
     setInvalid((prev) => {
       if (message === null) {
@@ -230,7 +261,8 @@ export function VrConfigDialog({
       return prev[path] === message ? prev : { ...prev, [path]: message }
     })
   }, [])
-  const hasInvalid = Object.keys(invalid).length > 0
+  const hasInvalid =
+    Object.keys(invalid).length > 0 || Object.keys(homeLimitErrors).length > 0
   // 只显示**能改且对 Studio 有意义**的项。只读的、以及上面的隐藏清单都不出现。
   const sections = groupBySection(
     v.rows.filter((row) => row.writable && !STUDIO_HIDDEN_CONFIG_PATHS.has(row.path)),
@@ -260,6 +292,7 @@ export function VrConfigDialog({
                     row={row}
                     teleop={teleop}
                     homeLimitsDeg={homeLimitsDeg}
+                    validateHomePose={validateHomePose}
                     disabled={!v.canEdit || !row.writable}
                     onChange={(next) => v.set(row.path, next)}
                     onRevert={() => {
@@ -370,6 +403,7 @@ function ConfigRow({
   row,
   teleop,
   homeLimitsDeg,
+  validateHomePose,
   disabled,
   onChange,
   onRevert,
@@ -379,6 +413,7 @@ function ConfigRow({
   row: BridgeConfigRow
   teleop: TeleopInfo
   homeLimitsDeg: { min: number; max: number }[] | null
+  validateHomePose: (numbers: number[]) => string | null
   disabled: boolean
   onChange: (value: unknown) => void
   onRevert: () => void
@@ -409,6 +444,7 @@ function ConfigRow({
         row={row}
         teleop={teleop}
         homeLimitsDeg={homeLimitsDeg}
+        validateHomePose={validateHomePose}
         disabled={disabled}
         onChange={onChange}
         onValidity={onValidity}
@@ -452,6 +488,7 @@ function Control({
   row,
   teleop,
   homeLimitsDeg,
+  validateHomePose,
   disabled,
   onChange,
   onValidity,
@@ -459,6 +496,7 @@ function Control({
   row: BridgeConfigRow
   teleop: TeleopInfo
   homeLimitsDeg: { min: number; max: number }[] | null
+  validateHomePose: (numbers: number[]) => string | null
   disabled: boolean
   onChange: (value: unknown) => void
   onValidity: ValidityReporter
@@ -519,21 +557,7 @@ function Control({
           })
           return numbers.some((n) => n === null) ? null : (numbers as number[])
         }}
-        validate={(numbers) => {
-          for (let i = 0; i < numbers.length; i++) {
-            const lim = homeLimitsDeg?.[i]
-            const degrees = numbers[i] * RAD2DEG
-            if (lim && (degrees < lim.min - 1e-9 || degrees > lim.max + 1e-9)) {
-              return t('config.homeOutOfLimits', {
-                joint: i + 1,
-                value: fmtNum(degrees, 2),
-                min: fmtNum(lim.min, 2),
-                max: fmtNum(lim.max, 2),
-              })
-            }
-          }
-          return null
-        }}
+        validate={validateHomePose}
         ranges={homeLimitsDeg ?? undefined}
         invalidMessage={t('config.homeInvalid')}
         hint={hint}
@@ -671,7 +695,14 @@ function VectorEditor({
   const baseRef = useRef(base)
   baseRef.current = base
   const [texts, setTexts] = useState<string[]>(base)
-  const [error, setError] = useState<string | null>(null)
+  // 每次渲染按当前规则（含晚到的软限位）校验已改的格子，不做成一次性状态。
+  const edited = texts.some((text, i) => text !== (base[i] ?? ''))
+  const numbers = edited ? parseEdited(texts, base, effective) : null
+  const error = !edited
+    ? null
+    : numbers === null
+      ? invalidMessage
+      : (validate?.(numbers) ?? null)
   // 首次挂载时 state 已经是 base，同步 effect 只在桥里的值或 dirty 真的变了时才跑：
   // 否则 async 加载出来的行在挂载 effect 落地前就被改动时（单测里 findBy* 看到 DOM
   // 就输入），刚输入的内容和校验错误会被这次多余的同步抹掉。
@@ -684,31 +715,23 @@ function VectorEditor({
     if (row.dirty) return
     if (previous.baseKey === baseKey && previous.dirty === row.dirty) return
     setTexts(baseRef.current)
-    setError(null)
     onValidity(row.path, null)
   }, [row.dirty, baseKey, onValidity, row.path])
 
   // 行被卸载（刷新后消失 / 弹窗关闭）时清掉它留下的校验错误，别把保存永远锁住
   useEffect(() => () => onValidity(row.path, null), [onValidity, row.path])
 
+  useEffect(() => {
+    onValidity(row.path, error)
+  }, [error, onValidity, row.path])
+
   const change = (index: number, next: string) => {
     const nextTexts = texts.map((v, i) => (i === index ? next : v))
     setTexts(nextTexts)
-    const numbers = parseEdited(nextTexts, base, effective)
-    if (numbers === null) {
-      setError(invalidMessage)
-      onValidity(row.path, invalidMessage)
-      return
-    }
-    const problem = validate?.(numbers) ?? null
-    if (problem) {
-      setError(problem)
-      onValidity(row.path, problem)
-      return
-    }
-    setError(null)
-    onValidity(row.path, null)
-    onChange(JSON.stringify(numbers))
+    const nextNumbers = parseEdited(nextTexts, base, effective)
+    if (nextNumbers === null) return
+    if (validate?.(nextNumbers)) return
+    onChange(JSON.stringify(nextNumbers))
   }
 
   return (

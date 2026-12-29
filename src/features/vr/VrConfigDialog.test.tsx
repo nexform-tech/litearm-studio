@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import i18n from '@/i18n'
 import { VrConfigDialog } from './VrConfigDialog'
 import type { VrConfigEntry, VrConfigSchema } from './vrTypes'
@@ -18,20 +18,23 @@ const mocks = vi.hoisted(() => {
     loadConfig: vi.fn(),
     setConfig: vi.fn(),
     resetConfig: vi.fn(),
+    getJointParams: vi.fn(),
   }
 })
+
+function jointParams() {
+  return [
+    [-2.809547, 2.809547], [-1.727547, 1.727547], [-2.809547, 2.809547],
+    [-3.071547, 0.017547], [-2.809547, 2.809547], [-1.553547, 1.553547],
+    [-1.553547, 1.553547],
+  ].map(([q_min, q_max], idx) => ({ idx, kp: 1, kd: 1, tau_max: 1, q_min, q_max }))
+}
 
 vi.mock('./vrLink', () => ({
   vrLink: { subscribe: () => () => {}, snapshot: mocks.snapshot },
 }))
 vi.mock('@/lib/arm', () => ({
-  armClient: {
-    getJointParams: vi.fn(async () => [
-      [-2.809547, 2.809547], [-1.727547, 1.727547], [-2.809547, 2.809547],
-      [-3.071547, 0.017547], [-2.809547, 2.809547], [-1.553547, 1.553547],
-      [-1.553547, 1.553547],
-    ].map(([q_min, q_max], idx) => ({ idx, kp: 1, kd: 1, tau_max: 1, q_min, q_max }))),
-  },
+  armClient: { getJointParams: mocks.getJointParams },
 }))
 vi.mock('./vrDaemonClient', () => ({
   vrBridge: {
@@ -98,6 +101,7 @@ describe('VR 链路配置 · 遥操参数编辑器 (#345)', () => {
     mocks.resetConfig.mockReset().mockResolvedValue({
       receipt: { ok: true, code: 'config_reset' },
     })
+    mocks.getJointParams.mockReset().mockResolvedValue(jointParams())
   })
   afterEach(() => cleanup())
 
@@ -148,6 +152,33 @@ describe('VR 链路配置 · 遥操参数编辑器 (#345)', () => {
     expect(screen.getByTestId('vr-vec-teleop.q_home-error').textContent).toContain(
       '[-160.97°, 160.97°]',
     )
+  })
+
+  it('revalidates edited home poses when joint limits arrive late and blocks save', async () => {
+    let resolveLimits!: (value: unknown) => void
+    mocks.getJointParams.mockReset().mockReturnValue(
+      new Promise((resolve) => {
+        resolveLimits = resolve
+      }),
+    )
+    renderDialog()
+    fireEvent.change(await screen.findByTestId('vr-vec-teleop.q_home-J4'), {
+      target: { value: '100' },
+    })
+    // 限位未到时 100° 暂时判为合法，保存按钮可用。
+    expect(saveButton().disabled).toBe(false)
+
+    await act(async () => {
+      resolveLimits(jointParams())
+      await Promise.resolve()
+    })
+
+    const error = await screen.findByTestId('vr-vec-teleop.q_home-error')
+    expect(error.textContent).toContain('关节 4')
+    expect(error.textContent).toContain('[-175.98°, 1°]')
+    expect(saveButton().disabled).toBe(true)
+    fireEvent.click(saveButton())
+    expect(mocks.setConfig).not.toHaveBeenCalled()
   })
 
   it('validates the TCP offset, saves it through config.set and surfaces refusals', async () => {
