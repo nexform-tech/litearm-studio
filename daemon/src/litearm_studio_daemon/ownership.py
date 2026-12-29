@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import ports as serial_ports
+from .device_locks import DeviceLocks
 from .errors import OwnershipConflict
 
 log = logging.getLogger("litearm_studio_daemon.ownership")
@@ -42,6 +43,8 @@ MANUAL = "manual"
 VR = "vr"
 TELEOP = "teleop"
 UPGRADE = "upgrade"
+#: Another Studio process holds the device (see `DeviceLocks`); never a local lease.
+EXTERNAL = "external"
 
 #: 交棒前等机械臂失能确认的上限 (秒) —— 与 VR Studio 的 `_hand_arm_to_vr` 同口径。
 ARM_DISARM_TIMEOUT_S = 3.0
@@ -339,11 +342,13 @@ class TeleopOwner(OwnerAdapter):
 class DeviceRegistry:
     """设备注册表 —— 设备身份、独占租约与交棒都在这一把锁里定序。"""
 
-    def __init__(self) -> None:
+    def __init__(self, *, guard: Optional[DeviceLocks] = None) -> None:
         #: 串行化 claim (含交棒 —— 交棒是阻塞的, 不能在 `_lock` 里做, 否则状态
         #: 快照会被关设备的几秒钟卡住)。
         self._claims_lock = threading.Lock()
         self._lock = threading.RLock()
+        #: Cross-process half of exclusivity; None = this process only (tests).
+        self._guard = guard
         self._states: Dict[str, _DeviceState] = {}
         self._adapters: Dict[str, OwnerAdapter] = {}
         self._listeners: List[Callable[[dict], None]] = []
@@ -444,6 +449,17 @@ class DeviceRegistry:
                                  device=device.to_dict(), holder=holder)
 
     # ------------------------------------------------------------------ 租约
+    def _external_conflict(self, device: Device) -> OwnershipConflict:
+        message = (f"设备 {device.label} 正由另一个 LiteArm Studio 实例占用 —— "
+                   "请先在那个窗口断开它，或改用另一台设备")
+        message_en = (f"Device {device.label} is in use by another LiteArm Studio "
+                      "instance — disconnect it in that window or use another device")
+        return OwnershipConflict(
+            "in_use", message, device=device.to_dict(),
+            holder={"owner": EXTERNAL, "label": "另一个 LiteArm Studio 实例",
+                    "mode": None, "since": None, "abnormal": None},
+            message_en=message_en)
+
     def claim(self, owner: str, mode: str, devices: Sequence[Device], *,
               takeover: bool = False) -> Lease:
         """为 `owner` 申请 `devices` 的独占租约。
@@ -451,109 +467,133 @@ class DeviceRegistry:
         冲突时默认抛 `OwnershipConflict` (带当前持有者); `takeover=True` 时先调用
         原持有者适配器的 `release(devices)` (有序交棒), 返回后才把租约交给新持有者。
         同一持有者重复申请自己已持有的设备是幂等的 (返回已有租约)。
+        另一个 Studio 进程持有设备时不交棒 (跨进程锁拿不到), 直接拒绝。
         """
         devs = list(devices)
         if not devs:
             raise ValueError("claim 至少需要一台设备")
+        guard = self._guard
+        # VR 是共享桥的全局预留, 每个实例都会本地登记一份, 不占跨进程锁。
+        guarded = guard is not None and owner != VR
         with self._claims_lock:
-            while True:
-                holders: List[Tuple[Device, Lease]] = []
+            newly: List[str] = []
+            if guarded:
+                for dev in devs:
+                    if guard.held(dev.id):
+                        continue
+                    if not guard.acquire(dev.id):
+                        for device_id in newly:
+                            guard.release(device_id)
+                        raise self._external_conflict(dev)
+                    newly.append(dev.id)
+            try:
+                while True:
+                    holders: List[Tuple[Device, Lease]] = []
+                    with self._lock:
+                        conflict: Optional[Tuple[Device, _DeviceState]] = None
+                        for dev in devs:
+                            state = self._states.get(dev.id)
+                            if state is None:
+                                continue
+                            if state.lease is not None and state.lease.owner != owner:
+                                conflict = (dev, state)
+                                break
+                            if state.lease is None and state.abnormal is not None:
+                                conflict = (dev, state)
+                                break
+                        if conflict is None:
+                            break
+                        if not takeover:
+                            raise self._conflict_locked(conflict[0], conflict[1], owner)
+                        # 收集所有冲突的持有者, 在锁外逐个交棒。
+                        for dev in devs:
+                            state = self._states.get(dev.id)
+                            if (state is not None and state.lease is not None
+                                    and state.lease.owner != owner):
+                                holders.append((dev, state.lease))
+                    for dev, lease in holders:
+                        adapter = self.adapter(lease.owner)
+                        if adapter is None:
+                            with self._lock:
+                                state = self._states.get(dev.id)
+                            raise OwnershipConflict(
+                                "in_use",
+                                f"设备 {dev.label} 由未知持有者 {lease.owner} 占用, 无法交棒",
+                                device=dev.to_dict(),
+                                holder={"owner": lease.owner, "label": lease.owner,
+                                        "mode": lease.mode, "since": lease.since,
+                                        "abnormal": None})
+                        log.info("交棒: %s 释放 %s → %s", lease.owner, dev.id, owner)
+                        adapter.release([dev.id])
+                    # 交棒完成: 清掉原租约与异常标记, 再回到循环顶复查。
+                    changed = False
+                    with self._lock:
+                        for dev, lease in holders:
+                            state = self._states.get(dev.id)
+                            if state is not None and state.lease is lease:
+                                state.lease = None
+                                changed = True
+                        for dev in devs:
+                            state = self._states.get(dev.id)
+                            if state is not None and state.abnormal is not None:
+                                state.abnormal = None
+                                changed = True
+                        if changed:
+                            self._revision += 1
+                            snapshot = self._snapshot_locked()
+                        else:
+                            snapshot = None
+                    if snapshot is not None:
+                        self._notify(snapshot)
                 with self._lock:
-                    conflict: Optional[Tuple[Device, _DeviceState]] = None
+                    existing = []
+                    for dev in devs:
+                        state = self._states.get(dev.id)
+                        if state is not None and state.lease is not None:
+                            existing.append(state.lease)
+                    if existing and (len(existing) == len(devs)
+                                     and len({lease.id for lease in existing}) == 1):
+                        lease = existing[0]
+                        # 刷新设备展示信息 (例如同一个序列号换了端口名)。
+                        for dev in devs:
+                            state = self._states[dev.id]
+                            state.device = dev
+                        return lease
+                    lease = Lease(uuid.uuid4().hex, owner, mode,
+                                  tuple(dev.id for dev in devs), time.time())
                     for dev in devs:
                         state = self._states.get(dev.id)
                         if state is None:
-                            continue
-                        if state.lease is not None and state.lease.owner != owner:
-                            conflict = (dev, state)
-                            break
-                        if state.lease is None and state.abnormal is not None:
-                            conflict = (dev, state)
-                            break
-                    if conflict is None:
-                        break
-                    if not takeover:
-                        raise self._conflict_locked(conflict[0], conflict[1], owner)
-                    # 收集所有冲突的持有者, 在锁外逐个交棒。
-                    for dev in devs:
-                        state = self._states.get(dev.id)
-                        if (state is not None and state.lease is not None
-                                and state.lease.owner != owner):
-                            holders.append((dev, state.lease))
-                for dev, lease in holders:
-                    adapter = self.adapter(lease.owner)
-                    if adapter is None:
-                        with self._lock:
-                            state = self._states.get(dev.id)
-                        raise OwnershipConflict(
-                            "in_use",
-                            f"设备 {dev.label} 由未知持有者 {lease.owner} 占用, 无法交棒",
-                            device=dev.to_dict(),
-                            holder={"owner": lease.owner, "label": lease.owner,
-                                    "mode": lease.mode, "since": lease.since,
-                                    "abnormal": None})
-                    log.info("交棒: %s 释放 %s → %s", lease.owner, dev.id, owner)
-                    adapter.release([dev.id])
-                # 交棒完成: 清掉原租约与异常标记, 再回到循环顶复查。
-                changed = False
-                with self._lock:
-                    for dev, lease in holders:
-                        state = self._states.get(dev.id)
-                        if state is not None and state.lease is lease:
-                            state.lease = None
-                            changed = True
-                    for dev in devs:
-                        state = self._states.get(dev.id)
-                        if state is not None and state.abnormal is not None:
-                            state.abnormal = None
-                            changed = True
-                    if changed:
-                        self._revision += 1
-                        snapshot = self._snapshot_locked()
-                    else:
-                        snapshot = None
-                if snapshot is not None:
-                    self._notify(snapshot)
-            with self._lock:
-                existing = []
-                for dev in devs:
-                    state = self._states.get(dev.id)
-                    if state is not None and state.lease is not None:
-                        existing.append(state.lease)
-                if existing and (len(existing) == len(devs)
-                                 and len({lease.id for lease in existing}) == 1):
-                    lease = existing[0]
-                    # 刷新设备展示信息 (例如同一个序列号换了端口名)。
-                    for dev in devs:
-                        state = self._states[dev.id]
-                        state.device = dev
-                    return lease
-                lease = Lease(uuid.uuid4().hex, owner, mode,
-                              tuple(dev.id for dev in devs), time.time())
-                for dev in devs:
-                    state = self._states.get(dev.id)
-                    if state is None:
-                        state = _DeviceState(dev)
-                        self._states[dev.id] = state
-                    else:
-                        state.device = dev
-                    state.lease = lease
-                    state.abnormal = None
-                self._revision += 1
-                snapshot = self._snapshot_locked()
-            self._notify(snapshot)
-            return lease
+                            state = _DeviceState(dev)
+                            self._states[dev.id] = state
+                        else:
+                            state.device = dev
+                        state.lease = lease
+                        state.abnormal = None
+                    if guard is not None and not guarded:
+                        for dev in devs:
+                            guard.release(dev.id)
+                    self._revision += 1
+                    snapshot = self._snapshot_locked()
+                self._notify(snapshot)
+                return lease
+            except BaseException:
+                for device_id in newly:
+                    guard.release(device_id)
+                raise
 
     def release(self, lease: Lease, *,
                 abnormal: Optional[Tuple[str, str]] = None) -> bool:
         """释放租约。`abnormal=(reason, message)` 时留下异常释放标记。"""
         changed = False
+        released: List[str] = []
         with self._lock:
             for device_id in lease.devices:
                 state = self._states.get(device_id)
                 if state is None or state.lease is None or state.lease.id != lease.id:
                     continue
                 state.lease = None
+                _ = released.append(device_id)
                 if abnormal is not None:
                     reason, message = abnormal
                     state.abnormal = Abnormal(str(reason), str(message), time.time())
@@ -564,6 +604,9 @@ class DeviceRegistry:
                 self._revision += 1
                 snapshot = self._snapshot_locked()
         if changed:
+            if self._guard is not None:
+                for device_id in released:
+                    self._guard.release(device_id)
             self._notify(snapshot)
         return changed
 

@@ -182,8 +182,8 @@ The daemon automatically picks the next free port and prints it; read the printe
 
 That is deliberate: the window belongs to the program, so closing it ends the session and releases the serial port. It does **not** de-energise the arm — the arm stays in whatever state it was in, so press **Disable** or **STOP** first if you want the motors released. Reloading the page does **not** quit; only closing the window does.
 
-Start the program again and you get a clean session. If an instance is still running (an older version, or the icon was clicked twice), starting the program **raises that instance's window** instead of starting a second program.
+Start the program again and you get a clean session. Several instances can run at once: each connects to its own arm and gripper, an automatic arm connection skips a device another instance holds, and an explicitly selected occupied port or channel is refused with a message naming the other instance.
 
 ### The window says the port cannot be opened but the arm is connected
 
-The program that holds the arm is still running and you started a second one by naming a specific session (`--port`, `--fake`, `--can-channel`, …). Check `http://127.0.0.1:49321/api/health` for the running one, close the second window, and start the program again without those options to attach to the session that is already up.
+Another program — often a second LiteArm Studio instance or the VR bridge — holds the arm. Pick a different port, or disconnect the device in the window that owns it; the status message names the holder. Check `http://127.0.0.1:49321/api/health` for the running instance.

@@ -1188,6 +1188,19 @@ class Session:
         return self._fake
 
     @property
+    def fixed_port(self) -> Optional[str]:
+        """`--port` fixed at construction; None means auto selection."""
+        return self._port
+
+    def enumerated_ports(self) -> List[str]:
+        """Serial ports `list_ports` reports; empty when enumeration fails."""
+        try:
+            return list(self._port_lister())
+        except Exception:  # noqa: BLE001 - fallback for auto selection only
+            log.warning("枚举串口失败", exc_info=True)
+            return []
+
+    @property
     def connected(self) -> bool:
         with self._lock:
             return self._arm is not None and self._status == "connected"
