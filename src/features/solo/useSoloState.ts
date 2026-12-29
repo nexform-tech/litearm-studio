@@ -41,7 +41,7 @@ import {
   saveReadyPoseToDaemon,
   writeStoredReadyPose,
 } from './soloUtils'
-import type { JointLimits, ResolvedReadyPose, StoredReadyPose } from './soloUtils'
+import type { JointLimits, ReadyPoseSaveResult, ResolvedReadyPose, StoredReadyPose } from './soloUtils'
 import { collectArmFaults } from './faults'
 
 // 兼容旧公开入口：纯函数/常量已迁移到 ./soloUtils，这里保持 re-export，
@@ -172,8 +172,34 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
     readStoredReadyPose(),
   )
   const [readyPose, setReadyPose] = useState<ResolvedReadyPose>(EMPTY_READY_POSE)
+  // 臂上下文代号（连接/轴数/限位变化）与状态代号（加载开始/写结果落地），迟到的应答据此丢弃。
+  const readyPoseContextRef = useRef(0)
   const readyPoseVersionRef = useRef(0)
   const readyPoseMountedRef = useRef(true)
+  // 串行化写请求：重叠的保存/恢复按调用顺序到达 daemon，最后一条的结果与服务器一致。
+  const readyPosePersistRef = useRef<Promise<unknown>>(Promise.resolve())
+  const readyPoseWriteSeqRef = useRef(0)
+
+  const persistReadyPose = (pose: StoredReadyPose): Promise<ReadyPoseSaveResult | null> => {
+    const context = readyPoseContextRef.current
+    readyPoseWriteSeqRef.current += 1
+    const run = readyPosePersistRef.current.then(async () => {
+      if (!readyPoseMountedRef.current || readyPoseContextRef.current !== context) return null
+      const result = await saveReadyPoseToDaemon(pose)
+      if (!readyPoseMountedRef.current || readyPoseContextRef.current !== context) return null
+      if (result.ok) {
+        const stored = result.pose ?? pose
+        readyPoseVersionRef.current += 1
+        setStoredReadyPose(stored)
+        setReadyPose(result.resolved ?? EMPTY_READY_POSE)
+        // localStorage 只是缓存：daemon 已接受后缓存写失败，也不回滚内存里的权威结果。
+        writeStoredReadyPose(stored)
+      }
+      return result
+    })
+    readyPosePersistRef.current = run.catch(() => null)
+    return run
+  }
 
   const { status: armStatus, conn, motionBusy } = useArmConnection()
   const armState = useArmState()
@@ -272,23 +298,21 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
   // 可执行目标只来自 daemon 对当前臂的解析：换臂/重连先清空，daemon 不可用或返回 null 时保持空。
   useEffect(() => {
     readyPoseMountedRef.current = true
-    const gen = ++readyPoseVersionRef.current
+    const context = ++readyPoseContextRef.current
+    const version = ++readyPoseVersionRef.current
+    const writeSeq = readyPoseWriteSeqRef.current
     setReadyPose(EMPTY_READY_POSE)
     const local = readStoredReadyPose()
     void (async () => {
       const result = await loadReadyPoseFromDaemon()
-      if (!readyPoseMountedRef.current || readyPoseVersionRef.current !== gen) return
+      if (!readyPoseMountedRef.current || readyPoseContextRef.current !== context
+          || readyPoseVersionRef.current !== version) return
       if (result.status === 'unavailable') return
       if (result.status === 'empty') {
         setReadyPose(result.resolved ?? EMPTY_READY_POSE)
-        if (local.custom) {
-          const saved = await saveReadyPoseToDaemon(local)
-          if (!readyPoseMountedRef.current || readyPoseVersionRef.current !== gen) return
-          if (saved.ok) {
-            setStoredReadyPose(saved.pose ?? local)
-            setReadyPose(saved.resolved ?? EMPTY_READY_POSE)
-            writeStoredReadyPose(saved.pose ?? local)
-          }
+        // 等待读取期间若已有保存/恢复发出，以那次操作为准，不再上传旧缓存。
+        if (local.custom && readyPoseWriteSeqRef.current === writeSeq) {
+          await persistReadyPose(local)
         }
         return
       }
@@ -1121,25 +1145,16 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
       if (!Array.isArray(measured) || measured.length === 0) {
         message = t('solo:controlBar.readyPoseNoPose')
       } else {
-        const gen = readyPoseVersionRef.current
         const next: StoredReadyPose = { custom: true, joints: measured.slice() }
-        const result = await saveReadyPoseToDaemon(next)
-        if (!readyPoseMountedRef.current || readyPoseVersionRef.current !== gen) return null
+        const result = await persistReadyPose(next)
+        if (result === null) return null
         if (!result.ok) {
           message = result.reason === 'invalid'
             ? describeReadyPoseError(t, result.detail)
             : t('solo:controlBar.readyPoseStorageFailed')
         } else {
-          const stored = result.pose ?? next
-          if (!writeStoredReadyPose(stored)) {
-            message = t('solo:controlBar.readyPoseStorageFailed')
-          } else {
-            readyPoseVersionRef.current += 1
-            setStoredReadyPose(stored)
-            setReadyPose(result.resolved ?? EMPTY_READY_POSE)
-            toast.success(t('solo:controlBar.readyPoseSaved'), { id: 'solo-ready-pose-saved' })
-            return null
-          }
+          toast.success(t('solo:controlBar.readyPoseSaved'), { id: 'solo-ready-pose-saved' })
+          return null
         }
       }
     }
@@ -1148,26 +1163,15 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
   }
 
   /** 恢复出厂就绪姿态；写本地缓存并写穿到 daemon，不发送运动指令。
-   *  成功返回 null；daemon 或本地存储失败时返回原因（同时弹 warning），不改内存状态。 */
+   *  成功返回 null；daemon 失败时返回原因（同时弹 warning）。 */
   const restoreDefaultReadyPose = async (): Promise<string | null> => {
-    const gen = readyPoseVersionRef.current
-    const next: StoredReadyPose = { custom: false, joints: null }
-    const result = await saveReadyPoseToDaemon(next)
-    if (!readyPoseMountedRef.current || readyPoseVersionRef.current !== gen) return null
+    const result = await persistReadyPose({ custom: false, joints: null })
+    if (result === null) return null
     if (!result.ok) {
       const message = t('solo:controlBar.readyPoseRestoreFailed')
       toast.warning(message, { id: 'solo-ready-pose-restore-failed' })
       return message
     }
-    const stored = result.pose ?? next
-    if (!writeStoredReadyPose(stored)) {
-      const message = t('solo:controlBar.readyPoseRestoreFailed')
-      toast.warning(message, { id: 'solo-ready-pose-restore-failed' })
-      return message
-    }
-    readyPoseVersionRef.current += 1
-    setStoredReadyPose(stored)
-    setReadyPose(result.resolved ?? EMPTY_READY_POSE)
     toast.success(t('solo:controlBar.readyPoseRestored'), { id: 'solo-ready-pose-restored' })
     return null
   }

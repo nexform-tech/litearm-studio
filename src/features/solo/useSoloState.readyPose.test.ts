@@ -298,9 +298,10 @@ describe('useSoloState custom ready/folded pose', () => {
     expect(mocks.movejSync.mock.calls[0][0]).toEqual(DEFAULT_JOINTS)
   })
 
-  it('reports a storage write failure instead of claiming the pose was saved', async () => {
+  it('applies the daemon result even when the local cache write fails', async () => {
     mocks.armState = armWith(CUSTOM)
     const { result } = await renderSolo()
+    await flushAsync()
     const original = Storage.prototype.setItem
     const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
       this: Storage,
@@ -310,38 +311,40 @@ describe('useSoloState custom ready/folded pose', () => {
       if (key === READY_POSE_STORAGE_KEY) throw new Error('QuotaExceededError')
       original.call(this, key, value)
     })
+    try {
+      let outcome: string | null = null
+      await act(async () => {
+        outcome = await result.current.saveReadyPose()
+      })
+      expect(outcome).toBeNull()
+      expect(result.current.readyPoseCustom).toBe(true)
+      expect(storedRecord()).toBeNull()
+      await act(async () => {
+        result.current.homeJoints()
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(mocks.movejSync.mock.calls[0][0]).toEqual(CUSTOM)
 
-    let outcome: string | null = null
-    await act(async () => {
-      outcome = await result.current.saveReadyPose()
-    })
-    expect(outcome).toBe(i18n.t('solo:controlBar.readyPoseStorageFailed'))
-    expect(result.current.readyPoseCustom).toBe(false)
-    expect(mocks.toastWarning).toHaveBeenCalled()
-    expect(mocks.toastSuccess).not.toHaveBeenCalled()
-    spy.mockRestore()
-
-    // 先正常保存一条自定义姿态，再让恢复默认时的写入失败：不能丢掉自定义状态。
-    await act(async () => {
-      await result.current.saveReadyPose()
-    })
-    expect(result.current.readyPoseCustom).toBe(true)
-    const restoreSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (
-      this: Storage,
-      key: string,
-      value: string,
-    ) {
-      if (key === READY_POSE_STORAGE_KEY) throw new Error('QuotaExceededError')
-      original.call(this, key, value)
-    })
-    let restored: string | null = null
-    await act(async () => {
-      restored = await result.current.restoreDefaultReadyPose()
-    })
-    expect(restored).toBe(i18n.t('solo:controlBar.readyPoseRestoreFailed'))
-    expect(result.current.readyPoseCustom).toBe(true)
-    expect(storedRecord()).toEqual({ version: 1, custom: true, joints: CUSTOM })
-    restoreSpy.mockRestore()
+      // 恢复默认：daemon 已存默认，缓存写失败也不许把旧的自定义目标留在内存里。
+      mocks.movejSync.mockClear()
+      let restored: string | null = null
+      await act(async () => {
+        restored = await result.current.restoreDefaultReadyPose()
+      })
+      expect(restored).toBeNull()
+      expect(daemonPose).toEqual({ version: 1, custom: false })
+      expect(result.current.readyPoseCustom).toBe(false)
+      expect(result.current.readyPoseStoredCustom).toBe(false)
+      await act(async () => {
+        result.current.homeJoints()
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(mocks.movejSync.mock.calls[0][0]).toEqual(DEFAULT_JOINTS)
+    } finally {
+      spy.mockRestore()
+    }
   })
 
   it('rejects saving while a trajectory replay is active even if the caller forgets to disable it', async () => {
@@ -734,6 +737,37 @@ describe('useSoloState custom ready/folded pose', () => {
     expect(JSON.parse(last()[1].body as string)).toEqual({
       pose: { version: 1, custom: false },
     })
+  })
+
+  it('serializes overlapping save and restore so both sides end on the last request', async () => {
+    mocks.armState = armWith(CUSTOM)
+    const { result } = await renderSolo()
+    await flushAsync()
+    await act(async () => {
+      await result.current.saveReadyPose()
+    })
+    expect(result.current.readyPoseCustom).toBe(true)
+
+    let saving: Promise<string | null> = Promise.resolve(null)
+    let restoring: Promise<string | null> = Promise.resolve(null)
+    await act(async () => {
+      saving = result.current.saveReadyPose()
+      restoring = result.current.restoreDefaultReadyPose()
+      await Promise.all([saving, restoring])
+    })
+    expect(await saving).toBeNull()
+    expect(await restoring).toBeNull()
+    expect(daemonPose).toEqual({ version: 1, custom: false })
+    expect(result.current.readyPoseCustom).toBe(false)
+    expect(result.current.readyPoseStoredCustom).toBe(false)
+    expect(storedRecord()).toEqual({ version: 1, custom: false })
+
+    await act(async () => {
+      result.current.homeJoints()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(mocks.movejSync.mock.calls[0][0]).toEqual(DEFAULT_JOINTS)
   })
 
   it('does not let a late daemon load overwrite a save made meanwhile', async () => {
