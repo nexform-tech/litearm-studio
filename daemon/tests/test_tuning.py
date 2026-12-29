@@ -451,6 +451,17 @@ def test_preset_preview_apply_and_export_roundtrip(fake_session: Session, tmp_pa
     assert ok["save"] == {"ok": True, "code": None}
 
 
+def test_tuning_apply_snapshot_refreshes_cached_joint_limits(fake_session: Session):
+    fake_session.execute("get_joint_params", {})
+    snap = fake_session.execute("tuning_snapshot", {})
+    snap["joints"][2]["q_min"] = -0.5
+    snap["joints"][2]["q_max"] = 0.75
+    res = fake_session.execute("tuning_apply_snapshot", {"snapshot": snap})
+    assert {"key": "q_max", "joint": 2, "value": 0.75} in res["joints"]["ok"]
+    limits = fake_session.joint_limits()
+    assert limits[2] == {"min": pytest.approx(-0.5), "max": pytest.approx(0.75)}
+
+
 def test_preset_and_hyy_import_accept_inline_content(fake_session: Session):
     exported = fake_session.execute("tuning_export", {})
     preset = fake_session.execute(

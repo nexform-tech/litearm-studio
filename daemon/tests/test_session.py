@@ -16,6 +16,7 @@ from litearm import Arm
 from litearm import _protocol as P
 
 from litearm_studio_daemon import activation
+from litearm_studio_daemon.ready_pose_store import resolve_ready_pose, validate_joints
 from litearm_studio_daemon.errors import (
     MotionBusyError,
     NotConnectedCommandError,
@@ -2280,6 +2281,19 @@ def test_set_joint_limits_is_visible_on_readback(fake_session: Session) -> None:
     jp = fake_session.execute("get_joint_params", {})[2]
     assert jp["q_min"] == pytest.approx(-0.25)
     assert jp["q_max"] == pytest.approx(0.75)
+
+
+def test_joint_limits_cache_follows_set_joint_limits(fake_session: Session) -> None:
+    fake_session.execute("get_joint_params", {})
+    pose = [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]
+    assert validate_joints(pose, 7, fake_session.joint_limits()) is None
+
+    fake_session.execute("set_joint_limits", {"idx": 2, "q_min": -0.25, "q_max": 0.75})
+    limits = fake_session.joint_limits()
+    assert limits[2] == {"min": pytest.approx(-0.25), "max": pytest.approx(0.75)}
+    assert validate_joints(pose, 7, limits) == {
+        "reason": "outOfLimits", "joint": 3, "value": 1.0, "min": -0.25, "max": 0.75}
+    assert resolve_ready_pose({"custom": True, "joints": pose}, 7, limits)["custom"] is False
 
 
 def test_set_joint_param_is_visible_on_readback(fake_session: Session) -> None:

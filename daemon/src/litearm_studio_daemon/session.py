@@ -1437,6 +1437,32 @@ class Session:
                 return None
             return [dict(item) for item in self._joint_limits]
 
+    def _store_joint_limits(self, params: Any) -> None:
+        with self._lock:
+            self._joint_limits = [
+                {"min": float(jp.q_min), "max": float(jp.q_max)}
+                for jp in params
+            ]
+
+    def _apply_joint_limit_updates(self, updates: Dict[int, Dict[str, float]]) -> None:
+        """把本次写入成功的限位合并进缓存；缓存尚未建立时等下次读回填充。"""
+        with self._lock:
+            if self._joint_limits is None:
+                return
+            for idx, bounds in updates.items():
+                if 0 <= idx < len(self._joint_limits):
+                    self._joint_limits[idx].update(bounds)
+
+    def _refresh_joint_limits(self, arm: Any) -> None:
+        """写后回读软限位；回读失败则丢弃缓存，不让旧值继续参与校验。"""
+        try:
+            params = arm.params.all_joint_params()
+        except Exception:  # noqa: BLE001 - 回读失败不掩盖调用方的写结果
+            with self._lock:
+                self._joint_limits = None
+            return
+        self._store_joint_limits(params)
+
     # ------------------------------------------------------------------ 连接/断开
     def connect(self, port: Optional[str] = None, *,
                 trace: Optional[str] = None) -> bool:
@@ -3279,6 +3305,14 @@ class Session:
             g_changed["ff_mask"] = int(merged["global"]["ff_mask"])
 
         rowres = tuning_io.run_ops(arm, ops)
+        limit_updates: Dict[int, Dict[str, float]] = {}
+        for (key, j), value in rowres["ok"].items():
+            if key in ("q_min", "q_max"):
+                limit_updates.setdefault(j, {})["min" if key == "q_min" else "max"] = float(value)
+        if limit_updates:
+            self._apply_joint_limit_updates(limit_updates)
+        if any(key in ("q_min", "q_max") for key, _ in rowres["fail"]):
+            self._refresh_joint_limits(arm)
         globalres: Dict[str, Any] = {"ok": {}, "fail": {}, "mask": None}
         if g_changed:
             globalres = tuning_io.send_global(arm, g_changed)
@@ -3633,11 +3667,7 @@ class Session:
                 # ⚠ SDK 的 `all_joint_params()` 是 **N 次往返的聚合** (每轴一发一收),
                 # 在本执行器线程上串行, 不会与别的 SDK 调用交错。
                 params = arm.params.all_joint_params()
-                with self._lock:
-                    self._joint_limits = [
-                        {"min": float(jp.q_min), "max": float(jp.q_max)}
-                        for jp in params
-                    ]
+                self._store_joint_limits(params)
                 return [_joint_param_dict(jp) for jp in params]
             if m == "set_joint_param":
                 idx = _idx(p)
@@ -3676,7 +3706,12 @@ class Session:
                                        "(would trigger POS_VIOL/FAULT)",
                             detail={"joint": idx + 1, "q": q, "q_min": q_min, "q_max": q_max},
                         )
-                arm.params.set_joint_limits(idx, q_min, q_max)
+                try:
+                    arm.params.set_joint_limits(idx, q_min, q_max)
+                except Exception:
+                    self._refresh_joint_limits(arm)
+                    raise
+                self._apply_joint_limit_updates({idx: {"min": float(q_min), "max": float(q_max)}})
                 return None
             if m == "get_joint_motion":
                 idx = _idx(p)
@@ -3712,6 +3747,7 @@ class Session:
                 # 同上: 固件要求失能态 (擦写窗口 CPU 停顿, 电机不能无监督保持使能)。
                 self._require_disabled(0x36, "恢复出厂")
                 arm.params.reset_factory()
+                self._refresh_joint_limits(arm)
                 return None
             if m == "tuning_snapshot":
                 return self._tuning_snapshot(arm)
