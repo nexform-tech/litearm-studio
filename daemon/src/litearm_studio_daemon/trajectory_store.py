@@ -6,23 +6,23 @@
 录好的示教被删了。放到本地程序的用户数据目录之后, 换端口、重启 daemon 都还认得那份库;
 页面那份 `localStorage` 降级为离线兜底 (前端负责)。
 
-文件放在平台的用户数据目录 (`paths.default_data_dir()`): Linux
-`$XDG_DATA_HOME/litearm-studio`, 默认 `~/.local/share/litearm-studio`; macOS
-`~/Library/Application Support/litearm-studio`; Windows
-`%LOCALAPPDATA%\\litearm-studio`。用 `LITEARM_STUDIO_TRAJECTORIES_PATH` 覆盖 ——
-测试与"数据放别处"的操作员都要能改。旧版本放在配置目录
-(`$XDG_CONFIG_HOME/litearm-studio` / `~/.config/litearm-studio`) 的那份在第一次
-`load()` 时自动迁移过来 (`paths.migrate_legacy_file`)。
+v2 布局: `trajectories.json` 是元数据清单 (`id/name/createdAt/sampleCount/durationMs`),
+每条轨迹的采样点单独存在 `trajectories.json.d/<sha256(id)>.json` 里 —— 改名/删除/新增
+只动一条轨迹, 不再整库重写。轨迹库条数固定上限 `MAX_TRAJECTORIES`, 写新轨迹时在锁内
+校验。旧的整库数组文件在第一次读取时自动迁移成 v2 布局。
+文件位置用 `LITEARM_STUDIO_TRAJECTORIES_PATH` 覆盖 —— 测试与"数据放别处"的操作员都要能改。
 读一份坏文件**不抛**: 认不出来就当作空库, 不弄崩 daemon 也不删文件。
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
 import os
 import tempfile
 import threading
+import uuid
 from pathlib import Path
 from typing import Any, List, Optional
 
@@ -38,13 +38,19 @@ log = logging.getLogger("litearm_studio_daemon.trajectory_store")
 #: Environment override for the trajectory library's location.
 STORE_ENV = "LITEARM_STUDIO_TRAJECTORIES_PATH"
 
-#: 轨迹库条数上限 —— 与前端 `TRAJECTORY_MAX` 同口径。
-MAX_TRAJECTORIES = 10
+#: 轨迹库条数上限 (固定, 不可在界面调整)。
+MAX_TRAJECTORIES = 500
 #: 单条轨迹的采样点上限 (60000 ≈ 100Hz × 10 分钟)。
 MAX_TRAJECTORY_SAMPLES = 60000
-#: `PUT /api/trajectories` 收得下的请求体上限 (字节)。整份库在写盘前要待在内存里,
-#: 给一条明确的拒绝线; 正常 10 条 × 6 万点紧凑 JSON 也在几十 MB 以内。
-MAX_LIBRARY_BYTES = 32 * 1024 * 1024
+#: `PUT /api/trajectories/{id}` 收得下的单条轨迹请求体上限 (字节)。
+MAX_TRAJECTORY_BYTES = 32 * 1024 * 1024
+#: 导入接口读得下的 JSON 文件上限 (字节)。
+MAX_IMPORT_BYTES = 128 * 1024 * 1024
+MANIFEST_VERSION = 2
+
+
+class LibraryFullError(ValueError):
+    """轨迹条数已达配置的上限。"""
 
 
 def default_store_path() -> Path:
@@ -109,8 +115,8 @@ def _validate_samples(where: str, samples: list) -> List[dict]:
     ]
 
 
-def _validate_trajectory(index: int, raw: Any) -> dict:
-    where = f"第 {index} 条轨迹"
+def validate_trajectory(raw: Any, *, where: str = "轨迹") -> dict:
+    """校验并规整单条轨迹; 不合法时抛 ``ValueError`` (中文原因)。"""
     if not isinstance(raw, dict):
         raise ValueError(f"{where}必须是对象")
     traj_id = raw.get("id")
@@ -138,19 +144,73 @@ def _validate_trajectory(index: int, raw: Any) -> dict:
     }
 
 
-def validate_library(value: Any) -> List[dict]:
-    """校验并规整一份轨迹库; 不合法时抛 ``ValueError`` (中文原因)。
+def trajectory_meta(trajectory: dict) -> dict:
+    samples = trajectory["samples"]
+    duration_ms = max(0, int(round((samples[-1]["t"] - samples[0]["t"]) * 1000)))
+    return {
+        "id": trajectory["id"],
+        "name": trajectory["name"],
+        "createdAt": trajectory["createdAt"],
+        "sampleCount": len(samples),
+        "durationMs": duration_ms,
+    }
 
-    **不静默丢条目**: 前端在 PUT 时整份替换库, 悄悄丢掉一条会让操作员以为存上了。
-    只保留约定字段 (`id/name/createdAt/samples`, 采样点 `t/q/dq`), 不把请求里的
-    任意杂项写进磁盘。
-    """
+
+def _validate_meta(value: Any, index: int) -> dict:
+    where = f"第 {index} 条轨迹记录"
+    if not isinstance(value, dict):
+        raise ValueError(f"{where}必须是对象")
+    traj_id = value.get("id")
+    if not isinstance(traj_id, str) or not traj_id.strip():
+        raise ValueError(f"{where}缺少非空的 id")
+    name = value.get("name")
+    if not isinstance(name, str):
+        raise ValueError(f"{where}的 name 必须是字符串")
+    created_at = _finite_number(value.get("createdAt"))
+    if created_at is None:
+        raise ValueError(f"{where}的 createdAt 必须是有限数值")
+    sample_count = value.get("sampleCount")
+    if (isinstance(sample_count, bool) or not isinstance(sample_count, int)
+            or sample_count < 2 or sample_count > MAX_TRAJECTORY_SAMPLES):
+        raise ValueError(f"{where}的 sampleCount 无效")
+    duration_ms = _finite_number(value.get("durationMs"))
+    if duration_ms is None or duration_ms < 0:
+        raise ValueError(f"{where}的 durationMs 无效")
+    return {
+        "id": traj_id,
+        "name": name,
+        "createdAt": created_at,
+        "sampleCount": int(sample_count),
+        "durationMs": duration_ms,
+    }
+
+
+def validate_library(value: Any, *, max_count: Optional[int] = None) -> List[dict]:
+    """校验并规整一份轨迹列表; 不合法时抛 ``ValueError`` (中文原因)。"""
     if not isinstance(value, list):
         raise ValueError("轨迹库必须是数组")
-    if len(value) > MAX_TRAJECTORIES:
-        raise ValueError(f"轨迹库最多保存 {MAX_TRAJECTORIES} 条轨迹")
-    return [_validate_trajectory(index, raw)
+    if max_count is not None and len(value) > max_count:
+        raise ValueError(f"轨迹库最多保存 {max_count} 条轨迹")
+    return [validate_trajectory(raw, where=f"第 {index} 条轨迹")
             for index, raw in enumerate(value, start=1)]
+
+
+def parse_import_payload(value: Any) -> list:
+    """从导入 JSON 的根值取出原始轨迹列表 (支持导出包装对象与旧版数组)。"""
+    if isinstance(value, list):
+        items = value
+    elif isinstance(value, dict) and isinstance(value.get("trajectories"), list):
+        items = value["trajectories"]
+    else:
+        raise ValueError("导入文件必须是轨迹数组或包含 trajectories 数组的对象")
+    if not items:
+        raise ValueError("导入文件里没有轨迹")
+    return items
+
+
+def _body_text(traj_id: str, samples: List[dict]) -> str:
+    return json.dumps({"id": traj_id, "samples": samples}, ensure_ascii=False,
+                      allow_nan=False, separators=(",", ":")) + "\n"
 
 
 class TrajectoryStore:
@@ -162,6 +222,7 @@ class TrajectoryStore:
 
     def __init__(self, path: Optional[Path] = None) -> None:
         self.path = Path(path) if path is not None else default_store_path()
+        self._bodies_dir = self.path.with_name(self.path.name + ".d")
         self._legacy_path = (
             paths.legacy_store_path("trajectories.json")
             if path is None and not os.environ.get(STORE_ENV, "").strip()
@@ -169,54 +230,209 @@ class TrajectoryStore:
         )
         self._lock = threading.Lock()
 
-    # ------------------------------------------------------------------ reading
-    def load(self) -> List[dict]:
-        """读回整份轨迹库; 缺失/损坏/形状不对一律当作空库 (并记一条警告)。"""
-        with self._lock:
-            if self._legacy_path is not None:
-                paths.migrate_legacy_file(self.path, self._legacy_path)
+    def _body_path(self, traj_id: str) -> Path:
+        digest = hashlib.sha256(traj_id.encode("utf-8")).hexdigest()
+        return self._bodies_dir / f"{digest}.json"
+
+    @staticmethod
+    def _atomic_write_text(path: Path, text: str, *, prefix: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=prefix,
+                                   suffix=".json")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(text)
+                handle.flush()
+                os.fsync(handle.fileno())
+            # 原子替换: 读到一半崩掉也不会留下半份 JSON。
+            os.replace(tmp, path)
+        except BaseException:
             try:
-                text = self.path.read_text(encoding="utf-8")
-            except FileNotFoundError:
-                return []
-            except (OSError, UnicodeDecodeError) as exc:
-                log.warning("读不了示教轨迹库 %s (按空库处理): %s",
-                            self.path, exc)
-                return []
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
+    def _write_manifest_locked(self, metas: List[dict]) -> None:
+        text = json.dumps(
+            {"version": MANIFEST_VERSION, "trajectories": metas},
+            ensure_ascii=False, allow_nan=False, separators=(",", ":")) + "\n"
+        self._atomic_write_text(self.path, text, prefix=".trajectories-")
+
+    def _migrate_legacy_locked(self, items: List[dict]) -> List[dict]:
+        metas = [trajectory_meta(item) for item in items]
+        for item, meta in zip(items, metas):
+            self._atomic_write_text(
+                self._body_path(meta["id"]),
+                _body_text(meta["id"], item["samples"]),
+                prefix=".trajectory-")
+        self._write_manifest_locked(metas)
+        return metas
+
+    def _load_index_locked(self) -> List[dict]:
+        if self._legacy_path is not None:
+            paths.migrate_legacy_file(self.path, self._legacy_path)
+        try:
+            text = self.path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            return []
+        except (OSError, UnicodeDecodeError) as exc:
+            log.warning("读不了示教轨迹库 %s (按空库处理): %s", self.path, exc)
+            return []
+        try:
+            parsed = json.loads(text)
+        except ValueError as exc:
+            log.warning("示教轨迹库不是合法 JSON %s (按空库处理): %s",
+                        self.path, exc)
+            return []
+        if isinstance(parsed, list):
             try:
-                parsed = json.loads(text)
-            except ValueError as exc:
-                log.warning("示教轨迹库不是合法 JSON %s (按空库处理): %s",
-                            self.path, exc)
-                return []
-            try:
-                return validate_library(parsed)
+                items = [validate_trajectory(raw, where=f"第 {index} 条轨迹")
+                         for index, raw in enumerate(parsed, start=1)]
             except ValueError as exc:
                 log.warning("示教轨迹库形状不对 %s (按空库处理): %s",
                             self.path, exc)
                 return []
+            try:
+                return self._migrate_legacy_locked(items)
+            except OSError as exc:
+                log.warning("无法把旧格式示教轨迹库 %s 迁移到新布局: %s",
+                            self.path, exc)
+                return []
+        if (isinstance(parsed, dict)
+                and parsed.get("version") == MANIFEST_VERSION
+                and isinstance(parsed.get("trajectories"), list)):
+            try:
+                return [_validate_meta(value, index)
+                        for index, value in enumerate(
+                            parsed["trajectories"], start=1)]
+            except ValueError as exc:
+                log.warning("示教轨迹库形状不对 %s (按空库处理): %s",
+                            self.path, exc)
+                return []
+        log.warning("示教轨迹库形状不对 %s (按空库处理): %s", self.path, "未知格式")
+        return []
+
+    def _read_trajectory_locked(self, meta: dict) -> Optional[dict]:
+        try:
+            text = self._body_path(meta["id"]).read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            log.warning("读不了示教轨迹 %s 的采样点文件 (按缺失处理): %s",
+                        meta["id"], exc)
+            return None
+        try:
+            parsed = json.loads(text)
+        except ValueError as exc:
+            log.warning("示教轨迹 %s 的采样点文件不是合法 JSON: %s",
+                        meta["id"], exc)
+            return None
+        if (not isinstance(parsed, dict) or parsed.get("id") != meta["id"]
+                or not isinstance(parsed.get("samples"), list)):
+            log.warning("示教轨迹 %s 的采样点文件形状不对", meta["id"])
+            return None
+        try:
+            return validate_trajectory({
+                "id": meta["id"],
+                "name": meta["name"],
+                "createdAt": meta["createdAt"],
+                "samples": parsed["samples"],
+            }, where=f"轨迹 {meta['id']}")
+        except ValueError as exc:
+            log.warning("示教轨迹 %s 的采样点文件无效: %s", meta["id"], exc)
+            return None
+
+    # ------------------------------------------------------------------ reading
+    def list_trajectories(self) -> List[dict]:
+        """元数据清单 (按库内顺序); 缺失/损坏/形状不对一律当作空库。"""
+        with self._lock:
+            return [dict(meta) for meta in self._load_index_locked()]
+
+    def get_trajectory(self, traj_id: str) -> Optional[dict]:
+        """单条完整轨迹 (`id/name/createdAt/samples`); 不存在或读不出返回 ``None``。"""
+        with self._lock:
+            metas = self._load_index_locked()
+            meta = next((item for item in metas if item["id"] == traj_id), None)
+            if meta is None:
+                return None
+            return self._read_trajectory_locked(meta)
 
     # ------------------------------------------------------------------ writing
-    def save(self, trajectories: List[dict]) -> None:
-        """原子地写回整份轨迹库; 失败抛 ``OSError`` 让 HTTP 如实回写失败。"""
-        # 先序列化再碰磁盘: 不可序列化的值 (或 NaN) 不该先在磁盘上留一个临时文件。
-        text = json.dumps(trajectories, ensure_ascii=False, allow_nan=False,
-                          separators=(",", ":")) + "\n"
+    def save_trajectory(self, raw: Any) -> dict:
+        """新增或替换一条轨迹 (按 id), 返回元数据; 条数满抛 ``LibraryFullError``。"""
+        trajectory = validate_trajectory(raw, where="轨迹")
+        meta = trajectory_meta(trajectory)
+        body_text = _body_text(trajectory["id"], trajectory["samples"])
         with self._lock:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp = tempfile.mkstemp(dir=str(self.path.parent),
-                                       prefix=".trajectories-",
-                                       suffix=".json")
+            metas = self._load_index_locked()
+            index = next((i for i, item in enumerate(metas)
+                          if item["id"] == meta["id"]), None)
+            if index is None:
+                if len(metas) >= MAX_TRAJECTORIES:
+                    raise LibraryFullError(
+                        f"轨迹库最多保存 {MAX_TRAJECTORIES} 条轨迹")
+                next_metas = [meta, *metas]
+            else:
+                next_metas = list(metas)
+                next_metas[index] = meta
+            self._atomic_write_text(self._body_path(meta["id"]), body_text,
+                                    prefix=".trajectory-")
+            self._write_manifest_locked(next_metas)
+        return dict(meta)
+
+    def rename_trajectory(self, traj_id: str, name: Any) -> Optional[dict]:
+        """只改清单里的名称; 找不到该 id 返回 ``None``。"""
+        if not isinstance(name, str):
+            raise ValueError("name 必须是字符串")
+        with self._lock:
+            metas = self._load_index_locked()
+            index = next((i for i, item in enumerate(metas)
+                          if item["id"] == traj_id), None)
+            if index is None:
+                return None
+            updated = {**metas[index], "name": name}
+            next_metas = list(metas)
+            next_metas[index] = updated
+            self._write_manifest_locked(next_metas)
+        return dict(updated)
+
+    def delete_trajectory(self, traj_id: str) -> bool:
+        with self._lock:
+            metas = self._load_index_locked()
+            remaining = [item for item in metas if item["id"] != traj_id]
+            if len(remaining) == len(metas):
+                return False
+            self._write_manifest_locked(remaining)
             try:
-                with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                    handle.write(text)
-                    handle.flush()
-                    os.fsync(handle.fileno())
-                # 原子替换: 读到一半崩掉也不会留下半份 JSON。
-                os.replace(tmp, self.path)
-            except BaseException:
-                try:
-                    os.unlink(tmp)
-                except OSError:
-                    pass
-                raise
+                self._body_path(traj_id).unlink()
+            except OSError:
+                pass
+        return True
+
+    def import_trajectories(self, raw_items: list) -> List[dict]:
+        """整批导入: 先全部校验、再查条数上限, 通过后一次写清单; 返回导入的元数据。"""
+        items = [validate_trajectory(raw, where=f"第 {index} 条轨迹")
+                 for index, raw in enumerate(raw_items, start=1)]
+        with self._lock:
+            metas = self._load_index_locked()
+            if len(metas) + len(items) > MAX_TRAJECTORIES:
+                raise LibraryFullError(
+                    f"轨迹库最多保存 {MAX_TRAJECTORIES} 条轨迹"
+                    f"（已有 {len(metas)} 条，本次导入 {len(items)} 条）")
+            known_ids = {item["id"] for item in metas}
+            new_metas: List[dict] = []
+            bodies: List[tuple] = []
+            for item in items:
+                traj_id = item["id"]
+                if traj_id in known_ids:
+                    traj_id = str(uuid.uuid4())
+                known_ids.add(traj_id)
+                imported = {**item, "id": traj_id}
+                meta = trajectory_meta(imported)
+                new_metas.append(meta)
+                bodies.append((meta["id"],
+                               _body_text(meta["id"], imported["samples"])))
+            for traj_id, text in bodies:
+                self._atomic_write_text(self._body_path(traj_id), text,
+                                        prefix=".trajectory-")
+            self._write_manifest_locked([*new_metas, *metas])
+        return [dict(meta) for meta in new_metas]

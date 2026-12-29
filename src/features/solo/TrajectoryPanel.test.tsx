@@ -2,11 +2,17 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
 import {
+  buildTrajectoryExportJson,
   formatDuration,
   formatTimestamp,
+  MAX_TRAJECTORIES,
+  MAX_TRAJECTORY_SAMPLES,
   TRAJECTORY_EDITOR_PAGE_SIZE,
   TRAJECTORY_STORAGE_KEY,
+  trajectoryToMeta,
+  type DaemonOutcome,
   type Trajectory,
+  type TrajectoryMeta,
   type TrajectorySample,
 } from './trajectory'
 import type {
@@ -31,7 +37,14 @@ const mocks = vi.hoisted(() => ({
   enterZeroGravity: vi.fn(),
   exitZeroGravity: vi.fn(),
   loadDaemon: vi.fn(),
+  fetchDaemon: vi.fn(),
   saveDaemon: vi.fn(),
+  renameDaemon: vi.fn(),
+  deleteDaemon: vi.fn(),
+  importDaemon: vi.fn(),
+  exportDaemon: vi.fn(),
+  exportFile: vi.fn(),
+  pickImport: vi.fn(),
 }))
 
 vi.mock('@/lib/arm', async () => {
@@ -75,10 +88,19 @@ vi.mock('./trajectory', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./trajectory')>()
   return {
     ...actual,
-    loadTrajectoriesFromDaemon: mocks.loadDaemon,
-    saveTrajectoriesToDaemon: mocks.saveDaemon,
+    loadTrajectoryLibraryFromDaemon: mocks.loadDaemon,
+    fetchTrajectoryFromDaemon: mocks.fetchDaemon,
+    saveTrajectoryToDaemon: mocks.saveDaemon,
+    renameTrajectoryInDaemon: mocks.renameDaemon,
+    deleteTrajectoryFromDaemon: mocks.deleteDaemon,
+    importTrajectoriesToDaemon: mocks.importDaemon,
+    exportTrajectoriesOnDaemon: mocks.exportDaemon,
   }
 })
+
+vi.mock('@/lib/export', () => ({ exportFile: mocks.exportFile }))
+
+vi.mock('@/lib/pickFile', () => ({ pickTrajectoryImportFile: mocks.pickImport }))
 
 const toastMocks = vi.hoisted(() => ({
   success: vi.fn(),
@@ -172,6 +194,11 @@ function makeTrajectory(overrides: Partial<Trajectory> = {}): Trajectory {
 }
 
 const saved = makeTrajectory()
+
+const okMeta = (trajectory: Trajectory) => ({
+  kind: 'ok' as const,
+  value: trajectoryToMeta(trajectory),
+})
 
 function seed(trajectories: Trajectory[]) {
   localStorage.setItem(TRAJECTORY_STORAGE_KEY, JSON.stringify(trajectories))
@@ -272,8 +299,15 @@ beforeEach(async () => {
   mocks.enterZeroGravity.mockReset().mockResolvedValue(true)
   mocks.exitZeroGravity.mockReset().mockResolvedValue(true)
   // 默认模拟纯浏览器/dev：daemon 轨迹接口不可用，维持 localStorage 回退行为。
-  mocks.loadDaemon.mockReset().mockResolvedValue(null)
-  mocks.saveDaemon.mockReset().mockResolvedValue(false)
+  mocks.loadDaemon.mockReset().mockResolvedValue({ kind: 'unavailable' })
+  mocks.fetchDaemon.mockReset().mockResolvedValue({ kind: 'unavailable' })
+  mocks.saveDaemon.mockReset().mockResolvedValue({ kind: 'unavailable' })
+  mocks.renameDaemon.mockReset().mockResolvedValue({ kind: 'unavailable' })
+  mocks.deleteDaemon.mockReset().mockResolvedValue({ kind: 'unavailable' })
+  mocks.importDaemon.mockReset().mockResolvedValue({ kind: 'unavailable' })
+  mocks.exportDaemon.mockReset().mockResolvedValue({ kind: 'unavailable' })
+  mocks.exportFile.mockReset().mockResolvedValue({ kind: 'saved', path: '/tmp/out' })
+  mocks.pickImport.mockReset().mockResolvedValue({ kind: 'cancelled' })
   toastMocks.success.mockReset()
   toastMocks.warning.mockReset()
   toastMocks.error.mockReset()
@@ -708,34 +742,66 @@ describe('TrajectoryPanel recording', () => {
     await resolveDeferred(rec, recordResult([sample(0, 0), sample(0.1, 0.1)]))
   })
 
-  it('refuses to save at 10 entries and keeps the pending take', async () => {
-    const full = Array.from({ length: 10 }, (_, i) =>
+  it('refuses to start recording when the library is full', async () => {
+    const full = Array.from({ length: MAX_TRAJECTORIES }, (_, i) =>
       makeTrajectory({ id: `t${i}`, name: `Path ${i}` }),
     )
     seed(full)
     renderPanel()
-    expect(screen.getByTestId('trajectory-count').textContent).toContain('10/10')
+    expect(screen.getByTestId('trajectory-count').textContent).toContain(
+      `${MAX_TRAJECTORIES}/${MAX_TRAJECTORIES}`,
+    )
 
+    fireEvent.click(screen.getByTestId('trajectory-record'))
+
+    expect(mocks.trajectoryRecord).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('trajectory-stop')).toBeNull()
+    expect(toastMocks.warning).toHaveBeenLastCalledWith(
+      i18n.t('solo:trajectory.libraryFull', { max: MAX_TRAJECTORIES }),
+      { id: NOTICE_ID },
+    )
+  })
+
+  it('refuses to save a pending take when the library fills up meanwhile', async () => {
+    const almost = Array.from({ length: MAX_TRAJECTORIES - 1 }, (_, i) =>
+      makeTrajectory({ id: `t${i}`, name: `Path ${i}` }),
+    )
+    seed(almost)
+    renderPanel()
     const rec = startRecordingMock()
     fireEvent.click(screen.getByTestId('trajectory-record'))
     emitRecordProgress(2, 60)
     fireEvent.click(screen.getByTestId('trajectory-stop'))
     await resolveDeferred(rec, recordResult([sample(0, 0), sample(0.06, 0.1)]))
+
+    // 待保存期间导入一条把库填满（无 daemon 时走本地解析回退）。
+    const extra = makeTrajectory({ id: 'extra', name: 'Extra' })
+    mocks.pickImport.mockResolvedValueOnce({
+      kind: 'content',
+      name: 'extra.json',
+      content: buildTrajectoryExportJson([extra]),
+    })
+    fireEvent.click(screen.getByTestId('trajectory-manage'))
+    await clickAndFlush(screen.getByTestId('trajectory-manager-import'))
+    fireEvent.click(screen.getByTestId('trajectory-manager-close'))
+    expect(screen.getByTestId('trajectory-count').textContent).toContain(
+      `${MAX_TRAJECTORIES}/${MAX_TRAJECTORIES}`,
+    )
+
     fireEvent.change(screen.getByTestId('trajectory-name'), {
       target: { value: 'Overflow' },
     })
     fireEvent.click(screen.getByTestId('trajectory-save'))
 
-    expect(screen.queryByTestId('trajectory-notice')).toBeNull()
     expect(toastMocks.warning).toHaveBeenLastCalledWith(
-      i18n.t('solo:trajectory.libraryFull'),
+      i18n.t('solo:trajectory.libraryFull', { max: MAX_TRAJECTORIES }),
       { id: NOTICE_ID },
     )
     expect(screen.getByTestId('trajectory-name')).toBeTruthy()
     const stored = JSON.parse(
       localStorage.getItem(TRAJECTORY_STORAGE_KEY) ?? '[]',
     ) as Trajectory[]
-    expect(stored).toHaveLength(10)
+    expect(stored).toHaveLength(MAX_TRAJECTORIES)
     expect(stored.some((t) => t.name === 'Overflow')).toBe(false)
   })
 
@@ -750,7 +816,6 @@ describe('TrajectoryPanel recording', () => {
       target: { value: 'Doomed' },
     })
 
-    mocks.saveDaemon.mockResolvedValueOnce(false)
     const spy = vi
       .spyOn(Storage.prototype, 'setItem')
       .mockImplementation(() => {
@@ -1927,7 +1992,6 @@ describe('TrajectoryPanel library', () => {
     fireEvent.change(screen.getByTestId('trajectory-rename-input'), {
       target: { value: 'New name' },
     })
-    mocks.saveDaemon.mockResolvedValueOnce(false)
     const spy = vi
       .spyOn(Storage.prototype, 'setItem')
       .mockImplementation(() => {
@@ -1936,7 +2000,7 @@ describe('TrajectoryPanel library', () => {
     await clickAndFlush(screen.getByTestId('trajectory-rename-confirm'))
     spy.mockRestore()
 
-    expect(mocks.saveDaemon).toHaveBeenCalledTimes(1)
+    expect(mocks.renameDaemon).toHaveBeenCalledTimes(1)
     expect(screen.queryByTestId('trajectory-notice')).toBeNull()
     expect(toastMocks.error).toHaveBeenLastCalledWith(
       i18n.t('solo:trajectory.saveFailed'),
@@ -2063,7 +2127,7 @@ describe('TrajectoryPanel editor', () => {
       ],
     })
     seed([trajectory])
-    mocks.saveDaemon.mockResolvedValue(true)
+    mocks.saveDaemon.mockImplementation(async (t: Trajectory) => okMeta(t))
     const first = renderPanel({ zeroGravity: false })
 
     fireEvent.click(screen.getByTestId('trajectory-edit-saved'))
@@ -2077,22 +2141,22 @@ describe('TrajectoryPanel editor', () => {
 
     await clickAndFlush(screen.getByTestId('trajectory-editor-save'))
     expect(mocks.saveDaemon).toHaveBeenCalledTimes(1)
-    const sent = mocks.saveDaemon.mock.calls[0][0] as Trajectory[]
-    expect(sent[0].id).toBe('saved')
-    expect(sent[0].name).toBe('Saved path')
-    expect(sent[0].createdAt).toBe(SAVED_AT)
-    expect(sent[0].samples[1]).toEqual({
+    const sent = mocks.saveDaemon.mock.calls[0][0] as Trajectory
+    expect(sent.id).toBe('saved')
+    expect(sent.name).toBe('Saved path')
+    expect(sent.createdAt).toBe(SAVED_AT)
+    expect(sent.samples[1]).toEqual({
       t: 1,
       q: [0.2, 0, 0, 0, 0, 0, 0],
       // 编辑点按相邻采样点中心差分重算 dq：(0.3 - 0) / (2 - 0)。
       dq: [0.15, 0, 0, 0, 0, 0, 0],
     })
-    expect(sent[0].samples.map((s) => s.t)).toEqual([0, 1, 2])
+    expect(sent.samples.map((s) => s.t)).toEqual([0, 1, 2])
     expect(screen.queryByTestId('trajectory-editor-dialog')).toBeNull()
     const cached = JSON.parse(
       localStorage.getItem(TRAJECTORY_STORAGE_KEY) ?? '[]',
     ) as Trajectory[]
-    expect(cached).toEqual(sent)
+    expect(cached).toEqual([sent])
 
     // 模拟重新加载页面：新面板从 localStorage 缓存恢复编辑后的轨迹。
     first.unmount()
@@ -2104,7 +2168,7 @@ describe('TrajectoryPanel editor', () => {
     fireEvent.click(replayButton())
     await confirmReplay()
     expect(mocks.trajectoryReplay).toHaveBeenCalledTimes(1)
-    expect(mocks.trajectoryReplay.mock.calls[0][0]).toEqual(sent[0].samples)
+    expect(mocks.trajectoryReplay.mock.calls[0][0]).toEqual(sent.samples)
     expect(mocks.trajectoryReplay.mock.calls[0][1]).toBe(1)
 
     // 打开、编辑、保存全程不下发任何运动命令。
@@ -2185,7 +2249,7 @@ describe('TrajectoryPanel editor', () => {
       ],
     })
     seed([trajectory])
-    mocks.saveDaemon.mockResolvedValue(true)
+    mocks.saveDaemon.mockImplementation(async (t: Trajectory) => okMeta(t))
     renderPanel({ zeroGravity: false })
     fireEvent.click(screen.getByTestId('trajectory-edit-saved'))
 
@@ -2225,9 +2289,9 @@ describe('TrajectoryPanel editor', () => {
     expect(screen.getByTestId('trajectory-editor-row-2').textContent).toContain('1.500')
 
     await clickAndFlush(screen.getByTestId('trajectory-editor-save'))
-    const sent = mocks.saveDaemon.mock.calls[0][0] as Trajectory[]
-    expect(sent[0].samples.map((s) => s.t)).toEqual([0.5, 1.5])
-    expect(sent[0].samples.map((s) => s.q[0])).toEqual([0.1, 0.3])
+    const sent = mocks.saveDaemon.mock.calls[0][0] as Trajectory
+    expect(sent.samples.map((s) => s.t)).toEqual([0.5, 1.5])
+    expect(sent.samples.map((s) => s.q[0])).toEqual([0.1, 0.3])
     const cached = JSON.parse(
       localStorage.getItem(TRAJECTORY_STORAGE_KEY) ?? '[]',
     ) as Trajectory[]
@@ -2418,7 +2482,6 @@ describe('TrajectoryPanel editor', () => {
     })
     fireEvent.click(screen.getByTestId('trajectory-editor-apply'))
 
-    mocks.saveDaemon.mockResolvedValueOnce(false)
     const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
       throw new Error('quota')
     })
@@ -2464,9 +2527,9 @@ describe('TrajectoryPanel editor', () => {
   it('does not let a late daemon load overwrite an edited save', async () => {
     seed([saved])
     const remote = makeTrajectory({ id: 'remote', name: 'Stale remote' })
-    const load = deferred<Trajectory[] | null>()
+    const load = deferred<DaemonOutcome<{ trajectories: TrajectoryMeta[]; maxTrajectories: number }>>()
     mocks.loadDaemon.mockImplementationOnce(() => load.promise)
-    mocks.saveDaemon.mockResolvedValue(true)
+    mocks.saveDaemon.mockImplementation(async (t: Trajectory) => okMeta(t))
     renderPanel({ zeroGravity: false })
 
     fireEvent.click(screen.getByTestId('trajectory-edit-saved'))
@@ -2478,7 +2541,10 @@ describe('TrajectoryPanel editor', () => {
     await clickAndFlush(screen.getByTestId('trajectory-editor-save'))
     expect(mocks.saveDaemon).toHaveBeenCalledTimes(1)
 
-    await resolveDeferred(load, [remote])
+    await resolveDeferred(load, {
+      kind: 'ok',
+      value: { trajectories: [trajectoryToMeta(remote)], maxTrajectories: 10 },
+    })
     expect(screen.getByTestId('trajectory-row-saved')).toBeTruthy()
     expect(screen.queryByTestId('trajectory-row-remote')).toBeNull()
     const cached = JSON.parse(
@@ -2490,36 +2556,84 @@ describe('TrajectoryPanel editor', () => {
 })
 
 describe('TrajectoryPanel daemon library sync', () => {
-  it('uses the daemon list as authoritative on mount and caches it locally', async () => {
+  const remoteTraj = makeTrajectory({
+    id: 'remote',
+    name: 'Remote path',
+    samples: [sample(0, 0.4), sample(2, 0.5)],
+  })
+
+  it('uses daemon metadata as authoritative on mount and applies its max count', async () => {
     seed([saved])
-    const remote = makeTrajectory({
-      id: 'remote',
-      name: 'Remote path',
-      samples: [sample(0, 0.4), sample(2, 0.5)],
+    mocks.loadDaemon.mockResolvedValueOnce({
+      kind: 'ok',
+      value: {
+        trajectories: [trajectoryToMeta(remoteTraj)],
+        maxTrajectories: MAX_TRAJECTORIES,
+      },
     })
-    mocks.loadDaemon.mockResolvedValueOnce([remote])
     renderPanel({ zeroGravity: false })
     await flush()
 
     expect(mocks.loadDaemon).toHaveBeenCalledTimes(1)
     expect(screen.getByTestId('trajectory-row-remote')).toBeTruthy()
     expect(screen.queryByTestId('trajectory-row-saved')).toBeNull()
-    const cached = JSON.parse(
-      localStorage.getItem(TRAJECTORY_STORAGE_KEY) ?? '[]',
-    ) as Trajectory[]
-    expect(cached).toEqual([remote])
-    expect(mocks.saveDaemon).not.toHaveBeenCalled()
+    expect(screen.getByTestId('trajectory-count').textContent).toContain(
+      `1/${MAX_TRAJECTORIES}`,
+    )
+    expect(mocks.fetchDaemon).not.toHaveBeenCalled()
+  })
+
+  it('fetches a single trajectory on demand for replay and caches it', async () => {
+    mocks.loadDaemon.mockResolvedValueOnce({
+      kind: 'ok',
+      value: { trajectories: [trajectoryToMeta(remoteTraj)], maxTrajectories: 10 },
+    })
+    mocks.fetchDaemon.mockResolvedValueOnce({ kind: 'ok', value: remoteTraj })
+    renderPanel({ zeroGravity: false })
+    await flush()
+
+    startReplayOnRow('remote')
+    await flush()
+    expect(mocks.fetchDaemon).toHaveBeenCalledWith('remote')
+    expect(screen.getByTestId('trajectory-replay-dialog')).toBeTruthy()
+    fireEvent.click(screen.getByTestId('trajectory-replay-cancel'))
+
+    startReplayOnRow('remote')
+    await flush()
+    expect(mocks.fetchDaemon).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('trajectory-replay-dialog')).toBeTruthy()
+  })
+
+  it('shows loadFailed when the on-demand trajectory fetch fails', async () => {
+    mocks.loadDaemon.mockResolvedValueOnce({
+      kind: 'ok',
+      value: { trajectories: [trajectoryToMeta(remoteTraj)], maxTrajectories: 10 },
+    })
+    mocks.fetchDaemon.mockResolvedValueOnce({ kind: 'unavailable' })
+    renderPanel({ zeroGravity: false })
+    await flush()
+
+    startReplayOnRow('remote')
+    await flush()
+    expect(screen.queryByTestId('trajectory-replay-dialog')).toBeNull()
+    expect(toastMocks.error).toHaveBeenLastCalledWith(
+      i18n.t('solo:trajectory.loadFailed'),
+      { id: NOTICE_ID },
+    )
   })
 
   it('migrates the local library to the daemon when the daemon store is empty', async () => {
     seed([saved])
-    mocks.loadDaemon.mockResolvedValueOnce([])
-    mocks.saveDaemon.mockResolvedValueOnce(true)
+    mocks.loadDaemon.mockResolvedValueOnce({
+      kind: 'ok',
+      value: { trajectories: [], maxTrajectories: 10 },
+    })
+    mocks.saveDaemon.mockImplementation(async (t: Trajectory) => okMeta(t))
     renderPanel({ zeroGravity: false })
     await flush()
 
     expect(mocks.saveDaemon).toHaveBeenCalledTimes(1)
-    expect(mocks.saveDaemon.mock.calls[0][0]).toEqual([saved])
+    expect(mocks.saveDaemon.mock.calls[0][0]).toEqual(saved)
     expect(screen.getByTestId('trajectory-row-saved')).toBeTruthy()
     const cached = JSON.parse(
       localStorage.getItem(TRAJECTORY_STORAGE_KEY) ?? '[]',
@@ -2529,7 +2643,7 @@ describe('TrajectoryPanel daemon library sync', () => {
 
   it('keeps the local library when the daemon store is unavailable', async () => {
     seed([saved])
-    mocks.loadDaemon.mockResolvedValueOnce(null)
+    mocks.loadDaemon.mockResolvedValueOnce({ kind: 'unavailable' })
     renderPanel({ zeroGravity: false })
     await flush()
 
@@ -2537,16 +2651,15 @@ describe('TrajectoryPanel daemon library sync', () => {
     expect(mocks.saveDaemon).not.toHaveBeenCalled()
   })
 
-  it('saves pending takes through the daemon and caches localStorage', async () => {
-    mocks.saveDaemon.mockResolvedValueOnce(true)
+  it('saves pending takes through the daemon and mirrors localStorage', async () => {
+    mocks.saveDaemon.mockImplementation(async (t: Trajectory) => okMeta(t))
     renderPanel()
     await flush()
     await recordAndSave('Daemon path')
 
     expect(mocks.saveDaemon).toHaveBeenCalledTimes(1)
-    const sent = mocks.saveDaemon.mock.calls[0][0] as Trajectory[]
-    expect(sent).toHaveLength(1)
-    expect(sent[0].name).toBe('Daemon path')
+    const sent = mocks.saveDaemon.mock.calls[0][0] as Trajectory
+    expect(sent.name).toBe('Daemon path')
     expect(screen.getByText('Daemon path')).toBeTruthy()
     expect(toastMocks.success).toHaveBeenLastCalledWith(
       i18n.t('solo:trajectory.saved'),
@@ -2558,8 +2671,35 @@ describe('TrajectoryPanel daemon library sync', () => {
     expect(cached[0].name).toBe('Daemon path')
   })
 
-  it('still succeeds when the daemon save works but the localStorage cache throws', async () => {
-    mocks.saveDaemon.mockResolvedValueOnce(true)
+  it('auto-saves a recording that hits the per-trajectory sample limit', async () => {
+    mocks.saveDaemon.mockImplementation(async (t: Trajectory) => okMeta(t))
+    renderPanel()
+    const rec = startRecordingMock()
+    fireEvent.click(screen.getByTestId('trajectory-record'))
+    const samples = Array.from({ length: MAX_TRAJECTORY_SAMPLES }, (_, i) =>
+      sample(i / 100),
+    )
+    await resolveDeferred(rec, recordResult(samples))
+    await flush()
+
+    expect(mocks.saveDaemon).toHaveBeenCalledTimes(1)
+    const sent = mocks.saveDaemon.mock.calls[0][0] as Trajectory
+    expect(sent.samples).toHaveLength(MAX_TRAJECTORY_SAMPLES)
+    expect(sent.name).toBe(i18n.t('solo:trajectory.defaultName', { n: 1 }))
+    expect(screen.queryByTestId('trajectory-pending')).toBeNull()
+    expect(screen.getByTestId('trajectory-row-' + sent.id)).toBeTruthy()
+    expect(toastMocks.success).toHaveBeenLastCalledWith(
+      i18n.t('solo:trajectory.autoSaved', {
+        points: MAX_TRAJECTORY_SAMPLES,
+        time: formatDuration(recordResult(samples).durationMs),
+        name: sent.name,
+      }),
+      { id: NOTICE_ID },
+    )
+  })
+
+  it('still succeeds when the daemon save works but the localStorage mirror throws', async () => {
+    mocks.saveDaemon.mockImplementation(async (t: Trajectory) => okMeta(t))
     renderPanel()
     await flush()
     const spy = vi
@@ -2574,9 +2714,13 @@ describe('TrajectoryPanel daemon library sync', () => {
     expect(toastMocks.error).not.toHaveBeenCalled()
   })
 
-  it('persists rename and delete through the daemon and caches localStorage', async () => {
+  it('persists rename and delete through the daemon and mirrors localStorage', async () => {
     seed([saved])
-    mocks.saveDaemon.mockResolvedValue(true)
+    mocks.renameDaemon.mockImplementationOnce(async (_id: string, name: string) => ({
+      kind: 'ok',
+      value: { ...trajectoryToMeta(saved), name },
+    }))
+    mocks.deleteDaemon.mockResolvedValueOnce({ kind: 'ok', value: true })
     renderPanel({ zeroGravity: false })
     await flush()
 
@@ -2587,7 +2731,7 @@ describe('TrajectoryPanel daemon library sync', () => {
       target: { value: 'Renamed' },
     })
     await clickAndFlush(screen.getByTestId('trajectory-rename-confirm'))
-    expect(mocks.saveDaemon.mock.calls[0][0]).toEqual([{ ...saved, name: 'Renamed' }])
+    expect(mocks.renameDaemon).toHaveBeenCalledWith('saved', 'Renamed')
     let cached = JSON.parse(
       localStorage.getItem(TRAJECTORY_STORAGE_KEY) ?? '[]',
     ) as Trajectory[]
@@ -2597,16 +2741,16 @@ describe('TrajectoryPanel daemon library sync', () => {
       screen.getByRole('button', { name: i18n.t('solo:trajectory.delete') }),
     )
     await clickAndFlush(screen.getByTestId('trajectory-delete-confirm'))
-    expect(mocks.saveDaemon.mock.calls[1][0]).toEqual([])
+    expect(mocks.deleteDaemon).toHaveBeenCalledWith('saved')
     cached = JSON.parse(
       localStorage.getItem(TRAJECTORY_STORAGE_KEY) ?? '[]',
     ) as Trajectory[]
     expect(cached).toEqual([])
   })
 
-  it('falls back to localStorage when the daemon save fails', async () => {
+  it('falls back to localStorage when the daemon is unavailable on rename', async () => {
     seed([saved])
-    mocks.saveDaemon.mockResolvedValueOnce(false)
+    mocks.renameDaemon.mockResolvedValueOnce({ kind: 'unavailable' })
     renderPanel({ zeroGravity: false })
     await flush()
 
@@ -2618,7 +2762,7 @@ describe('TrajectoryPanel daemon library sync', () => {
     })
     await clickAndFlush(screen.getByTestId('trajectory-rename-confirm'))
 
-    expect(mocks.saveDaemon).toHaveBeenCalledTimes(1)
+    expect(mocks.renameDaemon).toHaveBeenCalledTimes(1)
     expect(screen.getByText('Local fallback')).toBeTruthy()
     const cached = JSON.parse(
       localStorage.getItem(TRAJECTORY_STORAGE_KEY) ?? '[]',
@@ -2629,9 +2773,9 @@ describe('TrajectoryPanel daemon library sync', () => {
   it('does not let a late daemon load overwrite a newer local save', async () => {
     seed([saved])
     const remote = makeTrajectory({ id: 'remote', name: 'Stale remote' })
-    const load = deferred<Trajectory[] | null>()
+    const load = deferred<DaemonOutcome<{ trajectories: TrajectoryMeta[]; maxTrajectories: number }>>()
     mocks.loadDaemon.mockImplementationOnce(() => load.promise)
-    mocks.saveDaemon.mockResolvedValue(true)
+    mocks.saveDaemon.mockImplementation(async (t: Trajectory) => okMeta(t))
     renderPanel()
     expect(screen.getByTestId('trajectory-row-saved')).toBeTruthy()
 
@@ -2639,7 +2783,10 @@ describe('TrajectoryPanel daemon library sync', () => {
     expect(screen.getByText('Fresh path')).toBeTruthy()
     expect(mocks.saveDaemon).toHaveBeenCalledTimes(1)
 
-    await resolveDeferred(load, [remote])
+    await resolveDeferred(load, {
+      kind: 'ok',
+      value: { trajectories: [trajectoryToMeta(remote)], maxTrajectories: 10 },
+    })
     expect(screen.getByText('Fresh path')).toBeTruthy()
     expect(screen.queryByText('Stale remote')).toBeNull()
     const cached = JSON.parse(
@@ -2648,7 +2795,148 @@ describe('TrajectoryPanel daemon library sync', () => {
     expect(cached.some((t) => t.name === 'Fresh path')).toBe(true)
     expect(cached.some((t) => t.name === 'Stale remote')).toBe(false)
   })
+})
 
+describe('TrajectoryPanel export and import', () => {
+  it('exports selected trajectories as JSON directly from the manager', async () => {
+    seed([saved])
+    renderPanel({ zeroGravity: false })
+    fireEvent.click(screen.getByTestId('trajectory-manage'))
+    expect(screen.getByTestId('trajectory-manager-dialog')).toBeTruthy()
+    fireEvent.click(screen.getByTestId('trajectory-manager-check-saved'))
+
+    await clickAndFlush(screen.getByTestId('trajectory-manager-export'))
+    expect(mocks.exportFile).toHaveBeenCalledTimes(1)
+    const [jsonBlob, jsonName] = mocks.exportFile.mock.calls[0] as [Blob, string]
+    expect(jsonName).toBe('Saved path.json')
+    const jsonText = await jsonBlob.text()
+    expect(JSON.parse(jsonText).trajectories[0].samples).toEqual(saved.samples)
+    expect(toastMocks.success).toHaveBeenLastCalledWith(
+      i18n.t('solo:trajectory.exportSaved', { path: '/tmp/out' }),
+      { id: NOTICE_ID },
+    )
+  })
+
+  it('exports the whole library as one JSON file when nothing is selected', async () => {
+    seed([saved])
+    renderPanel({ zeroGravity: false })
+    fireEvent.click(screen.getByTestId('trajectory-manage'))
+    await clickAndFlush(screen.getByTestId('trajectory-manager-export'))
+    expect(mocks.exportFile).toHaveBeenCalledTimes(1)
+    const [, name] = mocks.exportFile.mock.calls[0] as [Blob, string]
+    expect(name).toBe('litearm-trajectories.json')
+  })
+
+  it('exports through the daemon streaming endpoint without touching /api/export', async () => {
+    seed([saved])
+    mocks.exportDaemon.mockResolvedValueOnce({
+      kind: 'ok',
+      value: { saved: true, path: '/tmp/all.json', exported: 1 },
+    })
+    renderPanel({ zeroGravity: false })
+    fireEvent.click(screen.getByTestId('trajectory-manage'))
+    fireEvent.click(screen.getByTestId('trajectory-manager-check-saved'))
+    await clickAndFlush(screen.getByTestId('trajectory-manager-export'))
+    expect(mocks.exportDaemon).toHaveBeenCalledWith(['saved'])
+    expect(mocks.exportFile).not.toHaveBeenCalled()
+    expect(toastMocks.success).toHaveBeenLastCalledWith(
+      i18n.t('solo:trajectory.exportSaved', { path: '/tmp/all.json' }),
+      { id: NOTICE_ID },
+    )
+  })
+
+  it('imports trajectories through the daemon and prepends returned metadata', async () => {
+    const imported = makeTrajectory({ id: 'new', name: 'Imported' })
+    mocks.pickImport.mockResolvedValueOnce({ kind: 'path', path: '/tmp/import.json' })
+    mocks.importDaemon.mockResolvedValueOnce({
+      kind: 'ok',
+      value: [trajectoryToMeta(imported)],
+    })
+    renderPanel({ zeroGravity: false })
+    fireEvent.click(screen.getByTestId('trajectory-manage'))
+    await clickAndFlush(screen.getByTestId('trajectory-manager-import'))
+
+    expect(mocks.importDaemon).toHaveBeenCalledWith({ path: '/tmp/import.json' })
+    expect(screen.getByTestId('trajectory-manager-row-new')).toBeTruthy()
+    expect(toastMocks.success).toHaveBeenLastCalledWith(
+      i18n.t('solo:trajectory.imported', { count: 1 }),
+      { id: NOTICE_ID },
+    )
+  })
+
+  it('imports a browser-read JSON file locally when no daemon is available', async () => {
+    const imported = makeTrajectory({ id: 'incoming', name: 'Local import' })
+    mocks.pickImport.mockResolvedValueOnce({
+      kind: 'content',
+      name: 'import.json',
+      content: buildTrajectoryExportJson([imported]),
+    })
+    renderPanel({ zeroGravity: false })
+    fireEvent.click(screen.getByTestId('trajectory-manage'))
+    await clickAndFlush(screen.getByTestId('trajectory-manager-import'))
+
+    expect(screen.getByTestId('trajectory-manager-row-incoming')).toBeTruthy()
+    const cached = JSON.parse(
+      localStorage.getItem(TRAJECTORY_STORAGE_KEY) ?? '[]',
+    ) as Trajectory[]
+    expect(cached[0].name).toBe('Local import')
+  })
+
+  it('shows importInvalid for a bad file and importFailed for a daemon error', async () => {
+    mocks.pickImport.mockResolvedValueOnce({ kind: 'content', name: 'bad.json', content: '{bad' })
+    renderPanel({ zeroGravity: false })
+    fireEvent.click(screen.getByTestId('trajectory-manage'))
+    await clickAndFlush(screen.getByTestId('trajectory-manager-import'))
+    expect(toastMocks.error).toHaveBeenLastCalledWith(
+      i18n.t('solo:trajectory.importInvalid'),
+      { id: NOTICE_ID },
+    )
+
+    mocks.pickImport.mockResolvedValueOnce({ kind: 'path', path: '/tmp/x.json' })
+    mocks.importDaemon.mockResolvedValueOnce({
+      kind: 'error',
+      error: 'bad-request',
+      detail: '导入文件里没有轨迹',
+    })
+    await clickAndFlush(screen.getByTestId('trajectory-manager-import'))
+    expect(toastMocks.error).toHaveBeenLastCalledWith(
+      i18n.t('solo:trajectory.importFailed', { message: '导入文件里没有轨迹' }),
+      { id: NOTICE_ID },
+    )
+  })
+
+  it('searches, selects and deletes trajectories from the manager', async () => {
+    const second = makeTrajectory({ id: 'second', name: 'Other path' })
+    seed([saved, second])
+    renderPanel({ zeroGravity: false })
+    fireEvent.click(screen.getByTestId('trajectory-manage'))
+
+    fireEvent.change(screen.getByTestId('trajectory-manager-search'), {
+      target: { value: 'nomatch' },
+    })
+    expect(screen.getByTestId('trajectory-manager-empty')).toBeTruthy()
+    expect(screen.queryByTestId('trajectory-manager-row-saved')).toBeNull()
+
+    fireEvent.change(screen.getByTestId('trajectory-manager-search'), {
+      target: { value: 'Saved' },
+    })
+    expect(screen.getByTestId('trajectory-manager-row-saved')).toBeTruthy()
+    expect(screen.queryByTestId('trajectory-manager-row-second')).toBeNull()
+
+    fireEvent.click(screen.getByTestId('trajectory-manager-check-saved'))
+    fireEvent.click(screen.getByTestId('trajectory-manager-delete'))
+    expect(screen.getByTestId('trajectory-manager-delete-confirm')).toBeTruthy()
+    await clickAndFlush(screen.getByTestId('trajectory-manager-delete-confirm-action'))
+
+    expect(screen.queryByTestId('trajectory-manager-row-saved')).toBeNull()
+    const cached = JSON.parse(
+      localStorage.getItem(TRAJECTORY_STORAGE_KEY) ?? '[]',
+    ) as Trajectory[]
+    expect(cached.map((t) => t.id)).toEqual(['second'])
+  })
+})
+
+describe('TrajectoryPanel replay failure localization', () => {
   it('localizes precondition and stop replay failure stages', async () => {
     seed([saved])
     mocks.trajectoryReplay

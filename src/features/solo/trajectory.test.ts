@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   addTrajectory,
+  buildTrajectoryExportJson,
   canAddTrajectory,
   DEFAULT_REPLAY_SPEED,
   deleteTrajectorySample,
@@ -13,12 +14,15 @@ import {
   MAX_TRAJECTORIES,
   MAX_TRAJECTORY_SAMPLES,
   parseJointInput,
+  parseTrajectoryImport,
   removeTrajectory,
   renameTrajectory,
   REPLAY_SPEED_OPTIONS,
   saveTrajectories,
   TRAJECTORY_STORAGE_KEY,
   trajectoryDurationMs,
+  trajectoryExportBaseName,
+  trajectoryToMeta,
   trimTrajectorySamples,
   updateTrajectorySamples,
   validateTrajectorySamples,
@@ -117,21 +121,20 @@ describe('trajectory storage', () => {
     expect(saveTrajectories([], null as unknown as Storage)).toBe(false)
   })
 
-  it('prepends without dropping entries and guards the limit with canAddTrajectory', () => {
+  it('prepends without dropping entries and guards the fixed limit with canAddTrajectory', () => {
     let list: Trajectory[] = []
     for (let i = 0; i < MAX_TRAJECTORIES + 2; i++) list = addTrajectory(list, trajectory(i))
     expect(list).toHaveLength(MAX_TRAJECTORIES + 2)
-    expect(list[0].id).toBe('t11')
+    expect(list[0].id).toBe(`t${MAX_TRAJECTORIES + 1}`)
     expect(list.at(-1)?.id).toBe('t0')
     expect(saveTrajectories(list, storage())).toBe(true)
 
-    const nine = Array.from({ length: MAX_TRAJECTORIES - 1 }, (_, i) => trajectory(i))
-    expect(canAddTrajectory(nine)).toBe(true)
-    const ten = [...nine, trajectory(MAX_TRAJECTORIES)]
-    expect(canAddTrajectory(ten)).toBe(false)
+    const full = Array.from({ length: MAX_TRAJECTORIES }, (_, i) => trajectory(i))
+    expect(canAddTrajectory(full)).toBe(false)
+    expect(canAddTrajectory(full.slice(1))).toBe(true)
   })
 
-  it('caps loaded and saved lists at ten trajectories', () => {
+  it('caps loaded lists at the fixed trajectory limit', () => {
     const store = storage()
     const list = Array.from({ length: MAX_TRAJECTORIES + 2 }, (_, i) => trajectory(i))
     expect(saveTrajectories(list, store)).toBe(true)
@@ -251,6 +254,42 @@ describe('trajectory storage', () => {
       },
     } as Storage
     expect(loadTrajectories(throwing)).toEqual([])
+  })
+})
+
+describe('trajectory meta and export/import helpers', () => {
+  const traj: Trajectory = {
+    id: 't0',
+    name: '抓取 A',
+    createdAt: 1000,
+    samples: [sample(0, [0.1, 0.2], [0.3, 0.4]), sample(0.5, [0.5, 0.6], [0.7, 0.8])],
+  }
+
+  it('derives list metadata from a full trajectory', () => {
+    expect(trajectoryToMeta(traj)).toEqual({
+      id: 't0',
+      name: '抓取 A',
+      createdAt: 1000,
+      sampleCount: 2,
+      durationMs: 500,
+    })
+  })
+
+  it('builds a versioned JSON export that parses back to the same trajectory', () => {
+    const text = buildTrajectoryExportJson([traj], new Date('2026-01-02T03:04:05Z'))
+    const parsed = JSON.parse(text) as Record<string, unknown>
+    expect(parsed.format).toBe('litearm-studio.trajectories')
+    expect(parsed.version).toBe(1)
+    expect(parsed.exportedAt).toBe('2026-01-02T03:04:05.000Z')
+    expect(parseTrajectoryImport(text)).toEqual([traj])
+    expect(parseTrajectoryImport(JSON.stringify([traj]))).toEqual([traj])
+    expect(parseTrajectoryImport('{bad')).toBeNull()
+    expect(parseTrajectoryImport(JSON.stringify([{ id: 'x', samples: [sample(0)] }]))).toBeNull()
+  })
+
+  it('sanitizes export file names', () => {
+    expect(trajectoryExportBaseName('a/b:c\\d')).toBe('a_b_c_d')
+    expect(trajectoryExportBaseName('   ')).toBe('trajectory')
   })
 })
 
