@@ -51,6 +51,9 @@ ARM_DISARM_TIMEOUT_S = 3.0
 #: 等串口 / CAN 真正关闭 (独占锁松开) 的上限 (秒)。
 CLOSE_TIMEOUT_S = 3.0
 
+#: 读不到 USB 序列号时的机械臂身份前缀 (只有端口名, 不是稳定的跨进程锁身份)。
+ARM_PORT_ID_PREFIX = "arm:port:"
+
 
 def arm_device_id(serial: Optional[str], port: Optional[str] = None) -> str:
     """机械臂的身份 id: 有序列号用序列号, 读不到才退回端口名 (且带 `port:` 前缀)。"""
@@ -58,7 +61,7 @@ def arm_device_id(serial: Optional[str], port: Optional[str] = None) -> str:
     if stable:
         return f"arm:{stable}"
     fallback = (port or "unknown").strip() or "unknown"
-    return f"arm:port:{fallback}"
+    return f"{ARM_PORT_ID_PREFIX}{fallback}"
 
 
 def arm_device(serial: Optional[str], port: Optional[str] = None) -> "Device":
@@ -477,19 +480,19 @@ class DeviceRegistry:
         guarded = guard is not None and owner != VR
         with self._claims_lock:
             newly: List[str] = []
-            if guarded:
-                for dev in devs:
-                    if guard.held(dev.id):
-                        continue
-                    if not guard.acquire(dev.id):
-                        for device_id in newly:
-                            guard.release(device_id)
-                        raise self._external_conflict(dev)
-                    newly.append(dev.id)
             try:
                 while True:
                     holders: List[Tuple[Device, Lease]] = []
                     with self._lock:
+                        if guarded:
+                            # Under the same `_lock` as release(): a lease being
+                            # released cannot make us reuse its closed guard fd.
+                            for dev in devs:
+                                if guard.held(dev.id):
+                                    continue
+                                if not guard.acquire(dev.id):
+                                    raise self._external_conflict(dev)
+                                newly.append(dev.id)
                         conflict: Optional[Tuple[Device, _DeviceState]] = None
                         for dev in devs:
                             state = self._states.get(dev.id)
@@ -593,7 +596,7 @@ class DeviceRegistry:
                 if state is None or state.lease is None or state.lease.id != lease.id:
                     continue
                 state.lease = None
-                _ = released.append(device_id)
+                released.append(device_id)
                 if abnormal is not None:
                     reason, message = abnormal
                     state.abnormal = Abnormal(str(reason), str(message), time.time())
@@ -601,12 +604,14 @@ class DeviceRegistry:
                                 device_id, reason, message)
                 changed = True
             if changed:
+                if self._guard is not None:
+                    # Under `_lock`: claim() checks `guard.held` under the same
+                    # lock, so a concurrent re-claim cannot skip a released fd.
+                    for device_id in released:
+                        self._guard.release(device_id)
                 self._revision += 1
                 snapshot = self._snapshot_locked()
         if changed:
-            if self._guard is not None:
-                for device_id in released:
-                    self._guard.release(device_id)
             self._notify(snapshot)
         return changed
 

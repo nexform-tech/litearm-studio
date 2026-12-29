@@ -1,6 +1,7 @@
 """设备所有权与租约 (issue #334) —— 身份、独占、有序交棒、异常释放、ownership 帧。"""
 from __future__ import annotations
 
+import threading
 import time
 from pathlib import Path
 from typing import List
@@ -827,3 +828,95 @@ def test_auto_connect_refuses_when_every_arm_is_held_by_another_instance(
         assert daemon.ownership.owner_of("arm:AAA") is None
     finally:
         session.close()
+
+
+def test_auto_connect_skips_ports_without_a_serial(
+        private_state_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from litearm_studio_daemon.device_locks import DeviceLocks
+
+    monkeypatch.setattr(ports, "_pyserial_devices", lambda: [
+        ("/dev/ttyACM0", ports.STM32_VID_PID, "AAA"),
+        ("/dev/ttyUSB0", None, None),
+        ("/dev/ttyACM1", ports.STM32_VID_PID, "BBB"),
+    ])
+    other = ownership.DeviceRegistry(
+        guard=DeviceLocks(private_state_dir / "device-locks"))
+    other.claim(ownership.MANUAL, ownership.EXCLUSIVE,
+                [ownership.resolve_arm_device("/dev/ttyACM0")])
+    session = Session(
+        port_finder=lambda: "/dev/ttyACM0",
+        port_lister=lambda: ["/dev/ttyACM0", "/dev/ttyUSB0", "/dev/ttyACM1"],
+        reconnect=False)
+    calls: List[object] = []
+    monkeypatch.setattr(session, "connect",
+                        lambda port=None, trace=None: calls.append(port) or True)
+    app = create_app(session, version=VERSION, repo_dist=Path("/nonexistent-ui"))
+    daemon = app.state.daemon
+    try:
+        assert daemon._claim_and_connect_arm(None, takeover=False, trace_id=None) is True
+        assert calls == ["/dev/ttyACM1"]
+    finally:
+        session.close()
+
+
+def test_auto_connect_does_not_lock_a_stale_last_port(
+        private_state_dir: Path, private_arm_port_record: Path,
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    from litearm_studio_daemon.device_locks import DeviceLocks
+
+    private_arm_port_record.write_text('{"lastPort": "/dev/ttyACM9"}',
+                                       encoding="utf-8")
+    monkeypatch.setattr(ports, "_pyserial_devices", lambda: [
+        ("/dev/ttyACM0", ports.STM32_VID_PID, "AAA"),
+    ])
+    other = ownership.DeviceRegistry(
+        guard=DeviceLocks(private_state_dir / "device-locks"))
+    other.claim(ownership.MANUAL, ownership.EXCLUSIVE,
+                [ownership.resolve_arm_device("/dev/ttyACM0")])
+    session = Session(port_finder=lambda: "/dev/ttyACM0",
+                      port_lister=lambda: ["/dev/ttyACM0"], reconnect=False)
+    calls: List[object] = []
+    monkeypatch.setattr(session, "connect",
+                        lambda port=None, trace=None: calls.append(port) or True)
+    app = create_app(session, version=VERSION, repo_dist=Path("/nonexistent-ui"))
+    daemon = app.state.daemon
+    try:
+        with pytest.raises(OwnershipConflict) as err:
+            daemon._claim_and_connect_arm(None, takeover=False, trace_id=None)
+        assert err.value.holder["owner"] == ownership.EXTERNAL
+        assert calls == []
+        assert daemon.ownership.owner_of("arm:port:/dev/ttyACM9") is None
+    finally:
+        session.close()
+
+
+def test_release_cannot_drop_the_lock_of_a_concurrent_claim(
+        private_state_dir: Path) -> None:
+    from litearm_studio_daemon.device_locks import DeviceLocks
+
+    guard = DeviceLocks(private_state_dir / "device-locks")
+    entered = threading.Event()
+    finish = threading.Event()
+    original_release = guard.release
+
+    def gated_release(device_id: str) -> None:
+        entered.set()
+        assert finish.wait(5)
+        original_release(device_id)
+
+    guard.release = gated_release  # type: ignore[method-assign]
+    reg = ownership.DeviceRegistry(guard=guard)
+    lease = reg.claim(ownership.MANUAL, ownership.EXCLUSIVE, [ARM])
+    releaser = threading.Thread(target=reg.release, args=(lease,))
+    releaser.start()
+    assert entered.wait(5)
+    claimed: List[ownership.Lease] = []
+    claimer = threading.Thread(target=lambda: claimed.append(
+        reg.claim(ownership.MANUAL, ownership.EXCLUSIVE, [ARM])))
+    claimer.start()
+    claimer.join(0.2)
+    finish.set()
+    releaser.join(5)
+    claimer.join(5)
+    assert len(claimed) == 1
+    assert guard.held(ARM.id)

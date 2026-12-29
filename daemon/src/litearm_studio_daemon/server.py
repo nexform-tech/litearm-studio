@@ -1098,37 +1098,58 @@ class Daemon:
             return self._start_manual_arm_connect(
                 device, lease, already, port, trace_id)
 
-        primary = self._arm_device_for(None)
-        try:
-            lease, already = self._acquire_manual_arm_lease(
-                primary, takeover=takeover)
-        except OwnershipConflict as exc:
-            if exc.holder.get("owner") != ownership.EXTERNAL:
-                raise
-            first_conflict = exc
-        else:
-            return self._start_manual_arm_connect(
-                primary, lease, already, None, trace_id)
-
+        target = self.session.connect_target(None)
+        primary = (ownership.resolve_arm_device(target, fake=False)
+                   if target is not None else None)
         lister = getattr(self.session, "enumerated_ports", None)
-        candidates = lister() if callable(lister) else []
-        for candidate in candidates:
-            candidate = str(candidate or "").strip()
-            if not candidate:
-                continue
+        listed = [str(p or "").strip() for p in
+                  (lister() if callable(lister) else [])]
+        listed = [p for p in listed if p]
+        listed_paths = {p if not p.startswith("/") else os.path.realpath(p)
+                        for p in listed}
+        target_path = (target if target is None or not target.startswith("/")
+                       else os.path.realpath(target))
+        first_conflict: Optional[OwnershipConflict] = None
+        # A port-name-only id that is no longer listed is a stale last port:
+        # locking it would not guard the arm `connect(None)` falls back to.
+        stale = (primary is not None
+                 and primary.id.startswith(ownership.ARM_PORT_ID_PREFIX)
+                 and target_path not in listed_paths)
+        if primary is not None and not stale:
+            try:
+                lease, already = self._acquire_manual_arm_lease(
+                    primary, takeover=takeover)
+            except OwnershipConflict as exc:
+                if exc.holder.get("owner") != ownership.EXTERNAL:
+                    raise
+                first_conflict = exc
+            else:
+                return self._start_manual_arm_connect(
+                    primary, lease, already, None, trace_id)
+
+        for candidate in listed:
             other = ownership.resolve_arm_device(candidate, fake=False)
-            if other.id == primary.id:
+            if primary is not None and other.id == primary.id:
                 continue
+            if other.id.startswith(ownership.ARM_PORT_ID_PREFIX):
+                continue  # no USB serial: not a stably lockable arm
             try:
                 lease, already = self._acquire_manual_arm_lease(
                     other, takeover=takeover)
             except OwnershipConflict as exc:
-                if exc.holder.get("owner") == ownership.EXTERNAL:
-                    continue
-                raise
+                if exc.holder.get("owner") != ownership.EXTERNAL:
+                    raise
+                first_conflict = first_conflict or exc
+                continue
             return self._start_manual_arm_connect(
                 other, lease, already, candidate, trace_id)
-        raise first_conflict
+        if first_conflict is not None:
+            raise first_conflict
+        placeholder = self._arm_device_for(None)
+        lease, already = self._acquire_manual_arm_lease(
+            placeholder, takeover=takeover)
+        return self._start_manual_arm_connect(
+            placeholder, lease, already, None, trace_id)
 
     def _disconnect_manual_arm(self) -> bool:
         """断开会话 → 等串口真正关闭 → 释放租约 (顺序不能反)。"""
