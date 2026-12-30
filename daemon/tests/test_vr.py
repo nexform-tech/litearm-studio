@@ -889,10 +889,18 @@ def test_refused_stop_requires_fresh_stopped_evidence_for_every_arm() -> None:
     idle = {"ts": int(time.time() * 1000), "owner": "none", "link": {"state": "idle"},
             "processes": {"follow_server": "stopped"}}
     try:
-        for other in ({}, dict(idle, ts=1), dict(idle, link={"state": "unknown"}),
-                      dict(idle, processes={"follow_server": "unknown"}),
-                      dict(idle, processes={"teleop": "stopped"})):
+        daemon._on_vr_event({"t": "vr_state", "arm": "armA", "state": idle})
+        stale = dict(idle, ts=0)
+        vr.snapshot_map = {"armA": idle, "armB": stale}
+        daemon._on_vr_event({"t": "vr_state", "arm": "armB", "state": stale,
+                             "stamp": time.monotonic() - server.SNAPSHOT_STALE_S - 1})
+        with pytest.raises(VrReleaseBlockedError):
+            daemon._vr_stop_teleop()
+        for other in ({}, dict(idle, ts=1, link={"state": "unknown"}),
+                      dict(idle, ts=2, processes={"follow_server": "unknown"}),
+                      dict(idle, ts=3, processes={"teleop": "stopped"})):
             vr.snapshot_map = {"armA": idle, "armB": other}
+            daemon._on_vr_event({"t": "vr_state", "arm": "armB", "state": other})
             with pytest.raises(VrReleaseBlockedError):
                 daemon._vr_stop_teleop()
 
@@ -906,6 +914,36 @@ def test_refused_stop_requires_fresh_stopped_evidence_for_every_arm() -> None:
             daemon._vr_release_port()
         assert daemon._vr_lease is not None
         assert vr.calls[-1] == ("vr.teleop_stop", {})
+    finally:
+        session.close()
+
+
+def test_refused_stop_rejects_reordered_and_pre_start_idle_frames(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    vr = StubVr(receipt={"ok": False})
+    app, session = make_app(vr)
+    daemon = app.state.daemon
+    daemon._vr_discovered_arms = [ownership.arm_device("ORDER-TEST")]
+    idle = {"owner": "none", "link": {"state": "idle"},
+            "processes": {"follow_server": "stopped"}}
+
+    def push(snap: dict) -> None:
+        vr.snapshot_map = {"armA": snap}
+        daemon._on_vr_event({"t": "vr_state", "arm": "armA", "state": snap})
+
+    try:
+        now = int(time.time() * 1000)
+        push({"ts": now, "owner": "vr"})
+        push(dict(idle, ts=now - 50))
+        with pytest.raises(VrReleaseBlockedError):
+            daemon._vr_stop_teleop()
+        push(dict(idle, ts=now + 100))
+        vr.receipt = {"ok": True}
+        daemon._vr_start_teleop({}, takeover=False)
+        vr.receipt = {"ok": False}
+        monkeypatch.setattr(time, "time", lambda: (now + 200) / 1000)
+        with pytest.raises(VrReleaseBlockedError):
+            daemon._vr_stop_teleop()
     finally:
         session.close()
 

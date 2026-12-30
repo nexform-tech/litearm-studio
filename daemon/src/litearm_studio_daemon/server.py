@@ -525,7 +525,8 @@ class Daemon:
         self.bridge_status = bridge_status
         #: 本进程最后一次**下达成功**的 VR 链路动作（`"start"` / `"stop"` / `None`）。
         self._vr_link_cmd: Optional[str] = None
-        self._vr_started_ms = 0
+        self._vr_started_at = 0.0
+        self._vr_frame_times: dict[str, tuple[int, float]] = {}
         #: VR 当前持有的设备租约（daemon 代表桥持有）。
         self._vr_lease: Optional[ownership.Lease] = None
         #: 桥可用且没被手动接管时, 机械臂串口归桥 —— 手动连接必须先显式接管。
@@ -688,7 +689,7 @@ class Daemon:
         except Exception:  # noqa: BLE001 - 已被别处占用就保持现状
             log.warning("启动时登记 VR 设备租约失败", exc_info=True)
 
-    def _sync_vr_devices_from_snapshot(self, arm: str, snap: dict) -> None:
+    def _sync_vr_devices_from_snapshot(self, arm: str, snap: dict, received: float) -> None:
         """收到桥快照后把新认到的设备（尤其是夹爪 CAN 口）补进 VR 租约。
 
         启动时 `_preclaim_vr_devices` 可能早于桥的首个快照，只能先占本机枚举到的
@@ -698,17 +699,28 @@ class Daemon:
         if self.vr is None or bool(getattr(self.session, "fake", False)):
             return
         with self._vr_claim_lock:
+            # Order frames on the bridge clock, measure age only on our monotonic clock.
+            ts = snap.get("ts")
+            if isinstance(ts, int):
+                previous = self._vr_frame_times.get(arm)
+                if previous and ts <= previous[0]:
+                    return
+                self._vr_frame_times[arm] = (ts, received)
             if self._vr_releasing:
                 return
             if self._vr_released:
                 # Bridge timestamps are per arm. Idle frames also supersede older starts.
-                ts = snap.get("ts")
                 if arm in self._vr_release_ts and (
                         not isinstance(ts, int) or ts <= self._vr_release_ts[arm]):
                     return
                 if isinstance(ts, int):
                     self._vr_release_ts[arm] = ts
                 if not self._vr_snapshot_active(snap):
+                    return
+            elif not self._vr_reserved and self._vr_lease is None:
+                link = snap.get("link")
+                if not (isinstance(link, dict) and link.get("forward_enabled")
+                        or self._vr_snapshot_active(snap)):
                     return
             devices = self._desired_vr_devices()
             if not devices:
@@ -814,13 +826,13 @@ class Daemon:
         if self.vr is None:
             return False
         snapshots = self.vr.snapshots()
-        now_ms = int(time.time() * 1000)
-        for snap in snapshots.values():
+        now = time.monotonic()
+        for arm, snap in snapshots.items():
             if not isinstance(snap, dict) or snap.get("owner") != "none":
                 return False
-            ts = snap.get("ts")
-            if (not isinstance(ts, int) or ts <= self._vr_started_ms
-                    or not 0 <= now_ms - ts <= SNAPSHOT_STALE_S * 1000):
+            latest = self._vr_frame_times.get(arm)
+            if (not latest or snap.get("ts") != latest[0] or latest[1] <= self._vr_started_at
+                    or now - latest[1] > SNAPSHOT_STALE_S):
                 return False
             link = snap.get("link")
             procs = snap.get("processes")
@@ -949,7 +961,7 @@ class Daemon:
                 raise
             ok = bool(isinstance(value, dict) and value.get("ok"))
             if ok:
-                self._vr_started_ms = int(time.time() * 1000)
+                self._vr_started_at = time.monotonic()
                 self._vr_link_cmd = "start"
             else:
                 rollback()
@@ -1116,11 +1128,8 @@ class Daemon:
             # 时同样在这里补登记 VR 租约。
             snap = event.get("state")
             snap = snap if isinstance(snap, dict) else {}
-            link = snap.get("link") if isinstance(snap.get("link"), dict) else {}
-            if (self._vr_released or self._vr_reserved or self._vr_lease is not None
-                    or link.get("forward_enabled") or self._vr_snapshot_active(snap)):
-                arm = str(event.get("arm") or snap.get("arm_id") or "armA")
-                self._sync_vr_devices_from_snapshot(arm, snap)
+            arm = str(event.get("arm") or snap.get("arm_id") or "armA")
+            self._sync_vr_devices_from_snapshot(arm, snap, event.get("stamp") or time.monotonic())
         self.broadcast_threadsafe(event)
 
     # ------------------------------------------------------------ 同构遥操 (#294)
