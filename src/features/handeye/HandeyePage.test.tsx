@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
 import type { HandeyeState } from '@/lib/handeye/client'
@@ -74,10 +74,26 @@ describe('HandeyePage', () => {
     expect(screen.getByText('demo_eye_in_hand')).toBeTruthy()
     expect(screen.getByText(i18n.t('handeye:statusPass'))).toBeTruthy()
     expect(screen.getByText(i18n.t('handeye:statusHighError'))).toBeTruthy()
+    expect(
+      screen.getByText(`${i18n.t('handeye:statusPass')} ${base.counts.pass}`),
+    ).toBeTruthy()
+    expect(
+      screen.getByText(`${i18n.t('handeye:statusHighError')} ${base.counts.high_error}`),
+    ).toBeTruthy()
     const solve = screen.getByRole('button', { name: i18n.t('handeye:solveAction') })
     expect(solve.hasAttribute('disabled')).toBe(true)
     fireEvent.click(screen.getAllByRole('button', { name: i18n.t('handeye:excludeAction') })[0])
     expect(mocks.exclude).toHaveBeenCalledWith([0])
+
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: `${i18n.t('handeye:previewAction')} ${base.views[0].image}`,
+      }),
+    )
+    const dialog = screen.getByRole('dialog')
+    expect(within(dialog).getByAltText(base.views[0].image)).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: i18n.t('handeye:previewNext') }))
+    expect(within(dialog).getByAltText(base.views[1].image)).toBeTruthy()
   })
 
   it('renders the solved transform and exports the result', () => {
@@ -135,7 +151,11 @@ describe('HandeyePage', () => {
     }
     render(<HandeyePage />)
 
-    expect(screen.getByText(i18n.t('handeye:transformTFlangeCam'))).toBeTruthy()
+    expect(
+      screen.getAllByText(i18n.t('handeye:transformTFlangeCam')).length,
+    ).toBeGreaterThan(0)
+    expect(screen.getByText(/z 120\.0 mm/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: i18n.t('handeye:copyMatrix') })).toBeTruthy()
     expect(screen.getAllByText(i18n.t('handeye:quality_excellent')).length).toBeGreaterThan(0)
     fireEvent.click(screen.getByRole('button', { name: i18n.t('handeye:exportJson') }))
     expect(mocks.exportResult).toHaveBeenCalledWith('json')

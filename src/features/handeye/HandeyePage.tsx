@@ -1,8 +1,18 @@
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
+import { ChevronLeft, ChevronRight, Copy } from 'lucide-react'
+import { toast } from 'sonner'
+import { SegmentedControl } from '@/components/SegmentedControl'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import { NumberField } from '@/components/ui/number-field'
 import {
   Table,
@@ -47,31 +57,135 @@ function QualityBadge({ t, quality }: { t: TFunction; quality: HandeyeQuality })
   return <Badge variant={variant}>{label}</Badge>
 }
 
-function StatusBadge({ t, status }: { t: TFunction; status: HandeyeViewStatus }) {
-  let label: string
-  let variant: 'success' | 'outline' | 'destructive'
+function statusMeta(
+  t: TFunction,
+  status: HandeyeViewStatus,
+): { label: string; variant: 'success' | 'outline' | 'destructive' } {
   switch (status) {
     case 'pass':
-      label = t('handeye:statusPass')
-      variant = 'success'
-      break
+      return { label: t('handeye:statusPass'), variant: 'success' }
     case 'excluded':
-      label = t('handeye:statusExcluded')
-      variant = 'outline'
-      break
+      return { label: t('handeye:statusExcluded'), variant: 'outline' }
     case 'low_corners':
-      label = t('handeye:statusLowCorners')
-      variant = 'destructive'
-      break
+      return { label: t('handeye:statusLowCorners'), variant: 'destructive' }
     case 'high_error':
-      label = t('handeye:statusHighError')
-      variant = 'destructive'
-      break
+      return { label: t('handeye:statusHighError'), variant: 'destructive' }
     default:
-      label = t('handeye:statusUndetected')
-      variant = 'outline'
+      return { label: t('handeye:statusUndetected'), variant: 'outline' }
   }
+}
+
+function StatusBadge({ t, status }: { t: TFunction; status: HandeyeViewStatus }) {
+  const { label, variant } = statusMeta(t, status)
   return <Badge variant={variant}>{label}</Badge>
+}
+
+const STATUS_ORDER: HandeyeViewStatus[] = [
+  'pass',
+  'high_error',
+  'low_corners',
+  'undetected',
+  'excluded',
+]
+
+function StatusCounts({ t, counts }: { t: TFunction; counts: HandeyeState['counts'] }) {
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {STATUS_ORDER.filter((status) => (counts[status] ?? 0) > 0).map((status) => {
+        const { label, variant } = statusMeta(t, status)
+        return (
+          <Badge key={status} variant={variant}>
+            {label} {counts[status]}
+          </Badge>
+        )
+      })}
+    </div>
+  )
+}
+
+function ViewPreviewDialog({
+  t,
+  views,
+  position,
+  onPositionChange,
+  onClose,
+}: {
+  t: TFunction
+  views: HandeyeState['views']
+  position: number | null
+  onPositionChange: (position: number) => void
+  onClose: () => void
+}) {
+  const view = position == null ? null : views[position]
+  const open = view != null
+  useEffect(() => {
+    if (!open || position == null) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'ArrowLeft') {
+        onPositionChange((position - 1 + views.length) % views.length)
+      } else if (event.key === 'ArrowRight') {
+        onPositionChange((position + 1) % views.length)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [open, position, views.length, onPositionChange])
+
+  return (
+    <Dialog open={open} onOpenChange={(next) => (next ? undefined : onClose())}>
+      {view && position != null ? (
+        <DialogContent className="flex max-h-[90vh] w-full flex-col gap-3 sm:max-w-3xl">
+          <DialogHeader>
+            <div className="flex flex-wrap items-center gap-2 pr-8">
+              <DialogTitle className="font-mono">
+                #{view.index} {view.image}
+              </DialogTitle>
+              <StatusBadge t={t} status={view.status} />
+            </div>
+          </DialogHeader>
+          <img
+            src={`/api/handeye/image?index=${view.index}`}
+            alt={view.image}
+            className="min-h-0 max-h-[65vh] w-full rounded-md bg-muted object-contain"
+          />
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span>
+                {t('handeye:colCorners')}{' '}
+                <span className="tabular-nums text-foreground">{view.nCorners ?? '—'}</span>
+              </span>
+              <span>
+                {t('handeye:colReproj')}{' '}
+                <span className="tabular-nums text-foreground">
+                  {view.reprojPx == null ? '—' : view.reprojPx.toFixed(3)}
+                </span>
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  onPositionChange((position - 1 + views.length) % views.length)
+                }
+              >
+                <ChevronLeft className="size-3.5" />
+                {t('handeye:previewPrev')}
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => onPositionChange((position + 1) % views.length)}
+              >
+                {t('handeye:previewNext')}
+                <ChevronRight className="size-3.5" />
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      ) : null}
+    </Dialog>
+  )
 }
 
 function transformLabel(t: TFunction, name: string): string {
@@ -89,6 +203,151 @@ function transformLabel(t: TFunction, name: string): string {
   }
 }
 
+const WORKSPACE: CSSProperties = {
+  display: 'grid',
+  gridTemplateColumns: 'minmax(22rem, 30rem) minmax(24rem, 1fr)',
+  gridTemplateRows: 'minmax(0, 1fr)',
+  gap: '0.75rem',
+  minHeight: 0,
+  flex: 1,
+  overflowX: 'auto',
+}
+
+function ViewsPanel({
+  t,
+  state,
+  vm,
+}: {
+  t: TFunction
+  state: HandeyeState
+  vm: ReturnType<typeof useHandeye>
+}) {
+  const [previewPosition, setPreviewPosition] = useState<number | null>(null)
+  return (
+    <>
+      <Card className="flex min-h-0 flex-col gap-0 rounded-[0.875rem] py-0">
+        <div className="flex flex-none flex-col gap-2 border-b border-line-soft px-4 py-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <CardTitle>{t('handeye:viewsTitle')}</CardTitle>
+            <Badge variant="outline">
+              {t('handeye:viewsSummary', {
+                included: state.included,
+                total: state.views.length,
+              })}
+            </Badge>
+          </div>
+          <StatusCounts t={t} counts={state.counts} />
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted-foreground">
+            <span>{t('handeye:filterLabel')}</span>
+            <label className="flex items-center gap-1.5">
+              <span>{t('handeye:minCorners')}</span>
+              <NumberField
+                className="h-7 w-16"
+                value={state.thresholds.minCorners}
+                min={1}
+                max={64}
+                step={1}
+                disabled={vm.busy}
+                onCommit={(v) => vm.setThresholds({ min_corners: v })}
+              />
+            </label>
+            <label className="flex items-center gap-1.5">
+              <span>{t('handeye:maxReproj')}</span>
+              <NumberField
+                className="h-7 w-20"
+                value={state.thresholds.maxReprojPx}
+                min={0.1}
+                max={100}
+                step={0.1}
+                digits={2}
+                disabled={vm.busy}
+                onCommit={(v) => vm.setThresholds({ max_reproj_px: v })}
+              />
+            </label>
+          </div>
+        </div>
+        {state.views.length === 0 ? (
+          <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-sm text-muted-foreground">
+            {vm.busy ? t('common:loading') : t('handeye:viewsEmpty')}
+          </div>
+        ) : (
+          <div className="min-h-0 flex-1 overflow-y-auto">
+            <ul className="divide-y divide-line-soft">
+              {state.views.map((view, index) => (
+                <li
+                  key={view.index}
+                  className="flex items-center gap-2.5 px-4 py-2 transition-colors hover:bg-[var(--hover)]"
+                >
+                  <button
+                    type="button"
+                    className="flex-none cursor-pointer rounded-md focus-visible:ring-3 focus-visible:ring-ring/50"
+                    aria-label={`${t('handeye:previewAction')} ${view.image}`}
+                    title={t('handeye:previewAction')}
+                    onClick={() => setPreviewPosition(index)}
+                  >
+                    <img
+                      src={`/api/handeye/image?index=${view.index}`}
+                      alt={view.image}
+                      className="h-11 w-14 flex-none rounded-md border border-line-soft bg-muted object-cover"
+                    />
+                  </button>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 text-xs">
+                      <span className="font-mono font-medium text-foreground">
+                        #{view.index}
+                      </span>
+                      <span className="truncate font-mono text-muted-foreground">
+                        {view.image}
+                      </span>
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+                      <span>
+                        {t('handeye:colCorners')}{' '}
+                        <span className="tabular-nums text-foreground">
+                          {view.nCorners ?? '—'}
+                        </span>
+                      </span>
+                      <span>·</span>
+                      <span>
+                        {t('handeye:colReproj')}{' '}
+                        <span className="tabular-nums text-foreground">
+                          {view.reprojPx == null ? '—' : view.reprojPx.toFixed(3)}
+                        </span>
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex flex-none items-center gap-2">
+                    <StatusBadge t={t} status={view.status} />
+                    {view.status === 'undetected' ? null : (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={vm.busy}
+                        onClick={() => vm.toggleView(view.index)}
+                      >
+                        {view.status === 'excluded'
+                          ? t('handeye:includeAction')
+                          : t('handeye:excludeAction')}
+                      </Button>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </Card>
+      <ViewPreviewDialog
+        t={t}
+        views={state.views}
+        position={previewPosition}
+        onPositionChange={setPreviewPosition}
+        onClose={() => setPreviewPosition(null)}
+      />
+    </>
+  )
+}
+
 function ResultCard({
   t,
   state,
@@ -99,84 +358,154 @@ function ResultCard({
   vm: ReturnType<typeof useHandeye>
 }) {
   const result = state.result
-  if (!result) return null
-  const { metrics } = result
+  if (!result) {
+    return (
+      <Card className="flex flex-1 flex-col items-center justify-center gap-2 rounded-[0.875rem] px-6 py-10 text-center">
+        <CardTitle>{t('handeye:resultTitle')}</CardTitle>
+        <div className="text-sm text-muted-foreground">{t('handeye:resultEmpty')}</div>
+        <div className="text-xs text-muted-foreground">
+          {t('handeye:resultEmptyHint')}
+        </div>
+      </Card>
+    )
+  }
+  const primary = result.transforms[0]
+  const copyPrimaryMatrix = () => {
+    if (!primary) return
+    const text = primary.matrix
+      .map((row) => row.map((v) => (Number.isFinite(v) ? v.toFixed(9) : String(v))).join('\t'))
+      .join('\n')
+    void (async () => {
+      try {
+        if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable')
+        await navigator.clipboard.writeText(text)
+        toast.success(t('handeye:copied'), { id: 'handeye-copied' })
+      } catch {
+        toast.error(t('handeye:copyFailed'), { id: 'handeye-copied' })
+      }
+    })()
+  }
   return (
-    <Card>
+    <Card className="flex-none rounded-[0.875rem]">
       <CardHeader className="pb-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <CardTitle>{t('handeye:resultTitle')}</CardTitle>
-          <span className="text-xs text-muted-foreground">{t('handeye:methodLabel')}</span>
-          <Badge variant="outline">{result.selectedMethod}</Badge>
-          <QualityBadge t={t} quality={result.quality} />
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <CardTitle>{t('handeye:resultTitle')}</CardTitle>
+            <span className="text-xs text-muted-foreground">
+              {t('handeye:methodLabel')}
+            </span>
+            <Badge variant="outline">{result.selectedMethod}</Badge>
+            <QualityBadge t={t} quality={result.quality} />
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={vm.busy}
+              onClick={() => vm.exportResult('json')}
+            >
+              {t('handeye:exportJson')}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={vm.busy}
+              onClick={() => vm.exportResult('yaml')}
+            >
+              {t('handeye:exportYaml')}
+            </Button>
+          </div>
         </div>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead>{t('handeye:methodLabel')}</TableHead>
-              <TableHead>{t('handeye:medianMm')}</TableHead>
-              <TableHead>{t('handeye:medianDeg')}</TableHead>
-              <TableHead>{t('handeye:maxMm')}</TableHead>
-              <TableHead>{t('handeye:maxDeg')}</TableHead>
-              <TableHead>{t('handeye:zSpread')}</TableHead>
-              <TableHead>{t('handeye:qualityLabel')}</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {result.methods.map((row) => (
-              <TableRow
-                key={row.method}
-                className={cn(
-                  'cursor-pointer',
-                  row.method === result.selectedMethod && 'bg-muted/60',
-                )}
-                onClick={() => {
-                  if (!vm.busy && row.method !== result.selectedMethod) vm.selectMethod(row.method)
-                }}
-              >
-                <TableCell className="font-medium">
-                  {row.method}
-                  {row.method === result.bestMethod ? (
-                    <span className="ml-1.5 text-xs text-muted-foreground">
-                      {t('handeye:bestMethod')}
-                    </span>
-                  ) : null}
-                </TableCell>
-                <TableCell className="tabular-nums">{fmt(row.medianMm)} mm</TableCell>
-                <TableCell className="tabular-nums">{fmt(row.medianDeg)}°</TableCell>
-                <TableCell className="tabular-nums">{fmt(row.maxMm)} mm</TableCell>
-                <TableCell className="tabular-nums">{fmt(row.maxDeg)}°</TableCell>
-                <TableCell className="tabular-nums">{fmt(row.zSpreadMm)} mm</TableCell>
-                <TableCell>
-                  <QualityBadge t={t} quality={row.quality} />
-                </TableCell>
+        {primary ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-muted/40 px-4 py-3">
+            <div className="flex min-w-0 flex-col gap-1">
+              <div className="text-xs text-muted-foreground">
+                {transformLabel(t, primary.name)}
+              </div>
+              <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 font-mono tabular-nums">
+                <span className="text-base font-semibold text-foreground">
+                  x {fmt(primary.summary.translation_mm[0], 1)} · y{' '}
+                  {fmt(primary.summary.translation_mm[1], 1)} · z{' '}
+                  {fmt(primary.summary.translation_mm[2], 1)} mm
+                </span>
+                <span className="text-xs text-muted-foreground">
+                  r {fmt(primary.summary.rpy_deg[0], 2)}° · p{' '}
+                  {fmt(primary.summary.rpy_deg[1], 2)}° · y{' '}
+                  {fmt(primary.summary.rpy_deg[2], 2)}°
+                </span>
+              </div>
+            </div>
+            <Button size="sm" variant="outline" onClick={copyPrimaryMatrix}>
+              <Copy className="size-3.5" />
+              {t('handeye:copyMatrix')}
+            </Button>
+          </div>
+        ) : null}
+        <div className="flex flex-col gap-2">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>{t('handeye:methodLabel')}</TableHead>
+                <TableHead>{t('handeye:medianMm')}</TableHead>
+                <TableHead>{t('handeye:medianDeg')}</TableHead>
+                <TableHead>{t('handeye:maxMm')}</TableHead>
+                <TableHead>{t('handeye:maxDeg')}</TableHead>
+                <TableHead>{t('handeye:zSpread')}</TableHead>
+                <TableHead>{t('handeye:qualityLabel')}</TableHead>
               </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-
-        <div className="flex flex-col gap-1 text-sm">
-          <div className="font-medium">{t('handeye:metricsTitle')}</div>
-          <div className="text-muted-foreground">
-            {t('handeye:metricsMedian', {
-              mm: fmt(metrics.median_translation_mm),
-              deg: fmt(metrics.median_rotation_deg),
-            })}
-          </div>
-          <div className="text-muted-foreground">
-            {t('handeye:metricsMax', {
-              mm: fmt(metrics.max_translation_mm),
-              deg: fmt(metrics.max_rotation_deg),
-            })}
-          </div>
-          <div className="text-muted-foreground">
-            {t('handeye:metricsSpread', {
-              mm: fmt(metrics.constant_frame_spread_mm),
-              deg: fmt(metrics.constant_frame_spread_deg),
-            })}
-          </div>
+            </TableHeader>
+            <TableBody>
+              {result.methods.map((row) => (
+                <TableRow
+                  key={row.method}
+                  className={cn(
+                    'cursor-pointer',
+                    row.method === result.selectedMethod
+                      ? 'bg-muted/60'
+                      : 'hover:bg-[var(--hover)]',
+                  )}
+                  onClick={() => {
+                    if (!vm.busy && row.method !== result.selectedMethod) {
+                      vm.selectMethod(row.method)
+                    }
+                  }}
+                >
+                  <TableCell className="font-medium">
+                    <button
+                      type="button"
+                      className="cursor-pointer text-left font-medium hover:underline disabled:cursor-default disabled:no-underline"
+                      disabled={vm.busy}
+                      aria-pressed={row.method === result.selectedMethod}
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        if (!vm.busy && row.method !== result.selectedMethod) {
+                          vm.selectMethod(row.method)
+                        }
+                      }}
+                    >
+                      {row.method}
+                    </button>
+                    {row.method === result.bestMethod ? (
+                      <span className="ml-1.5 text-xs text-muted-foreground">
+                        {t('handeye:bestMethod')}
+                      </span>
+                    ) : null}
+                  </TableCell>
+                  <TableCell className="tabular-nums">{fmt(row.medianMm)} mm</TableCell>
+                  <TableCell className="tabular-nums">{fmt(row.medianDeg)}°</TableCell>
+                  <TableCell className="tabular-nums">{fmt(row.maxMm)} mm</TableCell>
+                  <TableCell className="tabular-nums">{fmt(row.maxDeg)}°</TableCell>
+                  <TableCell className="tabular-nums">{fmt(row.zSpreadMm)} mm</TableCell>
+                  <TableCell>
+                    <QualityBadge t={t} quality={row.quality} />
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+          <div className="text-xs text-muted-foreground">{t('handeye:methodHint')}</div>
         </div>
 
         <div className="flex flex-col gap-1 text-sm">
@@ -187,10 +516,12 @@ function ResultCard({
               {fmt(result.poseDiversity.median_relative_rotation_deg, 2)}°
             </span>
             <span>
-              {t('handeye:diversityMax')}: {fmt(result.poseDiversity.max_relative_rotation_deg, 2)}°
+              {t('handeye:diversityMax')}:{' '}
+              {fmt(result.poseDiversity.max_relative_rotation_deg, 2)}°
             </span>
             <span>
-              {t('handeye:diversitySpan')}: {fmt(result.poseDiversity.translation_span_mm, 1)} mm
+              {t('handeye:diversitySpan')}:{' '}
+              {fmt(result.poseDiversity.translation_span_mm, 1)} mm
             </span>
           </div>
         </div>
@@ -199,10 +530,17 @@ function ResultCard({
           <div className="text-sm font-medium">{t('handeye:transformsTitle')}</div>
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
             {result.transforms.map((transform) => (
-              <div key={transform.name} className="rounded-lg border border-line p-3 text-sm">
-                <div className="mb-1.5 font-medium">{transformLabel(t, transform.name)}</div>
+              <div
+                key={transform.name}
+                className="rounded-lg border border-line p-3 text-sm"
+              >
+                <div className="mb-1.5 font-medium">
+                  {transformLabel(t, transform.name)}
+                </div>
                 <pre className="overflow-x-auto font-mono text-xs leading-5">
-                  {transform.matrix.map((row) => row.map((v) => fmt(v, 5)).join('  ')).join('\n')}
+                  {transform.matrix
+                    .map((row) => row.map((v) => fmt(v, 5)).join('  '))
+                    .join('\n')}
                 </pre>
                 <div className="mt-2 space-y-0.5 text-xs text-muted-foreground">
                   <div>
@@ -210,10 +548,12 @@ function ResultCard({
                     {transform.summary.translation_m.map((v) => fmt(v, 4)).join(', ')}
                   </div>
                   <div>
-                    {t('handeye:rpy')}: {transform.summary.rpy_deg.map((v) => fmt(v, 2)).join(', ')}
+                    {t('handeye:rpy')}:{' '}
+                    {transform.summary.rpy_deg.map((v) => fmt(v, 2)).join(', ')}
                   </div>
                   <div>
-                    {t('handeye:rotationAngle')}: {fmt(transform.summary.rotation_angle_deg, 2)}°
+                    {t('handeye:rotationAngle')}:{' '}
+                    {fmt(transform.summary.rotation_angle_deg, 2)}°
                   </div>
                 </div>
               </div>
@@ -243,29 +583,11 @@ function ResultCard({
           </Table>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={vm.busy}
-            onClick={() => vm.exportResult('json')}
-          >
-            {t('handeye:exportJson')}
-          </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={vm.busy}
-            onClick={() => vm.exportResult('yaml')}
-          >
-            {t('handeye:exportYaml')}
-          </Button>
-          {state.lastExport ? (
-            <span className="text-xs text-muted-foreground">
-              {t('handeye:lastExport', { path: state.lastExport.path })}
-            </span>
-          ) : null}
-        </div>
+        {state.lastExport ? (
+          <div className="text-xs text-muted-foreground">
+            {t('handeye:lastExport', { path: state.lastExport.path })}
+          </div>
+        ) : null}
       </CardContent>
     </Card>
   )
@@ -276,76 +598,123 @@ export function HandeyePage() {
   const vm = useHandeye()
   const state = vm.state
 
+  // 当前标定方式下还没有数据集时，默认载入对应的内置示例。
+  const autoLoadedMode = useRef<string | null>(null)
+  useEffect(() => {
+    if (!state || state.dataset || vm.busy) return
+    if (autoLoadedMode.current === state.mode) return
+    autoLoadedMode.current = state.mode
+    vm.loadDemo(state.mode)
+  }, [state, vm])
+
+  const demoEyeInHandSelected =
+    state?.dataset?.source === 'demo' && state.mode === 'eye_in_hand'
+  const demoEyeToHandSelected =
+    state?.dataset?.source === 'demo' && state.mode === 'eye_to_hand'
+  const importedSelected = state?.dataset?.source === 'path'
+
+  const modeItems = [
+    {
+      key: 'eye_in_hand',
+      label: t('handeye:modeEyeInHand'),
+      active: state?.mode === 'eye_in_hand',
+      disabled: vm.busy,
+      onClick: () => vm.setMode('eye_in_hand'),
+    },
+    {
+      key: 'eye_to_hand',
+      label: t('handeye:modeEyeToHand'),
+      active: state?.mode === 'eye_to_hand',
+      disabled: vm.busy,
+      onClick: () => vm.setMode('eye_to_hand'),
+    },
+  ]
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3.5">
-      <Card>
-        <CardHeader className="pb-2">
-          <CardTitle>{t('handeye:title')}</CardTitle>
-        </CardHeader>
-        <CardContent className="flex flex-col gap-3">
-          {state == null ? (
-            <div className="text-sm text-muted-foreground">{t('common:loading')}</div>
-          ) : (
-            <>
+    <div className="flex min-h-0 flex-1 flex-col gap-3 bg-muted/10 p-3.5">
+      {state == null ? (
+        <div className="text-sm text-muted-foreground">{t('common:loading')}</div>
+      ) : (
+        <>
+          <Card className="flex flex-none flex-col gap-2.5 rounded-[0.875rem] px-4 py-3">
+            <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-sm font-medium text-muted-foreground">
+                <span className="text-sm font-medium text-ink-strong">
                   {t('handeye:modeLabel')}
                 </span>
-                <div className="flex gap-1.5">
-                  <Button
-                    size="sm"
-                    variant={state.mode === 'eye_in_hand' ? 'default' : 'outline'}
-                    disabled={vm.busy}
-                    onClick={() => vm.setMode('eye_in_hand')}
-                  >
-                    {t('handeye:modeEyeInHand')}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant={state.mode === 'eye_to_hand' ? 'default' : 'outline'}
-                    disabled={vm.busy}
-                    onClick={() => vm.setMode('eye_to_hand')}
-                  >
-                    {t('handeye:modeEyeToHand')}
-                  </Button>
-                </div>
-                <span className="text-xs text-muted-foreground">{t('handeye:modeHint')}</span>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-sm font-medium text-muted-foreground">
-                  {t('handeye:datasetLabel')}
+                <SegmentedControl
+                  items={modeItems}
+                  ariaLabel={t('handeye:modeLabel')}
+                  containerStyle={{
+                    display: 'flex',
+                    gap: '0.1875rem',
+                    background: 'var(--line-soft)',
+                    borderRadius: '0.5625rem',
+                    padding: '0.1875rem',
+                  }}
+                  itemStyle={{
+                    padding: '0.25rem 0.75rem',
+                    borderRadius: '0.4375rem',
+                    fontSize: '0.75rem',
+                    color: 'var(--ink-subtle)',
+                    fontWeight: 500,
+                  }}
+                  activeItemStyle={{
+                    background: 'var(--seg-active)',
+                    color: 'var(--ink)',
+                    fontWeight: 650,
+                    boxShadow: '0 0.0625rem 0.125rem rgba(16,24,40,.1)',
+                  }}
+                />
+                <span className="text-xs text-muted-foreground">
+                  {t('handeye:modeHint')}
                 </span>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={vm.busy}
-                  onClick={() => vm.loadDemo('eye_in_hand')}
-                >
-                  {t('handeye:loadDemoEyeInHand')}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={vm.busy}
-                  onClick={() => vm.loadDemo('eye_to_hand')}
-                >
-                  {t('handeye:loadDemoEyeToHand')}
-                </Button>
-                <Button size="sm" disabled={vm.busy} onClick={() => void vm.importDataset()}>
-                  {t('handeye:importDataset')}
-                </Button>
               </div>
+            </div>
 
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm font-medium text-ink-strong">
+                {t('handeye:datasetLabel')}
+              </span>
+              <Button
+                size="sm"
+                variant={demoEyeInHandSelected ? 'default' : 'outline'}
+                aria-pressed={demoEyeInHandSelected}
+                disabled={vm.busy}
+                onClick={() => vm.loadDemo('eye_in_hand')}
+              >
+                {t('handeye:loadDemoEyeInHand')}
+              </Button>
+              <Button
+                size="sm"
+                variant={demoEyeToHandSelected ? 'default' : 'outline'}
+                aria-pressed={demoEyeToHandSelected}
+                disabled={vm.busy}
+                onClick={() => vm.loadDemo('eye_to_hand')}
+              >
+                {t('handeye:loadDemoEyeToHand')}
+              </Button>
+              <Button
+                size="sm"
+                variant={importedSelected ? 'default' : 'outline'}
+                aria-pressed={importedSelected}
+                disabled={vm.busy}
+                onClick={() => void vm.importDataset()}
+              >
+                {t('handeye:importDataset')}
+              </Button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line-soft pt-2 text-xs text-muted-foreground">
               {state.dataset ? (
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+                <>
                   <Badge variant="success">{state.dataset.name}</Badge>
-                  <span className="text-muted-foreground">
+                  <span>
                     {state.dataset.source === 'demo'
                       ? t('handeye:sourceDemo')
                       : t('handeye:sourcePath')}
                   </span>
-                  <span className="text-muted-foreground">
+                  <span>
                     {t('handeye:datasetInfo', {
                       samples: state.dataset.samples,
                       width: state.dataset.width,
@@ -353,60 +722,28 @@ export function HandeyePage() {
                     })}
                   </span>
                   {state.board ? (
-                    <span className="text-muted-foreground">
+                    <span>
                       {t('handeye:boardLabel')}:{' '}
                       {t('handeye:boardLayout', {
                         squares: `${state.board.squaresX}×${state.board.squaresY}`,
                       })}
                     </span>
                   ) : null}
-                  <span className="text-muted-foreground">{t('handeye:intrinsicsNote')}</span>
-                </div>
+                  <span>{t('handeye:intrinsicsNote')}</span>
+                </>
               ) : (
-                <div className="text-sm text-muted-foreground">{t('handeye:datasetNone')}</div>
+                <span>{vm.busy ? t('common:loading') : t('handeye:datasetNone')}</span>
               )}
-            </>
-          )}
-        </CardContent>
-      </Card>
+            </div>
+          </Card>
 
-      {state ? (
-        <>
-          <Card>
-            <CardHeader className="pb-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <CardTitle>{t('handeye:viewsTitle')}</CardTitle>
-                <div className="flex flex-wrap items-center gap-3 text-sm">
-                  <span className="text-xs text-muted-foreground">{t('handeye:filterLabel')}</span>
-                  <label className="flex items-center gap-1.5">
-                    <span className="text-xs text-muted-foreground">
-                      {t('handeye:minCorners')}
-                    </span>
-                    <NumberField
-                      className="h-7 w-16"
-                      value={state.thresholds.minCorners}
-                      min={1}
-                      max={64}
-                      step={1}
-                      disabled={vm.busy}
-                      onCommit={(v) => vm.setThresholds({ min_corners: v })}
-                    />
-                  </label>
-                  <label className="flex items-center gap-1.5">
-                    <span className="text-xs text-muted-foreground">
-                      {t('handeye:maxReproj')}
-                    </span>
-                    <NumberField
-                      className="h-7 w-20"
-                      value={state.thresholds.maxReprojPx}
-                      min={0.1}
-                      max={100}
-                      step={0.1}
-                      digits={2}
-                      disabled={vm.busy}
-                      onCommit={(v) => vm.setThresholds({ max_reproj_px: v })}
-                    />
-                  </label>
+          <div style={WORKSPACE}>
+            <ViewsPanel t={t} state={state} vm={vm} />
+
+            <div className="flex min-h-0 flex-col gap-3 overflow-y-auto">
+              <Card className="flex flex-none flex-row flex-wrap items-center justify-between gap-3 rounded-[0.875rem] px-4 py-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <CardTitle>{t('handeye:solveTitle')}</CardTitle>
                   <span className="text-xs text-muted-foreground">
                     {t('handeye:viewsSummary', {
                       included: state.included,
@@ -414,71 +751,7 @@ export function HandeyePage() {
                     })}
                   </span>
                 </div>
-              </div>
-            </CardHeader>
-            <CardContent>
-              {state.views.length === 0 ? (
-                <div className="text-sm text-muted-foreground">{t('handeye:viewsEmpty')}</div>
-              ) : (
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>{t('handeye:colIndex')}</TableHead>
-                      <TableHead>{t('handeye:colCorners')}</TableHead>
-                      <TableHead>{t('handeye:colReproj')}</TableHead>
-                      <TableHead>{t('handeye:colStatus')}</TableHead>
-                      <TableHead className="text-right">{t('handeye:colAction')}</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {state.views.map((view) => (
-                      <TableRow key={view.index}>
-                        <TableCell>
-                          <div className="flex items-center gap-2">
-                            <img
-                              src={`/api/handeye/image?index=${view.index}`}
-                              alt={view.image}
-                              className="h-10 w-14 rounded object-cover"
-                            />
-                            <span className="font-mono text-xs">{view.index}</span>
-                          </div>
-                        </TableCell>
-                        <TableCell className="tabular-nums">{view.nCorners ?? '—'}</TableCell>
-                        <TableCell className="tabular-nums">
-                          {view.reprojPx == null ? '—' : view.reprojPx.toFixed(3)}
-                        </TableCell>
-                        <TableCell>
-                          <StatusBadge t={t} status={view.status} />
-                        </TableCell>
-                        <TableCell className="text-right">
-                          {view.status === 'undetected' ? (
-                            <span className="text-xs text-muted-foreground">—</span>
-                          ) : (
-                            <Button
-                              size="xs"
-                              variant="outline"
-                              disabled={vm.busy}
-                              onClick={() => vm.toggleView(view.index)}
-                            >
-                              {view.status === 'excluded'
-                                ? t('handeye:includeAction')
-                                : t('handeye:excludeAction')}
-                            </Button>
-                          )}
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              )}
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader className="pb-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <CardTitle>{t('handeye:solveTitle')}</CardTitle>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-3">
                   {state.dataset && !state.canSolve ? (
                     <span className="text-xs text-muted-foreground">
                       {t('handeye:solveNeedMore')}
@@ -492,18 +765,13 @@ export function HandeyePage() {
                     {t('handeye:solveAction')}
                   </Button>
                 </div>
-              </div>
-            </CardHeader>
-            {!state.result ? (
-              <CardContent>
-                <div className="text-sm text-muted-foreground">{t('handeye:resultEmpty')}</div>
-              </CardContent>
-            ) : null}
-          </Card>
+              </Card>
 
-          <ResultCard t={t} state={state} vm={vm} />
+              <ResultCard t={t} state={state} vm={vm} />
+            </div>
+          </div>
         </>
-      ) : null}
+      )}
     </div>
   )
 }

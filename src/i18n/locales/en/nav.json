@@ -18,6 +18,6 @@
   "tuningTitle": "Parameter tuning",
   "teleop": "Teleop",
   "teleopTitle": "Isomorphic Teleop",
-  "handeye": "Calibration",
+  "handeye": "Hand-eye",
   "handeyeTitle": "Hand-eye Calibration"
 }
