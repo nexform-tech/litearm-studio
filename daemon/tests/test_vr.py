@@ -21,7 +21,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from litearm_studio_daemon import ownership, server
-from litearm_studio_daemon.errors import OwnershipConflict, VrBridgeUnreachableError
+from litearm_studio_daemon.errors import (OwnershipConflict, VrBridgeUnreachableError,
+                                         VrReleaseBlockedError)
 from litearm_studio_daemon.server import create_app
 from litearm_studio_daemon.session import Session
 from litearm_studio_daemon.vr import VrSession
@@ -877,6 +878,34 @@ def test_vr_release_port_blocks_when_stop_state_is_unknown(vr: StubVr,
         assert daemon._vr_lease is not None
         assert daemon._vr_released is False
         assert daemon._vr_link_cmd == "start"
+    finally:
+        session.close()
+
+
+def test_refused_stop_requires_fresh_stopped_evidence_for_every_arm() -> None:
+    vr = StubVr(receipt={"ok": False, "code": "teleop_stopped_failed"})
+    app, session = make_app(vr)
+    daemon = app.state.daemon
+    idle = {"ts": int(time.time() * 1000), "owner": "none", "link": {"state": "idle"},
+            "processes": {"follow_server": "stopped"}}
+    try:
+        for other in ({}, dict(idle, ts=1), dict(idle, link={"state": "unknown"}),
+                      dict(idle, processes={"follow_server": "unknown"}),
+                      dict(idle, processes={"teleop": "stopped"})):
+            vr.snapshot_map = {"armA": idle, "armB": other}
+            with pytest.raises(VrReleaseBlockedError):
+                daemon._vr_stop_teleop()
+
+        vr.snapshot_map = {"armA": idle}
+        daemon._vr_stop_teleop()  # Already idle, no running service to latch.
+        vr.receipt = {"ok": True}
+        daemon._vr_discovered_arms = [ownership.arm_device("START-TEST")]
+        daemon._vr_start_teleop({}, takeover=False)
+        vr.receipt = {"ok": False}
+        with pytest.raises(VrReleaseBlockedError):
+            daemon._vr_release_port()
+        assert daemon._vr_lease is not None
+        assert vr.calls[-1] == ("vr.teleop_stop", {})
     finally:
         session.close()
 

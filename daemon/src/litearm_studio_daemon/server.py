@@ -59,6 +59,7 @@ from .teleop.session import TeleopError, TeleopSession
 from .trajectory_replay import (TRAJECTORY_MAX_SPEED, TRAJECTORY_MIN_SPEED,
                                 TRAJECTORY_RECORD_TIMEOUT_S,
                                 TRAJECTORY_TIMEOUT_HEADROOM_S)
+from .vr.session import SNAPSHOT_STALE_S
 
 log = logging.getLogger("litearm_studio_daemon.server")
 
@@ -524,6 +525,7 @@ class Daemon:
         self.bridge_status = bridge_status
         #: 本进程最后一次**下达成功**的 VR 链路动作（`"start"` / `"stop"` / `None`）。
         self._vr_link_cmd: Optional[str] = None
+        self._vr_started_ms = 0
         #: VR 当前持有的设备租约（daemon 代表桥持有）。
         self._vr_lease: Optional[ownership.Lease] = None
         #: 桥可用且没被手动接管时, 机械臂串口归桥 —— 手动连接必须先显式接管。
@@ -797,22 +799,25 @@ class Daemon:
         """正向证据：快照明确报了状态且都表明遥操没在跟随/跟随进程没在跑。"""
         if self.vr is None:
             return False
-        confirmed = False
-        for snap in self.vr.snapshots().values():
-            if not isinstance(snap, dict):
-                continue
-            if self._vr_snapshot_active(snap):
+        snapshots = self.vr.snapshots()
+        now_ms = int(time.time() * 1000)
+        for snap in snapshots.values():
+            if not isinstance(snap, dict) or snap.get("owner") != "none":
+                return False
+            ts = snap.get("ts")
+            if (not isinstance(ts, int) or ts <= self._vr_started_ms
+                    or not 0 <= now_ms - ts <= SNAPSHOT_STALE_S * 1000):
                 return False
             link = snap.get("link")
             procs = snap.get("processes")
-            reports_state = (
-                snap.get("owner") == "none"
-                or (isinstance(procs, dict) and bool(procs))
-                or (isinstance(link, dict)
-                    and isinstance(link.get("state"), str)))
-            if reports_state:
-                confirmed = True
-        return confirmed
+            if (not isinstance(link, dict) or link.get("state") not in ("idle", "latched")
+                    or not isinstance(procs, dict)):
+                return False
+            follow = [state for name, state in procs.items()
+                      if isinstance(name, str) and name.startswith("follow_server")]
+            if not follow or any(state != "stopped" for state in follow):
+                return False
+        return bool(snapshots)
 
     def _vr_stop_teleop(self) -> None:
         """交棒时让桥停止转发并 latch 持位; 无法确认已停且持位则拒绝释放。"""
@@ -926,6 +931,7 @@ class Daemon:
                 raise
             ok = bool(isinstance(value, dict) and value.get("ok"))
             if ok:
+                self._vr_started_ms = int(time.time() * 1000)
                 self._vr_link_cmd = "start"
             else:
                 rollback()
