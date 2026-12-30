@@ -65,7 +65,7 @@ function viewOf(
     startFollow: () => {},
     stopFollow: () => {},
     emergencyStop: () => {},
-    releasePort: () => Promise.resolve(),
+    releasePort: () => Promise.resolve({ released: false, devices: [] }),
   }
 }
 
@@ -429,7 +429,7 @@ describe('VR 面板 · 真实固件渲染', () => {
       armDevices: [held],
       releasePort: () => {
         calls += 1
-        return Promise.resolve()
+        return Promise.resolve({ released: true, devices: ['arm:serial'] })
       },
     }
     const { rerender } = render(<VrControlPanel vm={vm} />)
@@ -449,6 +449,45 @@ describe('VR 面板 · 真实固件渲染', () => {
     expect(screen.queryByRole('button', { name: '释放串口' })).toBeNull()
     expect(screen.getByTestId('vr-port-ownership').textContent).toContain('未占用')
     expect(screen.getByTestId('vr-port-released').textContent).toContain('串口已释放')
+
+    rerender(
+      <VrControlPanel
+        vm={{
+          ...vm,
+          armDevices: [{ ...held, owner: 'manual', ownerLabel: '手动控制' }],
+        }}
+      />,
+    )
+    expect(screen.queryByTestId('vr-port-released')).toBeNull()
+    expect(screen.getByTestId('vr-port-ownership').textContent).toContain('手动控制')
+  })
+
+  it('控制面板：daemon 返回未释放时不显示成功提示', async () => {
+    const held = {
+      id: 'arm:serial',
+      kind: 'arm' as const,
+      label: 'serial',
+      address: '/dev/ttyACM0',
+      owner: 'vr',
+      ownerLabel: 'VR 遥操作',
+      mode: 'exclusive',
+      since: null,
+      abnormal: null,
+    }
+    const vm: VrLinkView = {
+      ...viewOf(SNAP_STOPPED),
+      armDevices: [held],
+      releasePort: () => Promise.resolve({ released: false, devices: [] }),
+    }
+    render(<VrControlPanel vm={vm} />)
+
+    fireEvent.click(screen.getByRole('button', { name: '释放串口' }))
+    await waitFor(() =>
+      expect((screen.getByRole('button', { name: '释放串口' }) as HTMLButtonElement).disabled).toBe(
+        false,
+      ),
+    )
+    expect(screen.queryByTestId('vr-port-released')).toBeNull()
   })
 
   it('控制面板：释放被拦住时显示原因并允许重试', async () => {

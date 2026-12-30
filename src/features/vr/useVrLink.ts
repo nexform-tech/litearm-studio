@@ -3,6 +3,7 @@ import { armClient, useArmConnection, useOwnership } from '../../lib/arm'
 import type { OwnershipDevice } from '../../lib/arm'
 import { synthesizeOwnership, type VrOwnership } from './vrOwnership'
 import { vrLink, type VrArmView } from './vrLink'
+import type { VrReleaseResult } from './vrDaemonClient'
 import type { VrLinkSnapshot } from './vrTypes'
 
 export type VrLinkView = VrLinkSnapshot & {
@@ -28,7 +29,7 @@ export type VrLinkView = VrLinkSnapshot & {
   startFollow: (takeover?: boolean) => void
   stopFollow: () => void
   emergencyStop: () => void
-  releasePort: () => Promise<void>
+  releasePort: () => Promise<VrReleaseResult | null>
 }
 
 /**

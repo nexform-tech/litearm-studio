@@ -20,7 +20,7 @@ export function VrControlPanel({ vm }: { vm: VrLinkView }) {
   const { t } = useTranslation(['vr', 'common'])
   const [releasing, setReleasing] = useState(false)
   const [releaseError, setReleaseError] = useState<string | null>(null)
-  const [released, setReleased] = useState(false)
+  const [releasedDevices, setReleasedDevices] = useState<string[] | null>(null)
   const offline = !vm.headsetOnline
   // 桥没连上就什么都发不出去：三个按钮一起禁用
   const unavailable = !vm.bridgeOnline
@@ -47,21 +47,41 @@ export function VrControlPanel({ vm }: { vm: VrLinkView }) {
             : t(`common:ownership.holders.${otherArm?.owner ?? ''}`, {
                 defaultValue: otherArm?.ownerLabel || otherArm?.owner || '',
               })
+  const releasedStillFree =
+    releasedDevices !== null &&
+    releasedDevices.length > 0 &&
+    releasedDevices.every((id) => {
+      const device = armDevices.find((d) => d.id === id)
+      return device !== undefined && device.owner === null && device.abnormal === null
+    })
   useEffect(() => {
     if (heldByVr) {
-      setReleased(false)
+      setReleasedDevices(null)
       setReleaseError(null)
     }
   }, [heldByVr])
+  const releasedInvalid =
+    releasedDevices !== null &&
+    releasedDevices.some((id) => {
+      const device = armDevices.find((d) => d.id === id)
+      return (
+        device === undefined ||
+        device.abnormal !== null ||
+        (device.owner !== null && device.owner !== 'vr')
+      )
+    })
+  useEffect(() => {
+    if (releasedInvalid) setReleasedDevices(null)
+  }, [releasedInvalid])
   const onReleasePort = () => {
     if (releasing) return
     setReleasing(true)
     setReleaseError(null)
-    setReleased(false)
+    setReleasedDevices(null)
     vm.releasePort().then(
-      () => {
+      (result) => {
         setReleasing(false)
-        setReleased(true)
+        setReleasedDevices(result?.released ? result.devices : null)
       },
       (err: unknown) => {
         setReleasing(false)
@@ -191,7 +211,7 @@ export function VrControlPanel({ vm }: { vm: VrLinkView }) {
         </div>
       ) : null}
 
-      {released && !heldByVr ? (
+      {releasedStillFree && !heldByVr ? (
         <div
           role="status"
           data-testid="vr-port-released"

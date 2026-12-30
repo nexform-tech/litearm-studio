@@ -279,6 +279,25 @@ class StubVr:
         return self.receipt
 
 
+class BlockingVr(StubVr):
+    """在指定动作上暂停，用来验证开始遥操与释放串口的互斥顺序。"""
+
+    def __init__(self, method: str) -> None:
+        super().__init__()
+        self.blocked_method = method
+        self.entered = threading.Event()
+        self.proceed = threading.Event()
+        self.receipt = {"ok": True, "code": "ok", "result": {}}
+
+    def execute(self, method: str, params: Optional[dict] = None) -> Any:
+        if method == self.blocked_method:
+            self.calls.append((method, params or {}))
+            self.entered.set()
+            assert self.proceed.wait(5.0), f"{method} 未被放行"
+            return self.receipt
+        return super().execute(method, params)
+
+
 def make_app(vr: Any = None):
     session = Session(port_finder=lambda: None)
     return create_app(session, vr=vr), session
@@ -820,5 +839,180 @@ def test_vr_release_port_failure_keeps_lease_and_allows_retry(
         assert retry["ok"] is True, retry
         assert daemon.ownership.owner_of(device.id) is None
         assert daemon._vr_released is True
+    finally:
+        session.close()
+
+@pytest.mark.parametrize(("vr", "reason"), [
+    (StubVr(receipt={"ok": False, "code": "teleop_stopped_failed",
+                     "error": {"type": "UpstreamRefused",
+                               "message": "跟随服务不可达或拒绝"}}),
+     "vr_stop_unconfirmed"),
+    (StubVr(error=VrBridgeUnreachableError(
+        "tcp/127.0.0.1:7447", "teleop.stop", "没有回执")),
+     "vr_bridge_unreachable"),
+])
+def test_vr_release_port_blocks_when_stop_state_is_unknown(vr: StubVr,
+                                                           reason: str) -> None:
+    session = Session(port_finder=lambda: None)
+    app = create_app(session, vr=vr)
+    daemon = app.state.daemon
+    arm_path = "/dev/serial/by-id/usb-RELEASE-TEST"
+    device = ownership.resolve_arm_device(arm_path)
+    try:
+        daemon._vr_lease = daemon.ownership.claim(
+            ownership.VR, ownership.EXCLUSIVE, [device])
+        daemon._vr_reserved = True
+        daemon._vr_link_cmd = "start"
+        with TestClient(app) as client:
+            with client.websocket_connect("/ws") as ws:
+                drain_handshake(ws)
+                ws.send_json({"t": "cmd", "id": 24, "m": "vr.release_port", "p": {}})
+                res = await_res(ws)
+        assert res["ok"] is False, res
+        assert res["err"]["kind"] == "VrReleaseBlockedError"
+        assert res["err"]["reason"] == reason
+        assert vr.calls == [("vr.teleop_stop", {})]
+        assert daemon.ownership.owner_of(device.id) == ownership.VR
+        assert daemon._vr_lease is not None
+        assert daemon._vr_released is False
+        assert daemon._vr_link_cmd == "start"
+    finally:
+        session.close()
+
+
+def test_vr_start_waits_for_release_port_to_finish() -> None:
+    vr = BlockingVr("vr.teleop_stop")
+    session = Session(port_finder=lambda: None)
+    app = create_app(session, vr=vr)
+    daemon = app.state.daemon
+    arm_path = "/dev/serial/by-id/usb-RACE-TEST"
+    device = ownership.resolve_arm_device(arm_path)
+    active = {"arm": {"device": arm_path}, "owner": "vr",
+              "link": {"state": "following"}}
+    results: dict[str, Any] = {}
+
+    def run_release() -> None:
+        results["release"] = daemon._vr_release_port()
+
+    def run_start() -> None:
+        results["start"] = daemon._vr_start_teleop({}, takeover=False)
+
+    try:
+        vr.snapshot_map = {"armA": active}
+        initial = daemon.ownership.claim(ownership.VR, ownership.EXCLUSIVE, [device])
+        daemon._vr_lease = initial
+        daemon._vr_reserved = True
+        release_thread = threading.Thread(target=run_release)
+        release_thread.start()
+        assert vr.entered.wait(5.0)
+        start_thread = threading.Thread(target=run_start)
+        start_thread.start()
+        time.sleep(0.1)
+        assert start_thread.is_alive(), "释放没完成前开始遥操不该抢跑"
+        assert vr.calls == [("vr.teleop_stop", {})]
+        vr.proceed.set()
+        release_thread.join(5.0)
+        start_thread.join(5.0)
+        assert not release_thread.is_alive() and not start_thread.is_alive()
+        assert results["release"] == {"released": True, "devices": [device.id]}
+        assert results["start"]["ok"] is True
+        assert vr.calls == [("vr.teleop_stop", {}), ("vr.teleop_start", {})]
+        assert daemon.ownership.owner_of(device.id) == ownership.VR
+        assert daemon._vr_lease is not None and daemon._vr_lease is not initial
+        assert daemon._vr_reserved is True
+        assert daemon._vr_released is False
+        assert daemon._vr_link_cmd == "start"
+    finally:
+        vr.proceed.set()
+        session.close()
+
+
+def test_vr_release_port_waits_for_teleop_start_to_finish() -> None:
+    vr = BlockingVr("vr.teleop_start")
+    session = Session(port_finder=lambda: None)
+    app = create_app(session, vr=vr)
+    daemon = app.state.daemon
+    arm_path = "/dev/serial/by-id/usb-RACE-TEST"
+    device = ownership.resolve_arm_device(arm_path)
+    active = {"arm": {"device": arm_path}, "owner": "vr",
+              "link": {"state": "following"}}
+    results: dict[str, Any] = {}
+
+    def run_start() -> None:
+        results["start"] = daemon._vr_start_teleop({}, takeover=False)
+
+    def run_release() -> None:
+        results["release"] = daemon._vr_release_port()
+
+    try:
+        vr.snapshot_map = {"armA": active}
+        start_thread = threading.Thread(target=run_start)
+        start_thread.start()
+        assert vr.entered.wait(5.0)
+        assert daemon.ownership.owner_of(device.id) == ownership.VR
+        release_thread = threading.Thread(target=run_release)
+        release_thread.start()
+        time.sleep(0.1)
+        assert release_thread.is_alive(), "开始遥操没完成前不该释放串口"
+        assert vr.calls == [("vr.teleop_start", {})]
+        vr.proceed.set()
+        start_thread.join(5.0)
+        release_thread.join(5.0)
+        assert not start_thread.is_alive() and not release_thread.is_alive()
+        assert results["start"]["ok"] is True
+        assert results["release"] == {"released": True, "devices": [device.id]}
+        assert vr.calls == [("vr.teleop_start", {}), ("vr.teleop_stop", {})]
+        assert daemon.ownership.owner_of(device.id) is None
+        assert daemon._vr_lease is None
+        assert daemon._vr_released is True
+        assert daemon._vr_link_cmd == "stop"
+    finally:
+        vr.proceed.set()
+        session.close()
+
+
+def test_vr_release_port_tracks_confirmed_external_restart() -> None:
+    vr = StubVr()
+    session = Session(port_finder=lambda: None)
+    app = create_app(session, vr=vr)
+    daemon = app.state.daemon
+    arm_path = "/dev/serial/by-id/usb-RELEASE-TEST"
+    device = ownership.resolve_arm_device(arm_path)
+    active = {
+        "arm": {"device": arm_path},
+        "owner": "vr",
+        "link": {"state": "following"},
+        "processes": {"follow_server": "running"},
+    }
+    idle = {
+        "arm": {"device": arm_path},
+        "owner": "none",
+        "link": {"forward_enabled": True},
+        "processes": {"follow_server": "stopped", "teleop": "stopped"},
+    }
+    try:
+        vr.snapshot_map = {"armA": active}
+        daemon._vr_lease = daemon.ownership.claim(
+            ownership.VR, ownership.EXCLUSIVE, [device])
+        daemon._vr_reserved = True
+        assert daemon._vr_release_port() == {
+            "released": True, "devices": [device.id]}
+        assert daemon.ownership.owner_of(device.id) is None
+
+        vr.snapshot_map = {"armA": idle}
+        daemon._on_vr_event({"t": "vr_state", "state": idle})
+        assert daemon.ownership.owner_of(device.id) is None
+        assert daemon._vr_released is True
+
+        vr.snapshot_map = {"armA": active}
+        daemon._on_vr_event({"t": "vr_state", "state": active})
+        assert daemon.ownership.owner_of(device.id) == ownership.VR
+        assert daemon._vr_lease is not None
+        assert daemon._vr_reserved is True
+        assert daemon._vr_released is False
+
+        assert daemon._vr_release_port() == {
+            "released": True, "devices": [device.id]}
+        assert daemon.ownership.owner_of(device.id) is None
     finally:
         session.close()
