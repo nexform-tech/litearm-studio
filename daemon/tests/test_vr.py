@@ -1031,12 +1031,14 @@ def test_vr_release_port_tracks_confirmed_external_restart() -> None:
     arm_path = "/dev/serial/by-id/usb-RELEASE-TEST"
     device = ownership.resolve_arm_device(arm_path)
     active = {
+        "ts": 100,
         "arm": {"device": arm_path},
         "owner": "vr",
         "link": {"state": "following"},
         "processes": {"follow_server": "running"},
     }
     idle = {
+        "ts": 200,
         "arm": {"device": arm_path},
         "owner": "none",
         "link": {"forward_enabled": True},
@@ -1051,13 +1053,15 @@ def test_vr_release_port_tracks_confirmed_external_restart() -> None:
             "released": True, "devices": [device.id]}
         assert daemon.ownership.owner_of(device.id) is None
 
-        vr.snapshot_map = {"armA": idle}
-        daemon._on_vr_event({"t": "vr_state", "state": idle})
-        assert daemon.ownership.owner_of(device.id) is None
-        assert daemon._vr_released is True
+        for snap in (active, idle, dict(active, ts=150), dict(idle, ts=300)):
+            vr.snapshot_map = {"armA": snap}
+            daemon._on_vr_event({"t": "vr_state", "arm": "armA", "state": snap})
+            assert daemon.ownership.owner_of(device.id) is None
+            assert daemon._vr_released is True
 
+        active = dict(active, ts=400)
         vr.snapshot_map = {"armA": active}
-        daemon._on_vr_event({"t": "vr_state", "state": active})
+        daemon._on_vr_event({"t": "vr_state", "arm": "armA", "state": active})
         assert daemon.ownership.owner_of(device.id) == ownership.VR
         assert daemon._vr_lease is not None
         assert daemon._vr_reserved is True

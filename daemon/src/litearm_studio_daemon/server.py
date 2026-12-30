@@ -534,6 +534,7 @@ class Daemon:
         self._vr_releasing = False
         #: 操作员显式释放过串口：桥重启等非显式动作不自动把它收回 VR。
         self._vr_released = False
+        self._vr_release_ts: dict[str, int] = {}
         self._vr_connected = False
         #: zenoh 线程按快照补登记夹爪，与命令线程的 takeover 共用这把锁。
         self._vr_claim_lock = threading.Lock()
@@ -687,7 +688,7 @@ class Daemon:
         except Exception:  # noqa: BLE001 - 已被别处占用就保持现状
             log.warning("启动时登记 VR 设备租约失败", exc_info=True)
 
-    def _sync_vr_devices_from_snapshot(self) -> None:
+    def _sync_vr_devices_from_snapshot(self, arm: str, snap: dict) -> None:
         """收到桥快照后把新认到的设备（尤其是夹爪 CAN 口）补进 VR 租约。
 
         启动时 `_preclaim_vr_devices` 可能早于桥的首个快照，只能先占本机枚举到的
@@ -696,13 +697,23 @@ class Daemon:
         """
         if self.vr is None or bool(getattr(self.session, "fake", False)):
             return
-        devices = self._desired_vr_devices()
-        if not devices:
-            return
-        desired = {dev.id for dev in devices}
         with self._vr_claim_lock:
             if self._vr_releasing:
                 return
+            if self._vr_released:
+                # Bridge timestamps are per arm. Idle frames also supersede older starts.
+                ts = snap.get("ts")
+                if arm in self._vr_release_ts and (
+                        not isinstance(ts, int) or ts <= self._vr_release_ts[arm]):
+                    return
+                if isinstance(ts, int):
+                    self._vr_release_ts[arm] = ts
+                if not self._vr_snapshot_active(snap):
+                    return
+            devices = self._desired_vr_devices()
+            if not devices:
+                return
+            desired = {dev.id for dev in devices}
             if self._vr_lease is not None and set(self._vr_lease.devices) == desired:
                 return
             try:
@@ -887,6 +898,10 @@ class Daemon:
                     self.ownership.release(lease)
                     self._vr_reserved = False
                     self._vr_released = True
+                    self._vr_release_ts = {
+                        arm: snap["ts"] for arm, snap in self.vr.snapshots().items()
+                        if isinstance(snap, dict) and isinstance(snap.get("ts"), int)
+                    }
                     self._vr_link_cmd = "stop"
             finally:
                 with self._vr_claim_lock:
@@ -1099,13 +1114,10 @@ class Daemon:
             snap = event.get("state")
             snap = snap if isinstance(snap, dict) else {}
             link = snap.get("link") if isinstance(snap.get("link"), dict) else {}
-            if (self._vr_snapshot_active(snap)
-                    or (not self._vr_released
-                        and (self._vr_reserved
-                             or self._vr_lease is not None
-                             or link.get("forward_enabled")
-                             or snap.get("owner") == "vr"))):
-                self._sync_vr_devices_from_snapshot()
+            if (self._vr_released or self._vr_reserved or self._vr_lease is not None
+                    or link.get("forward_enabled") or self._vr_snapshot_active(snap)):
+                arm = str(event.get("arm") or snap.get("arm_id") or "armA")
+                self._sync_vr_devices_from_snapshot(arm, snap)
         self.broadcast_threadsafe(event)
 
     # ------------------------------------------------------------ 同构遥操 (#294)
