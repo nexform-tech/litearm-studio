@@ -906,10 +906,12 @@ class Daemon:
         with self._vr_handoff_lock:
             with self._vr_claim_lock:
                 lease = self._vr_lease
-                if lease is None or not any(
-                        d.startswith(f"{ownership.ARM}:") for d in lease.devices):
+                if lease is None:
                     return {"released": False, "devices": []}
-                devices = list(lease.devices)
+                # A manual takeover can supersede part or all of the cached lease.
+                devices = [d for d in lease.devices if self.ownership.lease_for(d) is lease]
+                if not any(d.startswith(f"{ownership.ARM}:") for d in devices):
+                    return {"released": False, "devices": []}
                 follow_pids = {
                     arm: self._vr_follow_pid(arm, snap)
                     for arm, snap in self.vr.snapshots().items() if isinstance(snap, dict)
@@ -930,9 +932,9 @@ class Daemon:
                         detail={"devices": devices},
                     ) from exc
                 with self._vr_claim_lock:
-                    if self._vr_lease is lease:
-                        self._vr_lease = None
-                    self.ownership.release(lease)
+                    if self._vr_lease is not lease or not self.ownership.release(lease):
+                        return {"released": False, "devices": []}
+                    self._vr_lease = None
                     self._vr_reserved = False
                     self._vr_released = True
                     self._vr_released_pids = follow_pids

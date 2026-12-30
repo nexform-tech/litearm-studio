@@ -764,6 +764,23 @@ def test_vr_release_port_stops_teleop_and_releases_lease_without_reclaim() -> No
         session.close()
 
 
+def test_vr_release_port_after_manual_takeover_is_a_noop() -> None:
+    vr = StubVr()
+    app, session = make_app(vr)
+    daemon = app.state.daemon
+    device = ownership.arm_device("LATE-RELEASE")
+    try:
+        daemon._vr_lease = daemon.ownership.claim(
+            ownership.VR, ownership.EXCLUSIVE, [device])
+        manual, _ = daemon._acquire_manual_arm_lease(device, takeover=True)
+        vr.calls.clear()
+        assert daemon._vr_release_port() == {"released": False, "devices": []}
+        assert vr.calls == []
+        assert daemon.ownership.lease_for(device.id) is manual
+    finally:
+        session.close()
+
+
 def test_vr_release_port_blocks_when_stop_cannot_be_confirmed() -> None:
     vr = StubVr(receipt={
         "ok": False, "code": "teleop_stopped_failed",
