@@ -411,7 +411,10 @@ describe('VR 面板 · 真实固件渲染', () => {
     expect(calls).toEqual([true])
   })
 
-  it('控制面板：VR 持有串口时（遥操已停也能）释放，归属更新为未占用', async () => {
+  it.each([
+    { devices: ['arm:serial'] },
+    { devices: ['arm:serial', 'gripper:can0:8'] },
+  ])('控制面板：遥操已停时释放 $devices，串口归属更新为未占用', async ({ devices }) => {
     let calls = 0
     const held = {
       id: 'arm:serial',
@@ -429,7 +432,7 @@ describe('VR 面板 · 真实固件渲染', () => {
       armDevices: [held],
       releasePort: () => {
         calls += 1
-        return Promise.resolve({ released: true, devices: ['arm:serial'] })
+        return Promise.resolve({ released: true, devices })
       },
     }
     const { rerender } = render(<VrControlPanel vm={vm} />)

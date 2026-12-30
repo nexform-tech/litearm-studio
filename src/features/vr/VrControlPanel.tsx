@@ -81,7 +81,7 @@ export function VrControlPanel({ vm }: { vm: VrLinkView }) {
     vm.releasePort().then(
       (result) => {
         setReleasing(false)
-        setReleasedDevices(result?.released ? result.devices : null)
+        setReleasedDevices(result?.released ? result.devices.filter((id) => id.startsWith('arm:')) : null)
       },
       (err: unknown) => {
         setReleasing(false)
