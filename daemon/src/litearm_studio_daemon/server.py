@@ -888,13 +888,20 @@ class Daemon:
                     self._vr_releasing = False
             return {"released": True, "devices": devices}
 
-    def _vr_start_teleop(self, payload: dict, *, takeover: bool) -> dict:
+    def _vr_start_teleop(self, payload: dict, *, takeover: bool,
+                         deadline: Optional[float] = None) -> dict:
         """开始遥操的全程（claim → 桥执行 → 成功/回滚）与释放串口互斥。"""
+        # wait_for cannot cancel a worker blocked on the handoff lock or claim.
+        def check_deadline() -> None:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise asyncio.TimeoutError
+
         with self._vr_handoff_lock:
             with self._vr_claim_lock:
                 previous_lease = self._vr_lease
                 previous_reserved = self._vr_reserved
                 previous_released = self._vr_released
+            check_deadline()
             claimed = self._vr_claim_devices(takeover=takeover)
             handover = ({"released": True, "takeover": takeover,
                          "devices": list(claimed.devices)}
@@ -912,6 +919,7 @@ class Daemon:
                         self.ownership.release(lease)
 
             try:
+                check_deadline()
                 value = self.vr.execute("vr.teleop_start", payload)
             except Exception:
                 rollback()
@@ -2168,8 +2176,8 @@ class Daemon:
             takeover = payload.pop("takeover", False) is True
             try:
                 outcome = await asyncio.wait_for(
-                    asyncio.to_thread(self._vr_start_teleop, payload,
-                                      takeover=takeover),
+                    asyncio.to_thread(self._vr_start_teleop, payload, takeover=takeover,
+                                      deadline=time.monotonic() + VR_ACTION_TIMEOUT_S),
                     timeout=VR_ACTION_TIMEOUT_S)
             except asyncio.TimeoutError:
                 obs.error(obs.COMMAND_TIMEOUT,
