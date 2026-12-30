@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
-import { ChevronLeft, ChevronRight, Copy } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Copy, ZoomIn } from 'lucide-react'
 import { toast } from 'sonner'
 import { SegmentedControl } from '@/components/SegmentedControl'
 import { Badge } from '@/components/ui/badge'
@@ -134,7 +134,7 @@ function ViewPreviewDialog({
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? undefined : onClose())}>
       {view && position != null ? (
-        <DialogContent className="flex max-h-[90vh] w-full flex-col gap-3 sm:max-w-3xl">
+        <DialogContent className="flex max-h-[90vh] w-full flex-col gap-3 sm:max-w-[min(80rem,94vw)]">
           <DialogHeader>
             <div className="flex flex-wrap items-center gap-2 pr-8">
               <DialogTitle className="font-mono">
@@ -146,7 +146,7 @@ function ViewPreviewDialog({
           <img
             src={`/api/handeye/image?index=${view.index}`}
             alt={view.image}
-            className="min-h-0 max-h-[65vh] w-full rounded-md bg-muted object-contain"
+            className="min-h-0 max-h-[75vh] w-full rounded-md bg-muted object-contain"
           />
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -280,7 +280,7 @@ function ViewsPanel({
                 >
                   <button
                     type="button"
-                    className="flex-none cursor-pointer rounded-md focus-visible:ring-3 focus-visible:ring-ring/50"
+                    className="group relative flex-none cursor-pointer overflow-hidden rounded-md focus-visible:ring-3 focus-visible:ring-ring/50"
                     aria-label={`${t('handeye:previewAction')} ${view.image}`}
                     title={t('handeye:previewAction')}
                     onClick={() => setPreviewPosition(index)}
@@ -288,8 +288,11 @@ function ViewsPanel({
                     <img
                       src={`/api/handeye/image?index=${view.index}`}
                       alt={view.image}
-                      className="h-11 w-14 flex-none rounded-md border border-line-soft bg-muted object-cover"
+                      className="h-16 w-24 flex-none rounded-md border border-line-soft bg-muted object-cover"
                     />
+                    <span className="pointer-events-none absolute inset-0 hidden items-center justify-center bg-black/35 text-white group-hover:flex">
+                      <ZoomIn className="size-4" />
+                    </span>
                   </button>
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5 text-xs">
