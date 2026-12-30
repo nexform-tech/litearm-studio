@@ -7,7 +7,7 @@ file does not, so the page has to be able to walk the file.
 
 The reader has three properties worth pinning, and each one is a real failure mode:
 
-* rotation ordering — `daemon.jsonl.10` must not sort next to `daemon.jsonl.1`;
+* rotation ordering — `daemon-123.jsonl.10` must not sort next to `daemon-123.jsonl.1`;
 * cursor stability — a page that fetched 20 records must be able to ask for the 20
   before them without duplicates or gaps, even while the daemon appends;
 * a torn line at the end of the live file (the daemon is mid-write) must not hide
@@ -61,7 +61,7 @@ def log_dir(tmp_path: Path) -> Path:
 
 
 def test_reads_the_newest_records_first(log_dir: Path) -> None:
-    write_lines(log_dir / handlers.LOG_FILE_NAME,
+    write_lines(log_dir / handlers.log_file_name(),
                 [record("a", ts_ns=1_000_000), record("b", ts_ns=2_000_000),
                  record("c", ts_ns=3_000_000)])
     reader = logread.LogReader(log_dir)
@@ -73,7 +73,7 @@ def test_reads_the_newest_records_first(log_dir: Path) -> None:
 
 
 def test_pages_backwards_without_gaps_or_duplicates(log_dir: Path) -> None:
-    write_lines(log_dir / handlers.LOG_FILE_NAME,
+    write_lines(log_dir / handlers.log_file_name(),
                 [record(f"e{n}", ts_ns=n * 1_000_000) for n in range(1, 26)])
     reader = logread.LogReader(log_dir)
     first = reader.history(limit=10)
@@ -94,13 +94,13 @@ def test_pages_backwards_without_gaps_or_duplicates(log_dir: Path) -> None:
 def test_keeps_paging_into_the_rotated_files(log_dir: Path) -> None:
     """轮转之后历史必须接着读 —— 否则"更早的记录"会在文件切换处凭空消失."""
     # `.2` 最旧、`.1` 次之、无后缀最新 (RotatingFileHandler 的命名).
-    write_lines(log_dir / f"{handlers.LOG_FILE_NAME}.2", [record("oldest", ts_ns=1_000_000)])
-    write_lines(log_dir / f"{handlers.LOG_FILE_NAME}.1", [record("middle", ts_ns=2_000_000)])
-    write_lines(log_dir / handlers.LOG_FILE_NAME, [record("newest", ts_ns=3_000_000)])
+    write_lines(log_dir / f"{handlers.log_file_name()}.2", [record("oldest", ts_ns=1_000_000)])
+    write_lines(log_dir / f"{handlers.log_file_name()}.1", [record("middle", ts_ns=2_000_000)])
+    write_lines(log_dir / handlers.log_file_name(), [record("newest", ts_ns=3_000_000)])
 
     reader = logread.LogReader(log_dir)
     assert [p.name for p in logread.log_files(log_dir)] == [
-        f"{handlers.LOG_FILE_NAME}.2", f"{handlers.LOG_FILE_NAME}.1", handlers.LOG_FILE_NAME]
+        f"{handlers.log_file_name()}.2", f"{handlers.log_file_name()}.1", handlers.log_file_name()]
 
     first = reader.history(limit=2)
     assert [r["event"] for r in first["records"]] == ["newest", "middle"]
@@ -111,17 +111,33 @@ def test_keeps_paging_into_the_rotated_files(log_dir: Path) -> None:
 
 def test_orders_double_digit_rotation_suffixes_numerically(log_dir: Path) -> None:
     """`.10` 比 `.1` 旧 —— 按字符串排序会把它排到 `.1` 旁边, 历史就乱序了."""
-    write_lines(log_dir / f"{handlers.LOG_FILE_NAME}.10", [record("oldest", ts_ns=1_000_000)])
-    write_lines(log_dir / f"{handlers.LOG_FILE_NAME}.2", [record("newer", ts_ns=2)])
-    write_lines(log_dir / handlers.LOG_FILE_NAME, [record("newest", ts_ns=3_000_000)])
+    write_lines(log_dir / f"{handlers.log_file_name()}.10", [record("oldest", ts_ns=1_000_000)])
+    write_lines(log_dir / f"{handlers.log_file_name()}.2", [record("newer", ts_ns=2)])
+    write_lines(log_dir / handlers.log_file_name(), [record("newest", ts_ns=3_000_000)])
     names = [p.name for p in logread.log_files(log_dir)]
-    assert names.index(f"{handlers.LOG_FILE_NAME}.10") < names.index(
-        f"{handlers.LOG_FILE_NAME}.2")
+    assert names.index(f"{handlers.log_file_name()}.10") < names.index(
+        f"{handlers.log_file_name()}.2")
+
+
+def test_reads_only_the_current_instances_files(log_dir: Path) -> None:
+    """Two Studio instances share a log directory; each page sees only its own files."""
+    own = log_dir / handlers.log_file_name()
+    other = log_dir / handlers.log_file_name(987654)
+    write_lines(own, [record("mine", ts_ns=1_000_000)])
+    write_lines(other, [record("theirs", ts_ns=2_000_000)])
+    write_lines(log_dir / f"{other.name}.1", [record("their-old", ts_ns=3_000_000)])
+    write_lines(log_dir / "daemon.jsonl", [record("legacy", ts_ns=4_000_000)])
+
+    reader = logread.LogReader(log_dir)
+    assert [r["event"] for r in reader.history(limit=10)["records"]] == ["mine"]
+    assert [p.name for p in logread.log_files(log_dir)] == [own.name]
+    assert logread.LogReader(log_dir, file_name=other.name).history(limit=10)[
+        "records"][0]["event"] == "theirs"
 
 
 def test_a_torn_last_line_does_not_hide_the_records_before_it(log_dir: Path) -> None:
     """daemon 正在写的那一刻读到半行是正常的 —— 它不能让整份历史变成不可读."""
-    path = log_dir / handlers.LOG_FILE_NAME
+    path = log_dir / handlers.log_file_name()
     write_lines(path, [record("good-1", ts_ns=1_000_000), record("good-2", ts_ns=2_000_000)])
     with path.open("a", encoding="utf-8") as handle:
         handle.write('{"event": "torn", "body": "没有结尾')      # 半行
@@ -132,7 +148,7 @@ def test_a_torn_last_line_does_not_hide_the_records_before_it(log_dir: Path) -> 
 
 def test_records_appended_after_the_read_are_not_returned_twice(log_dir: Path) -> None:
     """读取期间 daemon 又追加了一条: 游标必须仍然指向"更早", 而不是把新记录再给一遍."""
-    path = log_dir / handlers.LOG_FILE_NAME
+    path = log_dir / handlers.log_file_name()
     write_lines(path, [record(f"e{n}", ts_ns=n * 1_000_000) for n in range(1, 11)])
     reader = logread.LogReader(log_dir)
     first = reader.history(limit=5)
@@ -143,7 +159,7 @@ def test_records_appended_after_the_read_are_not_returned_twice(log_dir: Path) -
 
 
 def test_filters_narrow_the_walk(log_dir: Path) -> None:
-    write_lines(log_dir / handlers.LOG_FILE_NAME, [
+    write_lines(log_dir / handlers.log_file_name(), [
         record("arm.command.failed", severity="ERROR", method="movej"),
         record("arm.command.succeeded", severity="INFO", method="enable"),
         record("session.link.lost", severity="WARN", kind="session"),
@@ -170,7 +186,7 @@ def test_filters_narrow_the_walk(log_dir: Path) -> None:
 
 def test_warn_level_also_returns_errors(log_dir: Path) -> None:
     """级别过滤是"至少这么严重", 不是"正好等于" —— 否则筛 WARN 会把 ERROR 藏起来."""
-    write_lines(log_dir / handlers.LOG_FILE_NAME, [
+    write_lines(log_dir / handlers.log_file_name(), [
         record("debug-ish", severity="DEBUG"),
         record("warn-ish", severity="WARN"),
         record("error-ish", severity="ERROR"),
@@ -190,7 +206,7 @@ def test_a_sparse_filter_still_advances_the_cursor(log_dir: Path) -> None:
     # 也就测不到"稀疏"了。
     rows = [record("arm.command.succeeded", severity="INFO", ts_ns=n * 1_000_000) for n in range(1, 61)]
     rows.insert(30, record("needle.found", severity="ERROR", ts_ns=30_500_000))
-    write_lines(log_dir / handlers.LOG_FILE_NAME, rows)
+    write_lines(log_dir / handlers.log_file_name(), rows)
 
     reader = logread.LogReader(log_dir)
     # 第一页候选只有 5 条 (最上面的 INFO) ⇒ 一条都不匹配。**关键是游标照样前进**:
@@ -215,7 +231,7 @@ def test_a_sparse_filter_still_advances_the_cursor(log_dir: Path) -> None:
     # 反过来的稀疏情形: 最新那条就匹配 ⇒ 第一页直接返回它, 且**不该**把后面的
     # INFO 当成"还有更多匹配"继续翻。
     rows.append(record("second-needle.found", severity="ERROR", ts_ns=99_000_000))
-    write_lines(log_dir / handlers.LOG_FILE_NAME, rows[-1:])
+    write_lines(log_dir / handlers.log_file_name(), rows[-1:])
     page = reader.history(limit=5, keep=logread.severity_filter("ERROR"))
     assert [r["event"] for r in page["records"]] == ["second-needle.found"]
 
@@ -232,7 +248,7 @@ def test_two_records_in_the_same_nanosecond_are_both_returned(log_dir: Path) -> 
     # 递增 (写记录时才取时间戳), 而这条用例要造的正是"时间戳相同"这个唯一含糊的情形,
     # 不能顺手把时间戳也倒过来 —— 那测的就不是分页而是"文件本身乱序"了。
     same_ns = 1_778_152_382_123_456_000
-    write_lines(log_dir / handlers.LOG_FILE_NAME, [
+    write_lines(log_dir / handlers.log_file_name(), [
         record("older", body="更早的一条", ts_ns=same_ns - 1_000_000),
         record("arm.command.succeeded", body="第一件", ts_ns=same_ns),
         record("session.link.lost", severity="WARN", body="第二件", ts_ns=same_ns),
@@ -272,7 +288,7 @@ def test_cursor_encoding_is_opaque_and_forgiving() -> None:
 
 def test_event_catalog_reports_what_has_actually_happened(log_dir: Path) -> None:
     """页面用这份目录做标签与筛选; observed 让它能说"这台机器上从来没发生过"."""
-    write_lines(log_dir / handlers.LOG_FILE_NAME, [
+    write_lines(log_dir / handlers.log_file_name(), [
         record("arm.command.failed", severity="ERROR"),
         record("arm.command.failed", severity="ERROR"),
         record("session.link.lost", severity="WARN", kind="session"),
@@ -348,7 +364,7 @@ def test_sample_records_are_written_at_one_hertz(tmp_path: Path) -> None:
         obs.shutdown()
 
     rows = [json.loads(line) for line in
-            (tmp_path / handlers.LOG_FILE_NAME).read_text(encoding="utf-8").splitlines()
+            (tmp_path / handlers.log_file_name()).read_text(encoding="utf-8").splitlines()
             if line.strip()]
     samples = [row for row in rows if row["event"] == obs.STATE_SAMPLE]
     # 3.5s 的窗口在 1Hz 下是 3–4 条; 50Hz 会是 175 条 —— 判据是**量级**, 不是精确值。

@@ -451,7 +451,7 @@ function LogsPageContent({
         {logs.status.missed > 0 || logs.status.dropped > 0 ? (
           <span
             className="shrink-0 whitespace-nowrap text-xs text-amber-700 dark:text-amber-400"
-            title={t('logs:logFileHint', { path: 'daemon.jsonl' })}
+            title={t('logs:logFileHint', { path: 'daemon-<pid>.jsonl' })}
           >
             {t('logs:streamMissed')}: <span className="font-mono">{logs.status.missed}</span> ·{' '}
             {t('logs:streamDropped')}: <span className="font-mono">{logs.status.dropped}</span>
