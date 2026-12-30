@@ -355,6 +355,25 @@ ZEROING_LIMITS_FAULT_BLOCKED_COMMANDS = MOTION_COMMANDS | frozenset({
 #:   通道上没有危害; 而每多一条并发写者, 就要多论证一次它与固件应答 FIFO 的关系。
 READ_COMMANDS = frozenset({"get_tcp"})
 
+#: 只读参数快照 —— 走 `_readback_executor`, 不排在在途运动后面。与 10Hz `get_tcp`
+#: 分通道, 一次约 90 次串行往返的快照不冻结位姿轮询。
+READBACK_COMMANDS = frozenset({"tuning_snapshot"})
+
+#: 读写参数/模型的命令 —— 它们共享同一批 SDK 应答队列 (0x24/0x2B/0x2C/0x0E/0x34
+#: 等); `READBACK_COMMANDS` 走独立通道后, 靠 `_param_gate` 与 `_executor` 互斥,
+#: 否则同名命令写前清队会吃掉对方的应答。
+PARAM_MODEL_COMMANDS = frozenset({
+    "get_joint_params", "set_joint_param", "set_joint_limits",
+    "get_joint_motion", "set_joint_motion", "save_params",
+    "reset_factory_params", "tuning_snapshot", "get_ff_mask", "set_ff_mask",
+    "set_ff_vec", "set_ff_scalar", "ff_preset", "tuning_preset_preview",
+    "tuning_apply_snapshot", "tuning_export", "tuning_hyy_preview",
+    "tuning_hyy_apply", "model_probe", "model_get", "model_set_body",
+    "model_set_jm", "model_commit", "model_revert", "model_status",
+    "set_payload", "set_gravity_scale", "set_inertia_scale",
+    "set_gravity_vector", "get_ff_vec", "get_ff_scalar", "get_gravity",
+})
+
 
 def is_gripper_command(method: str) -> bool:
     """`gripper.` 前缀是夹爪命令的唯一判据 (与 `server` 的分流同一口径)。"""
@@ -1115,6 +1134,11 @@ class Session:
         #:   这个通道必须继续把同类读请求串起来。
         self._read_executor = ThreadPoolExecutor(max_workers=1,
                                                  thread_name_prefix="litearm-read")
+        #: 只读参数快照专用单线程 —— 与运动并行, 且不挤占 10Hz `get_tcp` 通道。
+        self._readback_executor = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="litearm-readback")
+        #: 参数/模型读写的互斥闸 (见 PARAM_MODEL_COMMANDS)。
+        self._param_gate = threading.Lock()
         #: 0x51 故障详情按需查询专用单线程 —— 只在 joint_fault 位图变化时查一次;
         #: 不占 `_executor` (长命令), 也不排在 10Hz `get_tcp` 只读通道后面。
         self._fault_executor = ThreadPoolExecutor(max_workers=1,
@@ -2155,6 +2179,7 @@ class Session:
         # SDK 读线程/应答队列不该与 `Arm.close()` 抢同一个会话。
         self._executor.shutdown(wait=True)
         self._read_executor.shutdown(wait=True)
+        self._readback_executor.shutdown(wait=True)
         self._fault_executor.shutdown(wait=True)
         self._takeover_executor.shutdown(wait=True)
         self._supersede_executor.shutdown(wait=True)
@@ -2725,12 +2750,17 @@ class Session:
                 executor = self._record_executor
             elif m in READ_COMMANDS:
                 executor = self._read_executor
+            elif m in READBACK_COMMANDS:
+                executor = self._readback_executor
             else:
                 executor = self._executor
             try:
                 if supersede:
                     result = executor.submit(self._run_command, arm, m, params,
                                              on_event, seq=supersede_seq).result()
+                elif m in PARAM_MODEL_COMMANDS:
+                    result = executor.submit(self._run_command_gated, arm, m,
+                                             params, on_event).result()
                 else:
                     result = executor.submit(self._run_command, arm, m, params,
                                              on_event).result()
@@ -3430,6 +3460,11 @@ class Session:
             result["save"] = {"ok": bool(ok), "code": code}
         result["modelNow"] = tuning_model.read_model_safe(arm)
         return result
+
+    def _run_command_gated(self, arm: Arm, m: str, p: dict,
+                           on_event: Optional[Callable[[dict], None]]) -> Any:
+        with self._param_gate:
+            return self._run_command(arm, m, p, on_event)
 
     def _run_command(self, arm: Arm, m: str, p: dict,
                      on_event: Optional[Callable[[dict], None]]) -> Any:
