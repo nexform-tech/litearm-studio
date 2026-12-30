@@ -268,6 +268,10 @@ export class VrDaemonClient {
   startProcesses = async (processes: string[]): Promise<Json | null> =>
     asObject(await this.socket.sendCmd('vr.start_processes', { processes }))
 
+  /** 显式释放桥持有的机械臂串口：交棒停遥操/持位/停进程，成功后不自动回收。 */
+  releasePort = async (): Promise<Json | null> =>
+    asObject(await this.socket.sendCmd('vr.release_port'))
+
   private _applyDevice<T>(msg: Json, into: Map<string, T>) {
     const arm = typeof msg.arm === 'string' ? msg.arm : ''
     const state = asObject(msg.state)

@@ -124,7 +124,16 @@
     "notStarted": "Teleop has not started yet — press Start Teleop to launch teleop and the follow server.",
     "armHeldTitle": "Arm is in use",
     "takeoverAndStart": "Take over & start",
-    "gripperHeldTitle": "Gripper is in use"
+    "gripperHeldTitle": "Gripper is in use",
+    "portOwnershipLabel": "Arm serial port",
+    "portOwnerVr": "Held by VR bridge",
+    "portOwnerFree": "Unclaimed",
+    "releasePort": "Release port",
+    "releasingPort": "Releasing…",
+    "releasePortHint": "Stops teleoperation, confirms the arm is holding, then has the bridge release the serial port. External programs can then open it; Studio will not reclaim it automatically.",
+    "portReleased": "Serial port released. An external program can now open it. Start VR teleoperation or reconnect from the Control page to take it back.",
+    "releaseFailedTitle": "Release port failed",
+    "releaseRetryHint": "Resolve the cause above, then retry."
   },
   "manifest": {
     "title": "Arm mapping",

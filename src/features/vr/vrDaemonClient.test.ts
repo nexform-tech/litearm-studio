@@ -139,6 +139,14 @@ describe('VR 通道客户端（走 daemon）', () => {
     expect(client.lastActionError).toBeNull()
   })
 
+  it('释放串口走 vr.release_port（daemon 侧的整段交棒）', async () => {
+    const fake = fakeSocket()
+    const client = new VrDaemonClient(fake.socket)
+    fake.emit('vr_conn', connFrame)
+    await client.releasePort()
+    expect(fake.sendCmd).toHaveBeenCalledWith('vr.release_port')
+  })
+
   it('daemon 那条连接一动，读数全清（不保留最后一帧"桥在线"）', () => {
     const fake = fakeSocket()
     const client = new VrDaemonClient(fake.socket)

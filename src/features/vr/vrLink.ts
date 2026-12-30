@@ -525,6 +525,10 @@ class VrLink {
     vrBridge.sendAction('estop')
   }
 
+  releasePort = async (): Promise<void> => {
+    await vrBridge.releasePort()
+  }
+
   private handleBridgeChange = () => {
     this.update(performance.now())
   }
