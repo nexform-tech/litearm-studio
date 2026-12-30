@@ -446,6 +446,20 @@ export function describeReadyPoseError(t: Translate, failure: ReadyPoseValidatio
   }
 }
 
+/** 就绪姿态不可执行时给操作员看的那句话：越限时说明轴号与当前软限位范围（issue #363）。 */
+export function describeReadyPoseTargetError(
+  t: Translate,
+  failure: ReadyPoseValidationFailure,
+): string {
+  if (failure.reason !== 'outOfLimits') return describeReadyPoseError(t, failure)
+  return t('solo:controlBar.readyPoseTargetInvalidLimits', {
+    joint: failure.joint,
+    value: failure.value.toFixed(3),
+    min: failure.min.toFixed(3),
+    max: failure.max.toFixed(3),
+  })
+}
+
 /** 序列化成存储/daemon 共用的记录形状。 */
 function readyPoseRecord(pose: StoredReadyPose) {
   return pose.custom

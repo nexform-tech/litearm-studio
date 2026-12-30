@@ -281,6 +281,8 @@
     "readyPoseInvalidCount": "Cannot save the ready/folded pose: the arm has {{expected}} joints but the current pose has {{actual}} angles",
     "readyPoseInvalidNonFinite": "Cannot save the ready/folded pose: joint {{joint}} angle is not a finite number",
     "readyPoseInvalidLimits": "Cannot save the ready/folded pose: joint {{joint}} angle {{value}} rad is outside the soft limits [{{min}}, {{max}}] rad",
+    "readyPoseTargetInvalidLimits": "Cannot move to the ready/folded pose: default joint {{joint}} target {{value}} rad is outside the current soft limits [{{min}}, {{max}}] rad",
+    "readyPoseLimitRefreshFailed": "Cannot move to the ready/folded pose: failed to read the current joint soft limits. Try again.",
     "readyPoseStorageFailed": "Cannot save the ready/folded pose: local storage is unavailable or full",
     "readyPoseRestoreFailed": "Cannot restore the default ready/folded pose: local storage is unavailable or full",
     "speed": "Speed",

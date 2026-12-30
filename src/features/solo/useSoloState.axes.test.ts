@@ -155,7 +155,7 @@ describe('useSoloState axis count', () => {
     const { result } = await renderSolo()
 
     await act(async () => {
-      result.current.homeJoints()
+      await result.current.homeJoints()
       await Promise.resolve()
       await Promise.resolve()
     })
@@ -170,7 +170,7 @@ describe('useSoloState axis count', () => {
     const { result } = await renderSolo()
 
     await act(async () => {
-      result.current.homeJoints()
+      await result.current.homeJoints()
       await Promise.resolve()
       await Promise.resolve()
     })

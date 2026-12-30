@@ -316,7 +316,7 @@ describe('useSoloState unavailable feedback', () => {
     const { result } = await renderSolo()
 
     await act(async () => {
-      result.current.homeJoints()
+      await result.current.homeJoints()
       result.current.zeroJoints()
       result.current.clearFault()
       result.current.resetArm()
@@ -384,7 +384,7 @@ describe('useSoloState unavailable feedback', () => {
     const { result } = await renderSolo()
 
     await act(async () => {
-      result.current.homeJoints()
+      await result.current.homeJoints()
       result.current.zeroJoints()
     })
 
