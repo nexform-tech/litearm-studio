@@ -242,10 +242,12 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
   //: 作废代号。reset/disable 之后旧命令可能还挂在链路上，新的目标不能等它 ——
   //: 清目标时把泵的代数推进一格，旧泵收尾时看到代数变了就不再碰状态。
   const jointQueueEpoch = useRef(0)
-  /** 关节长按点动的重复定时器；同一时刻只允许一个方向在跑。 */
+  /** 仿真模式关节长按点动的本地定时器；同一时刻只允许一个方向在跑。 */
   const jointJogTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   /** 就绪姿态下发请求代号：连续点击时只让最新一次刷新完成后下发（issue #363）。 */
   const readyPoseRequestRef = useRef(0)
+  /** 实机连续点动的会话号与在途标记（松开时据此决定是否发 joint_jog_stop）。 */
+  const jointJogRef = useRef({ seq: 0, running: false, joint: 0 })
   /** 在途的 enterZeroGravity 请求；并发调用复用同一个 promise，避免重复发 zero_g_start。 */
   const zeroGEnterInFlightRef = useRef<Promise<boolean> | null>(null)
   /** 在途的 exitZeroGravity 请求；并发调用复用同一个 promise，避免重复发 zero_g_stop。 */
@@ -743,19 +745,24 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
     }
   }, [realEnabled, realJointFault, pendingJoints, clearJointTarget])
 
-  /** 停止关节长按点动。重复定时器只存在于一次按住期间，松开/失能/卸载都要清掉。 */
+  /** 停止关节长按点动：清仿真定时器，并通知 daemon 结束实机 follow 流。 */
   const stopJointJog = useCallback(() => {
     if (jointJogTimerRef.current !== null) {
       clearInterval(jointJogTimerRef.current)
       jointJogTimerRef.current = null
     }
-  }, [])
+    const jog = jointJogRef.current
+    jog.seq += 1
+    if (!jog.running) return
+    jog.running = false
+    void Promise.resolve(armClient.jointJogStop()).catch((err) => {
+      reportError('solo:ops.jointJog', err, { n: jog.joint + 1 })
+    })
+  }, [reportError])
 
   /**
-   * 关节长按点动：按住期间按固定节拍把同一关节的目标推进 0.3%，每条 movej 都带
-   * `supersede` 接管上一条。速度取全局滑条与 10% 的较小值，所以无论滑条拉多高，
-   * 点动都不会超过额定速度的 10%。
-   *
+   * 关节长按点动。实机由 daemon 以 100Hz `joint_follow` 推目标并保持跟随；
+   * 速度取全局滑条与 10% 的较小值，所以无论滑条拉多高，点动都不会超过额定速度的 10%。
    * 仿真模式只推进前端虚拟姿态，不下发任何指令。
    */
   const startJointJog = useCallback((key: number, sign: 1 | -1) => {
@@ -788,27 +795,19 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
       return
     }
 
-    let current = [...displayPct]
     const speed = Math.min(JOINT_JOG_SPEED, s.speed / 100)
-    const tick = () => {
-      const next = current.map((v, i) =>
-        i === key ? Math.min(100, Math.max(0, v + sign * JOINT_JOG_STEP_PCT)) : v,
-      )
-      if (next[key] === current[key]) {
-        stopJointJog()
-        return
-      }
-      current = next
-      dispatchJointTarget(
-        next,
-        () => armClient.movej(next.map((v, i) => toRad(v, i)), speed, { supersede: true }),
-        'solo:ops.jointJog',
-        { n: key + 1 },
-      )
-    }
-    tick()
-    jointJogTimerRef.current = setInterval(tick, JOINT_JOG_INTERVAL_MS)
-  }, [s.real, s.speed, connected, enableOn, displayPct, jointPct, dispatchJointTarget, t, toRad, stopJointJog])
+    const jog = jointJogRef.current
+    const seq = ++jog.seq
+    jog.running = true
+    jog.joint = key
+    void Promise.resolve(armClient.jointJogStart(key, sign, speed))
+      .catch((err) => {
+        if (jog.seq === seq) reportError('solo:ops.jointJog', err, { n: key + 1 })
+      })
+      .finally(() => {
+        if (jog.seq === seq) jog.running = false
+      })
+  }, [s.real, s.speed, connected, enableOn, jointPct, reportError, t, stopJointJog])
 
   // 失能/断线/故障时不许继续按住；组件卸载也要清掉定时器。
   useEffect(() => {
