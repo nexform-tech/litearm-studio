@@ -46,7 +46,8 @@ from starlette.types import Scope
 
 from . import (__version__, device_locks, display_settings_store, logread,
                netports, obs, ownership, ports, ready_pose_store,
-               trajectory_store, ui_language, updates, waypoint_store, window)
+               trajectory_export, trajectory_store, ui_language, updates,
+               waypoint_store, window)
 from .errors import (OwnershipConflict, UnknownCommandError,
                      UpdateInProgressError, UpdateRequiredError,
                      VrBridgeUnreachableError, error_to_dict)
@@ -2757,51 +2758,235 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
     # 了。落盘位置由 `trajectory_store.default_store_path()` 决定, 与 HTTP 端口无关,
     # 换端口或重启 daemon 都还在; 页面那份 `localStorage` 降级成离线兜底。
     #
-    # 同源判据与 `/ws`、`/api/export` 同一套: 别的网页不该读写本机的轨迹库。两条
+    # 列表只回元数据, 采样点按条读取/保存: 条数上限固定为 MAX_TRAJECTORIES
+    # (daemon 侧强制执行), 库再大也不用整库传输或整库重写。
+    #
+    # 同源判据与 `/ws`、`/api/export` 同一套: 别的网页不该读写本机的轨迹库。这些
     # 路由与机械臂是否连接、有没有窗口都无关, 无界面 (`--no-open`) 下照常工作。
+
+    _MAX_RENAME_BODY_BYTES = 4096
+    _MAX_EXPORT_REQUEST_BYTES = 128 * 1024
+
+    async def _read_limited_json(request: Request, limit: int):
+        # 先看声明再读体: 一份声称巨大的请求不该先把我们自己的内存吃掉再拒绝。
+        declared = request.headers.get("content-length", "")
+        if declared.isdigit() and int(declared) > limit:
+            return None, JSONResponse({"ok": False, "error": "too-large"},
+                                      status_code=413)
+        data = await request.body()
+        if len(data) > limit:
+            return None, JSONResponse({"ok": False, "error": "too-large"},
+                                      status_code=413)
+        try:
+            return json.loads(data), None
+        except (ValueError, UnicodeDecodeError):
+            return None, JSONResponse({"ok": False, "error": "bad-json"},
+                                      status_code=400)
+
     @app.api_route("/api/trajectories", methods=["GET"])
     async def _trajectories_list(request: Request) -> JSONResponse:
         if not _origin_ok(request):
             return JSONResponse({"ok": False, "error": "cross-origin"}, status_code=403)
-        items = await asyncio.to_thread(store.load)
-        # 不要缓存: 页面刚 PUT 完再 GET 不能读到旧库。
-        return JSONResponse({"ok": True, "trajectories": items},
+        items = await asyncio.to_thread(store.list_trajectories)
+        # 不要缓存: 页面刚写/改名/删除完再 GET 不能读到旧数据。
+        return JSONResponse({"ok": True, "trajectories": items,
+                             "maxTrajectories": trajectory_store.MAX_TRAJECTORIES},
                             headers={"cache-control": "no-store"})
 
-    @app.api_route("/api/trajectories", methods=["PUT"])
-    async def _trajectories_save(request: Request) -> JSONResponse:
+    @app.api_route("/api/trajectories/import", methods=["POST"])
+    async def _trajectories_import(request: Request) -> JSONResponse:
         if not _origin_ok(request):
             return JSONResponse({"ok": False, "error": "cross-origin"}, status_code=403)
-        limit = trajectory_store.MAX_LIBRARY_BYTES
-        # 先看声明再读体: 一份声称巨大的请求不该先把我们自己的内存吃掉再拒绝。
-        declared = request.headers.get("content-length", "")
-        if declared.isdigit() and int(declared) > limit:
-            return JSONResponse({"ok": False, "error": "too-large"}, status_code=413)
-        data = await request.body()
-        if len(data) > limit:
-            return JSONResponse({"ok": False, "error": "too-large"}, status_code=413)
-        try:
-            payload = json.loads(data)
-        except (ValueError, UnicodeDecodeError):
-            return JSONResponse({"ok": False, "error": "bad-json"}, status_code=400)
+        payload, error = await _read_limited_json(
+            request, trajectory_store.MAX_IMPORT_BYTES)
+        if error is not None:
+            return error
         if not isinstance(payload, dict):
             return JSONResponse({"ok": False, "error": "bad-request",
                                  "detail": "请求体必须是对象"}, status_code=400)
-        if not isinstance(payload.get("trajectories"), list):
+        source_path = payload.get("path")
+        content = payload.get("content")
+        if isinstance(source_path, str) and source_path.strip():
+            def _read_file() -> str:
+                file_path = Path(source_path).expanduser()
+                if file_path.stat().st_size > trajectory_store.MAX_IMPORT_BYTES:
+                    raise ValueError("导入文件超过大小上限")
+                return file_path.read_text(encoding="utf-8")
+            try:
+                text = await asyncio.to_thread(_read_file)
+            except (OSError, UnicodeDecodeError, ValueError) as exc:
+                return JSONResponse({"ok": False, "error": "bad-import",
+                                     "detail": f"读取导入文件失败: {exc}"},
+                                    status_code=400)
+        elif isinstance(content, str):
+            if len(content.encode("utf-8")) > trajectory_store.MAX_IMPORT_BYTES:
+                return JSONResponse({"ok": False, "error": "too-large"},
+                                    status_code=413)
+            text = content
+        else:
             return JSONResponse({"ok": False, "error": "bad-request",
-                                 "detail": "trajectories 必须是数组"}, status_code=400)
+                                 "detail": "请求体需要 path 或 content"},
+                                status_code=400)
         try:
-            items = trajectory_store.validate_library(payload["trajectories"])
+            parsed = json.loads(text)
+        except ValueError:
+            return JSONResponse({"ok": False, "error": "bad-request",
+                                 "detail": "导入文件不是合法 JSON"},
+                                status_code=400)
+        try:
+            raw_items = trajectory_store.parse_import_payload(parsed)
         except ValueError as exc:
             return JSONResponse({"ok": False, "error": "bad-request",
                                  "detail": str(exc)}, status_code=400)
         try:
-            await asyncio.to_thread(store.save, items)
+            imported = await asyncio.to_thread(
+                store.import_trajectories, raw_items)
+        except trajectory_store.LibraryFullError as exc:
+            return JSONResponse({"ok": False, "error": "library-full",
+                                 "detail": str(exc)}, status_code=409)
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": "bad-request",
+                                 "detail": str(exc)}, status_code=400)
+        except OSError as exc:
+            return JSONResponse({"ok": False, "error": "write-failed",
+                                 "detail": str(exc)}, status_code=500)
+        return JSONResponse({"ok": True, "imported": imported})
+
+    @app.api_route("/api/trajectories/export", methods=["POST"])
+    async def _trajectories_export(request: Request) -> JSONResponse:
+        if not _origin_ok(request):
+            return JSONResponse({"ok": False, "error": "cross-origin"}, status_code=403)
+        payload, error = await _read_limited_json(request, _MAX_EXPORT_REQUEST_BYTES)
+        if error is not None:
+            return error
+        if not isinstance(payload, dict):
+            return JSONResponse({"ok": False, "error": "bad-request",
+                                 "detail": "请求体必须是对象"}, status_code=400)
+        raw_ids = payload.get("ids")
+        fmt = payload.get("format", "json")
+        if (not isinstance(raw_ids, list) or not raw_ids
+                or not all(isinstance(item, str) and item for item in raw_ids)):
+            return JSONResponse({"ok": False, "error": "bad-request",
+                                 "detail": "ids 必须是非空字符串数组"},
+                                status_code=400)
+        ids = list(dict.fromkeys(raw_ids))
+        if len(ids) > trajectory_store.MAX_TRAJECTORIES:
+            return JSONResponse({"ok": False, "error": "bad-request",
+                                 "detail": "导出条数超过上限"}, status_code=400)
+        if fmt != "json":
+            return JSONResponse({"ok": False, "error": "bad-request",
+                                 "detail": "导出仅支持 json"},
+                                status_code=400)
+        metas = await asyncio.to_thread(store.list_trajectories)
+        by_id = {meta["id"]: meta for meta in metas}
+        if any(traj_id not in by_id for traj_id in ids):
+            return JSONResponse({"ok": False, "error": "not-found",
+                                 "detail": "部分轨迹已不存在"}, status_code=404)
+        if len(ids) == 1:
+            base = by_id[ids[0]]["name"].strip() or "trajectory"
+            suggested = f"{base}.json"
+        else:
+            suggested = "litearm-trajectories.json"
+        filename = export_filename(suggested) or "trajectory.json"
+        if save_path is None:
+            return JSONResponse({"ok": True, "saved": False, "reason": "no-window"})
+        chosen = await asyncio.to_thread(save_path, filename)
+        if not chosen:
+            return JSONResponse({"ok": True, "saved": False, "reason": "cancelled"})
+        try:
+            written = await asyncio.to_thread(
+                trajectory_export.export_to_file, store, ids, Path(chosen))
+        except trajectory_export.TrajectoryExportError as exc:
+            return JSONResponse({"ok": False, "error": "not-found",
+                                 "detail": str(exc)}, status_code=404)
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": "bad-request",
+                                 "detail": str(exc)}, status_code=400)
+        except OSError as exc:
+            return JSONResponse({"ok": False, "error": "write-failed",
+                                 "detail": str(exc)}, status_code=500)
+        return JSONResponse({"ok": True, "saved": True, "path": str(chosen),
+                             "exported": written})
+
+    @app.api_route("/api/trajectories/{traj_id}", methods=["GET"])
+    async def _trajectory_get(request: Request, traj_id: str) -> JSONResponse:
+        if not _origin_ok(request):
+            return JSONResponse({"ok": False, "error": "cross-origin"}, status_code=403)
+        item = await asyncio.to_thread(store.get_trajectory, traj_id)
+        if item is None:
+            return JSONResponse({"ok": False, "error": "not-found"},
+                                status_code=404)
+        return JSONResponse({"ok": True, "trajectory": item},
+                            headers={"cache-control": "no-store"})
+
+    @app.api_route("/api/trajectories/{traj_id}", methods=["PUT"])
+    async def _trajectory_save(request: Request, traj_id: str) -> JSONResponse:
+        if not _origin_ok(request):
+            return JSONResponse({"ok": False, "error": "cross-origin"}, status_code=403)
+        payload, error = await _read_limited_json(
+            request, trajectory_store.MAX_TRAJECTORY_BYTES)
+        if error is not None:
+            return error
+        if (not isinstance(payload, dict)
+                or not isinstance(payload.get("trajectory"), dict)):
+            return JSONResponse({"ok": False, "error": "bad-request",
+                                 "detail": "请求体需为 {trajectory: {...}}"},
+                                status_code=400)
+        raw = payload["trajectory"]
+        if raw.get("id") != traj_id:
+            return JSONResponse({"ok": False, "error": "bad-request",
+                                 "detail": "轨迹 id 与请求路径不一致"},
+                                status_code=400)
+        try:
+            meta = await asyncio.to_thread(store.save_trajectory, raw)
+        except trajectory_store.LibraryFullError as exc:
+            return JSONResponse({"ok": False, "error": "library-full",
+                                 "detail": str(exc)}, status_code=409)
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": "bad-request",
+                                 "detail": str(exc)}, status_code=400)
         except OSError as exc:
             # 磁盘满 / 没有写权限: 如实回错误, 页面据此保留本地副本并提示。
             return JSONResponse({"ok": False, "error": "write-failed",
                                  "detail": str(exc)}, status_code=500)
-        return JSONResponse({"ok": True})
+        return JSONResponse({"ok": True, "trajectory": meta})
+
+    @app.api_route("/api/trajectories/{traj_id}", methods=["PATCH"])
+    async def _trajectory_rename(request: Request, traj_id: str) -> JSONResponse:
+        if not _origin_ok(request):
+            return JSONResponse({"ok": False, "error": "cross-origin"}, status_code=403)
+        payload, error = await _read_limited_json(
+            request, _MAX_RENAME_BODY_BYTES)
+        if error is not None:
+            return error
+        if not isinstance(payload, dict) or not isinstance(payload.get("name"), str):
+            return JSONResponse({"ok": False, "error": "bad-request",
+                                 "detail": '请求体需为 {name: "..."}'},
+                                status_code=400)
+        try:
+            meta = await asyncio.to_thread(
+                store.rename_trajectory, traj_id, payload["name"])
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": "bad-request",
+                                 "detail": str(exc)}, status_code=400)
+        except OSError as exc:
+            return JSONResponse({"ok": False, "error": "write-failed",
+                                 "detail": str(exc)}, status_code=500)
+        if meta is None:
+            return JSONResponse({"ok": False, "error": "not-found"},
+                                status_code=404)
+        return JSONResponse({"ok": True, "trajectory": meta})
+
+    @app.api_route("/api/trajectories/{traj_id}", methods=["DELETE"])
+    async def _trajectory_delete(request: Request, traj_id: str) -> JSONResponse:
+        if not _origin_ok(request):
+            return JSONResponse({"ok": False, "error": "cross-origin"}, status_code=403)
+        try:
+            deleted = await asyncio.to_thread(store.delete_trajectory, traj_id)
+        except OSError as exc:
+            return JSONResponse({"ok": False, "error": "write-failed",
+                                 "detail": str(exc)}, status_code=500)
+        return JSONResponse({"ok": True, "deleted": deleted})
 
     # ── 笛卡尔路点列表: 与示教轨迹库同一套同源/落盘规则 ─────────────────────
     @app.api_route("/api/waypoints", methods=["GET"])

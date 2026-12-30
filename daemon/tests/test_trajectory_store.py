@@ -1,8 +1,7 @@
-"""示教轨迹库 —— 落盘 (与端口无关)、校验, 以及 `/api/trajectories` 两条路由。
+"""示教轨迹库 —— v2 落盘 (元数据清单 + 每条一个文件)、条数上限与 HTTP 路由。
 
-顶在那条 review 意见上的判据只有一条: 轨迹库的权威副本不随页面源 (端口) 变。于是
-这里既量 `TrajectoryStore` 的文件读写/坏文件容错, 也量两个指向同一路径的 app 实例
-(模拟 daemon 换端口/重启) 能读到对方写下的那份库。
+判据: 轨迹库的权威副本不随页面源 (端口) 变; 条数上限由 daemon 侧设置强制;
+新增/改名/删除只动对应那一条, 不再整库重写。
 """
 from __future__ import annotations
 
@@ -18,11 +17,14 @@ from litearm_studio_daemon import trajectory_store
 from litearm_studio_daemon.server import create_app
 from litearm_studio_daemon.session import Session
 from litearm_studio_daemon.trajectory_store import (
+    LibraryFullError,
     MAX_TRAJECTORIES,
     MAX_TRAJECTORY_SAMPLES,
     TrajectoryStore,
     default_store_path,
+    parse_import_payload,
     validate_library,
+    validate_trajectory,
 )
 
 VERSION = "9.9.9-test"
@@ -86,10 +88,29 @@ def test_store_migrates_a_legacy_config_file_on_load(
     legacy.write_text(json.dumps(library), encoding="utf-8")
     new_path = tmp_path / "data" / "litearm-studio" / "trajectories.json"
 
-    assert TrajectoryStore().load() == library
+    store = TrajectoryStore()
+    assert store.list_trajectories() == [{
+        "id": "traj-1", "name": "示教 1", "createdAt": 1700000000000,
+        "sampleCount": 3, "durationMs": 1000,
+    }]
+    assert store.get_trajectory("traj-1") == library[0]
     assert new_path.exists()
-    assert json.loads(new_path.read_text(encoding="utf-8")) == library
+    manifest = json.loads(new_path.read_text(encoding="utf-8"))
+    assert manifest["version"] == 2
     assert not legacy.exists()
+
+
+def test_store_migrates_a_v1_array_file_into_per_trajectory_files(
+        tmp_path: Path) -> None:
+    path = tmp_path / "trajectories.json"
+    library = [_trajectory()]
+    path.write_text(json.dumps(library), encoding="utf-8")
+    store = TrajectoryStore(path)
+    assert [m["id"] for m in store.list_trajectories()] == ["traj-1"]
+    assert store.get_trajectory("traj-1") == library[0]
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    assert manifest["version"] == 2
+    assert len(list((tmp_path / "trajectories.json.d").iterdir())) == 1
 
 
 def test_store_does_not_migrate_legacy_file_with_env_override(
@@ -100,34 +121,89 @@ def test_store_does_not_migrate_legacy_file_with_env_override(
     legacy.parent.mkdir(parents=True)
     legacy.write_text(json.dumps([_trajectory()]), encoding="utf-8")
 
-    assert TrajectoryStore().load() == []
+    assert TrajectoryStore().list_trajectories() == []
     assert legacy.exists()
     assert not (tmp_path / "custom.json").exists()
 
 
-def test_store_round_trips_the_library(tmp_path: Path) -> None:
+def test_store_round_trips_single_trajectories(tmp_path: Path) -> None:
     path = tmp_path / "nested" / "trajectories.json"
-    library = [_trajectory(), _trajectory(id="traj-2", name="第二条")]
-    TrajectoryStore(path).save(library)
-    # 另一个实例读同一份文件 —— 这就是"重启/换端口之后还在"那条要求。
-    assert TrajectoryStore(path).load() == library
-    text = path.read_text(encoding="utf-8")
-    assert "示教 1" in text                  # ensure_ascii=False: 中文原样落盘
-    assert json.loads(text) == library
+    store = TrajectoryStore(path)
+    first = _trajectory()
+    second = _trajectory(id="traj-2", name="第二条")
+    meta = store.save_trajectory(first)
+    assert meta == {
+        "id": "traj-1", "name": "示教 1", "createdAt": 1700000000000,
+        "sampleCount": 3, "durationMs": 1000,
+    }
+    store.save_trajectory(second)
+    # 新轨迹排在前面, 与前端 addTrajectory 一致。
+    assert [m["id"] for m in store.list_trajectories()] == ["traj-2", "traj-1"]
+    assert TrajectoryStore(path).get_trajectory("traj-1") == first
+    assert TrajectoryStore(path).get_trajectory("traj-2") == second
+    manifest_text = path.read_text(encoding="utf-8")
+    assert "示教 1" in manifest_text          # ensure_ascii=False
+    assert json.loads(manifest_text)["version"] == 2
+
+
+def test_store_update_keeps_position_and_refreshes_meta(tmp_path: Path) -> None:
+    store = TrajectoryStore(tmp_path / "trajectories.json")
+    store.save_trajectory(_trajectory())
+    store.save_trajectory(_trajectory(id="traj-2", name="第二条"))
+    edited = _trajectory(samples=[_sample(0.0), _sample(2.5)])
+    store.save_trajectory(edited)
+    assert [m["id"] for m in store.list_trajectories()] == ["traj-2", "traj-1"]
+    meta = store.list_trajectories()[1]
+    assert meta["sampleCount"] == 2
+    assert meta["durationMs"] == 2500
+    assert store.get_trajectory("traj-1") == edited
+
+
+def test_store_rename_updates_only_the_manifest(tmp_path: Path) -> None:
+    store = TrajectoryStore(tmp_path / "trajectories.json")
+    store.save_trajectory(_trajectory())
+    assert store.rename_trajectory("traj-1", "新名字")["name"] == "新名字"
+    assert store.list_trajectories()[0]["name"] == "新名字"
+    assert store.get_trajectory("traj-1")["name"] == "新名字"
+    assert store.rename_trajectory("missing", "x") is None
+
+
+def test_store_delete_removes_manifest_entry_and_body(tmp_path: Path) -> None:
+    store = TrajectoryStore(tmp_path / "trajectories.json")
+    store.save_trajectory(_trajectory())
+    assert store.delete_trajectory("traj-1") is True
+    assert store.list_trajectories() == []
+    assert store.get_trajectory("traj-1") is None
+    assert list((tmp_path / "trajectories.json.d").iterdir()) == []
+    assert store.delete_trajectory("traj-1") is False
+
+
+def test_store_enforces_max_count_for_new_trajectories_only(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(trajectory_store, "MAX_TRAJECTORIES", 2)
+    store = TrajectoryStore(tmp_path / "trajectories.json")
+    store.save_trajectory(_trajectory())
+    store.save_trajectory(_trajectory(id="traj-2"))
+    with pytest.raises(LibraryFullError, match="2"):
+        store.save_trajectory(_trajectory(id="traj-3"))
+    # 已存在的轨迹可以继续更新, 不加条数。
+    store.save_trajectory(_trajectory(name="改名"))
+    assert [m["id"] for m in store.list_trajectories()] == ["traj-2", "traj-1"]
+
+
+def test_store_sanitizes_ids_when_locating_body_files(tmp_path: Path) -> None:
+    store = TrajectoryStore(tmp_path / "trajectories.json")
+    tricky = _trajectory(id="../evil", name="x")
+    store.save_trajectory(tricky)
+    assert store.get_trajectory("../evil") == tricky
+    assert not (tmp_path / "evil.json").exists()
+    assert len(list((tmp_path / "trajectories.json.d").iterdir())) == 1
 
 
 def test_store_returns_empty_when_the_file_is_missing(tmp_path: Path) -> None:
-    assert TrajectoryStore(tmp_path / "missing.json").load() == []
-
-
-def test_store_returns_a_fresh_copy_on_each_load(tmp_path: Path) -> None:
-    path = tmp_path / "trajectories.json"
-    store = TrajectoryStore(path)
-    store.save([_trajectory()])
-    first = store.load()
-    first[0]["name"] = "改坏了"
-    first[0]["samples"][0]["q"][0] = 99.0
-    assert store.load() == [_trajectory()]
+    store = TrajectoryStore(tmp_path / "missing.json")
+    assert store.list_trajectories() == []
+    assert store.get_trajectory("traj-1") is None
 
 
 def test_store_reads_corrupt_json_as_empty_without_losing_the_file(
@@ -135,33 +211,46 @@ def test_store_reads_corrupt_json_as_empty_without_losing_the_file(
     path = tmp_path / "trajectories.json"
     path.write_text("{ 这不是 JSON", encoding="utf-8")
     with caplog.at_level("WARNING", logger="litearm_studio_daemon.trajectory_store"):
-        assert TrajectoryStore(path).load() == []
+        assert TrajectoryStore(path).list_trajectories() == []
     assert path.read_text(encoding="utf-8") == "{ 这不是 JSON"
     assert any("trajectories.json" in record.message for record in caplog.records)
 
 
 @pytest.mark.parametrize("stored", [
-    {"trajectories": []},                       # 根不是数组
+    {"trajectories": []},                       # 根不是数组, 也没有 version
     "not a list",
-    [{"id": ""}],                               # 条目形状不对
+    [{"id": ""}],                               # 旧格式条目形状不对
     [_trajectory(samples=[_sample(0.0)])],      # 采样点不足 2 个
+    {"version": 2, "trajectories": [{"id": "x"}]},
 ])
 def test_store_reads_an_invalid_shape_as_empty(
         tmp_path: Path, stored, caplog: pytest.LogCaptureFixture) -> None:
     path = tmp_path / "trajectories.json"
     path.write_text(json.dumps(stored), encoding="utf-8")
     with caplog.at_level("WARNING", logger="litearm_studio_daemon.trajectory_store"):
-        assert TrajectoryStore(path).load() == []
+        assert TrajectoryStore(path).list_trajectories() == []
     assert any("形状不对" in record.message for record in caplog.records)
 
 
 def test_store_reads_an_unreadable_path_as_empty(
         tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-    """路径是个目录 (或权限不够): 读不了就按空库, 不抛。"""
     path = tmp_path / "trajectories.json"
     path.mkdir()
     with caplog.at_level("WARNING", logger="litearm_studio_daemon.trajectory_store"):
-        assert TrajectoryStore(path).load() == []
+        assert TrajectoryStore(path).list_trajectories() == []
+
+
+def test_store_get_returns_none_when_a_body_file_is_missing_or_corrupt(
+        tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    store = TrajectoryStore(tmp_path / "trajectories.json")
+    store.save_trajectory(_trajectory())
+    body = next((tmp_path / "trajectories.json.d").iterdir())
+    body.write_text("{ 坏文件", encoding="utf-8")
+    with caplog.at_level("WARNING", logger="litearm_studio_daemon.trajectory_store"):
+        assert store.get_trajectory("traj-1") is None
+    assert [m["id"] for m in store.list_trajectories()] == ["traj-1"]
+    body.unlink()
+    assert store.get_trajectory("traj-1") is None
 
 
 def test_save_failure_propagates_and_leaves_no_temp_file(
@@ -174,22 +263,23 @@ def test_save_failure_propagates_and_leaves_no_temp_file(
 
     monkeypatch.setattr(trajectory_store.os, "replace", boom)
     with pytest.raises(OSError):
-        TrajectoryStore(path).save([_trajectory()])
-    # 原文件没被半截写入, 临时文件也清掉了。
+        TrajectoryStore(path).save_trajectory(_trajectory())
     assert path.read_text(encoding="utf-8") == "[]\n"
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["trajectories.json"]
+    # 原文件没被半截写入; 临时文件已清理 (只可能留下空的采样点目录)。
+    assert [p.name for p in tmp_path.iterdir() if p.is_file()] == ["trajectories.json"]
+    bodies = tmp_path / "trajectories.json.d"
+    assert not bodies.exists() or list(bodies.iterdir()) == []
 
 
-def test_store_handles_concurrent_save_and_load(tmp_path: Path) -> None:
+def test_store_handles_concurrent_writes(tmp_path: Path) -> None:
     store = TrajectoryStore(tmp_path / "trajectories.json")
-    store.save([_trajectory()])
     errors = []
 
     def worker(index: int) -> None:
         try:
-            for _ in range(20):
-                store.load()
-                store.save([_trajectory(id=f"traj-{index}")])
+            for n in range(10):
+                store.save_trajectory(
+                    _trajectory(id=f"traj-{index}-{n}"))
         except Exception as exc:            # pragma: no cover - 失败时打印原因
             errors.append(exc)
 
@@ -199,40 +289,68 @@ def test_store_handles_concurrent_save_and_load(tmp_path: Path) -> None:
     for thread in threads:
         thread.join()
     assert errors == []
-    loaded = store.load()
-    assert len(loaded) == 1
-    assert loaded[0]["id"] in {f"traj-{i}" for i in range(4)}
+    assert len(store.list_trajectories()) == 40
+
+
+# ------------------------------------------------------------------ 导入
+
+def test_import_trajectories_adds_new_ids_on_collision_and_prepends(
+        tmp_path: Path) -> None:
+    store = TrajectoryStore(tmp_path / "trajectories.json")
+    store.save_trajectory(_trajectory())
+    imported = store.import_trajectories(
+        [_trajectory(id="traj-1", name="导入"), _trajectory(id="fresh", name="新")])
+    assert [m["id"] for m in store.list_trajectories()] == [
+        imported[0]["id"], "fresh", "traj-1"]
+    assert imported[0]["id"] != "traj-1"
+    assert store.get_trajectory("traj-1")["name"] == "示教 1"
+
+
+def test_import_trajectories_rejects_whole_batch_over_limit(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(trajectory_store, "MAX_TRAJECTORIES", 2)
+    store = TrajectoryStore(tmp_path / "trajectories.json")
+    store.save_trajectory(_trajectory())
+    with pytest.raises(LibraryFullError):
+        store.import_trajectories(
+            [_trajectory(id="a"), _trajectory(id="b")])
+    assert [m["id"] for m in store.list_trajectories()] == ["traj-1"]
+
+
+def test_import_trajectories_rejects_invalid_items_without_writing(
+        tmp_path: Path) -> None:
+    store = TrajectoryStore(tmp_path / "trajectories.json")
+    with pytest.raises(ValueError, match="第 2 条轨迹"):
+        store.import_trajectories(
+            [_trajectory(id="good"), _with_samples([_sample(0.0)])])
+    assert store.list_trajectories() == []
+
+
+def test_parse_import_payload_accepts_wrapper_array_and_rejects_junk() -> None:
+    traj = _trajectory()
+    assert parse_import_payload([traj]) == [traj]
+    assert parse_import_payload({"trajectories": [traj]}) == [traj]
+    for bad in ([], {"trajectories": []}, "x", {}, {"trajectories": {}}):
+        with pytest.raises(ValueError):
+            parse_import_payload(bad)
 
 
 # ------------------------------------------------------------------ 校验
 
-def test_validate_library_accepts_and_normalizes_a_valid_library() -> None:
+def test_validate_trajectory_accepts_and_normalizes_a_valid_trajectory() -> None:
     traj = _trajectory(extra="junk")
     traj["samples"][0]["note"] = "drop me"
-    out = validate_library([traj])
-    assert out == [_trajectory()]
-    assert set(out[0]) == {"id", "name", "createdAt", "samples"}
-    assert set(out[0]["samples"][0]) == {"t", "q", "dq"}
+    out = validate_trajectory(traj)
+    assert out == _trajectory()
+    assert set(out) == {"id", "name", "createdAt", "samples"}
+    assert set(out["samples"][0]) == {"t", "q", "dq"}
 
 
-def test_validate_library_allows_an_empty_name() -> None:
-    assert validate_library([_trajectory(name="")])[0]["name"] == ""
-
-
-def test_validate_library_accepts_edited_deleted_and_trimmed_samples() -> None:
-    """逐点编辑、删除、裁剪首尾后的轨迹仍满足线上模型（时间戳保留、首点可 > 0）。"""
-    edited = _trajectory(samples=[
-        _sample(0.25, q=(0.2, -0.1, 0.0), dq=(0.4, -0.2, 0.0)),
-        _sample(0.75, q=(0.3, -0.05, 0.0), dq=(0.2, 0.1, 0.0)),
-    ])
-    out = validate_library([edited])
-    assert out == [edited]
-    assert set(out[0]["samples"][0]) == {"t", "q", "dq"}
-
-
-def test_validate_library_accepts_up_to_the_trajectory_cap() -> None:
-    library = [_trajectory(id=f"traj-{i}") for i in range(MAX_TRAJECTORIES)]
-    assert len(validate_library(library)) == MAX_TRAJECTORIES
+def test_validate_library_accepts_a_configured_count_cap() -> None:
+    library = [_trajectory(id=f"traj-{i}") for i in range(3)]
+    assert len(validate_library(library, max_count=3)) == 3
+    with pytest.raises(ValueError, match="2"):
+        validate_library(library, max_count=2)
 
 
 def test_validate_library_accepts_up_to_the_sample_cap() -> None:
@@ -242,18 +360,10 @@ def test_validate_library_accepts_up_to_the_sample_cap() -> None:
         MAX_TRAJECTORY_SAMPLES)
 
 
-@pytest.mark.parametrize("value", [
-    None, {}, "x", 1,
-])
+@pytest.mark.parametrize("value", [None, {}, "x", 1])
 def test_validate_library_rejects_non_lists(value) -> None:
     with pytest.raises(ValueError, match="数组"):
         validate_library(value)
-
-
-def test_validate_library_rejects_too_many_trajectories() -> None:
-    library = [_trajectory(id=f"traj-{i}") for i in range(MAX_TRAJECTORIES + 1)]
-    with pytest.raises(ValueError, match=str(MAX_TRAJECTORIES)):
-        validate_library(library)
 
 
 def test_validate_library_rejects_too_many_samples() -> None:
@@ -305,7 +415,7 @@ def test_validate_library_rejects_bad_samples(samples) -> None:
         validate_library([_with_samples(samples)])
 
 
-# ------------------------------------------------------- `/api/trajectories`
+# ------------------------------------------------------- `/api/trajectories*`
 
 @contextlib.contextmanager
 def _client(store, **kwargs):
@@ -319,12 +429,14 @@ def _client(store, **kwargs):
         session.close()
 
 
-def test_api_get_returns_an_empty_library_and_creates_no_file(tmp_path: Path) -> None:
+def test_api_get_returns_an_empty_library_and_creates_no_file(
+        tmp_path: Path) -> None:
     path = tmp_path / "trajectories.json"
     with _client(TrajectoryStore(path)) as client:
         response = client.get("/api/trajectories")
     assert response.status_code == 200
-    assert response.json() == {"ok": True, "trajectories": []}
+    assert response.json() == {
+        "ok": True, "trajectories": [], "maxTrajectories": MAX_TRAJECTORIES}
     assert response.headers["cache-control"] == "no-store"
     assert not path.exists()
 
@@ -333,13 +445,19 @@ def test_api_put_then_get_round_trips(tmp_path: Path) -> None:
     path = tmp_path / "trajectories.json"
     library = [_trajectory()]
     with _client(TrajectoryStore(path)) as client:
-        saved = client.put("/api/trajectories", json={"trajectories": library})
+        saved = client.put("/api/trajectories/traj-1",
+                           json={"trajectory": library[0]})
         assert saved.status_code == 200
-        assert saved.json() == {"ok": True}
-        loaded = client.get("/api/trajectories")
-    assert loaded.status_code == 200
-    assert loaded.json() == {"ok": True, "trajectories": library}
-    assert TrajectoryStore(path).load() == library
+        assert saved.json() == {"ok": True, "trajectory": {
+            "id": "traj-1", "name": "示教 1", "createdAt": 1700000000000,
+            "sampleCount": 3, "durationMs": 1000,
+        }}
+        listed = client.get("/api/trajectories")
+        single = client.get("/api/trajectories/traj-1")
+    assert listed.json()["trajectories"] == [saved.json()["trajectory"]]
+    assert listed.json()["maxTrajectories"] == MAX_TRAJECTORIES
+    assert single.json() == {"ok": True, "trajectory": library[0]}
+    assert TrajectoryStore(path).get_trajectory("traj-1") == library[0]
 
 
 def test_api_put_round_trips_an_edited_trimmed_trajectory(tmp_path: Path) -> None:
@@ -349,24 +467,27 @@ def test_api_put_round_trips_an_edited_trimmed_trajectory(tmp_path: Path) -> Non
         _sample(1.3, q=(0.5, 0.0, -0.1), dq=(0.2, 0.0, 0.0)),
     ])
     with _client(TrajectoryStore(path)) as client:
-        saved = client.put("/api/trajectories", json={"trajectories": [edited]})
-        assert saved.status_code == 200
-        loaded = client.get("/api/trajectories")
-    assert loaded.status_code == 200
-    assert loaded.json() == {"ok": True, "trajectories": [edited]}
-    assert TrajectoryStore(path).load() == [edited]
+        assert client.put("/api/trajectories/traj-1",
+                          json={"trajectory": edited}).status_code == 200
+        loaded = client.get("/api/trajectories/traj-1")
+    assert loaded.json() == {"ok": True, "trajectory": edited}
+    assert TrajectoryStore(path).get_trajectory("traj-1") == edited
 
 
 def test_api_library_survives_a_restart_on_another_port(tmp_path: Path) -> None:
-    """换一个 app + 新 store 指到同一路径 = daemon 重启/换端口; 轨迹仍在。"""
     path = tmp_path / "trajectories.json"
-    library = [_trajectory(), _trajectory(id="traj-2", name="第二条")]
+    first = _trajectory()
+    second = _trajectory(id="traj-2", name="第二条")
     with _client(TrajectoryStore(path)) as client:
-        assert client.put("/api/trajectories",
-                          json={"trajectories": library}).status_code == 200
+        assert client.put("/api/trajectories/traj-1",
+                          json={"trajectory": first}).status_code == 200
+        assert client.put("/api/trajectories/traj-2",
+                          json={"trajectory": second}).status_code == 200
     with _client(TrajectoryStore(path)) as client:
-        response = client.get("/api/trajectories")
-    assert response.json() == {"ok": True, "trajectories": library}
+        listed = client.get("/api/trajectories").json()
+        single = client.get("/api/trajectories/traj-1").json()
+    assert [m["id"] for m in listed["trajectories"]] == ["traj-2", "traj-1"]
+    assert single == {"ok": True, "trajectory": first}
 
 
 def test_api_default_store_uses_env_override_and_touches_disk_lazily(
@@ -379,28 +500,34 @@ def test_api_default_store_uses_env_override_and_touches_disk_lazily(
         assert not path.exists()          # 构造 app 不碰磁盘
         with TestClient(app) as client:
             assert client.get("/api/trajectories").json() == {
-                "ok": True, "trajectories": []}
+                "ok": True, "trajectories": [],
+                "maxTrajectories": MAX_TRAJECTORIES}
             assert not path.exists()      # 读一份不存在的库也不建文件
-            saved = client.put("/api/trajectories",
-                               json={"trajectories": [_trajectory()]})
+            saved = client.put("/api/trajectories/traj-1",
+                               json={"trajectory": _trajectory()})
             assert saved.status_code == 200
     finally:
         session.close()
-    assert TrajectoryStore(path).load() == [_trajectory()]
+    assert TrajectoryStore(path).get_trajectory("traj-1") == _trajectory()
 
 
-def test_api_refuses_another_origin_for_get_and_put(tmp_path: Path) -> None:
+@pytest.mark.parametrize("method,url,payload", [
+    ("get", "/api/trajectories", None),
+    ("put", "/api/trajectories/traj-1", {"trajectory": _trajectory()}),
+    ("patch", "/api/trajectories/traj-1", {"name": "x"}),
+    ("delete", "/api/trajectories/traj-1", None),
+    ("post", "/api/trajectories/import", {"content": "[]"}),
+    ("post", "/api/trajectories/export", {"ids": ["traj-1"], "format": "json"}),
+])
+def test_api_refuses_another_origin(
+        tmp_path: Path, method, url, payload) -> None:
     path = tmp_path / "trajectories.json"
     with _client(TrajectoryStore(path)) as client:
-        get = client.get("/api/trajectories",
-                         headers={"Origin": "http://evil.example"})
-        put = client.put("/api/trajectories",
-                         json={"trajectories": [_trajectory()]},
-                         headers={"Origin": "http://evil.example"})
-    assert get.status_code == 403
-    assert get.json() == {"ok": False, "error": "cross-origin"}
-    assert put.status_code == 403
-    assert put.json() == {"ok": False, "error": "cross-origin"}
+        kwargs = {"json": payload} if payload is not None else {}
+        response = getattr(client, method)(
+            url, headers={"Origin": "http://evil.example"}, **kwargs)
+    assert response.status_code == 403
+    assert response.json() == {"ok": False, "error": "cross-origin"}
     assert not path.exists()
 
 
@@ -408,18 +535,18 @@ def test_api_accepts_the_same_origin_from_the_served_page(tmp_path: Path) -> Non
     path = tmp_path / "trajectories.json"
     headers = {"Origin": "http://127.0.0.1:8766", "Host": "127.0.0.1:8766"}
     with _client(TrajectoryStore(path)) as client:
-        put = client.put("/api/trajectories",
-                         json={"trajectories": [_trajectory()]}, headers=headers)
+        put = client.put("/api/trajectories/traj-1",
+                         json={"trajectory": _trajectory()}, headers=headers)
         get = client.get("/api/trajectories", headers=headers)
     assert put.status_code == 200
     assert get.status_code == 200
-    assert get.json()["trajectories"] == [_trajectory()]
+    assert [m["id"] for m in get.json()["trajectories"]] == ["traj-1"]
 
 
 def test_api_rejects_bad_json(tmp_path: Path) -> None:
     path = tmp_path / "trajectories.json"
     with _client(TrajectoryStore(path)) as client:
-        response = client.put("/api/trajectories", content=b"{not json")
+        response = client.put("/api/trajectories/traj-1", content=b"{not json")
     assert response.status_code == 400
     assert response.json() == {"ok": False, "error": "bad-json"}
     assert not path.exists()
@@ -428,15 +555,16 @@ def test_api_rejects_bad_json(tmp_path: Path) -> None:
 @pytest.mark.parametrize("payload", [
     [],
     {},
-    {"trajectories": "nope"},
-    {"trajectories": [_trajectory(id="")]},
-    {"trajectories": [_with_samples([_sample(0.0)])]},
-    {"trajectories": [_with_samples([_sample(0.0), _sample(0.0)])]},
+    {"trajectory": "nope"},
+    {"trajectory": _trajectory(id="")},
+    {"trajectory": _with_samples([_sample(0.0)])},
+    {"trajectory": _with_samples([_sample(0.0), _sample(0.0)])},
 ])
-def test_api_rejects_a_wrong_shape_or_invalid_library(tmp_path: Path, payload) -> None:
+def test_api_rejects_a_wrong_shape_or_invalid_trajectory(
+        tmp_path: Path, payload) -> None:
     path = tmp_path / "trajectories.json"
     with _client(TrajectoryStore(path)) as client:
-        response = client.put("/api/trajectories", json=payload)
+        response = client.put("/api/trajectories/traj-1", json=payload)
     assert response.status_code == 400
     body = response.json()
     assert body["ok"] is False
@@ -445,43 +573,167 @@ def test_api_rejects_a_wrong_shape_or_invalid_library(tmp_path: Path, payload) -
     assert not path.exists()
 
 
+def test_api_rejects_a_mismatched_path_id(tmp_path: Path) -> None:
+    with _client(TrajectoryStore(tmp_path / "t.json")) as client:
+        response = client.put("/api/trajectories/other",
+                              json={"trajectory": _trajectory()})
+    assert response.status_code == 400
+    assert response.json()["error"] == "bad-request"
+
+
 def test_api_rejects_an_oversize_body(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(trajectory_store, "MAX_LIBRARY_BYTES", 16)
+    monkeypatch.setattr(trajectory_store, "MAX_TRAJECTORY_BYTES", 16)
     with _client(TrajectoryStore(tmp_path / "t.json")) as client:
-        response = client.put("/api/trajectories",
-                              content=b'{"trajectories":[]}' + b" " * 64)
+        response = client.put("/api/trajectories/traj-1",
+                              content=b'{"trajectory":{}}' + b" " * 64)
     assert response.status_code == 413
     assert response.json() == {"ok": False, "error": "too-large"}
 
 
 def test_api_rejects_an_oversize_body_even_without_a_content_length(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """没有 `content-length` (分块传输) 时, 读完体照样按字节数拒绝。"""
-    monkeypatch.setattr(trajectory_store, "MAX_LIBRARY_BYTES", 16)
-    payload = b'{"trajectories":[]}' + b" " * 64
+    monkeypatch.setattr(trajectory_store, "MAX_TRAJECTORY_BYTES", 16)
+    payload = b'{"trajectory":{}}' + b" " * 64
 
     def chunks():
         yield payload[:10]
         yield payload[10:]
 
     with _client(TrajectoryStore(tmp_path / "t.json")) as client:
-        response = client.put("/api/trajectories", content=chunks())
+        response = client.put("/api/trajectories/traj-1", content=chunks())
     assert response.status_code == 413
     assert response.json() == {"ok": False, "error": "too-large"}
 
 
+def test_api_rename_and_delete_trajectories(tmp_path: Path) -> None:
+    store = TrajectoryStore(tmp_path / "trajectories.json")
+    with _client(store) as client:
+        client.put("/api/trajectories/traj-1", json={"trajectory": _trajectory()})
+        renamed = client.patch("/api/trajectories/traj-1", json={"name": "改名"})
+        assert renamed.status_code == 200
+        assert renamed.json()["trajectory"]["name"] == "改名"
+        assert client.get("/api/trajectories/traj-1").json()["trajectory"]["name"] == "改名"
+        assert client.patch("/api/trajectories/missing",
+                            json={"name": "x"}).status_code == 404
+        deleted = client.delete("/api/trajectories/traj-1")
+        assert deleted.json() == {"ok": True, "deleted": True}
+        assert client.get("/api/trajectories/traj-1").status_code == 404
+        assert client.delete("/api/trajectories/traj-1").json()["deleted"] is False
+
+
+def test_api_enforces_the_fixed_trajectory_limit(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(trajectory_store, "MAX_TRAJECTORIES", 1)
+    store = TrajectoryStore(tmp_path / "trajectories.json")
+    with _client(store) as client:
+        assert client.put("/api/trajectories/traj-1",
+                          json={"trajectory": _trajectory()}).status_code == 200
+        full = client.put("/api/trajectories/traj-2",
+                          json={"trajectory": _trajectory(id="traj-2")})
+        assert full.status_code == 409
+        assert full.json()["error"] == "library-full"
+        # 更新已有轨迹不占新条数。
+        assert client.put("/api/trajectories/traj-1",
+                          json={"trajectory": _trajectory(name="改名")}).status_code == 200
+        assert client.get("/api/trajectories").json()["maxTrajectories"] == 1
+
+
+def test_api_imports_from_content_and_path(tmp_path: Path) -> None:
+    store = TrajectoryStore(tmp_path / "trajectories.json")
+    wrapper = {"format": "litearm-studio.trajectories", "version": 1,
+               "trajectories": [_trajectory(), _trajectory(id="traj-2", name="二")]}
+    with _client(store) as client:
+        from_content = client.post("/api/trajectories/import",
+                                   json={"content": json.dumps(wrapper)})
+        assert from_content.status_code == 200
+        assert len(from_content.json()["imported"]) == 2
+        source = tmp_path / "library.json"
+        source.write_text(json.dumps([_trajectory(id="traj-3", name="三")]),
+                          encoding="utf-8")
+        from_path = client.post("/api/trajectories/import",
+                                json={"path": str(source)})
+        assert from_path.status_code == 200
+        assert from_path.json()["imported"][0]["id"] == "traj-3"
+        listed = client.get("/api/trajectories").json()["trajectories"]
+    assert len(listed) == 3
+    assert listed[0]["id"] == "traj-3"
+
+
+def test_api_import_errors(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(trajectory_store, "MAX_TRAJECTORIES", 1)
+    store = TrajectoryStore(tmp_path / "trajectories.json")
+    with _client(store) as client:
+        client.put("/api/trajectories/traj-1", json={"trajectory": _trajectory()})
+        too_many = client.post("/api/trajectories/import", json={
+            "content": json.dumps([_trajectory(id="traj-9")])})
+        assert too_many.status_code == 409
+        assert too_many.json()["error"] == "library-full"
+        invalid_json = client.post("/api/trajectories/import",
+                                   json={"content": "{not json"})
+        assert invalid_json.status_code == 400
+        bad_items = client.post("/api/trajectories/import", json={
+            "content": json.dumps([_with_samples([_sample(0.0)])])})
+        assert bad_items.status_code == 400
+        missing_path = client.post("/api/trajectories/import",
+                                   json={"path": str(tmp_path / "missing.json")})
+        assert missing_path.status_code == 400
+        no_source = client.post("/api/trajectories/import", json={})
+        assert no_source.status_code == 400
+    assert [m["id"] for m in store.list_trajectories()] == ["traj-1"]
+
+
+def test_api_export_writes_json_to_the_chosen_path(tmp_path: Path) -> None:
+    store = TrajectoryStore(tmp_path / "trajectories.json")
+    second = _trajectory(id="traj-2", name="第二条")
+    target_json = tmp_path / "out.json"
+    with _client(store, save_path=lambda _name: str(target_json)) as client:
+        client.put("/api/trajectories/traj-1", json={"trajectory": _trajectory()})
+        client.put("/api/trajectories/traj-2", json={"trajectory": second})
+        response = client.post("/api/trajectories/export",
+                               json={"ids": ["traj-2", "traj-1"], "format": "json"})
+        assert response.status_code == 200
+        assert response.json()["saved"] is True
+        assert response.json()["exported"] == 2
+    data = json.loads(target_json.read_text(encoding="utf-8"))
+    assert data["format"] == "litearm-studio.trajectories"
+    assert [t["id"] for t in data["trajectories"]] == ["traj-2", "traj-1"]
+    assert data["trajectories"][0]["samples"] == second["samples"]
+
+
+def test_api_export_reports_no_window_cancel_and_bad_requests(tmp_path: Path) -> None:
+    store = TrajectoryStore(tmp_path / "trajectories.json")
+    with _client(store) as client:
+        client.put("/api/trajectories/traj-1", json={"trajectory": _trajectory()})
+        assert client.post("/api/trajectories/export",
+                           json={"ids": ["traj-1"]}).json() == {
+            "ok": True, "saved": False, "reason": "no-window"}
+        assert client.post("/api/trajectories/export",
+                           json={"ids": ["missing"]}).status_code == 404
+        assert client.post("/api/trajectories/export",
+                           json={"ids": ["traj-1"], "format": "csv"}).status_code == 400
+        assert client.post("/api/trajectories/export", json={"ids": []}).status_code == 400
+    with _client(store, save_path=lambda _name: None) as client:
+        assert client.post("/api/trajectories/export",
+                           json={"ids": ["traj-1"]}).json() == {
+            "ok": True, "saved": False, "reason": "cancelled"}
+    bad_target = tmp_path / "missing-dir" / "out.json"
+    with _client(store, save_path=lambda _name: str(bad_target)) as client:
+        response = client.post("/api/trajectories/export",
+                               json={"ids": ["traj-1"], "format": "json"})
+        assert response.status_code == 500
+        assert response.json()["error"] == "write-failed"
+
+
 def test_api_reports_a_failed_write(tmp_path: Path) -> None:
     class _FailingStore:
-        def load(self):
-            return []
-
-        def save(self, trajectories):
+        def save_trajectory(self, raw):
             raise OSError("disk full")
 
     with _client(_FailingStore()) as client:
-        response = client.put("/api/trajectories",
-                              json={"trajectories": [_trajectory()]})
+        response = client.put("/api/trajectories/traj-1",
+                              json={"trajectory": _trajectory()})
     assert response.status_code == 500
     body = response.json()
     assert body["ok"] is False
