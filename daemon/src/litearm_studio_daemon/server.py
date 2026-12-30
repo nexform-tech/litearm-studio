@@ -535,7 +535,7 @@ class Daemon:
         self._vr_releasing = False
         #: 操作员显式释放过串口：桥重启等非显式动作不自动把它收回 VR。
         self._vr_released = False
-        self._vr_release_ts: dict[str, int] = {}
+        self._vr_released_pids: dict[str, Optional[int]] = {}
         self._vr_connected = False
         #: zenoh 线程按快照补登记夹爪，与命令线程的 takeover 共用这把锁。
         self._vr_claim_lock = threading.Lock()
@@ -709,14 +709,19 @@ class Daemon:
             if self._vr_releasing:
                 return
             if self._vr_released:
-                # Bridge timestamps are per arm. Idle frames also supersede older starts.
-                if arm in self._vr_release_ts and (
-                        not isinstance(ts, int) or ts <= self._vr_release_ts[arm]):
+                if not isinstance(ts, int):
                     return
-                if isinstance(ts, int):
-                    self._vr_release_ts[arm] = ts
                 if not self._vr_snapshot_active(snap):
+                    if snap.get("owner") == "none" and self._vr_follow_stopped(snap):
+                        self._vr_released_pids.pop(arm, None)
                     return
+                # A newer frame can still be in flight from before release.
+                # Until we see idle, only a changed follow PID proves a restart.
+                if arm in self._vr_released_pids:
+                    old_pid = self._vr_released_pids[arm]
+                    pid = self._vr_follow_pid(arm, snap)
+                    if old_pid is None or pid is None or pid == old_pid:
+                        return
             elif not self._vr_reserved and self._vr_lease is None:
                 link = snap.get("link")
                 if not (isinstance(link, dict) and link.get("forward_enabled")
@@ -821,6 +826,24 @@ class Daemon:
             return True
         return False
 
+    @staticmethod
+    def _vr_follow_pid(arm: str, snap: dict) -> Optional[int]:
+        details = snap.get("processes_detail")
+        if not isinstance(details, dict):
+            return None
+        follow = details.get(f"follow_server_{arm}") or details.get("follow_server")
+        pid = follow.get("pid") if isinstance(follow, dict) else None
+        return pid if isinstance(pid, int) and pid > 0 else None
+
+    @staticmethod
+    def _vr_follow_stopped(snap: dict) -> bool:
+        procs = snap.get("processes")
+        if not isinstance(procs, dict):
+            return False
+        follow = [state for name, state in procs.items()
+                  if isinstance(name, str) and name.startswith("follow_server")]
+        return bool(follow) and all(state == "stopped" for state in follow)
+
     def _vr_teleop_stopped_confirmed(self) -> bool:
         """正向证据：快照明确报了状态且都表明遥操没在跟随/跟随进程没在跑。"""
         if self.vr is None:
@@ -835,13 +858,8 @@ class Daemon:
                     or now - latest[1] > SNAPSHOT_STALE_S):
                 return False
             link = snap.get("link")
-            procs = snap.get("processes")
             if (not isinstance(link, dict) or link.get("state") not in ("idle", "latched")
-                    or not isinstance(procs, dict)):
-                return False
-            follow = [state for name, state in procs.items()
-                      if isinstance(name, str) and name.startswith("follow_server")]
-            if not follow or any(state != "stopped" for state in follow):
+                    or not self._vr_follow_stopped(snap)):
                 return False
         return bool(snapshots)
 
@@ -892,6 +910,10 @@ class Daemon:
                         d.startswith(f"{ownership.ARM}:") for d in lease.devices):
                     return {"released": False, "devices": []}
                 devices = list(lease.devices)
+                follow_pids = {
+                    arm: self._vr_follow_pid(arm, snap)
+                    for arm, snap in self.vr.snapshots().items() if isinstance(snap, dict)
+                }
                 self._vr_releasing = True
             try:
                 try:
@@ -913,10 +935,7 @@ class Daemon:
                     self.ownership.release(lease)
                     self._vr_reserved = False
                     self._vr_released = True
-                    self._vr_release_ts = {
-                        arm: snap["ts"] for arm, snap in self.vr.snapshots().items()
-                        if isinstance(snap, dict) and isinstance(snap.get("ts"), int)
-                    }
+                    self._vr_released_pids = follow_pids
                     self._vr_link_cmd = "stop"
             finally:
                 with self._vr_claim_lock:

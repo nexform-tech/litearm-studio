@@ -1071,7 +1071,8 @@ def test_vr_release_port_waits_for_teleop_start_to_finish() -> None:
         session.close()
 
 
-def test_vr_release_port_tracks_confirmed_external_restart() -> None:
+@pytest.mark.parametrize("saw_idle", [True, False])
+def test_vr_release_port_tracks_confirmed_external_restart(saw_idle: bool) -> None:
     vr = StubVr()
     session = Session(port_finder=lambda: None)
     app = create_app(session, vr=vr)
@@ -1085,6 +1086,8 @@ def test_vr_release_port_tracks_confirmed_external_restart() -> None:
         "link": {"state": "following"},
         "processes": {"follow_server": "running"},
     }
+    if not saw_idle:
+        active["processes_detail"] = {"follow_server": {"pid": 10}}
     idle = {
         "ts": 200,
         "arm": {"device": arm_path},
@@ -1101,13 +1104,18 @@ def test_vr_release_port_tracks_confirmed_external_restart() -> None:
             "released": True, "devices": [device.id]}
         assert daemon.ownership.owner_of(device.id) is None
 
-        for snap in (active, idle, dict(active, ts=150), dict(idle, ts=300)):
+        delayed = [active, dict(active, ts=125)]
+        if saw_idle:
+            delayed.extend([idle, dict(active, ts=150), dict(idle, ts=300)])
+        for snap in delayed:
             vr.snapshot_map = {"armA": snap}
             daemon._on_vr_event({"t": "vr_state", "arm": "armA", "state": snap})
             assert daemon.ownership.owner_of(device.id) is None
             assert daemon._vr_released is True
 
         active = dict(active, ts=400)
+        if not saw_idle:
+            active["processes_detail"] = {"follow_server": {"pid": 20}}
         vr.snapshot_map = {"armA": active}
         daemon._on_vr_event({"t": "vr_state", "arm": "armA", "state": active})
         assert daemon.ownership.owner_of(device.id) == ownership.VR
