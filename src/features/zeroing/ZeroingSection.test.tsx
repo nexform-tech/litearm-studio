@@ -54,7 +54,9 @@ vi.mock('@/lib/arm', async (importOriginal) => {
   }
 })
 
-const { ZeroingSection } = await import('./ZeroingSection')
+const { SEEK_SPEED_KEY, ZeroingSection } = await import('./ZeroingSection')
+const autoZeroingReminder =
+  'The arm moves through a wide range during automatic zeroing. Make sure the surrounding area is safe, the end effector has been completely removed, and the arm is near its zero position.'
 
 function renderPage(state: Partial<ZeroingState> = {}) {
   mocks.zeroing = { ...EMPTY_ZEROING_STATE, ...state }
@@ -83,10 +85,11 @@ describe('ZeroingSection', () => {
 
   afterEach(() => {
     cleanup()
+    localStorage.removeItem(SEEK_SPEED_KEY)
   })
 
   it('shows the ready view and confirms before auto zeroing', () => {
-    renderPage()
+    const page = renderPage()
     expect(screen.getByText('Fix the arm and clear the workspace before you start.')).toBeTruthy()
     expect(screen.getByText('Auto zeroing')).toBeTruthy()
     expect(screen.getByText('Manual zeroing')).toBeTruthy()
@@ -94,13 +97,47 @@ describe('ZeroingSection', () => {
     const speed = screen.getByLabelText('Speed (rad/s)')
     fireEvent.change(speed, { target: { value: '0.5' } })
     fireEvent.blur(speed)
+    page.unmount()
+    renderPage()
+    expect(screen.getByDisplayValue('0.50')).toBeTruthy()
 
     fireEvent.click(screen.getByRole('button', { name: 'Start auto zeroing' }))
     const dialog = screen.getByTestId('zeroing-auto-confirm')
     expect(within(dialog).getByText(/Zeroes all 7 joints/)).toBeTruthy()
+    expect(within(dialog).getByText(autoZeroingReminder)).toBeTruthy()
     expect(mocks.zeroAuto).not.toHaveBeenCalled()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Start auto zeroing' }))
     expect(mocks.zeroAuto).toHaveBeenCalledWith(undefined, 0.5)
+  })
+
+  it.each([
+    ['invalid', '0.30'],
+    ['0.5\n', '0.30'],
+    ['0x03', '0.30'],
+    ['0b10', '0.30'],
+    ['0.01', '0.30'],
+    ['3.01', '0.30'],
+    ['0.02', '0.02'],
+    ['3', '3.00'],
+    ['0.125', '0.125'],
+  ])('displays stored speed %s as %s', (value, expected) => {
+    localStorage.setItem(SEEK_SPEED_KEY, value)
+    renderPage()
+    expect(screen.getByDisplayValue(expected)).toBeTruthy()
+  })
+
+  it('shows the safety reminder for one joint and cancels without starting', async () => {
+    await i18n.changeLanguage('zh')
+    renderPage()
+    const scope = within(screen.getByRole('group', { name: '范围' }))
+    for (const axis of [2, 3, 4, 5, 6, 7]) {
+      fireEvent.click(scope.getByRole('button', { name: `J${axis}` }))
+    }
+    fireEvent.click(screen.getByRole('button', { name: '开始自动标零' }))
+    const dialog = within(screen.getByTestId('zeroing-auto-confirm'))
+    expect(dialog.getByText('自动标零机械臂移动幅度较大，请确保周边环境安全，末端执行器已完全卸下，且已将机械臂移动到近零位。')).toBeTruthy()
+    fireEvent.click(dialog.getByRole('button', { name: '取消' }))
+    expect(mocks.zeroAuto).not.toHaveBeenCalled()
   })
 
   it('multi-selects auto zeroing joints and rejects an empty selection', () => {
@@ -121,6 +158,7 @@ describe('ZeroingSection', () => {
     fireEvent.click(start)
     const dialog = screen.getByTestId('zeroing-auto-confirm')
     expect(within(dialog).getByText(/Zeroes J5 → J2 in order/)).toBeTruthy()
+    expect(within(dialog).getByText(autoZeroingReminder)).toBeTruthy()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Start auto zeroing' }))
     expect(mocks.zeroAuto).toHaveBeenCalledWith([5, 2], 0.3)
   })
@@ -144,13 +182,15 @@ describe('ZeroingSection', () => {
     expect(mocks.zeroManualStart).toHaveBeenCalledWith(4, 0.5)
   })
 
-  it('confirms before going home', () => {
+  it.each(['0.30', '0.125'])('confirms the exact home speed of %s rad/s', (speed) => {
+    localStorage.setItem(SEEK_SPEED_KEY, speed)
     renderPage()
+    expect(screen.getByDisplayValue(speed)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Go home' }))
     const dialog = screen.getByTestId('zeroing-home-confirm')
-    expect(within(dialog).getByText(/move to 0 rad at 0\.30 rad\/s/)).toBeTruthy()
+    expect(dialog.textContent).toContain(`move to 0 rad at ${speed} rad/s`)
     fireEvent.click(within(dialog).getByRole('button', { name: 'Go home' }))
-    expect(mocks.zeroHome).toHaveBeenCalledWith(0.3)
+    expect(mocks.zeroHome).toHaveBeenCalledWith(Number(speed))
   })
 
   it('blocks with a visible reason when firmware is too old', () => {

@@ -36,6 +36,9 @@ const TUNING_ACCEPT: Record<'data' | 'yaml', string> = {
   yaml: '.yaml,.yml',
 }
 
+/** 轨迹库导入用 JSON 过滤器。 */
+const JSON_ACCEPT = '.json,application/json'
+
 /** 浏览器自己的文件选择器 —— 没有本地窗口时的退路。 */
 function chooseFileInBrowser(accept: string): Promise<File | null> {
   return new Promise((resolve) => {
@@ -72,18 +75,30 @@ function chooseFileInBrowser(accept: string): Promise<File | null> {
  * 时退到浏览器自己的文件选择器, 读出文本交给 daemon 解析 —— 与导出在没有本地窗口时
  * 回退到浏览器下载同一条思路。
  */
-export async function pickTuningFile(kind: 'data' | 'yaml'): Promise<TuningPickOutcome> {
+async function pickWithBrowserFallback(
+  kind: PickKind,
+  accept: string,
+): Promise<TuningPickOutcome> {
   const outcome = await pickFileThroughDaemon(undefined, kind)
   if (outcome.kind === 'picked') return { kind: 'path', path: outcome.path }
   if (outcome.kind === 'cancelled') return { kind: 'cancelled' }
   if (outcome.kind === 'failed') return { kind: 'failed', detail: outcome.detail }
-  const file = await chooseFileInBrowser(TUNING_ACCEPT[kind])
+  const file = await chooseFileInBrowser(accept)
   if (!file) return { kind: 'cancelled' }
   try {
     return { kind: 'content', name: file.name, content: await file.text() }
   } catch {
     return { kind: 'unavailable' }
   }
+}
+
+export function pickTuningFile(kind: 'data' | 'yaml'): Promise<TuningPickOutcome> {
+  return pickWithBrowserFallback(kind, TUNING_ACCEPT[kind])
+}
+
+/** 选一份轨迹库导入 JSON —— 有本地窗口走原生对话框并返回主机路径，否则读浏览器选中文件的文本。 */
+export function pickTrajectoryImportFile(): Promise<TuningPickOutcome> {
+  return pickWithBrowserFallback('json', JSON_ACCEPT)
 }
 
 /**

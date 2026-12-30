@@ -255,11 +255,13 @@ class OwnershipConflict(DaemonError):
 
     def __init__(self, reason: str, message: str, *,
                  device: Optional[dict] = None,
-                 holder: Optional[dict] = None):
+                 holder: Optional[dict] = None,
+                 message_en: str = ""):
         super().__init__(message)
         self.reason = reason
         self.device = device or {}
         self.holder = holder or {}
+        self.message_en = message_en
 
 
 class FirmwareUpgradeError(DaemonError):

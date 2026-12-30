@@ -1,9 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  loadTrajectoriesFromDaemon,
-  saveTrajectoriesToDaemon,
+  deleteTrajectoryFromDaemon,
+  fetchTrajectoryFromDaemon,
+  importTrajectoriesToDaemon,
+  loadTrajectoryLibraryFromDaemon,
+  renameTrajectoryInDaemon,
+  saveTrajectoryToDaemon,
   TRAJECTORY_STORE_TIMEOUT_MS,
   type Trajectory,
+  type TrajectoryMeta,
   type TrajectorySample,
 } from './trajectory'
 
@@ -20,6 +25,16 @@ function trajectory(i: number): Trajectory {
   }
 }
 
+function meta(i: number): TrajectoryMeta {
+  return {
+    id: `t${i}`,
+    name: `Trajectory ${i}`,
+    createdAt: i,
+    sampleCount: 2,
+    durationMs: 1000,
+  }
+}
+
 function okJson(body: unknown, ok = true, status = ok ? 200 : 400): Response {
   return { ok, status, json: async () => body } as unknown as Response
 }
@@ -30,24 +45,22 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe('loadTrajectoriesFromDaemon', () => {
-  it('GETs /api/trajectories with no-store, validates, filters and caps at 10', async () => {
-    const valid = Array.from({ length: 12 }, (_, i) => trajectory(i))
+describe('loadTrajectoryLibraryFromDaemon', () => {
+  it('GETs /api/trajectories, validates metadata and reads the configured limit', async () => {
+    const valid = [meta(0), meta(1)]
     const fetchMock = vi.fn(async () =>
       okJson({
         ok: true,
-        trajectories: [
-          { id: 'bad', name: 'bad', samples: [], createdAt: 1 },
-          ...valid,
-          { id: 'also-bad', name: 'bad', samples: [sample(0)], createdAt: 2 },
-        ],
+        maxTrajectories: 25,
+        trajectories: [{ id: 'bad', name: 'bad', sampleCount: 0 }, ...valid],
       }),
     )
     vi.stubGlobal('fetch', fetchMock)
 
-    const loaded = await loadTrajectoriesFromDaemon()
-    expect(loaded).toEqual(valid.slice(0, 10))
-    expect(fetchMock).toHaveBeenCalledTimes(1)
+    await expect(loadTrajectoryLibraryFromDaemon()).resolves.toEqual({
+      kind: 'ok',
+      value: { trajectories: valid, maxTrajectories: 25 },
+    })
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
     expect(url).toBe('/api/trajectories')
     expect(init.method).toBe('GET')
@@ -55,25 +68,16 @@ describe('loadTrajectoriesFromDaemon', () => {
     expect(init.signal).toBeTruthy()
   })
 
-  it('returns null on unavailable fetch, failures and bad shapes', async () => {
+  it('maps missing/bad shapes and network failures to unavailable, and daemon errors to error', async () => {
     vi.stubGlobal('fetch', undefined)
-    await expect(loadTrajectoriesFromDaemon()).resolves.toBeNull()
+    await expect(loadTrajectoryLibraryFromDaemon()).resolves.toEqual({ kind: 'unavailable' })
 
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
-
-    fetchMock.mockResolvedValueOnce(okJson({ ok: true, trajectories: [] }, false, 500))
-    await expect(loadTrajectoriesFromDaemon()).resolves.toBeNull()
-
-    fetchMock.mockResolvedValueOnce(okJson({ ok: false }))
-    await expect(loadTrajectoriesFromDaemon()).resolves.toBeNull()
-
-    fetchMock.mockResolvedValueOnce(okJson({ ok: true }))
-    await expect(loadTrajectoriesFromDaemon()).resolves.toBeNull()
-
-    fetchMock.mockResolvedValueOnce(okJson({ ok: true, trajectories: {} }))
-    await expect(loadTrajectoriesFromDaemon()).resolves.toBeNull()
-
+    fetchMock.mockResolvedValueOnce(okJson({ ok: true, trajectories: [] }))
+    await expect(loadTrajectoryLibraryFromDaemon()).resolves.toEqual({ kind: 'unavailable' })
+    fetchMock.mockResolvedValueOnce(okJson({ ok: true, maxTrajectories: 10 }))
+    await expect(loadTrajectoryLibraryFromDaemon()).resolves.toEqual({ kind: 'unavailable' })
     fetchMock.mockResolvedValueOnce({
       ok: true,
       status: 200,
@@ -81,13 +85,20 @@ describe('loadTrajectoriesFromDaemon', () => {
         throw new Error('not json')
       },
     } as unknown as Response)
-    await expect(loadTrajectoriesFromDaemon()).resolves.toBeNull()
-
+    await expect(loadTrajectoryLibraryFromDaemon()).resolves.toEqual({ kind: 'unavailable' })
     fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
-    await expect(loadTrajectoriesFromDaemon()).resolves.toBeNull()
+    await expect(loadTrajectoryLibraryFromDaemon()).resolves.toEqual({ kind: 'unavailable' })
+    fetchMock.mockResolvedValueOnce(
+      okJson({ ok: false, error: 'bad-request', detail: '不行' }, false, 400),
+    )
+    await expect(loadTrajectoryLibraryFromDaemon()).resolves.toEqual({
+      kind: 'error',
+      error: 'bad-request',
+      detail: '不行',
+    })
   })
 
-  it('aborts and returns null after the timeout', async () => {
+  it('aborts and returns unavailable after the timeout', async () => {
     vi.useFakeTimers()
     let signal: AbortSignal | undefined
     const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
@@ -97,84 +108,83 @@ describe('loadTrajectoriesFromDaemon', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     let settled = false
-    const pending = loadTrajectoriesFromDaemon().then((value) => {
+    const pending = loadTrajectoryLibraryFromDaemon().then((value) => {
       settled = true
       return value
     })
     await vi.advanceTimersByTimeAsync(TRAJECTORY_STORE_TIMEOUT_MS - 1)
     expect(settled).toBe(false)
-
     await vi.advanceTimersByTimeAsync(1)
-    await expect(pending).resolves.toBeNull()
+    await expect(pending).resolves.toEqual({ kind: 'unavailable' })
     expect(signal?.aborted).toBe(true)
   })
 })
 
-describe('saveTrajectoriesToDaemon', () => {
-  it('PUTs the list as JSON and returns true only when ok is true', async () => {
-    const list = [trajectory(0), trajectory(1)]
-    const fetchMock = vi.fn(async () => okJson({ ok: true }))
+describe('single-trajectory daemon requests', () => {
+  it('fetches one trajectory by encoded id and validates its samples', async () => {
+    const traj = trajectory(0)
+    const fetchMock = vi.fn(async () => okJson({ ok: true, trajectory: traj }))
     vi.stubGlobal('fetch', fetchMock)
+    await expect(fetchTrajectoryFromDaemon('a/b')).resolves.toEqual({ kind: 'ok', value: traj })
+    expect((fetchMock.mock.calls[0] as unknown as [string])[0]).toBe('/api/trajectories/a%2Fb')
 
-    await expect(saveTrajectoriesToDaemon(list)).resolves.toBe(true)
-    expect(fetchMock).toHaveBeenCalledTimes(1)
+    fetchMock.mockResolvedValueOnce(okJson({ ok: true, trajectory: { ...traj, samples: [] } }))
+    await expect(fetchTrajectoryFromDaemon('t0')).resolves.toEqual({ kind: 'unavailable' })
+    fetchMock.mockResolvedValueOnce(okJson({ ok: false, error: 'not-found' }, false, 404))
+    await expect(fetchTrajectoryFromDaemon('t0')).resolves.toEqual({
+      kind: 'error',
+      error: 'not-found',
+      detail: 'not-found',
+    })
+  })
+
+  it('PUTs a trajectory with its metadata response and maps library-full errors', async () => {
+    const traj = trajectory(0)
+    const fetchMock = vi.fn(async () => okJson({ ok: true, trajectory: meta(0) }))
+    vi.stubGlobal('fetch', fetchMock)
+    await expect(saveTrajectoryToDaemon(traj)).resolves.toEqual({ kind: 'ok', value: meta(0) })
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
-    expect(url).toBe('/api/trajectories')
+    expect(url).toBe('/api/trajectories/t0')
     expect(init.method).toBe('PUT')
-    expect(init.cache).toBe('no-store')
-    expect(init.headers).toMatchObject({ 'Content-Type': 'application/json' })
-    expect(JSON.parse(init.body as string)).toEqual({ trajectories: list })
-    expect(init.signal).toBeTruthy()
+    expect(JSON.parse(init.body as string)).toEqual({ trajectory: traj })
+
+    fetchMock.mockResolvedValueOnce(
+      okJson({ ok: false, error: 'library-full', detail: '轨迹库最多保存 1 条轨迹' }, false, 409),
+    )
+    await expect(saveTrajectoryToDaemon(traj)).resolves.toEqual({
+      kind: 'error',
+      error: 'library-full',
+      detail: '轨迹库最多保存 1 条轨迹',
+    })
   })
 
-  it('returns false on non-ok, bad body, json failure, network error or unavailable fetch', async () => {
-    vi.stubGlobal('fetch', undefined)
-    await expect(saveTrajectoriesToDaemon([trajectory(0)])).resolves.toBe(false)
-
-    const fetchMock = vi.fn()
+  it('renames with PATCH and deletes with DELETE', async () => {
+    const fetchMock = vi.fn(async () => okJson({ ok: true, trajectory: meta(0) }))
     vi.stubGlobal('fetch', fetchMock)
+    await expect(renameTrajectoryInDaemon('t0', 'New')).resolves.toEqual({
+      kind: 'ok',
+      value: meta(0),
+    })
+    const [, patchInit] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+    expect(patchInit).toMatchObject({ method: 'PATCH' })
+    expect(JSON.parse(patchInit.body as string)).toEqual({ name: 'New' })
 
-    fetchMock.mockResolvedValueOnce(okJson({ ok: true }, false, 413))
-    await expect(saveTrajectoriesToDaemon([trajectory(0)])).resolves.toBe(false)
-
-    fetchMock.mockResolvedValueOnce(okJson({ ok: false, error: 'write-failed' }))
-    await expect(saveTrajectoriesToDaemon([trajectory(0)])).resolves.toBe(false)
-
-    fetchMock.mockResolvedValueOnce(okJson(null))
-    await expect(saveTrajectoriesToDaemon([trajectory(0)])).resolves.toBe(false)
-
-    fetchMock.mockResolvedValueOnce({
-      ok: true,
-      status: 200,
-      json: async () => {
-        throw new Error('not json')
-      },
-    } as unknown as Response)
-    await expect(saveTrajectoriesToDaemon([trajectory(0)])).resolves.toBe(false)
-
-    fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
-    await expect(saveTrajectoriesToDaemon([trajectory(0)])).resolves.toBe(false)
+    fetchMock.mockResolvedValueOnce(okJson({ ok: true, deleted: true }))
+    await expect(deleteTrajectoryFromDaemon('t0')).resolves.toEqual({ kind: 'ok', value: true })
+    const [, deleteInit] = fetchMock.mock.calls[1] as unknown as [string, RequestInit]
+    expect(deleteInit).toMatchObject({ method: 'DELETE' })
   })
 
-  it('aborts and returns false after the timeout', async () => {
-    vi.useFakeTimers()
-    let signal: AbortSignal | undefined
-    const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
-      signal = init?.signal ?? undefined
-      return new Promise<Response>(() => {})
-    })
+  it('imports from a path or content', async () => {
+    const fetchMock = vi.fn(async () => okJson({ ok: true, imported: [meta(2)] }))
     vi.stubGlobal('fetch', fetchMock)
-
-    let settled = false
-    const pending = saveTrajectoriesToDaemon([trajectory(0)]).then((value) => {
-      settled = true
-      return value
+    await expect(importTrajectoriesToDaemon({ path: '/tmp/a.json' })).resolves.toEqual({
+      kind: 'ok',
+      value: [meta(2)],
     })
-    await vi.advanceTimersByTimeAsync(TRAJECTORY_STORE_TIMEOUT_MS - 1)
-    expect(settled).toBe(false)
-
-    await vi.advanceTimersByTimeAsync(1)
-    await expect(pending).resolves.toBe(false)
-    expect(signal?.aborted).toBe(true)
+    const [importUrl, importInit] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+    expect(importUrl).toBe('/api/trajectories/import')
+    expect(importInit.method).toBe('POST')
+    expect(JSON.parse(importInit.body as string)).toEqual({ path: '/tmp/a.json' })
   })
 })

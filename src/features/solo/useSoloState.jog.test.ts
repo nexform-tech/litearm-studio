@@ -515,7 +515,9 @@ describe('useSoloState cartesian jog', () => {
     mocks.armState = enabledArm({ state: 'zero_gravity' })
     const { result } = await renderSolo()
 
-    act(() => result.current.homeJoints())
+    await act(async () => {
+      await result.current.homeJoints()
+    })
     await settle()
     expect(mocks.movejSync).not.toHaveBeenCalled()
     expect(mocks.toastWarning).toHaveBeenCalledWith(
@@ -900,6 +902,68 @@ describe('useSoloState joint dispatch', () => {
     consoleError.mockRestore()
   })
 
+  it.each(['save', 'restore', 'speed', 'zero gravity', 'broadcast', 'disabled', 'fault'])(
+    'cancels a ready-pose refresh on %s (#363)',
+    async (change) => {
+      const { result, rerender } = await renderSolo()
+      if (change === 'restore') act(() => { expect(result.current.saveReadyPose()).toBeNull() })
+      const refresh = deferred<unknown>()
+      mocks.getJointParams.mockReturnValueOnce(refresh.promise)
+      act(() => { void result.current.homeJoints() })
+      expect(mocks.getJointParams).toHaveBeenCalledTimes(2)
+
+      if (change === 'save') act(() => { expect(result.current.saveReadyPose()).toBeNull() })
+      if (change === 'restore') act(() => { expect(result.current.restoreDefaultReadyPose()).toBeNull() })
+      if (change === 'speed') act(() => result.current.setSpeed(10))
+      if (change === 'zero gravity') act(() => result.current.toggleZeroGravity())
+      if (change === 'broadcast') mocks.armState = enabledArm({ state: 'zero_gravity' })
+      if (change === 'disabled') mocks.armState = enabledArm({ enabled: false })
+      if (change === 'fault') mocks.armState = enabledArm({ errs: [1, 1, 1, 1, 1, 1, 8] })
+      rerender()
+      refresh.resolve(LIMITS)
+      await settle()
+      expect(mocks.movejSync).not.toHaveBeenCalled()
+
+      if (change === 'speed') {
+        await act(async () => { await result.current.homeJoints() })
+        expect(mocks.movejSync.mock.calls[0][1]).toBe(0.1)
+      }
+    },
+  )
+
+  it.each(['success', 'failure', 'new drag'])(
+    'drops only the old queued slider target while refreshing ready pose (%s)',
+    async (outcome) => {
+      const { result } = await renderSolo()
+      const first = deferred<unknown>()
+      const refresh = deferred<unknown>()
+      mocks.movej.mockReturnValueOnce(first.promise)
+      mocks.getJointParams.mockReturnValueOnce(refresh.promise)
+      act(() => result.current.dispatchJoint(0, 60))
+      act(() => result.current.dispatchJoint(6, 70))
+      act(() => { void result.current.homeJoints() })
+
+      // 读取失败时，第一条仍在途，已撤销的 J7 目标不能继续显示。
+      if (outcome === 'failure') {
+        refresh.reject(new Error('readback timeout'))
+        await settle()
+        expect(result.current.motionActive).toBe(true)
+        expectJointPct(result, [60, 50, 50, 50, 50, 50, 50])
+      }
+      if (outcome === 'new drag') act(() => result.current.dispatchJoint(4, 80))
+      first.resolve(null)
+      await settle()
+      expect(mocks.movej).toHaveBeenCalledTimes(outcome === 'new drag' ? 2 : 1)
+      if (outcome === 'new drag') expect(mocks.movej.mock.calls[1][0][4]).toBeCloseTo(0.6)
+      expect(result.current.motionActive).toBe(false)
+      expect(mocks.movejSync).not.toHaveBeenCalled()
+
+      if (outcome !== 'failure') refresh.resolve(LIMITS)
+      await settle()
+      expect(mocks.movejSync).toHaveBeenCalledTimes(outcome === 'success' ? 1 : 0)
+    },
+  )
+
   it('drops a queued slider target when Ready Pose is sent explicitly', async () => {
     const { result } = await renderSolo()
     const first = deferred<unknown>()
@@ -914,7 +978,9 @@ describe('useSoloState joint dispatch', () => {
 
     // 排队期间点 Ready Pose：显式命令是最新目标，排队的滑条目标必须作废，
     // 否则第一条落地后泵会把它发出去，覆盖掉 Ready Pose（PR #283 review）。
-    act(() => result.current.homeJoints())
+    await act(async () => {
+      await result.current.homeJoints()
+    })
     expect(mocks.movejSync).toHaveBeenCalledTimes(1)
     expect(mocks.movejSync.mock.calls[0][0]).toEqual([0, 0.5, 0, -1, 0, 0.6, 0])
     expectJointPct(result, [50, 75, 50, 0, 50, 80, 50])
@@ -998,7 +1064,9 @@ describe('useSoloState joint dispatch', () => {
     const move = deferred<unknown>()
     mocks.movejSync.mockReset().mockReturnValue(move.promise)
 
-    act(() => result.current.homeJoints())
+    await act(async () => {
+      await result.current.homeJoints()
+    })
 
     const [target] = mocks.movejSync.mock.calls[0]
     expect(target).toEqual([0, 0.5, 0, -1, 0, 0.6, 0])
@@ -1086,7 +1154,9 @@ describe('useSoloState joint dispatch', () => {
     mocks.movejSync.mockReturnValueOnce(move.promise)
     expect(result.current.motionActive).toBe(false)
 
-    act(() => result.current.homeJoints())
+    await act(async () => {
+      await result.current.homeJoints()
+    })
     // 广播还是 ready、client motionBusy 也未置位：在途关节目标本身就算有运动。
     expect(result.current.motionActive).toBe(true)
 

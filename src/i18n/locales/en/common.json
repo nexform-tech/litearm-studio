@@ -37,11 +37,13 @@
     "conflictTitle": "Device in use",
     "abnormalTitle": "Device needs attention",
     "needsTakeover": "Taking over first stops and releases the current owner safely.",
+    "heldElsewhere": "Disconnect it in the other window or use another device.",
     "holders": {
       "manual": "Manual control",
       "vr": "VR teleoperation",
       "teleop": "Isomorphic teleoperation",
-      "upgrade": "Firmware upgrade"
+      "upgrade": "Firmware upgrade",
+      "external": "Another LiteArm Studio instance"
     },
     "abnormalReasons": {
       "crash": "the previous owner exited unexpectedly",

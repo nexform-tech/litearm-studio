@@ -387,4 +387,19 @@ describe('TopBar device ownership (issue #334)', () => {
     fireEvent.click(screen.getByTestId('alert-action-takeover'))
     expect(mocks.connect).toHaveBeenCalledWith(undefined, { takeover: true })
   })
+
+  it('explains an external-instance conflict without offering takeover', () => {
+    mocks.armConflict.current = null
+    mocks.connectError.current = '设备正由另一个 LiteArm Studio 实例占用'
+    mocks.connectConflict.current = {
+      device: { id: 'arm:3244386E3233', kind: 'arm', label: '3244386E3233' },
+      holder: { owner: 'external', label: '另一个实例', abnormal: null },
+    }
+    render(<TopBar />)
+    fireEvent.click(screen.getByTestId('topbar-alert'))
+    expect(screen.getByTestId('alert-popover').textContent).toContain(
+      i18n.t('common:ownership.holders.external'),
+    )
+    expect(screen.queryByTestId('alert-action-takeover')).toBeNull()
+  })
 })

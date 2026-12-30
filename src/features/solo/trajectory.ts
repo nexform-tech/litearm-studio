@@ -4,15 +4,16 @@
  * 录制时每个状态帧都按实际经过时间打时间戳（秒，首点 0、严格递增），并连同关节角 `q`
  * 与角速度 `dq` 一起保存；不再按索引抽稀成固定点数（那会丢掉时序与速度信息，回放节奏
  * 失真）。回放由 daemon 按这些时间戳插值、以 `joint_follow` 流式下发。
- * 轨迹库最多 10 条，由本地 daemon 持久化到 `trajectories.json`（与页面端口/origin 无关），
- * 浏览器 localStorage 只作后备与缓存；v2 模型与旧 v1（只有 `points`）不兼容，旧键丢弃。
+ * 轨迹库由本地 daemon 持久化到数据目录（与页面端口/origin 无关）：列表只取元数据，
+ * 采样点按条读取/保存；条数固定上限由 daemon 校验（500 条）。浏览器 localStorage
+ * 只作后备与缓存；v2 模型与旧 v1（只有 `points`）不兼容，旧键丢弃。
  */
 
-import { DAEMON_STORE_TIMEOUT_MS, daemonStoreRequest } from '@/lib/daemonStore'
 import { JOINT_LIMITS, type JointLimits } from './soloUtils'
 
 export const TRAJECTORY_STORAGE_KEY = 'litearm_trajectories_v2'
-export const MAX_TRAJECTORIES = 10
+/** 轨迹库条数固定上限，与 daemon `trajectory_store.MAX_TRAJECTORIES` 同口径。 */
+export const MAX_TRAJECTORIES = 500
 export const MIN_TRAJECTORY_SAMPLES = 2
 export const MAX_TRAJECTORY_SAMPLES = 60_000
 /** 编辑器每页展示的采样点数：100Hz 录制动辄上万点，只渲染当前页并配合跳转定位。 */
@@ -25,7 +26,10 @@ export const TRAJECTORY_EDITOR_PAGE_SIZE = 10
 export const REPLAY_SPEED_OPTIONS = [0.25, 0.5, 0.75, 1] as const
 export const DEFAULT_REPLAY_SPEED = 1
 /** daemon 轨迹接口的兜底超时（毫秒）：纯浏览器/dev 环境下没有该接口，不能让界面一直等。 */
-export const TRAJECTORY_STORE_TIMEOUT_MS = DAEMON_STORE_TIMEOUT_MS
+export const TRAJECTORY_STORE_TIMEOUT_MS = 10_000
+/** 导入文件可能包含整库，给更长的等待时间。 */
+export const TRAJECTORY_IMPORT_TIMEOUT_MS = 60_000
+export const TRAJECTORY_EXPORT_FORMAT = 'litearm-studio.trajectories'
 
 export type TrajectorySample = {
   /** 相对录制起点的秒数：首点 0，之后严格递增；裁剪首部后首点可大于 0。 */
@@ -42,6 +46,21 @@ export type Trajectory = {
   createdAt: number
 }
 
+/** 轨迹库列表项：只含元数据，采样点按需从 daemon 读取。 */
+export type TrajectoryMeta = {
+  id: string
+  name: string
+  createdAt: number
+  sampleCount: number
+  durationMs: number
+}
+
+/** 本地 daemon 请求的结局；`unavailable` 表示没有 daemon（纯浏览器/dev），可回退 localStorage。 */
+export type DaemonOutcome<T> =
+  | { kind: 'ok'; value: T }
+  | { kind: 'unavailable' }
+  | { kind: 'error'; error: string; detail: string }
+
 /** 轨迹的总时长（毫秒）：按首尾采样时间戳之差计算（不是按样本数均分）。 */
 export function trajectoryDurationMs(
   input: TrajectorySample[] | Trajectory | null | undefined,
@@ -54,6 +73,16 @@ export function trajectoryDurationMs(
   return Math.max(0, Math.round((last.t - first.t) * 1000))
 }
 
+export function trajectoryToMeta(trajectory: Trajectory): TrajectoryMeta {
+  return {
+    id: trajectory.id,
+    name: trajectory.name,
+    createdAt: trajectory.createdAt,
+    sampleCount: trajectory.samples.length,
+    durationMs: trajectoryDurationMs(trajectory.samples),
+  }
+}
+
 /** 按回放倍率估算实际耗时（毫秒）。 */
 export function estimatedReplayDurationMs(recordedMs: number, speed: number): number {
   if (!Number.isFinite(recordedMs) || recordedMs <= 0) return 0
@@ -63,6 +92,34 @@ export function estimatedReplayDurationMs(recordedMs: number, speed: number): nu
 
 function isFiniteNumber(v: unknown): v is number {
   return typeof v === 'number' && Number.isFinite(v)
+}
+
+function isTrajectoryMeta(value: unknown): value is TrajectoryMeta {
+  if (!value || typeof value !== 'object') return false
+  const m = value as Record<string, unknown>
+  return (
+    typeof m.id === 'string' &&
+    m.id.trim().length > 0 &&
+    typeof m.name === 'string' &&
+    isFiniteNumber(m.createdAt) &&
+    typeof m.sampleCount === 'number' &&
+    Number.isInteger(m.sampleCount) &&
+    m.sampleCount >= MIN_TRAJECTORY_SAMPLES &&
+    m.sampleCount <= MAX_TRAJECTORY_SAMPLES &&
+    isFiniteNumber(m.durationMs) &&
+    m.durationMs >= 0
+  )
+}
+
+export function normalizeTrajectoryMetaList(value: unknown): TrajectoryMeta[] {
+  if (!Array.isArray(value)) return []
+  return value.filter(isTrajectoryMeta).map((m) => ({
+    id: m.id,
+    name: m.name,
+    createdAt: m.createdAt,
+    sampleCount: m.sampleCount,
+    durationMs: m.durationMs,
+  }))
 }
 
 function isTrajectory(value: unknown): value is Trajectory {
@@ -94,10 +151,13 @@ function isTrajectory(value: unknown): value is Trajectory {
   return true
 }
 
-/** 校验并过滤任意来源（localStorage / daemon 应答）的轨迹列表，最多 10 条。 */
-export function normalizeTrajectoryList(value: unknown): Trajectory[] {
+/** 校验并过滤任意来源（localStorage / daemon 应答）的轨迹列表，按上限截断。 */
+export function normalizeTrajectoryList(
+  value: unknown,
+  max: number = MAX_TRAJECTORIES,
+): Trajectory[] {
   if (!Array.isArray(value)) return []
-  return value.filter(isTrajectory).slice(0, MAX_TRAJECTORIES)
+  return value.filter(isTrajectory).slice(0, Math.max(0, max))
 }
 
 export function loadTrajectories(storage: Storage | undefined = globalThis.localStorage): Trajectory[] {
@@ -117,10 +177,7 @@ export function saveTrajectories(
 ): boolean {
   if (!storage) return false
   try {
-    storage.setItem(
-      TRAJECTORY_STORAGE_KEY,
-      JSON.stringify(trajectories.slice(0, MAX_TRAJECTORIES)),
-    )
+    storage.setItem(TRAJECTORY_STORAGE_KEY, JSON.stringify(trajectories))
     return true
   } catch {
     // Quota or a private-mode storage that throws: the UI keeps the in-memory list.
@@ -128,54 +185,203 @@ export function saveTrajectories(
   }
 }
 
-const TRAJECTORY_STORE_URL = '/api/trajectories'
+const TRAJECTORY_LIBRARY_URL = '/api/trajectories'
 
-/**
- * 从本地 daemon 读取轨迹库（`GET /api/trajectories`）。
- *
- * 返回校验过滤后的列表（最多 10 条）；纯浏览器 dev 环境、daemon 不可用、非 2xx、
- * 应答形状不对或超时时返回 `null`，调用方据此保留 localStorage 里的缓存。
- */
-export function loadTrajectoriesFromDaemon(): Promise<Trajectory[] | null> {
-  return daemonStoreRequest(TRAJECTORY_STORE_URL, { method: 'GET' }, null, (body) => {
-    if (!body || typeof body !== 'object') return null
-    const r = body as Record<string, unknown>
-    if (r.ok !== true || !Array.isArray(r.trajectories)) return null
-    return normalizeTrajectoryList(r.trajectories)
+function trajectoryUrl(id: string): string {
+  return `${TRAJECTORY_LIBRARY_URL}/${encodeURIComponent(id)}`
+}
+
+async function daemonJsonRequest<T>(
+  url: string,
+  init: RequestInit,
+  parse: (body: Record<string, unknown>) => T | null,
+  timeoutMs: number | null = TRAJECTORY_STORE_TIMEOUT_MS,
+): Promise<DaemonOutcome<T>> {
+  const doFetch = typeof fetch === 'function' ? fetch : null
+  if (!doFetch) return { kind: 'unavailable' }
+  const controller = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout =
+    timeoutMs === null
+      ? null
+      : new Promise<DaemonOutcome<T>>((resolve) => {
+          timer = setTimeout(() => {
+            controller.abort()
+            resolve({ kind: 'unavailable' })
+          }, timeoutMs)
+        })
+  const request = (async (): Promise<DaemonOutcome<T>> => {
+    try {
+      const res = await doFetch(url, {
+        ...init,
+        cache: 'no-store',
+        signal: controller.signal,
+      })
+      const body = (await res.json().catch(() => null)) as Record<string, unknown> | null
+      if (!body || typeof body !== 'object') return { kind: 'unavailable' }
+      if (body.ok === true) {
+        const value = parse(body)
+        return value === null ? { kind: 'unavailable' } : { kind: 'ok', value }
+      }
+      if (body.ok === false) {
+        const error = typeof body.error === 'string' ? body.error : 'failed'
+        const detail =
+          typeof body.detail === 'string' && body.detail
+            ? body.detail
+            : typeof body.error === 'string'
+              ? body.error
+              : ''
+        return { kind: 'error', error, detail }
+      }
+      return { kind: 'unavailable' }
+    } catch {
+      return { kind: 'unavailable' }
+    }
+  })()
+  try {
+    return timeout === null ? await request : await Promise.race([request, timeout])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
+/** 从本地 daemon 读取轨迹库元数据与当前条数上限（`GET /api/trajectories`）。 */
+export function loadTrajectoryLibraryFromDaemon(): Promise<
+  DaemonOutcome<{ trajectories: TrajectoryMeta[]; maxTrajectories: number }>
+> {
+  return daemonJsonRequest(TRAJECTORY_LIBRARY_URL, { method: 'GET' }, (body) => {
+    if (!Array.isArray(body.trajectories)) return null
+    if (
+      typeof body.maxTrajectories !== 'number' ||
+      !Number.isInteger(body.maxTrajectories) ||
+      body.maxTrajectories < 1
+    ) {
+      return null
+    }
+    return {
+      trajectories: normalizeTrajectoryMetaList(body.trajectories),
+      maxTrajectories: body.maxTrajectories,
+    }
   })
 }
 
-/**
- * 把轨迹库写入本地 daemon（`PUT /api/trajectories`）。
- * 仅当 HTTP 成功且应答 `ok === true` 时返回 true；任何错误都返回 false，由调用方回退到 localStorage。
- */
-export function saveTrajectoriesToDaemon(trajectories: Trajectory[]): Promise<boolean> {
-  return daemonStoreRequest(
-    TRAJECTORY_STORE_URL,
+/** 按 id 读取单条完整轨迹（含采样点）。 */
+export function fetchTrajectoryFromDaemon(id: string): Promise<DaemonOutcome<Trajectory>> {
+  return daemonJsonRequest(trajectoryUrl(id), { method: 'GET' }, (body) => {
+    return isTrajectory(body.trajectory) ? body.trajectory : null
+  })
+}
+
+/** 新增或替换一条轨迹（`PUT /api/trajectories/{id}`）。 */
+export function saveTrajectoryToDaemon(
+  trajectory: Trajectory,
+): Promise<DaemonOutcome<TrajectoryMeta>> {
+  return daemonJsonRequest(
+    trajectoryUrl(trajectory.id),
     {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ trajectories }),
+      body: JSON.stringify({ trajectory }),
     },
-    false,
-    (body) =>
-      !!body && typeof body === 'object' && (body as Record<string, unknown>).ok === true,
+    (body) => (isTrajectoryMeta(body.trajectory) ? body.trajectory : null),
   )
 }
 
-export function canAddTrajectory(list: Trajectory[]): boolean {
-  return list.length < MAX_TRAJECTORIES
+export function renameTrajectoryInDaemon(
+  id: string,
+  name: string,
+): Promise<DaemonOutcome<TrajectoryMeta>> {
+  return daemonJsonRequest(
+    trajectoryUrl(id),
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    },
+    (body) => (isTrajectoryMeta(body.trajectory) ? body.trajectory : null),
+  )
 }
 
-export function addTrajectory(list: Trajectory[], trajectory: Trajectory): Trajectory[] {
+export function deleteTrajectoryFromDaemon(id: string): Promise<DaemonOutcome<boolean>> {
+  return daemonJsonRequest(trajectoryUrl(id), { method: 'DELETE' }, (body) => {
+    return typeof body.deleted === 'boolean' ? body.deleted : null
+  })
+}
+
+export type TrajectoryExportResult =
+  | { saved: true; path: string; exported: number }
+  | { saved: false; reason: 'no-window' | 'cancelled' }
+
+/** 让 daemon 逐条读盘并直接写文件（原生保存对话框）；大库导出不经过页面内存。 */
+export function exportTrajectoriesOnDaemon(
+  ids: string[],
+): Promise<DaemonOutcome<TrajectoryExportResult>> {
+  return daemonJsonRequest(
+    `${TRAJECTORY_LIBRARY_URL}/export`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids }),
+    },
+    (body) => {
+      if (body.saved === true && typeof body.path === 'string') {
+        return {
+          saved: true,
+          path: body.path,
+          exported: typeof body.exported === 'number' ? body.exported : ids.length,
+        }
+      }
+      if (
+        body.saved === false &&
+        (body.reason === 'no-window' || body.reason === 'cancelled')
+      ) {
+        return { saved: false, reason: body.reason }
+      }
+      return null
+    },
+    null,
+  )
+}
+
+export function importTrajectoriesToDaemon(
+  source: { path: string } | { content: string },
+): Promise<DaemonOutcome<TrajectoryMeta[]>> {
+  return daemonJsonRequest(
+    `${TRAJECTORY_LIBRARY_URL}/import`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(source),
+    },
+    (body) => {
+      if (!Array.isArray(body.imported)) return null
+      const metas = normalizeTrajectoryMetaList(body.imported)
+      return metas.length === body.imported.length ? metas : null
+    },
+    TRAJECTORY_IMPORT_TIMEOUT_MS,
+  )
+}
+
+export function canAddTrajectory(
+  list: readonly unknown[],
+  max: number = MAX_TRAJECTORIES,
+): boolean {
+  return list.length < max
+}
+
+export function addTrajectory<T>(list: T[], trajectory: T): T[] {
   return [trajectory, ...list]
 }
 
-export function removeTrajectory(list: Trajectory[], id: string): Trajectory[] {
+export function removeTrajectory<T extends { id: string }>(list: T[], id: string): T[] {
   return list.filter((t) => t.id !== id)
 }
 
-export function renameTrajectory(list: Trajectory[], id: string, name: string): Trajectory[] {
+export function renameTrajectory<T extends { id: string; name: string }>(
+  list: T[],
+  id: string,
+  name: string,
+): T[] {
   const trimmed = name.trim()
   if (!trimmed) return list
   return list.map((t) => (t.id === id ? { ...t, name: trimmed } : t))
@@ -372,11 +578,11 @@ export function trimTrajectorySamples(
  * 用编辑后的采样点替换库中对应轨迹，保持 `id` / `name` / `createdAt` 不变；
  * 找不到该 id 时原样返回列表。
  */
-export function updateTrajectorySamples(
-  list: Trajectory[],
+export function updateTrajectorySamples<T extends { id: string; samples: TrajectorySample[] }>(
+  list: T[],
   id: string,
   samples: TrajectorySample[],
-): Trajectory[] {
+): T[] {
   let changed = false
   const next = list.map((trajectory) => {
     if (trajectory.id !== id) return trajectory
@@ -406,4 +612,70 @@ export function formatTimestamp(ms: number): string {
   if (Number.isNaN(date.getTime())) return '—'
   const pad = (n: number) => String(n).padStart(2, '0')
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+/** 导出文件名的基础部分：去掉路径分隔符/控制字符等文件系统不接受的字符。 */
+export function trajectoryExportBaseName(name: string): string {
+  const cleaned = Array.from(name.trim())
+    .map((ch) =>
+      '\\/:*?"<>|'.includes(ch) || ch.charCodeAt(0) < 0x20 ? '_' : ch,
+    )
+    .join('')
+    .slice(0, 80)
+    .trim()
+  return cleaned || 'trajectory'
+}
+
+export function buildTrajectoryExportJson(
+  trajectories: readonly Trajectory[],
+  exportedAt: Date = new Date(),
+): string {
+  return JSON.stringify({
+    format: TRAJECTORY_EXPORT_FORMAT,
+    version: 1,
+    exportedAt: exportedAt.toISOString(),
+    trajectories: trajectories.map((trajectory) => ({
+      id: trajectory.id,
+      name: trajectory.name,
+      createdAt: trajectory.createdAt,
+      samples: trajectory.samples.map((s) => ({ t: s.t, q: [...s.q], dq: [...s.dq] })),
+    })),
+  })
+}
+
+/**
+ * 解析导入的轨迹 JSON（导出包装对象或旧版 trajectories.json 数组）。
+ * 形状不对时返回 `null`。
+ */
+export function parseTrajectoryImport(text: string): Trajectory[] | null {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    return null
+  }
+  const items = Array.isArray(parsed)
+    ? parsed
+    : parsed && typeof parsed === 'object' &&
+        Array.isArray((parsed as Record<string, unknown>).trajectories)
+      ? ((parsed as Record<string, unknown>).trajectories as unknown[])
+      : null
+  if (!items || items.length === 0) return null
+  const result: Trajectory[] = []
+  for (const raw of items) {
+    if (!raw || typeof raw !== 'object') return null
+    const r = raw as Record<string, unknown>
+    const id = typeof r.id === 'string' && r.id.trim() ? r.id : newTrajectoryId()
+    const name = typeof r.name === 'string' ? r.name : ''
+    const createdAt = isFiniteNumber(r.createdAt) ? r.createdAt : Date.now()
+    const candidate = { id, name, createdAt, samples: r.samples } as unknown as Trajectory
+    if (!isTrajectory(candidate)) return null
+    result.push({
+      id,
+      name,
+      createdAt,
+      samples: cloneTrajectorySamples(candidate.samples),
+    })
+  }
+  return result
 }

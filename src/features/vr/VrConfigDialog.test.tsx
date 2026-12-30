@@ -248,6 +248,24 @@ describe('VR 链路配置 · 遥操参数编辑器 (#345)', () => {
     expect(screen.queryByText('跟随链路')).toBeNull()
   })
 
+  it('renders dual-arm settings coming from the bridge schema without code changes', async () => {
+    mocks.loadConfig.mockResolvedValue({
+      config_file: null,
+      overrides_file: null,
+      pending_restart: [],
+      entries: [
+        entry('follow.right_serial', { value: '/dev/ttyACM1' }),
+        entry('follow.right_can', { value: 'can1' }),
+      ],
+    })
+    renderDialog()
+
+    expect(await screen.findByTestId('config-row-follow.right_serial')).toBeTruthy()
+    expect(screen.getByTestId('config-row-follow.right_can')).toBeTruthy()
+    expect(screen.getByText('右臂串口')).toBeTruthy()
+    expect(screen.getByText('右臂 CAN 口')).toBeTruthy()
+  })
+
   it('keeps working with an older bridge that does not expose the teleop settings', async () => {
     mocks.loadConfig.mockResolvedValue({
       config_file: null,

@@ -33,7 +33,7 @@ from typing import Any, Dict
 
 import pytest
 
-from litearm_studio_daemon import obs, ports
+from litearm_studio_daemon import obs, paths, ports
 from litearm_studio_daemon.gripper import calibration, constants
 
 #: A valid measured calibration for the reference 85 mm unit, normal mount.
@@ -94,3 +94,11 @@ def private_arm_port_record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     path = tmp_path / "arm.json"
     monkeypatch.setenv(ports.CONFIG_ENV, str(path))
     return path
+
+
+@pytest.fixture(autouse=True)
+def private_state_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A private state dir so cross-process device locks stay inside each test."""
+    state = tmp_path / "state"
+    monkeypatch.setenv(paths.STATE_DIR_ENV, str(state))
+    return state
