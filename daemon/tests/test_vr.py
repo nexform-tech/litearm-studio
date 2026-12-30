@@ -15,7 +15,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Optional
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -957,22 +957,32 @@ def test_vr_start_waits_for_release_port_to_finish() -> None:
         session.close()
 
 
-def test_expired_vr_start_never_claims_or_dispatches(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("takeover", [False, True])
+def test_expired_vr_start_never_claims_or_dispatches(
+        monkeypatch: pytest.MonkeyPatch, takeover: bool) -> None:
     vr = StubVr()
     app, session = make_app(vr)
     daemon = app.state.daemon
-    daemon._vr_discovered_arms = [ownership.arm_device("QUEUE-TEST")]
+    device = ownership.arm_device("QUEUE-TEST")
+    daemon._vr_discovered_arms = [device]
+    manual = None
+    if takeover:
+        manual = daemon.ownership.claim(ownership.MANUAL, ownership.EXCLUSIVE, [device])
+    release = Mock()
+    monkeypatch.setattr(daemon.manual_owner, "release", release)
     monkeypatch.setattr(server, "VR_ACTION_TIMEOUT_S", 0.05)
     reply = AsyncMock()
     monkeypatch.setattr(daemon, "_send_direct", reply)
 
     async def run() -> None:
-        with daemon._vr_handoff_lock:
-            await daemon._run_vr_command(None, None, 1, "vr.teleop_start", {})
+        with daemon.ownership._claims_lock if takeover else daemon._vr_handoff_lock:
+            await daemon._run_vr_command(None, None, 1, "vr.teleop_start", {"takeover": takeover})
             assert reply.await_args.args[2]["err"]["kind"] == "CommandTimeoutError"
 
     try:
         asyncio.run(run())  # Wait for the queued worker after unlocking.
+        release.assert_not_called()
+        assert daemon.ownership.lease_for(device.id) is manual
         assert vr.calls == []
         assert daemon._vr_lease is None
     finally:

@@ -769,7 +769,9 @@ class Daemon:
                         devices.append(dev)
         return devices
 
-    def _vr_claim_devices(self, *, takeover: bool) -> Optional[ownership.Lease]:
+    def _vr_claim_devices(
+            self, *, takeover: bool,
+            check_deadline: Optional[Callable[[], None]] = None) -> Optional[ownership.Lease]:
         """为 VR 申请设备租约 (fake 会话用 `arm:fake` 走同一套所有权)。"""
         if self.vr is None:
             return None
@@ -783,7 +785,8 @@ class Daemon:
             return None
         with self._vr_claim_lock:
             lease = self.ownership.claim(
-                ownership.VR, ownership.EXCLUSIVE, devices, takeover=takeover)
+                ownership.VR, ownership.EXCLUSIVE, devices, takeover=takeover,
+                check_deadline=check_deadline)
             old, self._vr_lease = self._vr_lease, lease
             if old is not None and old.id != lease.id:
                 self.ownership.release(old)
@@ -922,7 +925,7 @@ class Daemon:
                 previous_reserved = self._vr_reserved
                 previous_released = self._vr_released
             check_deadline()
-            claimed = self._vr_claim_devices(takeover=takeover)
+            claimed = self._vr_claim_devices(takeover=takeover, check_deadline=check_deadline)
             handover = ({"released": True, "takeover": takeover,
                          "devices": list(claimed.devices)}
                         if claimed is not None else {})
