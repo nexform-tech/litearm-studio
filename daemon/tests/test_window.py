@@ -27,7 +27,7 @@ from typing import Any
 
 import pytest
 
-from litearm_studio_daemon import updates, window
+from litearm_studio_daemon import __version__, updates, window
 from litearm_studio_daemon.obs import schema
 from litearm_studio_daemon.server import create_app, serve
 from litearm_studio_daemon.session import Session
@@ -281,7 +281,7 @@ def test_run_window_points_at_the_daemon_and_hands_back_a_handle(monkeypatch,
     handles: list = []
     window.run_window("http://127.0.0.1:8765/", on_ready=handles.append)
 
-    assert fake.created["title"] == window.APP_NAME
+    assert fake.created["title"] == f"{window.APP_NAME} {__version__}"
     assert fake.created["url"] == "http://127.0.0.1:8765/"
     assert tuple(fake.created["min_size"]) == window.WINDOW_MIN_SIZE
     # ⚠ `icon` 是 start() 的参数而不是 create_window() 的。

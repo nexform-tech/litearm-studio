@@ -24,6 +24,7 @@ from typing import Any, List, Optional, Tuple
 import pytest
 
 from litearm_studio_daemon import fatal, obs, window
+from litearm_studio_daemon.obs import handlers
 from litearm_studio_daemon.server import pick_free_http_port
 
 
@@ -382,7 +383,7 @@ def test_the_daemon_serves_when_there_are_no_streams_at_all(tmp_path: Path) -> N
             if proc.poll() is not None:
                 break
             time.sleep(0.05)
-        log = tmp_path / "daemon.jsonl"
+        log = tmp_path / handlers.log_file_name(proc.pid)
         pytest.fail("没有流时守护进程起不来 (退出码 %r):\n%s"
                     % (proc.returncode, log.read_text(encoding="utf-8")[-2000:]
                        if log.is_file() else "(没有日志文件)"))

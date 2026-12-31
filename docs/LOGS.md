@@ -61,18 +61,23 @@ translation improves.
 
 ## 2. Where the records live
 
-The daemon owns the history. It writes to a rotating JSONL file in the
-platform's state directory:
+The daemon owns the history. Each running instance writes to its own rotating
+JSONL file, named by PID, in the platform's state directory:
 
 | Platform | File |
 | --- | --- |
-| Linux | `$XDG_STATE_HOME/litearm-studio/daemon.jsonl` (default `~/.local/state/litearm-studio/`) |
-| macOS | `~/Library/Logs/litearm-studio/daemon.jsonl` |
-| Windows | `%LOCALAPPDATA%\litearm-studio\Logs\daemon.jsonl` |
+| Linux | `$XDG_STATE_HOME/litearm-studio/daemon-<pid>.jsonl` (default `~/.local/state/litearm-studio/`) |
+| macOS | `~/Library/Logs/litearm-studio/daemon-<pid>.jsonl` |
+| Windows | `%LOCALAPPDATA%\litearm-studio\Logs\daemon-<pid>.jsonl` |
 
-`--log-dir DIR` or `LITEARM_STUDIO_LOG_DIR` overrides it. Rotation is by size
-(`--log-max-bytes`, default 5 MB; `--log-backups`, default 5), so the total stays
-bounded at roughly 25 MB.
+`<pid>` is the daemon process ID, also present in each record's `pid` field.
+`--log-dir DIR` or `LITEARM_STUDIO_LOG_DIR` overrides the directory. Per-instance
+files keep Studio instances sharing a directory from interleaving records or
+rotating each other's file; the log page reads only the current process's files.
+Rotation is by size (`--log-max-bytes`, default 5 MB; `--log-backups`, default 5),
+so one instance stays bounded at roughly 25 MB. At startup, files from exited
+instances are pruned leaving the most recent one; files of live instances are
+never touched.
 
 The page keeps its own copy in IndexedDB as a cache — for the first paint and for
 offline reading. **That cache is not the history.** It is scoped to the page's
@@ -109,16 +114,16 @@ want.
 
 ```bash
 # what just happened
-tail -n 20 ~/.local/state/litearm-studio/daemon.jsonl | jq -c '{ts,severity,event,body}'
+tail -n 20 ~/.local/state/litearm-studio/daemon-<pid>.jsonl | jq -c '{ts,severity,event,body}'
 
 # every failed command, with its method and error class
 jq -c 'select(.event=="arm.command.failed")
        | {ts, method:.fields.method, error:.fields.exception.type}' \
-  ~/.local/state/litearm-studio/daemon.jsonl
+  ~/.local/state/litearm-studio/daemon-<pid>.jsonl
 
 # one browser session, start to finish (the page's trace id is in every record)
 jq -c 'select(.trace_id=="b7c1f0e2a4d94e51b7c1f0e2a4d94e51") | {ts,event,body}' \
-  ~/.local/state/litearm-studio/daemon.jsonl
+  ~/.local/state/litearm-studio/daemon-<pid>.jsonl
 
 # feed a collector
 litearm-studio-daemon --log-stdout | fluent-bit -i stdin -p parser=json
@@ -139,8 +144,8 @@ pass it as `before=` to get the records before that page. `cursor: null` means
 you have reached the oldest record.
 
 ⚠ The cursor is the record's `(ts_ns, _seq)`, not a file position. A record can
-move from `daemon.jsonl` to `daemon.jsonl.1` between two requests, and a position
-would then point at different bytes.
+move from `daemon-<pid>.jsonl` to `daemon-<pid>.jsonl.1` between two requests, and a
+position would then point at different bytes.
 
 ## 4. What is never in the file
 

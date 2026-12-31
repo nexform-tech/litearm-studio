@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import threading
 from pathlib import Path
 
@@ -36,7 +37,7 @@ def log_dir(tmp_path: Path) -> Path:
 
 def read_lines(directory: Path) -> list[dict]:
     obs.flush()
-    path = directory / handlers.LOG_FILE_NAME
+    path = directory / handlers.log_file_name()
     text = path.read_text(encoding="utf-8")
     return [json.loads(line) for line in text.splitlines() if line.strip()]
 
@@ -341,10 +342,49 @@ def test_rotation_keeps_the_file_bounded(tmp_path: Path) -> None:
     finally:
         obs.shutdown()
     files = sorted(path.name for path in tmp_path.iterdir())
-    assert handlers.LOG_FILE_NAME in files
+    assert handlers.log_file_name() in files
     assert len(files) <= 3, files
     for name in files:
         assert (tmp_path / name).stat().st_size <= 4096 + 1024
+
+
+def test_log_file_name_carries_the_pid() -> None:
+    assert handlers.log_file_name(41233) == "daemon-41233.jsonl"
+    assert handlers.log_file_name() == f"daemon-{os.getpid()}.jsonl"
+
+
+def test_rotation_and_pruning_leave_other_instances_alone(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another instance's files survive both pruning and this instance's rotation."""
+    live = tmp_path / handlers.log_file_name(333)
+    live.write_text("live\n", encoding="utf-8")
+    old = tmp_path / handlers.log_file_name(111)
+    old.write_text("old\n", encoding="utf-8")
+    recent = tmp_path / handlers.log_file_name(222)
+    recent.write_text("recent\n", encoding="utf-8")
+    os.utime(old, (1000, 1000))
+    os.utime(recent, (2000, 2000))
+    own = tmp_path / handlers.log_file_name()
+    own.write_text("stale from a reused pid\n", encoding="utf-8")
+    monkeypatch.setattr(handlers, "_pid_alive", lambda pid: pid == 333)
+
+    obs.configure(log_dir=tmp_path, version="t", level="INFO",
+                  max_bytes=1024, backups=2)
+    try:
+        for n in range(100):
+            obs.emit(obs.GRIPPER_LOG, body="x" * 80, level="INFO")
+        obs.flush()
+    finally:
+        obs.shutdown()
+
+    assert not old.exists()
+    assert recent.read_text(encoding="utf-8") == "recent\n"
+    assert live.read_text(encoding="utf-8") == "live\n"
+    assert own.read_text(encoding="utf-8") != "stale from a reused pid\n"
+    names = [path.name for path in tmp_path.iterdir()]
+    assert any(name.startswith(own.name + ".") for name in names)
+    assert all(name == own.name or name.startswith(own.name + ".")
+               or name in (recent.name, live.name) for name in names)
 
 
 def test_default_log_dir_follows_platform_convention(tmp_path: Path,
@@ -403,7 +443,7 @@ def test_log_dir_is_discoverable_for_the_http_layer(tmp_path: Path) -> None:
     assert obs.log_path() is None
     obs.configure(log_dir=tmp_path, version="t")
     try:
-        assert obs.log_path() == tmp_path / handlers.LOG_FILE_NAME
+        assert obs.log_path() == tmp_path / handlers.log_file_name()
         assert handlers.read_log_dir() == tmp_path
     finally:
         obs.shutdown()

@@ -309,6 +309,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         #   只等父进程退出、替换/重启, 然后把退出码交给调用者。它自己的日志写在
         #   配置旁边的 `apply.log` 里 (见 `updates.run_apply_helper`)。
         return updates.run_apply_helper(Path(args.apply_update))
+    print(f"[litearm-studio-daemon] LiteArm Studio {__version__} 启动")
     # 结构化日志 (issue #79): 文件是权威历史, 页面只是它的一个视图。**排在任何有副作用
     # 的构造之前** —— 启动失败本身也要留下一条能读的记录。
     log_dir = Path(args.log_dir).expanduser() if args.log_dir else None

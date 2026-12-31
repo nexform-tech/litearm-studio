@@ -53,8 +53,10 @@ from .errors import (OwnershipConflict, UnknownCommandError,
                      VrBridgeUnreachableError, error_to_dict)
 from .handeye import is_handeye_command
 from .statemap import jsonable
-from .session import (ENERGY_DOWN_COMMANDS, READ_COMMANDS, TAKEOVER_COMMANDS,
-                      Session, is_gripper_command, joint_move_timeout_s)
+from .session import (ENERGY_DOWN_COMMANDS, READ_COMMANDS,
+                      READBACK_COMMANDS, SESSION_FREE_COMMANDS,
+                      TAKEOVER_COMMANDS, Session, is_gripper_command,
+                      joint_move_timeout_s)
 from .teleop.session import TeleopError, TeleopSession
 from .trajectory_replay import (TRAJECTORY_MAX_SPEED, TRAJECTORY_MIN_SPEED,
                                 TRAJECTORY_RECORD_TIMEOUT_S,
@@ -77,6 +79,10 @@ DEV_ORIGINS = frozenset({"http://localhost:5173", "http://127.0.0.1:5173"})
 #: ⚠ `move_path` 不套这个值: daemon 为它把 SDK 等待预算抬到 120s 以上, 见
 #: `MOVE_PATH_COMMAND_TIMEOUT_S` 与 `command_timeout_s`。
 COMMAND_TIMEOUT_S = 60.0
+
+#: `joint_jog_start` 是按住才返回的长 RPC: 最慢 1% 速度跨最高轴量程 (~5.6 rad)
+#: 约 320s, 留出余量取 600s; 到达软限位会自动结束, 所以等待有上界。
+JOINT_JOG_COMMAND_TIMEOUT_S = 600.0
 
 #: `move_path` 的等待上限 (秒) —— 与 daemon 的 `MOVE_PATH_TIMEOUT_MIN_S` (120s)
 #: 配套: 32 个路点 + 每帧 BEGIN/ADD 的 ACK 窗口 + 停稳等待都可能超过 60s。
@@ -117,6 +123,8 @@ def command_timeout_s(method: str, params: Optional[dict] = None,
         return MOVE_PATH_COMMAND_TIMEOUT_S
     if method == "trajectory_record":
         return TRAJECTORY_RECORD_TIMEOUT_S
+    if method == "joint_jog_start":
+        return JOINT_JOG_COMMAND_TIMEOUT_S
     if method in ("movej", "movej_sync") and isinstance(params, dict):
         q = params.get("q")
         if isinstance(q, (list, tuple)) and q:
@@ -276,9 +284,11 @@ def _is_parallel_frame(raw: str) -> bool:
       "松手后继续走完 16×步长"。它在固件侧是受控接管, 不改变机器状态以外的语义。
     * `trajectory_stop` —— 轨迹回放可能在 `_executor` 上流式跑几分钟, 停止请求
       必须绕开有序队列走接管通道 (它本身不碰 SDK)。
+    * `READBACK_COMMANDS` 与 `SESSION_FREE_COMMANDS` —— 只读参数快照和纯静态/
+      会话无关命令同样不占臂的有序通道, 不该被在途运动挡住。
 
-    真正的 SDK 串行/同名命令配对由 `Session` 的只读通道、`_tcp_gate` 与
-    `_takeover_executor` 负责。
+    真正的 SDK 串行/同名命令配对由 `Session` 的只读通道、读回通道、`_tcp_gate`、
+    `_param_gate` 与 `_takeover_executor` 负责。
 
     ⚠ 仍然只认 `t == "cmd"`; 坏 JSON / 别的帧交给 `_on_upstream` 回 BadMessage。
     """
@@ -289,7 +299,9 @@ def _is_parallel_frame(raw: str) -> bool:
     if not isinstance(msg, dict) or msg.get("t") != "cmd":
         return False
     method = msg.get("m")
-    return method in READ_COMMANDS or method in TAKEOVER_COMMANDS
+    return (method in READ_COMMANDS or method in READBACK_COMMANDS
+            or method in TAKEOVER_COMMANDS
+            or method in SESSION_FREE_COMMANDS)
 
 
 def _is_supersede_frame(raw: str) -> bool:

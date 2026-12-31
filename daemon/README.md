@@ -274,21 +274,23 @@ litearm-studio-daemon --allow-origin http://localhost:8000
 OpenTelemetry 的日志数据模型。页面的「日志」页是它的一个视图，而文件本身才是权威历史 ——
 关掉窗口、换一个端口、换一个浏览器 profile，历史都还在（这正是 issue #80 的修法）。
 
-默认位置按平台惯例（`obs/handlers.default_log_dir`）：
+默认位置按平台惯例（`obs/handlers.default_log_dir`）。每个实例写自己的
+`daemon-<pid>.jsonl`（`<pid>` 即进程号，也记在每条记录的 `pid` 字段里），同目录多实例
+互不混写、互不轮转对方的文件；日志页只读当前进程的文件：
 
 | 平台 | 目录 |
 | --- | --- |
-| Linux | `$XDG_STATE_HOME/litearm-studio/daemon.jsonl`（默认 `~/.local/state/litearm-studio/`） |
-| macOS | `~/Library/Logs/litearm-studio/daemon.jsonl` |
-| Windows | `%LOCALAPPDATA%\litearm-studio\Logs\daemon.jsonl` |
+| Linux | `$XDG_STATE_HOME/litearm-studio/daemon-<pid>.jsonl`（默认 `~/.local/state/litearm-studio/`） |
+| macOS | `~/Library/Logs/litearm-studio/daemon-<pid>.jsonl` |
+| Windows | `%LOCALAPPDATA%\litearm-studio\Logs\daemon-<pid>.jsonl` |
 
 ```bash
 # 看最近发生了什么
-tail -n 20 ~/.local/state/litearm-studio/daemon.jsonl | jq -c '{ts,severity,event,body}'
+tail -n 20 ~/.local/state/litearm-studio/daemon-<pid>.jsonl | jq -c '{ts,severity,event,body}'
 
 # 只看失败的命令
 jq -c 'select(.event=="arm.command.failed") | {ts,method:.fields.method,err:.fields.error_kind}' \
-  ~/.local/state/litearm-studio/daemon.jsonl
+  ~/.local/state/litearm-studio/daemon-<pid>.jsonl
 
 # 改目录 / 级别 / 轮转
 litearm-studio-daemon --log-dir /tmp/litearm-logs --log-level DEBUG
@@ -300,7 +302,7 @@ litearm-studio-daemon --log-dir /tmp/litearm-logs --log-level DEBUG
 - `--log-level LEVEL` —— 写入**文件**的最低级别，默认 `INFO`。`DEBUG` 会记下每一条命令
   的参数与返回，用于排障；`INFO` 只记真正改变机器的命令（`enable`/`movej`/`estop`…）
   与所有失败。
-- `--log-max-bytes` / `--log-backups` —— 按体积轮转，默认 5MB × 5 份。
+- `--log-max-bytes` / `--log-backups` —— 按体积轮转，默认 5MB × 5 份。启动时会清理已退出实例的日志文件，只保留最近一个；仍在运行实例的文件不会动。
 - `--log-stdout` —— 把同样的 JSONL 也写到 stderr，给 Fluent Bit / Loki / 容器运行时采集用。
 
 实现**只用标准库，没有额外依赖**：记录 schema 在本仓的 `obs/schema.py`（字段名照

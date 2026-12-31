@@ -126,6 +126,15 @@ class TrajectoryRecordError(DaemonError):
     """示教轨迹录制失败 (`kind` = `TrajectoryRecordError`)。"""
 
 
+class JointJogError(DaemonError):
+    """关节连续点动失败 (`kind` = `JointJogError`)。"""
+
+    def __init__(self, message: str = "",
+                 cause: Optional[BaseException] = None):
+        super().__init__(message)
+        self.cause = cause
+
+
 class VrBridgeUnreachableError(DaemonError):
     """VR 桥**没有回执**（不可达 / 挂了 / 卡死）—— 与"桥听见了但拒绝"分开。"""
 
