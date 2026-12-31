@@ -1275,11 +1275,13 @@ def test_stop_jog_defaults_to_a_calm_speed(fake_session: Session) -> None:
 
 
 def test_takeover_commands_set_is_exactly_stop_jog_and_trajectory_stops() -> None:
-    """哨兵: 接管通道只收点动停止与回放/录制停止, 不许把普通运动塞进来。"""
+    """哨兵: 接管通道只收点动/回放/录制停止, 不许把普通运动塞进来。"""
     assert TAKEOVER_COMMANDS == frozenset(
-        {"stop_jog", "trajectory_stop", "trajectory_record_stop"})
+        {"stop_jog", "trajectory_stop", "trajectory_record_stop",
+         "joint_jog_stop"})
     assert "trajectory_stop" not in MOTION_COMMANDS
     assert "trajectory_record_stop" not in MOTION_COMMANDS
+    assert "joint_jog_stop" not in MOTION_COMMANDS
 
 
 def test_read_commands_set_is_exactly_get_tcp() -> None:
@@ -1299,7 +1301,7 @@ def test_energy_down_set_is_exactly_estop_and_disable() -> None:
 def test_motion_commands_set_is_exactly_the_motion_entries() -> None:
     assert MOTION_COMMANDS == frozenset({
         "home", "movej", "movej_sync", "movel", "move_path",
-        "trajectory_replay",
+        "trajectory_replay", "joint_jog_start",
     })
 
 

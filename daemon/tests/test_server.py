@@ -887,6 +887,8 @@ def _trajectory_params(duration_s: float, speed=None) -> dict:
 def test_command_timeout_covers_long_trajectory_replay() -> None:
     """流式回放按记录时长 / 倍率 + 60s 余量, 长轨迹不能再按 60s 先超时。"""
     assert command_timeout_s("trajectory_stop") == COMMAND_TIMEOUT_S
+    assert command_timeout_s("joint_jog_start") == 600.0
+    assert command_timeout_s("joint_jog_stop") == COMMAND_TIMEOUT_S
     # 120s 记录在 0.5x 下要 240s, 加 60s 余量 = 300s
     assert command_timeout_s(
         "trajectory_replay", _trajectory_params(120.0, 0.5)
@@ -1237,7 +1239,9 @@ def test_gripper_frame_detection(raw: str, expected: bool) -> None:
     ('{"t":"cmd","id":1,"m":"get_tcp","p":{}}', True),
     ('{"t":"cmd","id":1,"m":"stop_jog","p":{}}', True),
     ('{"t":"cmd","id":1,"m":"trajectory_stop","p":{}}', True),
+    ('{"t":"cmd","id":1,"m":"joint_jog_stop","p":{}}', True),
     ('{"t":"cmd","id":1,"m":"trajectory_replay","p":{}}', False),
+    ('{"t":"cmd","id":1,"m":"joint_jog_start","p":{}}', False),
     ('{"t":"cmd","id":1,"m":"movej","p":{}}', False),
     ('{"t":"cmd","id":1,"m":"estop","p":{}}', False),   # 安全帧走另一条判据
     ('{"t":"connect"}', False),

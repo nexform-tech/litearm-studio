@@ -1,7 +1,7 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
-import { JOINT_JOG_STEP_PCT, MODE_INTENT_TIMEOUT_MS } from './soloUtils'
+import { MODE_INTENT_TIMEOUT_MS } from './soloUtils'
 
 // 这组用例渲染真实的 useSoloState，覆盖它的**自身逻辑**（点动手势、步长单位换算、模式
 // 意图对账、关节下发目标），而不是 soloUtils 里那些纯函数。useSoloState.test.ts 只测
@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   movej: vi.fn(),
   movejSync: vi.fn(),
   stopJog: vi.fn(),
+  jointJogStart: vi.fn(),
+  jointJogStop: vi.fn(),
   // 连接时的调速器归一化（issue #236）会走这条；缺了 effect 里会抛 `not a function`。
   setSpeed: vi.fn(),
   zeroGStart: vi.fn(),
@@ -44,6 +46,8 @@ vi.mock('@/lib/arm', () => ({
     movej: mocks.movej,
     movejSync: mocks.movejSync,
     stopJog: mocks.stopJog,
+    jointJogStart: mocks.jointJogStart,
+    jointJogStop: mocks.jointJogStop,
     setSpeed: mocks.setSpeed,
     zeroGStart: mocks.zeroGStart,
     zeroGStop: mocks.zeroGStop,
@@ -1443,69 +1447,61 @@ describe('useSoloState mode-intent reconciliation', () => {
 })
 
 describe('joint hold-to-jog', () => {
-  it('advances one joint at the 10% cap and stops on release', async () => {
+  it('starts the daemon joint-follow jog at the 10% cap and stops on release', async () => {
     const { result } = await renderSolo()
-    const beforePct = result.current.joints[0].pct
-    mocks.movej.mockClear()
+    mocks.jointJogStart.mockClear()
+    mocks.jointJogStop.mockClear()
 
     act(() => result.current.startJointJog(0, 1))
 
-    expect(mocks.movej).toHaveBeenCalledTimes(1)
-    const [firstTarget, firstSpeed, firstOpts] = mocks.movej.mock.calls[0] as [
-      number[],
-      number,
-      { supersede?: boolean },
-    ]
-    expect(firstTarget).toHaveLength(7)
-    // 每拍只推进一个 JOINT_JOG_STEP_PCT（本用例限位 [-1, 1]，100% = 2 rad）。
-    expect(firstTarget[0]).toBeCloseTo(-1 + ((beforePct + JOINT_JOG_STEP_PCT) * 2) / 100, 10)
-    expect(firstSpeed).toBeCloseTo(0.1, 6)
-    expect(firstOpts).toEqual({ supersede: true })
-    expect(result.current.joints[0].pct).toBeGreaterThan(50)
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(300)
-    })
-    expect(mocks.movej.mock.calls.length).toBeGreaterThanOrEqual(2)
+    expect(mocks.jointJogStart).toHaveBeenCalledTimes(1)
+    expect(mocks.jointJogStart).toHaveBeenCalledWith(0, 1, 0.1)
+    expect(mocks.movej).not.toHaveBeenCalled()
 
     act(() => result.current.stopJointJog())
-    const callsAtRelease = mocks.movej.mock.calls.length
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(500)
-    })
-    expect(mocks.movej.mock.calls.length).toBe(callsAtRelease)
+    expect(mocks.jointJogStop).toHaveBeenCalledTimes(1)
   })
 
   it('never exceeds the global speed when the slider is lower than 10%', async () => {
     const { result } = await renderSolo()
     act(() => result.current.setSpeed(5))
-    mocks.movej.mockClear()
+    mocks.jointJogStart.mockClear()
 
     act(() => result.current.startJointJog(0, 1))
 
-    const [, speed] = mocks.movej.mock.calls[0] as [number[], number]
-    expect(speed).toBeCloseTo(0.05, 6)
+    expect(mocks.jointJogStart).toHaveBeenCalledWith(0, 1, 0.05)
     act(() => result.current.stopJointJog())
   })
 
   it('does not send a motion when the arm is not enabled', async () => {
     mocks.armState = enabledArm({ enabled: false, state: 'disabled' })
     const { result } = await renderSolo()
-    mocks.movej.mockClear()
+    mocks.jointJogStart.mockClear()
 
     act(() => result.current.startJointJog(0, 1))
 
-    expect(mocks.movej).not.toHaveBeenCalled()
+    expect(mocks.jointJogStart).not.toHaveBeenCalled()
     expect(mocks.toastWarning).toHaveBeenCalledWith(
       expect.stringContaining('使能'),
       { id: 'solo-not-enabled' },
     )
   })
 
+  it('reports a rejected jog start for the joint row', async () => {
+    mocks.jointJogStart.mockRejectedValueOnce(new Error('boom'))
+    const { result } = await renderSolo()
+
+    await act(async () => {
+      result.current.startJointJog(2, -1)
+    })
+
+    expect(mocks.toastError).toHaveBeenCalled()
+  })
+
   it('moves the virtual pose in simulation without sending a command', async () => {
     const { result } = await renderSolo()
     act(() => result.current.viewTabs.find((tab) => tab.key === 'sim')!.onClick())
-    mocks.movej.mockClear()
+    mocks.jointJogStart.mockClear()
 
     act(() => result.current.startJointJog(0, 1))
     await act(async () => {
@@ -1513,7 +1509,7 @@ describe('joint hold-to-jog', () => {
     })
     act(() => result.current.stopJointJog())
 
-    expect(mocks.movej).not.toHaveBeenCalled()
+    expect(mocks.jointJogStart).not.toHaveBeenCalled()
     expect(result.current.joints[0].pct).toBeGreaterThan(50)
   })
 })

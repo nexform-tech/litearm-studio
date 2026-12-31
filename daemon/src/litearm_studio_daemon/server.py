@@ -77,6 +77,10 @@ DEV_ORIGINS = frozenset({"http://localhost:5173", "http://127.0.0.1:5173"})
 #: `MOVE_PATH_COMMAND_TIMEOUT_S` 与 `command_timeout_s`。
 COMMAND_TIMEOUT_S = 60.0
 
+#: `joint_jog_start` 是按住才返回的长 RPC: 最慢 1% 速度跨最高轴量程 (~5.6 rad)
+#: 约 320s, 留出余量取 600s; 到达软限位会自动结束, 所以等待有上界。
+JOINT_JOG_COMMAND_TIMEOUT_S = 600.0
+
 #: `move_path` 的等待上限 (秒) —— 与 daemon 的 `MOVE_PATH_TIMEOUT_MIN_S` (120s)
 #: 配套: 32 个路点 + 每帧 BEGIN/ADD 的 ACK 窗口 + 停稳等待都可能超过 60s。
 #: ⚠ 传输层超时**不会取消**工作线程里的 SDK 调用 (只会先回一条超时应答), 所以
@@ -116,6 +120,8 @@ def command_timeout_s(method: str, params: Optional[dict] = None,
         return MOVE_PATH_COMMAND_TIMEOUT_S
     if method == "trajectory_record":
         return TRAJECTORY_RECORD_TIMEOUT_S
+    if method == "joint_jog_start":
+        return JOINT_JOG_COMMAND_TIMEOUT_S
     if method in ("movej", "movej_sync") and isinstance(params, dict):
         q = params.get("q")
         if isinstance(q, (list, tuple)) and q:
