@@ -284,6 +284,12 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
     [storedReadyPose, jointCount, jointLimits],
   )
 
+  // 自定义姿态有效时，仍需单独检查恢复默认后能否执行。
+  const readyPoseDefaultError = useMemo(() => {
+    const resolved = resolveReadyPose({ custom: false, joints: null }, jointCount, jointLimits)
+    return resolved.joints === null ? describeReadyPoseTargetError(t, resolved.failure) : null
+  }, [jointCount, jointLimits, t])
+
   // 下发就绪姿态前会异步重读软限位（issue #363）；读回期间连接身份、轴数或
   // 实机/仿真模式变了，旧的解析结果就不能再下发。
   const armContextRef = useRef({ connected, conn, jointCount, real: s.real })
@@ -1286,6 +1292,7 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
     readyPoseCustom: readyPose.custom,
     /** 本地是否存着一条自定义记录（即使它与当前臂的轴数/限位不匹配而被忽略）。 */
     readyPoseStoredCustom: storedReadyPose.custom,
+    readyPoseDefaultError,
     /** 「保存当前姿态」被禁用的原因；null 表示可以保存。 */
     readyPoseSaveBlockedReason,
     saveReadyPose,
@@ -1340,7 +1347,15 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
       }
       setJointLimits(fresh)
       // 就绪/折叠姿态：按最新软限位重新解析（自定义越限时回退出厂默认）。
+      // 连出厂默认都越出当前软限位时没有可执行目标：拦下下发并把越限轴与范围
+      // 告诉操作员，不能悄悄裁剪成另一个姿态（issue #362）。
       const resolved = resolveReadyPose(storedReadyPose, context.jointCount, fresh)
+      if (resolved.joints === null) {
+        toast.warning(describeReadyPoseTargetError(t, resolved.failure), {
+          id: 'solo-ready-pose-target-invalid',
+        })
+        return
+      }
       const checked = validateReadyPose(resolved.joints, context.jointCount, fresh)
       if (!checked.ok) {
         toast.warning(describeReadyPoseTargetError(t, checked), {

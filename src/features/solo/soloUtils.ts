@@ -384,11 +384,12 @@ export type StoredReadyPose = {
   joints: number[] | null
 }
 
-/** 解析后的就绪姿态：实际要下发的关节角 + 是否来自自定义。 */
-export type ResolvedReadyPose = {
-  joints: number[]
-  custom: boolean
-}
+/** 解析后的就绪姿态：实际要下发的关节角 + 是否来自自定义。
+ *  连按轴数裁剪/补齐的出厂默认都不合法时 `joints` 为 `null`（没有可执行目标），
+ *  `failure` 说明是哪根轴、哪个范围出了问题。 */
+export type ResolvedReadyPose =
+  | { joints: number[]; custom: boolean }
+  | { joints: null; custom: false; failure: ReadyPoseValidationFailure }
 
 export type ReadyPoseValidationFailure =
   | { ok: false; reason: 'count'; expected: number; actual: number }
@@ -446,17 +447,19 @@ export function describeReadyPoseError(t: Translate, failure: ReadyPoseValidatio
   }
 }
 
-/** 就绪姿态不可执行时给操作员看的那句话：越限时说明轴号与当前软限位范围（issue #363）。 */
+/** 就绪姿态不可执行时给操作员看的那句话：越限时说明轴号与当前软限位范围（issue #362、#363）。 */
 export function describeReadyPoseTargetError(
   t: Translate,
   failure: ReadyPoseValidationFailure,
 ): string {
   if (failure.reason !== 'outOfLimits') return describeReadyPoseError(t, failure)
+  const { joint, value, min, max } = failure
+  const boundary = value > max ? max : min
+  // 舍入后无法区分目标与边界时，三者一起保留精度，避免窄区间显示成上下限倒置。
+  const exact = Number(value.toFixed(3)) === Number(boundary.toFixed(3))
+  const format = (v: number) => exact ? String(v) : v.toFixed(3)
   return t('solo:controlBar.readyPoseTargetInvalidLimits', {
-    joint: failure.joint,
-    value: failure.value.toFixed(3),
-    min: failure.min.toFixed(3),
-    max: failure.max.toFixed(3),
+    joint, value: format(value), min: format(min), max: format(max),
   })
 }
 
@@ -561,7 +564,8 @@ export function saveReadyPoseToDaemon(pose: StoredReadyPose): Promise<boolean> {
 }
 
 /** 按当前臂的轴数与软限位解析出生效的就绪姿态：自定义姿态不合法（轴数变了、越限）时
- *  回退到按轴数裁剪/补齐的出厂默认 {@link HOME_JOINTS}。 */
+ *  回退到按轴数裁剪/补齐的出厂默认 {@link HOME_JOINTS}；出厂默认也要过同一套校验，
+ *  越出当前软限位时不返回可执行目标（`joints: null`），不悄悄夹成另一个姿态（issue #362）。 */
 export function resolveReadyPose(
   stored: StoredReadyPose,
   jointCount: number,
@@ -571,7 +575,10 @@ export function resolveReadyPose(
     const checked = validateReadyPose(stored.joints, jointCount, limits)
     if (checked.ok) return { joints: checked.joints, custom: true }
   }
-  return { joints: fitJoints(HOME_JOINTS, jointCount), custom: false }
+  const fallback = fitJoints(HOME_JOINTS, jointCount)
+  const checked = validateReadyPose(fallback, jointCount, limits)
+  if (checked.ok) return { joints: checked.joints, custom: false }
+  return { joints: null, custom: false, failure: checked }
 }
 
 /** 把关节限位归一化成 {min,max}[]；兼容 daemon get_joint_params 的

@@ -132,6 +132,7 @@ describe('useSoloState custom ready/folded pose', () => {
     mocks.armState = armWith(CUSTOM)
     const { result } = await renderSolo()
     expect(result.current.readyPoseCustom).toBe(false)
+    expect(result.current.readyPoseDefaultError).toBeNull()
 
     let outcome: string | null = null
     act(() => {
@@ -569,6 +570,80 @@ describe('useSoloState custom ready/folded pose', () => {
     })
     expect(result.current.readyPoseCustom).toBe(true)
     expect(storedRecord()).toEqual({ version: 1, custom: true, joints: CUSTOM })
+  })
+
+  it('blocks the default ready pose when current soft limits exclude it (#362)', async () => {
+    // J2 当前软限位收窄到 ±0.2 rad：出厂默认的 J2 = 0.5 rad 不可执行。
+    const narrow = LIMITS.map((limit, index) =>
+      index === 1 ? { ...limit, q_min: -0.2, q_max: 0.2 } : limit,
+    )
+    mocks.getJointParams.mockResolvedValue(narrow)
+    const { result } = await renderSolo()
+    await flushAsync()
+
+    await act(async () => {
+      result.current.homeJoints()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(mocks.movejSync).not.toHaveBeenCalled()
+    expect(mocks.toastWarning).toHaveBeenCalledWith(
+      expect.stringContaining('2'),
+      expect.objectContaining({ id: 'solo-ready-pose-target-invalid' }),
+    )
+    const [message] = mocks.toastWarning.mock.calls[0]
+    expect(message).toContain('0.500')
+    expect(message).toContain('-0.200')
+    expect(message).toContain('0.200')
+  })
+
+  it('reports an invalid default even when the current custom pose is valid', async () => {
+    // J2 软限位 ±0.2：CUSTOM 的 J2 = -0.2 刚好合法，但默认 J2 = 0.5 越限。
+    const narrow = LIMITS.map((limit, index) =>
+      index === 1 ? { ...limit, q_min: -0.2, q_max: 0.2 } : limit,
+    )
+    mocks.getJointParams.mockResolvedValue(narrow)
+    localStorage.setItem(
+      READY_POSE_STORAGE_KEY,
+      JSON.stringify({ version: 1, custom: true, joints: CUSTOM }),
+    )
+    const { result } = await renderSolo()
+    await flushAsync()
+
+    expect(result.current.readyPoseCustom).toBe(true)
+    expect(result.current.readyPoseDefaultError).toContain('2')
+    expect(result.current.readyPoseDefaultError).toContain('0.500')
+    expect(result.current.readyPoseDefaultError).toContain('-0.200')
+    expect(result.current.readyPoseDefaultError).toContain('0.200')
+  })
+
+  it('blocks an invalid custom pose whose default fallback also violates limits (#362)', async () => {
+    const narrow = LIMITS.map((limit, index) =>
+      index === 1 ? { ...limit, q_min: -0.2, q_max: 0.2 } : limit,
+    )
+    mocks.getJointParams.mockResolvedValue(narrow)
+    const outside = [...CUSTOM]
+    outside[0] = 2
+    localStorage.setItem(
+      READY_POSE_STORAGE_KEY,
+      JSON.stringify({ version: 1, custom: true, joints: outside }),
+    )
+    const { result } = await renderSolo()
+    await flushAsync()
+
+    await act(async () => {
+      result.current.homeJoints()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(mocks.movejSync).not.toHaveBeenCalled()
+    expect(mocks.toastWarning).toHaveBeenCalledWith(
+      expect.stringContaining('-0.200'),
+      expect.objectContaining({ id: 'solo-ready-pose-target-invalid' }),
+    )
+    expect(result.current.readyPoseStoredCustom).toBe(true)
   })
 
   it('re-resolves the ready pose against fresh limits before dispatch (#363)', async () => {

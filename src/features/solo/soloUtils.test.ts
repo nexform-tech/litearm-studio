@@ -15,6 +15,7 @@ import {
   describeArmFault,
   describeArmFaultParts,
   describeReadyPoseError,
+  describeReadyPoseTargetError,
   fitJointPct,
   fitJoints,
   jointRangeLabel,
@@ -387,5 +388,48 @@ describe('ready/folded pose validation and persistence (issue #291)', () => {
     expect(resolveReadyPose({ custom: false, joints: null }, 7)).toEqual({
       joints: HOME_JOINTS, custom: false,
     })
+  })
+
+  it('returns no executable target when the fitted default pose violates current soft limits (#362)', () => {
+    const narrow = Array.from({ length: 7 }, () => ({ min: -1, max: 1 }))
+    narrow[1] = { min: -0.2, max: 0.2 }
+    const expected = {
+      joints: null,
+      custom: false,
+      failure: { ok: false, reason: 'outOfLimits', joint: 2, value: 0.5, min: -0.2, max: 0.2 },
+    }
+    expect(resolveReadyPose({ custom: false, joints: null }, 7, narrow)).toEqual(expected)
+    // 不合法的自定义姿态回退到默认；默认同样越限时仍不可执行。
+    const outOfLimits = { custom: true, joints: [2, ...custom.slice(1)] }
+    expect(resolveReadyPose(outOfLimits, 7, narrow)).toEqual(expected)
+    // 合法的自定义姿态不受影响。
+    expect(resolveReadyPose({ custom: true, joints: custom }, 7, narrow)).toEqual({
+      joints: custom,
+      custom: true,
+    })
+  })
+
+  it('describes an unrunnable default ready pose with the joint and limits', () => {
+    const message = describeReadyPoseTargetError(t, {
+      ok: false, reason: 'outOfLimits', joint: 2, value: 0.5, min: -0.2, max: 0.2,
+    })
+    expect(message).toContain('2')
+    expect(message).toContain('0.500')
+    expect(message).toContain('-0.200')
+    expect(message).toContain('0.200')
+  })
+
+  it.each([
+    [0.5, 0.49985, 0.4999],
+    [-0.5, -0.4999, -0.49985],
+    [0.0001, -1, 0],
+    [-0.0001, 0, 1],
+  ])('keeps target %s distinguishable from the rounded limits [%s, %s]', (value, min, max) => {
+    const message = describeReadyPoseTargetError(t, {
+      ok: false, reason: 'outOfLimits', joint: 2, value, min, max,
+    })
+    expect(message).toBe(t('solo:controlBar.readyPoseTargetInvalidLimits', {
+      joint: 2, value: String(value), min: String(min), max: String(max),
+    }))
   })
 })
