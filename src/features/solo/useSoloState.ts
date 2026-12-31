@@ -4,7 +4,7 @@ import { toast } from 'sonner'
 import type { PadCell } from '../../components/DirectionPad'
 import type { SegItem } from '../../components/SegmentedControl'
 import { armClient, formatArmError, isMotionSuperseded, useArmConnection, useArmState, useArmMetrics, type Pose6, type SeriesSample } from '@/lib/arm'
-import { setOpError, useOpError } from '@/lib/arm/consoleStatus'
+import { setOpError, useMotionLock, useOpError } from '@/lib/arm/consoleStatus'
 import { isActivationRequiredError } from '@/lib/arm/errors'
 import { DEFAULT_JOINT_COUNT, resolveJointCount } from '@/lib/arm/axes'
 import { jogPose, rpyToMat3, mat3ToRpy, type Mat3 } from '@/lib/arm/geometry'
@@ -353,6 +353,17 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
   // 一直挂在顶栏报警区里，存句子就等于把出错那一刻的语言冻在里面。
   // 放模块级 store（而不是 useState）：顶栏不一定和控制页同时挂载，切页后报警要还在。
   const lastError = useOpError()
+  const motionLock = useMotionLock()
+  const refuseMotionLocked = useCallback((): boolean => {
+    if (motionLock === null) return false
+    toast.warning(
+      t(motionLock === 'recording'
+        ? 'solo:trajectory.motionLockedRecording'
+        : 'solo:trajectory.motionLocked'),
+      { id: 'solo-motion-locked' },
+    )
+    return true
+  }, [motionLock, t])
   const reportError = useCallback((opKey: string, err: unknown, vars?: Record<string, unknown>) => {
     // 被更新目标接管的旧运动不是失败：它晚到的超时/拒绝不该弹红框。
     if (isMotionSuperseded(err)) return
@@ -456,6 +467,7 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
     (next: number[], send: (next: number[]) => Promise<unknown>, errorKey: string,
      vars?: Record<string, unknown>, coalesce = false,
      resolve?: () => number[]) => {
+      if (refuseMotionLocked()) return
       const seq = ++jointDispatchSeq.current
       setPendingJoints({ pct: next, seq })
       const job: JointDispatchJob = { seq, next, resolve, send, errorKey, vars }
@@ -469,7 +481,7 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
       jointQueued.current = job
       pumpJointQueue()
     },
-    [pumpJointQueue, runJointDispatch],
+    [pumpJointQueue, runJointDispatch, refuseMotionLocked],
   )
 
   /** 作废滑条上的在途目标与排队中的目标，并让旧命令晚到的结算失效。 */
@@ -773,6 +785,7 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
    */
   const startJointJog = useCallback((key: number, sign: 1 | -1) => {
     stopJointJog()
+    if (refuseMotionLocked()) return
 
     if (!s.real) {
       let current = [...jointPct]
@@ -813,12 +826,12 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
       .finally(() => {
         if (jog.seq === seq) jog.running = false
       })
-  }, [s.real, s.speed, connected, enableOn, jointPct, reportError, t, stopJointJog])
+  }, [s.real, s.speed, connected, enableOn, jointPct, reportError, t, stopJointJog, refuseMotionLocked])
 
-  // 失能/断线/故障时不许继续按住；组件卸载也要清掉定时器。
+  // 失能/断线/故障/录制或回放锁定时不许继续按住；组件卸载也要清掉定时器。
   useEffect(() => {
-    if (!enableOn) stopJointJog()
-  }, [enableOn, stopJointJog])
+    if (!enableOn || motionLock !== null) stopJointJog()
+  }, [enableOn, motionLock, stopJointJog])
   useEffect(() => () => stopJointJog(), [stopJointJog])
 
   // 实机模式以广播的真实状态为准（zero_gravity ⇔ 零重力），避免 UI 与实际不符；
@@ -841,6 +854,7 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
   /** 笛卡尔运动前的统一门禁：未连接 / 不支持 / 零重力 / 故障 / 未使能都给明确提示。 */
   const ensureCartesianMotionAllowed = useCallback((): boolean => {
     if (!ensureRealConnected()) return false
+    if (refuseMotionLocked()) return false
     if (cartHintKey) {
       toast.warning(t(cartHintKey), { id: 'solo-cart-unsupported' })
       return false
@@ -858,11 +872,12 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
       return false
     }
     return true
-  }, [ensureRealConnected, cartHintKey, cartesianZeroGravityBlocked, realFaulted, enableOn, t])
+  }, [ensureRealConnected, refuseMotionLocked, cartHintKey, cartesianZeroGravityBlocked, realFaulted, enableOn, t])
 
   /** 关节运动（就绪姿态 / 回零点）前的统一门禁：零重力下固件会拒绝 `movej_sync`。 */
   const ensureJointMotionAllowed = useCallback((): boolean => {
     if (!ensureRealConnected()) return false
+    if (refuseMotionLocked()) return false
     if (cartesianZeroGravityBlocked) {
       toast.warning(t('solo:controlBar.zeroGravityJointHint'), { id: 'solo-joint-zero-gravity' })
       return false
@@ -872,7 +887,7 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
       return false
     }
     return true
-  }, [ensureRealConnected, cartesianZeroGravityBlocked, enableOn, t])
+  }, [ensureRealConnected, refuseMotionLocked, cartesianZeroGravityBlocked, enableOn, t])
 
   // 零重力是一颗可反复开关的按钮：按一下进入（固件 zero_g_start），再按一下退出
   // （zero_g_stop，固件没有 hold 指令）。目标模式由**当前显示的模式**取反，
@@ -1437,6 +1452,7 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
     stopJointJog,
     radOfPct: (pct: number, i: number) => toRad(pct, i).toFixed(3),
     dispatchJoint: (key: number, pct: number) => {
+      if (refuseMotionLocked()) return
       const clamped = Math.min(100, Math.max(0, pct))
       // 只认界面当前这根滑条：目标长度 = 这台臂的轴数，不再多发内置 7 轴的残余。
       // 其余轴取实测还是取在途目标由 `jointTargetFrom` 决定：已经到位的不把旧目标
@@ -1466,6 +1482,7 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
 
     // 一次下发完整关节姿态（合成单个 movej），用于“发送”暂存改动。
     dispatchJoints: (targetPct: number[]) => {
+      if (refuseMotionLocked()) return
       const clamped = fitJoints(
         targetPct.map((v) => Math.min(100, Math.max(0, Number(v) || 0))),
         jointCount,
@@ -1499,6 +1516,7 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
     },
     movePath: async (poses: Pose6[]): Promise<{ ok: boolean; settled: boolean } | null> => {
       if (!ensureRealConnected()) return null
+      if (refuseMotionLocked()) return null
       if (cartHintKey) {
         toast.warning(t(cartHintKey), { id: 'solo-cart-unsupported' })
         return null

@@ -106,6 +106,8 @@ export type TrajectoryPanelProps = {
   onExitZeroGravity: () => Promise<boolean>
   /** 回放（含回放前退出零重力的过渡）开始/结束时通知父级，用于锁定其它运动入口。 */
   onReplayActiveChange?: (active: boolean) => void
+  /** 录制开始/结束时通知父级，用于锁定其它运动入口。 */
+  onRecordingActiveChange?: (active: boolean) => void
 }
 
 /** 从 `CommandError` / daemon 结构化错误里取出 `DaemonErrorInfo`。 */
@@ -230,6 +232,7 @@ export function TrajectoryPanel({
   onEnterZeroGravity,
   onExitZeroGravity,
   onReplayActiveChange,
+  onRecordingActiveChange,
 }: TrajectoryPanelProps) {
   const { t } = useTranslation('solo')
   const initialRef = useRef<{
@@ -310,6 +313,14 @@ export function TrajectoryPanel({
   faultRef.current = fault
   const onReplayActiveChangeRef = useRef(onReplayActiveChange)
   onReplayActiveChangeRef.current = onReplayActiveChange
+  const onRecordingActiveChangeRef = useRef(onRecordingActiveChange)
+  onRecordingActiveChangeRef.current = onRecordingActiveChange
+  useEffect(() => {
+    onRecordingActiveChangeRef.current?.(recording)
+    return () => {
+      if (recording) onRecordingActiveChangeRef.current?.(false)
+    }
+  }, [recording])
   const maxTrajectoriesRef = useRef(maxTrajectories)
   maxTrajectoriesRef.current = maxTrajectories
 

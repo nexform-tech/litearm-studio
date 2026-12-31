@@ -278,4 +278,26 @@ describe('JointSpacePanel motion lock during trajectory replay', () => {
     fireEvent.click(send)
     expect(onDispatchAll).not.toHaveBeenCalled()
   })
+
+  it('shows the recording lock label while recording', () => {
+    render(
+      <JointSpacePanel
+        joints={joints(2)}
+        releaseOnly={false}
+        toggleReleaseOnly={vi.fn()}
+        disabled={false}
+        onDispatch={vi.fn()}
+        onDispatchAll={vi.fn()}
+        radOfPct={() => '0.000'}
+        motionLocked
+        motionLockKind="recording"
+      />,
+    )
+
+    const locked = i18n.t('solo:trajectory.motionLockedRecording')
+    expect(screen.getByTestId('joint-motion-locked').textContent).toContain(locked)
+    expect(
+      screen.getByRole<HTMLButtonElement>('button', { name: i18n.t('solo:jointSpace.send') }).title,
+    ).toBe(locked)
+  })
 })

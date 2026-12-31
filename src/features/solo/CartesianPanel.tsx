@@ -29,6 +29,7 @@ import {
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { Pose6 } from '@/lib/arm'
+import type { MotionLockKind } from '@/lib/arm/consoleStatus'
 import { cartUnsupportedHintKey } from './soloUtils'
 import {
   isFinitePose,
@@ -220,8 +221,9 @@ export function CartesianPanel({
   zeroGravity = false,
   /** 控制器或驱动故障：固件会拒绝运动，点动、直线运动与路点都不可用。 */
   fault = false,
-  /** 示教轨迹回放进行中：点动盘、直线运动与路点执行都锁定。 */
+  /** 示教轨迹回放/录制进行中：点动盘、直线运动与路点执行都锁定。 */
   motionLocked = false,
+  motionLockKind = 'replay',
   /** 全局速度百分比；执行路点确认框里展示，实际倍率由 hook 下发给固件。 */
   speed = 50,
   frames,
@@ -247,6 +249,7 @@ export function CartesianPanel({
   zeroGravity?: boolean
   fault?: boolean
   motionLocked?: boolean
+  motionLockKind?: MotionLockKind
   speed?: number
   frames: SegItem[]
   transCells: PadCell[]
@@ -337,7 +340,11 @@ export function CartesianPanel({
   const inactive = simMode || cartUnsupported || !connected || !enabled || zeroGravity || fault
   const armReady = !inactive && !fault
   // 路点执行/轨迹回放期间锁定所有编辑与运动控件，避免与在途运动冲突。
-  const motionLockedTitle = t('solo:trajectory.motionLocked')
+  const motionLockedTitle = t(
+    motionLockKind === 'recording'
+      ? 'solo:trajectory.motionLockedRecording'
+      : 'solo:trajectory.motionLocked',
+  )
   const lockedStyle =
     inactive || movingPath || motionLocked
       ? { opacity: 0.45, pointerEvents: 'none' as const }

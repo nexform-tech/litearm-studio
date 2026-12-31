@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { ChevronDown, Feather, House, Power, RotateCcw, Target, TriangleAlert } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
+import type { MotionLockKind } from '@/lib/arm/consoleStatus'
 import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import {
@@ -76,6 +77,7 @@ export function ControlBar({
   toggleZeroGravity,
   readyPose,
   motionLocked = false,
+  motionLockKind = 'replay',
   motionActive = false,
   readyPoseCustom = false,
   readyPoseStoredCustom = false,
@@ -95,8 +97,9 @@ export function ControlBar({
   zeroGravity: boolean
   toggleZeroGravity: () => void
   readyPose: () => void
-  /** 示教轨迹回放进行中：锁定零重力、回零点与就绪姿态这些运动入口。 */
+  /** 示教轨迹回放/录制进行中：锁定零重力、回零点与就绪姿态这些运动入口。 */
   motionLocked?: boolean
+  motionLockKind?: MotionLockKind
   /** 有运动在执行：零重力开关禁用（运动中进入零重力会丢掉在途关节目标）。 */
   motionActive?: boolean
   /** 当前就绪/折叠姿态是否为操作员自定义（否则为出厂默认）。 */
@@ -114,7 +117,9 @@ export function ControlBar({
   onRestoreDefaultReadyPose?: () => string | null
 }) {
   const { t } = useTranslation('solo')
-  const lockedTitle = t('trajectory.motionLocked')
+  const lockedTitle = t(
+    motionLockKind === 'recording' ? 'trajectory.motionLockedRecording' : 'trajectory.motionLocked',
+  )
   const [readyDialogOpen, setReadyDialogOpen] = useState(false)
   const [confirmAction, setConfirmAction] = useState<'save' | 'restore' | null>(null)
   const [saveError, setSaveError] = useState<string | null>(null)

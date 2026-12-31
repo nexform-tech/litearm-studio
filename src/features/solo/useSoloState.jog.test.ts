@@ -1,6 +1,7 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
+import { resetConsoleStatus, setRecordingActive } from '@/lib/arm/consoleStatus'
 import { MODE_INTENT_TIMEOUT_MS } from './soloUtils'
 
 // 这组用例渲染真实的 useSoloState，覆盖它的**自身逻辑**（点动手势、步长单位换算、模式
@@ -160,6 +161,7 @@ function expectJointPct(result: { current: ReturnType<typeof useSoloState> }, ex
 
 beforeEach(async () => {
   await i18n.changeLanguage('zh')
+  resetConsoleStatus()
   // 点动链路里的 `getTcpPose` 由用例逐段放行，同时要挡住 100ms 的 TCP 轮询：否则
   // 轮询会往同一串 deferred 里插队，测出来的就不再是点动链路的调用序列。
   vi.useFakeTimers()
@@ -184,6 +186,7 @@ beforeEach(async () => {
 })
 
 afterEach(() => {
+  resetConsoleStatus()
   vi.useRealTimers()
 })
 
@@ -676,6 +679,22 @@ describe('useSoloState cartesian jog', () => {
 })
 
 describe('useSoloState joint dispatch', () => {
+  it('refuses joint dispatch and jog while a trajectory recording is active', async () => {
+    setRecordingActive(true)
+    const { result } = await renderSolo()
+    act(() => result.current.dispatchJoint(0, 60))
+    act(() => result.current.dispatchJoints([60, 50, 50, 50, 50, 50, 50]))
+    act(() => result.current.startJointJog(0, 1))
+    await settle()
+
+    expect(mocks.movej).not.toHaveBeenCalled()
+    expect(mocks.jointJogStart).not.toHaveBeenCalled()
+    expect(mocks.toastWarning).toHaveBeenCalledWith(
+      i18n.t('solo:trajectory.motionLockedRecording'),
+      { id: 'solo-motion-locked' },
+    )
+  })
+
   it('dispatches the full pose the operator currently sees, not a captured snapshot', async () => {
     mocks.armState = enabledArm({ q: [-0.8, -0.4, 0, 0.2, 0.4, 0.6, 0.8] })
     const { result, rerender } = await renderSolo()

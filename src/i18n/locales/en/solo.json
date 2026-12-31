@@ -69,6 +69,7 @@
     "stopped": "Replay stopped",
     "stopFailed": "Stop replay failed: {{message}}",
     "motionLocked": "Replay in progress — other motion controls are locked",
+    "motionLockedRecording": "Recording in progress — other motion controls are locked",
     "motionBusyHint": "The arm is moving; recording cannot start (recording enters zero gravity automatically)",
     "enteringZeroGravity": "Entering zero gravity…",
     "enterZeroGravityFailed": "Could not enter zero gravity; recording did not start",
