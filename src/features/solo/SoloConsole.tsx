@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { readStoredMetricsVisible, storeMetricsVisible } from '@/lib/arm/metricsVisibility'
-import { setReplayActive, useReplayActive } from '@/lib/arm/consoleStatus'
+import { setRecordingActive, setReplayActive, useMotionLock } from '@/lib/arm/consoleStatus'
 import { useSoloState } from './useSoloState'
 import { PreviewPanel } from './PreviewPanel'
 import { PosePanel } from './PosePanel'
@@ -28,9 +28,11 @@ export function SoloConsole() {
   useEffect(() => {
     storeMetricsVisible(showMetrics)
   }, [showMetrics])
-  // 示教轨迹回放进行中：锁定其它运动入口（回零/就绪姿态/零重力、关节与笛卡尔点动/路点）。
+  // 示教轨迹回放/录制进行中：锁定其它运动入口（回零/就绪姿态/零重力、关节与笛卡尔点动/路点）。
   // 放共享 store：顶栏状态 chip 据此显示「已使能 · 回放中」，不放按钮下方的提示条。
-  const replayActive = useReplayActive()
+  const motionLock = useMotionLock()
+  const motionLocked = motionLock !== null
+  const motionLockKind = motionLock ?? undefined
   const jogTabs: SegItem[] = [
     { key: 'joint', label: t('solo:submodes.joint'), active: jogMode === 'joint', onClick: () => setJogMode('joint') },
     { key: 'cartesian', label: t('solo:submodes.cartesian'), active: jogMode === 'cartesian', onClick: () => setJogMode('cartesian') },
@@ -83,7 +85,8 @@ export function SoloConsole() {
           zeroGravity={vm.zeroGravity}
           toggleZeroGravity={vm.toggleZeroGravity}
           readyPose={vm.homeJoints}
-          motionLocked={replayActive}
+          motionLocked={motionLocked}
+          motionLockKind={motionLockKind}
           motionActive={vm.motionActive}
           readyPoseCustom={vm.readyPoseCustom}
           readyPoseStoredCustom={vm.readyPoseStoredCustom}
@@ -127,7 +130,8 @@ export function SoloConsole() {
               radOfPct={vm.radOfPct}
               onJogStart={vm.startJointJog}
               onJogEnd={vm.stopJointJog}
-              motionLocked={replayActive}
+              motionLocked={motionLocked}
+              motionLockKind={motionLockKind}
             />
           ) : null}
           {/* 示教轨迹面板常挂、只切换显隐：切到笛卡尔时 display:none 隐藏而不卸载，
@@ -145,6 +149,7 @@ export function SoloConsole() {
               onEnterZeroGravity={vm.enterZeroGravity}
               onExitZeroGravity={vm.exitZeroGravity}
               onReplayActiveChange={setReplayActive}
+              onRecordingActiveChange={setRecordingActive}
             />
           </div>
           {/* 笛卡尔面板常挂、只切换显隐：Joint 模式用 display:none 隐藏，
@@ -159,7 +164,8 @@ export function SoloConsole() {
               cartProbeSilent={vm.cartProbeSilent}
               zeroGravity={vm.cartesianZeroGravityBlocked}
               fault={vm.fault}
-              motionLocked={replayActive}
+              motionLocked={motionLocked}
+              motionLockKind={motionLockKind}
               speed={vm.speed}
               frames={vm.frames}
               transCells={vm.transCells}

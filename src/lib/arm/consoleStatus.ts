@@ -16,8 +16,12 @@ export type OpError = {
   action?: 'activate'
 }
 
+export type MotionLockKind = 'replay' | 'recording'
+export type MotionLock = MotionLockKind | null
+
 let opError: OpError | null = null
 let replayActive = false
+let recordingActive = false
 const listeners = new Set<() => void>()
 
 function emit() {
@@ -60,9 +64,26 @@ export function useReplayActive(): boolean {
   return useSyncExternalStore(subscribe, getReplayActive)
 }
 
+export function setRecordingActive(active: boolean) {
+  if (recordingActive === active) return
+  recordingActive = active
+  emit()
+}
+
+function getMotionLock(): MotionLock {
+  if (recordingActive) return 'recording'
+  if (replayActive) return 'replay'
+  return null
+}
+
+export function useMotionLock(): MotionLock {
+  return useSyncExternalStore(subscribe, getMotionLock)
+}
+
 /** 测试用：清空模块级状态，避免用例之间互相串味。 */
 export function resetConsoleStatus() {
   opError = null
   replayActive = false
+  recordingActive = false
   emit()
 }

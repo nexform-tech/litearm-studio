@@ -6,6 +6,7 @@ import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Slider } from '@/components/ui/slider'
 import { HoldStepper } from '@/components/HoldStepper'
+import type { MotionLockKind } from '@/lib/arm/consoleStatus'
 import { JOINT_JOG_INTERVAL_MS, JOINT_JOG_SPEED } from './soloUtils'
 
 /** 按住超过这个时间才从“1% 单击”切到连续，避免正常单击误触发。 */
@@ -24,6 +25,7 @@ export function JointSpacePanel({
   onJogStart,
   onJogEnd,
   motionLocked = false,
+  motionLockKind = 'replay',
 }: {
   joints: Joint[]
   releaseOnly: boolean
@@ -36,11 +38,15 @@ export function JointSpacePanel({
   onJogStart?: (key: number, sign: 1 | -1) => void
   /** 松开/取消：停止连续点动。 */
   onJogEnd?: () => void
-  /** 示教轨迹回放进行中：锁定滑条、步进器与统一下发。 */
+  /** 示教轨迹回放/录制进行中：锁定滑条、步进器与统一下发。 */
   motionLocked?: boolean
+  motionLockKind?: MotionLockKind
 }) {
   const { t } = useTranslation('solo')
   const inactive = disabled || motionLocked
+  const lockedText = t(
+    motionLockKind === 'recording' ? 'trajectory.motionLockedRecording' : 'trajectory.motionLocked',
+  )
   // “松手即下发”关闭时，各关节滑条调整后的暂存值（以关节 key 为索引）
   const [staged, setStaged] = useState<Record<number, number>>({})
 
@@ -99,7 +105,7 @@ export function JointSpacePanel({
               data-testid="joint-motion-locked"
               className="rounded-full border border-info-line bg-info-soft px-1.5 py-0.5 text-[0.75rem] font-medium text-[var(--info)]"
             >
-              {t('trajectory.motionLocked')}
+              {lockedText}
             </span>
           ) : null}
         </div>
@@ -111,7 +117,7 @@ export function JointSpacePanel({
             size="sm"
             onClick={sendAll}
             disabled={releaseOnly || motionLocked}
-            title={motionLocked ? t('trajectory.motionLocked') : t('jointSpace.sendTitle')}
+            title={motionLocked ? lockedText : t('jointSpace.sendTitle')}
             className="h-auto gap-1 rounded-[0.4375rem] px-2.5 py-1 text-[0.84375rem]"
           >
             <Send size="0.75rem" />

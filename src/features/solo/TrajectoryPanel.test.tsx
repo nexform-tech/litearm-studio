@@ -386,6 +386,18 @@ describe('TrajectoryPanel recording', () => {
     expect(screen.getByTestId('trajectory-stop')).toBeTruthy()
   })
 
+  it('notifies the parent while recording is active', async () => {
+    const onRecordingActiveChange = vi.fn()
+    renderPanel({ zeroGravity: true, onRecordingActiveChange })
+    expect(onRecordingActiveChange).toHaveBeenLastCalledWith(false)
+    const rec = startRecordingMock()
+    fireEvent.click(screen.getByTestId('trajectory-record'))
+    expect(onRecordingActiveChange).toHaveBeenLastCalledWith(true)
+    fireEvent.click(screen.getByTestId('trajectory-stop'))
+    expect(onRecordingActiveChange).toHaveBeenLastCalledWith(false)
+    await resolveDeferred(rec, recordResult([sample(0), sample(1)]))
+  })
+
   it('enters zero gravity before recording when needed, showing a busy state while pending', async () => {
     const enter = deferred<boolean>()
     mocks.enterZeroGravity.mockImplementationOnce(() => enter.promise)

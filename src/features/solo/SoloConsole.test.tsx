@@ -26,6 +26,7 @@ const motionProps = vi.hoisted(() => ({
 }))
 const trajectoryProps = vi.hoisted(() => ({
   onReplayActiveChange: null as ((active: boolean) => void) | null,
+  onRecordingActiveChange: null as ((active: boolean) => void) | null,
   onEnterZeroGravity: null as (() => Promise<boolean>) | null,
   onExitZeroGravity: null as (() => Promise<boolean>) | null,
   jointLimits: null as Array<{ min: number; max: number }> | null,
@@ -106,11 +107,13 @@ vi.mock('@/components/ui/slider', () => ({ Slider: () => null }))
 vi.mock('./TrajectoryPanel', () => ({
   TrajectoryPanel: (props: {
     onReplayActiveChange?: (active: boolean) => void
+    onRecordingActiveChange?: (active: boolean) => void
     onEnterZeroGravity?: () => Promise<boolean>
     onExitZeroGravity?: () => Promise<boolean>
     jointLimits?: Array<{ min: number; max: number }> | null
   }) => {
     trajectoryProps.onReplayActiveChange = props.onReplayActiveChange ?? null
+    trajectoryProps.onRecordingActiveChange = props.onRecordingActiveChange ?? null
     trajectoryProps.onEnterZeroGravity = props.onEnterZeroGravity ?? null
     trajectoryProps.onExitZeroGravity = props.onExitZeroGravity ?? null
     trajectoryProps.jointLimits = props.jointLimits ?? null
@@ -299,6 +302,46 @@ describe('SoloConsole replay motion lock', () => {
     expect(unlockedControlBar?.motionLocked).toBe(false)
     expect(unlockedJointSpace?.motionLocked).toBe(false)
     expect(unlockedCartesian?.motionLocked).toBe(false)
+  })
+
+  it('locks motion controls with the recording label while recording', async () => {
+    await i18n.changeLanguage('zh')
+    motionProps.controlBar = null
+    motionProps.jointSpace = null
+    cartesianProps.latest = null
+    render(<SoloConsole />)
+
+    act(() => {
+      trajectoryProps.onRecordingActiveChange?.(true)
+    })
+    const controlBar = motionProps.controlBar as Record<string, unknown> | null
+    const jointSpace = motionProps.jointSpace as Record<string, unknown> | null
+    const cartesian = cartesianProps.latest as Record<string, unknown> | null
+    expect(controlBar?.motionLocked).toBe(true)
+    expect(controlBar?.motionLockKind).toBe('recording')
+    expect(jointSpace?.motionLocked).toBe(true)
+    expect(jointSpace?.motionLockKind).toBe('recording')
+    expect(cartesian?.motionLocked).toBe(true)
+    expect(cartesian?.motionLockKind).toBe('recording')
+
+    act(() => {
+      trajectoryProps.onRecordingActiveChange?.(false)
+    })
+    expect((motionProps.controlBar as Record<string, unknown> | null)?.motionLocked).toBe(false)
+    expect((motionProps.jointSpace as Record<string, unknown> | null)?.motionLocked).toBe(false)
+    expect((cartesianProps.latest as Record<string, unknown> | null)?.motionLocked).toBe(false)
+  })
+
+  it('keeps the replay label when replay is active', async () => {
+    await i18n.changeLanguage('zh')
+    render(<SoloConsole />)
+
+    act(() => {
+      trajectoryProps.onReplayActiveChange?.(true)
+    })
+    expect((motionProps.controlBar as Record<string, unknown> | null)?.motionLockKind).toBe('replay')
+    expect((motionProps.jointSpace as Record<string, unknown> | null)?.motionLockKind).toBe('replay')
+    expect((cartesianProps.latest as Record<string, unknown> | null)?.motionLockKind).toBe('replay')
   })
 
   it('releases motion locks when an exit-before-replay transition aborts', async () => {
