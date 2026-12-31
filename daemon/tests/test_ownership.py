@@ -571,6 +571,27 @@ def test_failed_manual_connect_releases_the_arm_lease() -> None:
         session.close()
 
 
+def test_connect_failure_racing_the_pending_flag_still_releases_the_lease(
+        private_state_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """握手失败事件可能赶在 `_start_manual_arm_connect` 设 pending 之前到达。"""
+    session = Session(port_finder=lambda: None, reconnect=False)
+    app = create_app(session, version=VERSION, repo_dist=Path("/nonexistent-ui"))
+    daemon = app.state.daemon
+    try:
+        lease, already = daemon._acquire_manual_arm_lease(ARM, takeover=False)
+
+        def connect_races(port=None, trace=None):
+            session._broadcast({"t": "conn", "status": "error", "error": "boom"})
+            return True
+
+        monkeypatch.setattr(session, "connect", connect_races)
+        assert daemon._start_manual_arm_connect(ARM, lease, already, None, None) is True
+        assert daemon.ownership.owner_of(ARM.id) is None
+        assert daemon._arm_connect_pending is False
+    finally:
+        session.close()
+
+
 def test_disconnect_without_confirmed_closure_keeps_the_arm_lease() -> None:
     session = Session(fake=True, reconnect=False,
                       poll_period=0.02, state_push_interval=0.05)

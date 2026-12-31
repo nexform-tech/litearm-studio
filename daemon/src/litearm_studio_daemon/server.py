@@ -956,6 +956,9 @@ class Daemon:
                     self._arm_connect_pending)
         self._manual_arm_device = device
         self._manual_arm_lease = lease
+        # ⚠ 先置位再 `connect()`: 握手提交到执行器后，失败事件可能在本函数恢复执行
+        #   之前就到监听器；`_on_session_event` 只有在 pending 为真时才释放租约。
+        self._arm_connect_pending = True
         try:
             started = self.session.connect(port, trace=trace_id)
         except Exception:
@@ -964,7 +967,8 @@ class Daemon:
             if not already:
                 self.ownership.release(lease)
             raise
-        self._arm_connect_pending = not bool(self.session.connected)
+        if self.session.connected:
+            self._arm_connect_pending = False
         return started
 
     def _claim_and_connect_arm(self, raw_port: Optional[str], *, takeover: bool,
