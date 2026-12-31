@@ -3177,11 +3177,18 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
     # 与 `/api/export`、`/api/pick-file` 同一套同源判据。只读当前数据集里的
     # 图像, 不按路径取文件 —— 页面给的是视角序号, 路径由 daemon 自己解析。
     @app.api_route("/api/handeye/image", methods=["GET"])
-    async def _handeye_image(request: Request, index: int = 0) -> Response:
+    async def _handeye_image(request: Request, index: int = 0,
+                             overlay: int = 0) -> Response:
         if not _origin_ok(request):
             return JSONResponse({"ok": False, "error": "cross-origin"}, status_code=403)
         if daemon.handeye is None:
             return JSONResponse({"ok": False, "error": "unavailable"}, status_code=404)
+        if overlay:
+            data = await asyncio.to_thread(daemon.handeye.image_overlay_jpeg, index)
+            if data is None:
+                return JSONResponse({"ok": False, "error": "not-found"}, status_code=404)
+            return Response(content=data, media_type="image/jpeg",
+                            headers={"cache-control": "no-store"})
         path = await asyncio.to_thread(daemon.handeye.image_path, index)
         if path is None or not Path(path).is_file():
             return JSONResponse({"ok": False, "error": "not-found"}, status_code=404)
@@ -3238,6 +3245,18 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
         if daemon.handeye is None:
             return JSONResponse({"ok": False, "error": "unavailable"}, status_code=404)
         data = await asyncio.to_thread(daemon.handeye.calibration_view_image, index)
+        if data is None:
+            return JSONResponse({"ok": False, "error": "not-found"}, status_code=404)
+        return Response(content=data, media_type="image/jpeg",
+                        headers={"cache-control": "no-store"})
+
+    @app.api_route("/api/handeye/capture/image", methods=["GET"])
+    async def _handeye_capture_image(request: Request, index: int = 0) -> Response:
+        if not _origin_ok(request):
+            return JSONResponse({"ok": False, "error": "cross-origin"}, status_code=403)
+        if daemon.handeye is None:
+            return JSONResponse({"ok": False, "error": "unavailable"}, status_code=404)
+        data = await asyncio.to_thread(daemon.handeye.capture_image_jpeg, index)
         if data is None:
             return JSONResponse({"ok": False, "error": "not-found"}, status_code=404)
         return Response(content=data, media_type="image/jpeg",

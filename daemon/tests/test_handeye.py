@@ -373,6 +373,95 @@ def test_intrinsics_reset_stops_camera_and_keeps_views_locked(tmp_path: Path, mo
         session.close()
 
 
+def test_live_capture_flow(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    from litearm_studio_daemon.handeye import camera as camera_mod
+
+    images = [
+        cv2.imread(str(demo_dataset_dir("eye_in_hand") / f"{i:04d}.jpg"))
+        for i in range(4)
+    ]
+    assert all(image is not None for image in images)
+    fake = _FakeCamera(images[0])
+    monkeypatch.setattr(
+        camera_mod, "open_camera",
+        lambda backend, path, width, height, fps: (
+            fake, camera_mod.CameraInfo("uvc", "Fake UVC", path, width, height, fps)))
+    session = HandeyeSession(results_dir=tmp_path / "results")
+    arm = Session(port_finder=lambda: None)
+    app = create_app(arm, handeye=session, version="test",
+                     repo_dist=Path("/nonexistent-ui"))
+    try:
+        good = tmp_path / "intrinsics.json"
+        good.write_text(json.dumps({
+            "intrinsic_matrix": [[700, 0, 480], [0, 700, 360], [0, 0, 1]],
+            "distortion_coefficients": [0, 0, 0, 0, 0], "width": 960, "height": 720,
+        }), encoding="utf-8")
+        session.execute("handeye.import_intrinsics", {"path": str(good)})
+        snap = session.execute("handeye.capture.start", {
+            "backend": "uvc", "path": "/dev/video-fake",
+            "width": 960, "height": 720, "fps": 30})
+        assert snap["capture"]["active"] is True
+        assert snap["capture"]["captures"] == []
+        deadline = time.time() + 3.0
+        status = {}
+        while time.time() < deadline:
+            status = session.camera_status()
+            if status["connected"] and status["detection"]["nCorners"] >= 8:
+                break
+            time.sleep(0.05)
+        assert status["detection"]["detected"] is True
+        assert status["detection"]["reprojPx"] is not None
+
+        pose = [0.3, 0.1, 0.4, 0.0, 0.0, 0.0]
+
+        def take(image) -> dict:
+            before = fake.reads
+            fake.set_image(image)
+            deadline = time.time() + 2.0
+            while fake.reads < before + 2 and time.time() < deadline:
+                time.sleep(0.01)
+            return session.execute("handeye.capture.take", {"pose": pose})
+
+        session.execute("handeye.capture.pose", {"pose": pose})
+        snap = take(images[0])
+        assert len(snap["capture"]["captures"]) == 1
+        assert snap["capture"]["board"]["squaresX"] == 7
+        with pytest.raises(HandeyeError) as exc:
+            session.execute("handeye.capture.finish", {})
+        assert exc.value.reason == "capture_not_enough"
+
+        with TestClient(app) as client:
+            shot = client.get("/api/handeye/capture/image", params={"index": 0})
+            assert shot.status_code == 200
+            assert shot.headers["content-type"] == "image/jpeg"
+
+        session.execute("handeye.capture.pose", {"pose": pose})
+        moved = [pose[0] + 0.02, pose[1], pose[2], pose[3], pose[4], pose[5]]
+        with pytest.raises(HandeyeError) as exc:
+            session.execute("handeye.capture.take", {"pose": moved})
+        assert exc.value.reason == "capture_rejected"
+
+        snap = take(images[1])
+        snap = take(images[2])
+        assert len(snap["capture"]["captures"]) == 3
+        snap = session.execute("handeye.capture.undo", {})
+        assert len(snap["capture"]["captures"]) == 2
+        snap = take(images[3])
+        assert len(snap["capture"]["captures"]) == 3
+        folder = Path(snap["capture"]["folder"])
+        snap = session.execute("handeye.capture.finish", {})
+        assert snap["capture"] is None
+        assert snap["dataset"]["samples"] == 3
+        assert snap["counts"]["pass"] == 3
+        assert (folder / "capture.json").is_file()
+        assert session.camera_status()["connected"] is False
+        assert fake.stopped is True
+    finally:
+        arm.close()
+        session.close()
+
+
 def test_daemon_imports_without_the_handeye_library() -> None:
     """缺 `handeye_studio` 时 daemon 仍能导入并降级为"没有标定会话"。"""
     script = """

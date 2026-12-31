@@ -40,6 +40,12 @@ const mocks = vi.hoisted(() => {
     cameraStart: vi.fn((_params: unknown) => Promise.resolve()),
     cameraStop: vi.fn(() => Promise.resolve()),
     resetIntrinsicsCalibration: vi.fn(() => Promise.resolve()),
+    captureStart: vi.fn((_params: unknown) => Promise.resolve()),
+    capturePose: vi.fn((_pose: number[]) => Promise.resolve()),
+    captureTake: vi.fn((_pose: number[]) => Promise.resolve()),
+    captureUndo: vi.fn(() => Promise.resolve()),
+    captureFinish: vi.fn(() => Promise.resolve()),
+    captureReset: vi.fn(() => Promise.resolve()),
     applyIntrinsicsCalibration: vi.fn(() =>
       Promise.resolve({ path: '/tmp/intrinsics.json', applied: true, warning: null }),
     ),
@@ -71,6 +77,12 @@ vi.mock('@/lib/handeye/client', () => ({
     solveIntrinsics: vi.fn((_fixK3: boolean) => Promise.resolve()),
     applyIntrinsicsCalibration: () => mocks.applyIntrinsicsCalibration(),
     resetIntrinsicsCalibration: () => mocks.resetIntrinsicsCalibration(),
+    captureStart: (params: unknown) => mocks.captureStart(params),
+    capturePose: (pose: number[]) => mocks.capturePose(pose),
+    captureTake: (pose: number[]) => mocks.captureTake(pose),
+    captureUndo: () => mocks.captureUndo(),
+    captureFinish: () => mocks.captureFinish(),
+    captureReset: () => mocks.captureReset(),
     setMode: vi.fn(),
     loadDemo: vi.fn(),
     loadDataset: vi.fn(),
@@ -123,11 +135,27 @@ const base: HandeyeState = {
     rms: null,
   },
   intrinsicsCalibration: { views: [], board: null, result: null },
+  capture: null,
+  diversity: { level: 'sufficient', medianDeg: 20, maxDeg: 65, spanMm: 300 },
   thresholds: { minCorners: 8, maxReprojPx: 2 },
   detected: true,
   views: [
-    { index: 0, image: '0000.jpg', nCorners: 24, reprojPx: 0.31, status: 'pass' },
-    { index: 1, image: '0001.jpg', nCorners: 24, reprojPx: 3.5, status: 'high_error' },
+    {
+      index: 0,
+      image: '0000.jpg',
+      nCorners: 24,
+      reprojPx: 0.31,
+      status: 'pass',
+      poseMm: [300, 100, 400],
+    },
+    {
+      index: 1,
+      image: '0001.jpg',
+      nCorners: 24,
+      reprojPx: 3.5,
+      status: 'high_error',
+      poseMm: [310, 105, 405],
+    },
   ],
   counts: { pass: 1, undetected: 0, excluded: 0, low_corners: 0, high_error: 1 },
   included: 1,
@@ -144,6 +172,8 @@ afterEach(() => {
   mocks.useCameraIntrinsics.mockClear()
   mocks.cameraStart.mockClear()
   mocks.resetIntrinsicsCalibration.mockClear()
+  mocks.captureStart.mockClear()
+  mocks.captureReset.mockClear()
 })
 
 describe('HandeyePage', () => {
@@ -208,6 +238,7 @@ describe('HandeyePage', () => {
           median_relative_rotation_deg: 12,
           max_relative_rotation_deg: 40,
           translation_span_mm: 300,
+          level: 'moderate',
         },
         transforms: [
           {
@@ -226,7 +257,19 @@ describe('HandeyePage', () => {
             },
           },
         ],
-        poses: [{ image: '0000.jpg', residualMm: 0.3, residualDeg: 0.1 }],
+        poses: [
+          {
+            image: '0000.jpg',
+            residualMm: 0.3,
+            residualDeg: 0.1,
+            TBaseFlange: [
+              [1, 0, 0, 0.3],
+              [0, 1, 0, 0.1],
+              [0, 0, 1, 0.4],
+              [0, 0, 0, 1],
+            ],
+          },
+        ],
       },
     }
     render(<HandeyePage />)
@@ -344,4 +387,52 @@ describe('HandeyePage', () => {
       }),
     )
   })
+
+  it('opens live capture, resets capture state, and connects the selected camera', async () => {
+    mocks.scanCameras.mockResolvedValue({
+      cameras: [
+        {
+          backend: 'uvc',
+          name: 'Fake UVC',
+          path: '/dev/video-fake',
+          preferred: [960, 720],
+          sizes: [
+            {
+              width: 960,
+              height: 720,
+              source: null,
+              K: null,
+              dist: null,
+              rms: null,
+              file: null,
+              adaptation: null,
+              warning: null,
+            },
+          ],
+        },
+      ],
+      errors: [],
+    })
+    mocks.state.current = base
+    render(<HandeyePage />)
+
+    fireEvent.click(screen.getByRole('button', { name: i18n.t('handeye:liveCapture') }))
+    expect(screen.getByText(i18n.t('handeye:captureTitle', { mode: i18n.t('handeye:modeEyeInHand') }))).toBeTruthy()
+    expect(mocks.captureReset).toHaveBeenCalled()
+    const connect = await screen.findByRole('button', {
+      name: i18n.t('handeye:calibrationConnect'),
+    })
+    await waitFor(() => expect(connect.hasAttribute('disabled')).toBe(false))
+    fireEvent.click(connect)
+    await waitFor(() =>
+      expect(mocks.captureStart).toHaveBeenCalledWith({
+        backend: 'uvc',
+        path: '/dev/video-fake',
+        width: 960,
+        height: 720,
+        fps: 30,
+      }),
+    )
+  })
+
 })

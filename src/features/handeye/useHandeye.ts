@@ -110,6 +110,14 @@ export function useHandeye() {
     [run],
   )
 
+  const redetect = useCallback(() => {
+    void run(() => handeyeClient.redetect())
+  }, [run])
+
+  const enableAll = useCallback(() => {
+    void run(() => handeyeClient.exclude([]))
+  }, [run])
+
   const solve = useCallback(() => {
     void run(() => handeyeClient.solve())
   }, [run])
@@ -213,6 +221,32 @@ export function useHandeye() {
     }
   }, [])
 
+  const startCaptureCamera = useCallback(
+    async (params: { backend: string; path: string; width: number; height: number; fps: number }) => {
+      await run(() => handeyeClient.captureStart(params))
+    },
+    [run],
+  )
+
+  const capturePose = useCallback((pose: number[]) => {
+    void handeyeClient.capturePose(pose).catch(() => {})
+  }, [])
+
+  const captureTake = useCallback(
+    (pose: number[]) => {
+      void run(() => handeyeClient.captureTake(pose))
+    },
+    [run],
+  )
+
+  const captureUndo = useCallback(() => {
+    void run(() => handeyeClient.captureUndo())
+  }, [run])
+
+  const captureFinish = useCallback(async (): Promise<boolean> => {
+    return run(() => handeyeClient.captureFinish())
+  }, [run])
+
   const downloadBoard = useCallback(async () => {
     try {
       const response = await fetch('/api/handeye/board/pdf')
@@ -243,12 +277,19 @@ export function useHandeye() {
     clearCalibrationViews,
     solveIntrinsics,
     applyIntrinsicsCalibration,
+    startCaptureCamera,
+    capturePose,
+    captureTake,
+    captureUndo,
+    captureFinish,
     downloadBoard,
     setMode,
     loadDemo,
     importDataset,
     setThresholds,
     toggleView,
+    redetect,
+    enableAll,
     solve,
     selectMethod,
     exportResult,

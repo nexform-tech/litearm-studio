@@ -11,9 +11,12 @@ import cv2
 import numpy as np
 from handeye_studio.core.boards import (
     BoardCorrespondences,
+    BoardObservation,
     BoardSpec,
+    detect_board,
     detect_board_points,
     draw_correspondences,
+    draw_overlay,
 )
 
 log = logging.getLogger("litearm_studio_daemon.handeye.camera")
@@ -38,6 +41,10 @@ class CameraInfo:
     height: int
     fps: int
     warning: Optional[str] = None
+    K: Optional[list[list[float]]] = None
+    dist: Optional[list[float]] = None
+    model: str = ""
+    coeffs: Optional[list[float]] = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -59,6 +66,7 @@ def _empty_detection() -> dict[str, Any]:
         "squaresX": 0,
         "squaresY": 0,
         "layoutName": "",
+        "reprojPx": None,
     }
 
 
@@ -73,6 +81,22 @@ def _detection_summary(corr: Optional[BoardCorrespondences]) -> dict[str, Any]:
         "squaresX": int(board.squares_x),
         "squaresY": int(board.squares_y),
         "layoutName": board.layout_name,
+        "reprojPx": None,
+    }
+
+
+def _capture_detection_summary(obs: Optional[BoardObservation]) -> dict[str, Any]:
+    if obs is None:
+        return _empty_detection()
+    board = obs.board
+    return {
+        "detected": True,
+        "nCorners": int(obs.n_corners),
+        "cornerCount": int(board.corner_count),
+        "squaresX": int(board.squares_x),
+        "squaresY": int(board.squares_y),
+        "layoutName": board.layout_name,
+        "reprojPx": float(obs.reproj_px),
     }
 
 
@@ -90,7 +114,10 @@ def open_camera(backend: str, path: str, width: int, height: int, fps: int):
             raise
         return camera, CameraInfo(
             "realsense", str(info.name), str(info.serial),
-            int(info.width), int(info.height), int(info.fps), info.warning)
+            int(info.width), int(info.height), int(info.fps), info.warning,
+            np.asarray(info.K, dtype=float).tolist(),
+            [float(v) for v in np.asarray(info.dist, dtype=float).reshape(-1)],
+            str(info.model or ""), [float(v) for v in info.coeffs])
     if backend == "orbbec":
         camera = hardware.OrbbecCamera()
         try:
@@ -100,7 +127,10 @@ def open_camera(backend: str, path: str, width: int, height: int, fps: int):
             raise
         return camera, CameraInfo(
             "orbbec", str(info.name), str(info.serial),
-            int(info.width), int(info.height), int(info.fps), info.warning)
+            int(info.width), int(info.height), int(info.fps), info.warning,
+            np.asarray(info.K, dtype=float).tolist(),
+            [float(v) for v in np.asarray(info.dist, dtype=float).reshape(-1)],
+            str(info.model or ""), [float(v) for v in info.coeffs])
     if backend == "uvc":
         camera = hardware.UvcCamera()
         try:
@@ -117,12 +147,14 @@ def open_camera(backend: str, path: str, width: int, height: int, fps: int):
 class CameraStream:
     """Own one camera pipeline off the daemon command thread."""
 
-    def __init__(self, backend: str, path: str, width: int, height: int, fps: int):
+    def __init__(self, backend: str, path: str, width: int, height: int, fps: int,
+                 *, purpose: str = "intrinsics"):
         self.backend = backend
         self.path = path
         self.width = int(width)
         self.height = int(height)
         self.fps = int(fps)
+        self.purpose = purpose
         self._lock = threading.RLock()
         self._stop = threading.Event()
         self._opened = threading.Event()
@@ -134,11 +166,14 @@ class CameraStream:
         self._connected = False
         self._frame: Optional[np.ndarray] = None
         self._frame_time = 0.0
-        self._corr: Optional[BoardCorrespondences] = None
+        self._corr: Optional[BoardCorrespondences | BoardObservation] = None
         self._detect_spec: Optional[BoardSpec] = None
         self._detection = _empty_detection()
         self._measured_fps = 0.0
         self._last_access = time.monotonic()
+        self._K: Optional[np.ndarray] = None
+        self._dist: Optional[np.ndarray] = None
+        self._warning_override: Optional[str] = None
 
     @property
     def info(self) -> Optional[CameraInfo]:
@@ -156,6 +191,15 @@ class CameraStream:
     def set_detect_spec(self, spec: Optional[BoardSpec]) -> None:
         with self._lock:
             self._detect_spec = spec
+
+    def configure_capture(self, K: Optional[np.ndarray], dist: Optional[np.ndarray],
+                          warning: Optional[str] = None) -> None:
+        with self._lock:
+            self._K = None if K is None else np.asarray(K, dtype=float).copy()
+            self._dist = None if dist is None else np.asarray(dist, dtype=float).copy()
+            self._warning_override = warning
+            self._corr = None
+            self._detection = _empty_detection()
 
     def start(self) -> CameraInfo:
         self._last_access = time.monotonic()
@@ -200,11 +244,13 @@ class CameraStream:
         with self._lock:
             connected = self._connected
             info = self._info
+            warning = self._warning_override
             return {
                 "connected": connected,
                 "error": self._error,
                 "camera": None if info is None else {
                     **info.to_dict(),
+                    "warning": warning if warning is not None else info.warning,
                     "measuredFps": round(self._measured_fps, 1),
                 },
                 "detection": dict(self._detection) if connected else None,
@@ -217,9 +263,17 @@ class CameraStream:
                 return None
             frame = self._frame.copy()
             corr = self._corr
+            K, dist = self._K, self._dist
         if overlay:
             try:
-                frame = draw_correspondences(frame, corr)
+                if self.purpose == "capture":
+                    if K is not None and dist is not None:
+                        frame = draw_overlay(
+                            frame, corr if isinstance(corr, BoardObservation) else None,
+                            K, dist, axis_length_m=0.04)
+                else:
+                    frame = draw_correspondences(
+                        frame, corr if isinstance(corr, BoardCorrespondences) else None)
             except Exception:
                 pass
         ok, encoded = cv2.imencode(
@@ -268,13 +322,25 @@ class CameraStream:
                     next_detect = now + DETECT_INTERVAL_S
                     with self._lock:
                         spec = self._detect_spec
-                    try:
-                        corr = detect_board_points(frame, spec, min_corners=4)
-                    except Exception:
-                        corr = None
-                    with self._lock:
-                        self._corr = corr
-                        self._detection = _detection_summary(corr)
+                        K, dist = self._K, self._dist
+                    if self.purpose == "capture":
+                        obs = None
+                        if K is not None and dist is not None:
+                            try:
+                                obs = detect_board(frame, spec, K, dist, min_corners=4)
+                            except Exception:
+                                obs = None
+                        with self._lock:
+                            self._corr = obs
+                            self._detection = _capture_detection_summary(obs)
+                    else:
+                        try:
+                            corr = detect_board_points(frame, spec, min_corners=4)
+                        except Exception:
+                            corr = None
+                        with self._lock:
+                            self._corr = corr
+                            self._detection = _detection_summary(corr)
                 with self._lock:
                     self._frame = frame
                     self._frame_time = now

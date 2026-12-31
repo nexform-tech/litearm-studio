@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
-import { ChevronLeft, ChevronRight, Copy, Download, RefreshCw, ZoomIn } from 'lucide-react'
+import { Camera, ChevronLeft, ChevronRight, Copy, Download, RefreshCw, ZoomIn } from 'lucide-react'
 import { toast } from 'sonner'
 import { SegmentedControl } from '@/components/SegmentedControl'
 import { Badge } from '@/components/ui/badge'
@@ -30,6 +30,8 @@ import type {
   HandeyeState,
   HandeyeViewStatus,
 } from '@/lib/handeye/client'
+import { CaptureDialog } from './CaptureDialog'
+import { HandeyeScene3D } from './HandeyeScene3D'
 import { IntrinsicsCalibrationDialog } from './IntrinsicsCalibrationDialog'
 import { useHandeye } from './useHandeye'
 
@@ -145,6 +147,7 @@ function ViewPreviewDialog({
   onPositionChange: (position: number) => void
   onClose: () => void
 }) {
+  const [overlay, setOverlay] = useState(true)
   const view = position == null ? null : views[position]
   const open = view != null
   useEffect(() => {
@@ -170,10 +173,18 @@ function ViewPreviewDialog({
                 #{view.index} {view.image}
               </DialogTitle>
               <StatusBadge t={t} status={view.status} />
+              <label className="ml-auto flex items-center gap-1.5 text-xs text-muted-foreground">
+                <input
+                  type="checkbox"
+                  checked={overlay}
+                  onChange={(event) => setOverlay(event.target.checked)}
+                />
+                {t('handeye:showOverlay')}
+              </label>
             </div>
           </DialogHeader>
           <img
-            src={`/api/handeye/image?index=${view.index}`}
+            src={`/api/handeye/image?index=${view.index}${overlay ? '&overlay=1' : ''}`}
             alt={view.image}
             className="min-h-0 max-h-[75vh] w-full rounded-md bg-muted object-contain"
           />
@@ -189,6 +200,12 @@ function ViewPreviewDialog({
                   {view.reprojPx == null ? '—' : view.reprojPx.toFixed(3)}
                 </span>
               </span>
+              {view.poseMm ? (
+                <span className="font-mono">
+                  T_base_flange [
+                  {view.poseMm.slice(0, 3).map((v) => v.toFixed(1)).join(', ')}] mm
+                </span>
+              ) : null}
             </div>
             <div className="flex items-center gap-1.5">
               <Button
@@ -252,6 +269,23 @@ function ViewsPanel({
   vm: ReturnType<typeof useHandeye>
 }) {
   const [previewPosition, setPreviewPosition] = useState<number | null>(null)
+  const [viewFilter, setViewFilter] = useState<'all' | 'valid' | 'warn' | 'excluded'>('all')
+  const filteredViews = state.views.filter((view) => {
+    if (viewFilter === 'valid') return view.status === 'pass'
+    if (viewFilter === 'warn') {
+      return view.status === 'high_error' || view.status === 'low_corners'
+    }
+    if (viewFilter === 'excluded') return view.status === 'excluded'
+    return true
+  })
+  const excludedCount = state.views.filter((view) => view.status === 'excluded').length
+  const noBoardDetected =
+    state.detected &&
+    state.views.length > 0 &&
+    state.counts.undetected === state.views.length
+  const diversityLabel = state.diversity
+    ? t(`handeye:diversityLevel_${state.diversity.level}`)
+    : ''
   return (
     <>
       <Card className="flex min-h-0 flex-col gap-0 rounded-[0.875rem] py-0">
@@ -264,17 +298,53 @@ function ViewsPanel({
                 total: state.views.length,
               })}
             </Badge>
+            <div className="ml-auto flex items-center gap-1.5">
+              <Button
+                size="xs"
+                variant="ghost"
+                disabled={vm.busy || !state.dataset || !state.intrinsics}
+                onClick={() => vm.redetect()}
+              >
+                {t('handeye:redetect')}
+              </Button>
+              <Button
+                size="xs"
+                variant="ghost"
+                disabled={vm.busy || excludedCount === 0}
+                onClick={() => vm.enableAll()}
+              >
+                {t('handeye:enableAll')}
+              </Button>
+            </div>
           </div>
           <StatusCounts t={t} counts={state.counts} />
+          {noBoardDetected ? (
+            <div className="rounded-md border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-800 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-300">
+              {t('handeye:noBoardDetectedHint')}
+            </div>
+          ) : null}
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted-foreground">
             <span>{t('handeye:filterLabel')}</span>
+            <select
+              aria-label={t('handeye:filterLabel')}
+              className="h-7 rounded-md border border-line bg-background px-1.5 text-xs"
+              value={viewFilter}
+              onChange={(event) =>
+                setViewFilter(event.target.value as typeof viewFilter)
+              }
+            >
+              <option value="all">{t('handeye:viewFilterAll')}</option>
+              <option value="valid">{t('handeye:viewFilterValid')}</option>
+              <option value="warn">{t('handeye:viewFilterWarn')}</option>
+              <option value="excluded">{t('handeye:viewFilterExcluded')}</option>
+            </select>
             <label className="flex items-center gap-1.5">
               <span>{t('handeye:minCorners')}</span>
               <NumberField
                 className="h-7 w-16"
                 value={state.thresholds.minCorners}
-                min={1}
-                max={64}
+                min={4}
+                max={state.board?.cornerCount ?? 24}
                 step={1}
                 disabled={vm.busy}
                 onCommit={(v) => vm.setThresholds({ min_corners: v })}
@@ -286,13 +356,30 @@ function ViewsPanel({
                 className="h-7 w-20"
                 value={state.thresholds.maxReprojPx}
                 min={0.1}
-                max={100}
+                max={30}
                 step={0.1}
                 digits={2}
                 disabled={vm.busy}
                 onCommit={(v) => vm.setThresholds({ max_reproj_px: v })}
               />
             </label>
+            {state.diversity ? (
+              <span
+                className={cn(
+                  'ml-auto font-medium',
+                  state.diversity.level === 'sufficient'
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : state.diversity.level === 'moderate'
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : 'text-destructive',
+                )}
+              >
+                {t('handeye:diversitySummary', {
+                  level: diversityLabel,
+                  max: state.diversity.maxDeg.toFixed(1),
+                })}
+              </span>
+            ) : null}
           </div>
         </div>
         {state.dataset && !state.intrinsics ? (
@@ -303,10 +390,14 @@ function ViewsPanel({
           <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-sm text-muted-foreground">
             {vm.busy ? t('common:loading') : t('handeye:viewsEmpty')}
           </div>
+        ) : filteredViews.length === 0 ? (
+          <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-sm text-muted-foreground">
+            {t('handeye:viewsEmpty')}
+          </div>
         ) : (
           <div className="min-h-0 flex-1 overflow-y-auto">
             <ul className="divide-y divide-line-soft">
-              {state.views.map((view, index) => (
+              {filteredViews.map((view) => (
                 <li
                   key={view.index}
                   className="flex items-center gap-2.5 px-4 py-2 transition-colors hover:bg-[var(--hover)]"
@@ -316,7 +407,7 @@ function ViewsPanel({
                     className="group relative flex-none cursor-pointer overflow-hidden rounded-md focus-visible:ring-3 focus-visible:ring-ring/50"
                     aria-label={`${t('handeye:previewAction')} ${view.image}`}
                     title={t('handeye:previewAction')}
-                    onClick={() => setPreviewPosition(index)}
+                    onClick={() => setPreviewPosition(view.index)}
                   >
                     <img
                       src={`/api/handeye/image?index=${view.index}`}
@@ -384,6 +475,33 @@ function ViewsPanel({
   )
 }
 
+const DIAGNOSTIC_QUALITY_KEYS: Record<HandeyeQuality, string> = {
+  excellent: 'handeye:diagnosticsExcellent',
+  good: 'handeye:diagnosticsGood',
+  usable: 'handeye:diagnosticsUsable',
+  low: 'handeye:diagnosticsLow',
+}
+
+function MetricTile({
+  label,
+  value,
+  hint,
+}: {
+  label: string
+  value: string
+  hint?: string
+}) {
+  return (
+    <div className="flex min-w-0 flex-col gap-0.5 rounded-lg border border-line bg-muted/20 px-3 py-2">
+      <span className="text-[11px] text-muted-foreground">{label}</span>
+      <span className="font-mono text-sm font-semibold tabular-nums text-foreground">
+        {value}
+      </span>
+      {hint ? <span className="truncate text-[10px] text-muted-foreground">{hint}</span> : null}
+    </div>
+  )
+}
+
 function ResultCard({
   t,
   state,
@@ -406,6 +524,49 @@ function ResultCard({
     )
   }
   const primary = result.transforms[0]
+  const diagnostics: { tone: 'good' | 'warn' | 'neutral'; text: string }[] = [
+    {
+      tone: result.quality === 'excellent' || result.quality === 'good' ? 'good' : 'warn',
+      text: t(DIAGNOSTIC_QUALITY_KEYS[result.quality]),
+    },
+  ]
+  if (result.poses.length > 0) {
+    const residuals = result.poses.map((pose) => pose.residualMm)
+    const sorted = [...residuals].sort((a, b) => a - b)
+    const median = sorted[Math.floor(sorted.length / 2)] ?? 0
+    let worstIndex = 0
+    for (let i = 1; i < residuals.length; i += 1) {
+      if (residuals[i] > residuals[worstIndex]) worstIndex = i
+    }
+    if (residuals[worstIndex] > Math.max(median * 2, 2)) {
+      diagnostics.push({
+        tone: 'warn',
+        text: t('handeye:diagnosticsOutlier', {
+          image: result.poses[worstIndex].image,
+          mm: residuals[worstIndex].toFixed(2),
+        }),
+      })
+    }
+  }
+  const diversityLevelLabel = t(`handeye:diversityLevel_${result.poseDiversity.level}`)
+  if (result.poseDiversity.max_relative_rotation_deg < 30) {
+    diagnostics.push({
+      tone: 'warn',
+      text: t('handeye:diagnosticsDiversityLow', {
+        max: result.poseDiversity.max_relative_rotation_deg.toFixed(1),
+      }),
+    })
+  } else {
+    diagnostics.push({
+      tone: 'neutral',
+      text: t('handeye:diagnosticsDiversityOk', {
+        level: diversityLevelLabel,
+        max: result.poseDiversity.max_relative_rotation_deg.toFixed(1),
+        span: result.poseDiversity.translation_span_mm.toFixed(0),
+      }),
+    })
+  }
+  const maxResidual = Math.max(...result.poses.map((pose) => pose.residualMm), 0.0001)
   const copyPrimaryMatrix = () => {
     if (!primary) return
     const text = primary.matrix
@@ -432,6 +593,16 @@ function ResultCard({
             </span>
             <Badge variant="outline">{result.selectedMethod}</Badge>
             <QualityBadge t={t} quality={result.quality} />
+            {result.selectedMethod !== result.bestMethod ? (
+              <Button
+                size="xs"
+                variant="ghost"
+                disabled={vm.busy}
+                onClick={() => vm.selectMethod(result.bestMethod)}
+              >
+                {t('handeye:adoptBest')}
+              </Button>
+            ) : null}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button
@@ -454,6 +625,28 @@ function ResultCard({
         </div>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <MetricTile
+            label={t('handeye:metricMedianMm')}
+            value={`${fmt(result.metrics.median_translation_mm)} mm`}
+          />
+          <MetricTile
+            label={t('handeye:metricMedianDeg')}
+            value={`${fmt(result.metrics.median_rotation_deg)}°`}
+          />
+          <MetricTile
+            label={t('handeye:metricMaxMm')}
+            value={`${fmt(result.metrics.max_translation_mm)} mm`}
+          />
+          <MetricTile
+            label={t('handeye:metricIncluded')}
+            value={`${state.included}`}
+            hint={t('handeye:metricIncludedHint', {
+              total: state.views.length,
+              excluded: Math.max(0, state.views.length - state.included),
+            })}
+          />
+        </div>
         {primary ? (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-line bg-muted/40 px-4 py-3">
             <div className="flex min-w-0 flex-col gap-1">
@@ -562,6 +755,26 @@ function ResultCard({
           </div>
         </div>
 
+        <div className="flex flex-col gap-1.5">
+          <div className="text-sm font-medium">{t('handeye:diagnosticsTitle')}</div>
+          {diagnostics.map((item, index) => (
+            <div
+              key={`diagnostic-${index}`}
+              className={cn(
+                'flex items-start gap-1.5 text-xs',
+                item.tone === 'good'
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : item.tone === 'warn'
+                    ? 'text-amber-600 dark:text-amber-400'
+                    : 'text-muted-foreground',
+              )}
+            >
+              <span aria-hidden="true">●</span>
+              <span>{item.text}</span>
+            </div>
+          ))}
+        </div>
+
         <div className="flex flex-col gap-2">
           <div className="text-sm font-medium">{t('handeye:transformsTitle')}</div>
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
@@ -617,6 +830,45 @@ function ResultCard({
               ))}
             </TableBody>
           </Table>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <div className="flex flex-col gap-2">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <span className="text-sm font-medium">{t('handeye:residualChartTitle')}</span>
+              <span className="text-xs text-muted-foreground">
+                {t('handeye:residualChartHint')}
+              </span>
+            </div>
+            <div className="flex h-48 items-stretch gap-1.5 overflow-x-auto rounded-lg border border-line bg-muted/20 px-3 py-2">
+              {result.poses.map((pose, index) => (
+                <div
+                  key={`${pose.image}-${index}`}
+                  className="flex min-w-[2.6rem] flex-1 flex-col items-center gap-0.5"
+                  title={`${pose.image}: ${pose.residualMm.toFixed(3)} mm / ${pose.residualDeg.toFixed(3)}°`}
+                >
+                  <span className="text-[10px] tabular-nums text-muted-foreground">
+                    {pose.residualMm.toFixed(2)}
+                  </span>
+                  <div className="flex w-full flex-1 items-end">
+                    <div
+                      className="w-full rounded-t bg-primary/70"
+                      style={{
+                        height: `${Math.max(2, (pose.residualMm / maxResidual) * 100)}%`,
+                      }}
+                    />
+                  </div>
+                  <span className="w-full truncate text-center font-mono text-[10px] text-muted-foreground">
+                    {pose.image}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+          <div className="flex flex-col gap-2">
+            <div className="text-sm font-medium">{t('handeye:scene3DTitle')}</div>
+            <HandeyeScene3D t={t} state={state} />
+          </div>
         </div>
 
         {state.lastExport ? (
@@ -968,6 +1220,7 @@ export function HandeyePage() {
   const vm = useHandeye()
   const state = vm.state
   const [calibrationOpen, setCalibrationOpen] = useState(false)
+  const [captureOpen, setCaptureOpen] = useState(false)
 
   // 当前标定方式下还没有数据集时，默认载入对应的内置示例。
   const autoLoadedMode = useRef<string | null>(null)
@@ -1074,6 +1327,15 @@ export function HandeyePage() {
               >
                 {t('handeye:importDataset')}
               </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={vm.busy}
+                onClick={() => setCaptureOpen(true)}
+              >
+                <Camera className="size-3.5" />
+                {t('handeye:liveCapture')}
+              </Button>
             </div>
 
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-line-soft pt-2 text-xs text-muted-foreground">
@@ -1173,6 +1435,14 @@ export function HandeyePage() {
               state={state}
               vm={vm}
               onClose={() => setCalibrationOpen(false)}
+            />
+          ) : null}
+          {captureOpen ? (
+            <CaptureDialog
+              t={t}
+              state={state}
+              vm={vm}
+              onClose={() => setCaptureOpen(false)}
             />
           ) : null}
         </>

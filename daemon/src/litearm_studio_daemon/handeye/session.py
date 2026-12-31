@@ -22,6 +22,7 @@ Commands (all synchronous, run on a worker thread by the server):
 * ``handeye.camera.start`` {backend, path, width, height, fps}
 * ``handeye.camera.stop``
 * ``handeye.intrinsics.capture`` / ``undo`` / ``clear`` / ``solve`` / ``apply`` / ``reset``
+* ``handeye.capture.start`` / ``pose`` / ``take`` / ``undo`` / ``finish`` / ``reset``
 """
 from __future__ import annotations
 
@@ -36,9 +37,9 @@ import cv2
 import numpy as np
 import yaml
 from handeye_studio.core.boards import (
-    BoardSpec, detect_board, detect_board_points, render_board_image,
+    BoardSpec, detect_board, detect_board_points, draw_overlay, render_board_image,
 )
-from handeye_studio.core.calibration import solve_all
+from handeye_studio.core.calibration import pose_diversity, solve_all
 from handeye_studio.core.dataset import load_dataset, normalize_mode, parse_intrinsics
 from handeye_studio.core.export import build_result_payload, write_result
 from handeye_studio.core.intrinsics import (
@@ -47,6 +48,7 @@ from handeye_studio.core.intrinsics import (
     load_saved_intrinsics, match_saved, save_intrinsics_payload, uvc_identity,
     validate_model,
 )
+from handeye_studio.core.geometry import make_T, rpy_to_R
 from handeye_studio.data import demo_dataset_dir
 from handeye_studio.state import AppState
 
@@ -79,6 +81,7 @@ def _board_info(board: BoardSpec) -> dict[str, Any]:
 #: The engine labels quality and per-view status in Chinese (its own UI is
 #: Chinese-only). The wire carries stable codes so the studio UI can translate.
 _QUALITY_CODES = {"优秀": "excellent", "良好": "good", "可用": "usable", "偏低": "low"}
+_DIVERSITY_CODES = {"充分": "sufficient", "一般": "moderate", "偏低": "low"}
 _VIEW_STATUS = {
     "通过": "pass",
     "未检测": "undetected",
@@ -113,6 +116,8 @@ class HandeyeSession:
         self._camera_scan: Optional[dict[str, Any]] = None
         self._camera: Optional[camera_stream.CameraStream] = None
         self._calibration: dict[str, Any] = self._empty_calibration()
+        self._capture: Optional[dict[str, Any]] = None
+        self._detect_issues: list[str] = []
         self._listeners: list[Callable[[dict], None]] = []
         self._results_dir = Path(results_dir) if results_dir else default_results_dir()
         self._handlers = {
@@ -122,6 +127,7 @@ class HandeyeSession:
             "handeye.load_dataset": self._load_dataset,
             "handeye.set_thresholds": self._set_thresholds,
             "handeye.exclude": self._exclude,
+            "handeye.redetect": self._redetect,
             "handeye.solve": self._solve,
             "handeye.select_method": self._select_method,
             "handeye.export": self._export,
@@ -136,6 +142,12 @@ class HandeyeSession:
             "handeye.intrinsics.solve": self._intrinsics_solve,
             "handeye.intrinsics.apply": self._intrinsics_apply,
             "handeye.intrinsics.reset": self._intrinsics_reset,
+            "handeye.capture.start": self._capture_start,
+            "handeye.capture.pose": self._capture_pose,
+            "handeye.capture.take": self._capture_take,
+            "handeye.capture.undo": self._capture_undo,
+            "handeye.capture.finish": self._capture_finish,
+            "handeye.capture.reset": self._capture_reset,
         }
 
     # ------------------------------------------------------------ listeners
@@ -183,6 +195,9 @@ class HandeyeSession:
                         "nCorners": None if obs is None else int(obs.n_corners),
                         "reprojPx": None if obs is None else float(obs.reproj_px),
                         "status": _VIEW_STATUS.get(state.status(i), "undetected"),
+                        "poseMm": [
+                            float(v * 1000.0) for v in sample.T_base_flange[:3, 3]
+                        ],
                     })
             counts = {_VIEW_STATUS.get(k, k): int(v)
                       for k, v in state.counts().items()}
@@ -196,12 +211,14 @@ class HandeyeSession:
                     "samples": len(dataset.samples),
                     "width": int(dataset.width),
                     "height": int(dataset.height),
-                    "warnings": [str(w) for w in dataset.warnings],
+                    "warnings": [str(w) for w in dataset.warnings] + list(self._detect_issues),
                 },
                 "board": None if board is None else _board_info(board),
                 "defaultBoard": _board_info(BoardSpec()),
                 "intrinsics": self._intrinsics_info(),
                 "intrinsicsCalibration": self._calibration_info(),
+                "capture": self._capture_info(),
+                "diversity": self._diversity_info(),
                 "thresholds": {
                     "minCorners": int(state.min_corners),
                     "maxReprojPx": float(state.max_reproj_px),
@@ -229,6 +246,33 @@ class HandeyeSession:
                 return None
             return dataset.samples[i].image_path
 
+    def image_overlay_jpeg(self, index: Any) -> Optional[bytes]:
+        with self._lock:
+            state = self._state
+            dataset = state.dataset
+            if dataset is None:
+                return None
+            try:
+                i = int(index)
+            except (TypeError, ValueError):
+                return None
+            if i < 0 or i >= len(dataset.samples):
+                return None
+            path = dataset.samples[i].image_path
+            obs = state.observations[i] if i < len(state.observations) else None
+            K, dist = state.K, state.dist
+        image = cv2.imread(str(path))
+        if image is None:
+            return None
+        if obs is not None and K is not None and dist is not None:
+            try:
+                image = draw_overlay(image, obs, K, dist)
+            except Exception:  # noqa: BLE001 - an overlay failure still leaves the image
+                pass
+        ok, encoded = cv2.imencode(
+            ".jpg", image, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+        return encoded.tobytes() if ok else None
+
     def board_pdf_path(self) -> Path:
         return BOARD_PDF
 
@@ -238,6 +282,26 @@ class HandeyeSession:
         if not ok:
             raise RuntimeError("无法生成标定板预览")
         return encoded.tobytes()
+
+    def capture_image_jpeg(self, index: Any) -> Optional[bytes]:
+        with self._lock:
+            capture = self._capture
+            session = capture.get("session") if isinstance(capture, dict) else None
+            if session is None:
+                return None
+            try:
+                i = int(index)
+            except (TypeError, ValueError):
+                return None
+            if i < 0 or i >= len(session.captures):
+                return None
+            path = session.captures[i].image_path
+        image = cv2.imread(str(path))
+        if image is None:
+            return None
+        ok, encoded = cv2.imencode(
+            ".jpg", image, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+        return encoded.tobytes() if ok else None
 
     def camera_status(self) -> dict[str, Any]:
         with self._lock:
@@ -282,6 +346,7 @@ class HandeyeSession:
             self._state.dist = None
             self._intrinsics = None
             self._source = None
+            self._detect_issues = []
         self._emit()
         return self.snapshot()
 
@@ -333,6 +398,16 @@ class HandeyeSession:
             excluded.add(value)
         self._state.manual_excluded = excluded
         self._state.invalidate_run()
+        self._emit()
+        return self.snapshot()
+
+    def _redetect(self, _p: dict) -> dict[str, Any]:
+        state = self._state
+        if state.dataset is None:
+            raise HandeyeError("no_dataset", "请先载入数据集")
+        if state.K is None or state.dist is None:
+            raise HandeyeError("missing_intrinsics", "请先读取相机内参或导入内参文件")
+        self._detect()
         self._emit()
         return self.snapshot()
 
@@ -483,6 +558,11 @@ class HandeyeSession:
     def _camera_start(self, p: dict) -> dict[str, Any]:
         if self._calibration["views"]:
             raise HandeyeError("calibration_busy", "已有标定图像，不能更换相机")
+        if self._capture is not None:
+            session = self._capture.get("session")
+            if session is not None and session.count > 0:
+                raise HandeyeError("capture_busy", "已有采集数据，不能更换相机")
+            self._capture = None
         backend = str(p.get("backend") or "")
         path = str(p.get("path") or "")
         try:
@@ -633,7 +713,267 @@ class HandeyeSession:
         self._emit()
         return self.snapshot()
 
+    def _capture_start(self, p: dict) -> dict[str, Any]:
+        if self._calibration["views"]:
+            raise HandeyeError("calibration_busy", "已有标定图像，不能更换相机")
+        if self._capture is not None:
+            session = self._capture.get("session")
+            if session is not None and session.count > 0:
+                raise HandeyeError("capture_busy", "已有采集数据，不能更换相机")
+        backend = str(p.get("backend") or "")
+        path = str(p.get("path") or "")
+        try:
+            width = int(p.get("width"))
+            height = int(p.get("height"))
+            fps = int(p.get("fps", 30))
+        except (TypeError, ValueError):
+            raise HandeyeError("invalid_camera", "相机参数无效") from None
+        if (backend not in ("realsense", "orbbec", "uvc") or not path
+                or min(width, height, fps) <= 0):
+            raise HandeyeError("invalid_camera", "相机参数无效")
+        self._stop_camera_stream()
+        self._calibration = self._empty_calibration()
+        self._capture = None
+        stream = camera_stream.CameraStream(
+            backend, path, width, height, fps, purpose="capture")
+        try:
+            info = stream.start()
+        except Exception as exc:  # noqa: BLE001
+            stream.stop()
+            raise HandeyeError("camera_open_failed", str(exc)) from exc
+        software = self._capture_software_intrinsics(backend, path, width, height)
+        if software is not None and (info.width, info.height) != (width, height):
+            software = None
+        warning: Optional[str] = None
+        K: Optional[np.ndarray] = None
+        dist: Optional[np.ndarray] = None
+        model = "user"
+        coeffs: list[float] = []
+        if software is not None:
+            K, dist = software
+            coeffs = [float(v) for v in dist]
+        elif (backend in ("realsense", "orbbec") and info.K is not None
+              and info.dist is not None and not info.warning):
+            K = np.asarray(info.K, dtype=float)
+            dist = np.asarray(info.dist, dtype=float).reshape(-1)
+            model = info.model or "user"
+            coeffs = [float(v) for v in (info.coeffs
+                                         if info.coeffs is not None else dist)]
+        else:
+            warning = info.warning or "相机需要有效的内参：请先标定或导入匹配的内参文件"
+        stream.configure_capture(K, dist, warning)
+        mode = self._state.mode
+        folder = self._unique_capture_folder(
+            self._intrinsics_root() / "captures"
+            / f"{mode}_{time.strftime('%Y%m%d_%H%M%S')}")
+        camera_intrinsics = None
+        if K is not None and dist is not None:
+            try:
+                from handeye_studio.core.hardware import CameraIntrinsics
+                camera_intrinsics = CameraIntrinsics(
+                    serial=info.serial, name=info.name,
+                    width=int(info.width), height=int(info.height),
+                    fps=int(info.fps),
+                    fx=float(K[0, 0]), fy=float(K[1, 1]),
+                    cx=float(K[0, 2]), cy=float(K[1, 2]),
+                    model=model, coeffs=coeffs, K=K, dist=dist,
+                    warning=None)
+            except Exception as exc:  # noqa: BLE001
+                stream.stop()
+                raise HandeyeError("camera_open_failed",
+                                   f"相机内参不可用：{exc}") from exc
+        self._camera = stream
+        self._capture = {
+            "session": None,
+            "mode": mode,
+            "board": None,
+            "folder": folder,
+            "K": K,
+            "dist": dist,
+            "info": info,
+            "camera_intrinsics": camera_intrinsics,
+            "warning": warning,
+            "last_pose_T": None,
+            "last_pose_at": 0.0,
+        }
+        self._emit()
+        return self.snapshot()
+
+    def _capture_pose(self, p: dict) -> None:
+        pose = self._parse_pose(p.get("pose"))
+        capture = self._capture
+        if capture is not None:
+            capture["last_pose_T"] = make_T(rpy_to_R(pose[3:6]), pose[:3])
+            capture["last_pose_at"] = time.monotonic()
+        return None
+
+    def _capture_take(self, p: dict) -> dict[str, Any]:
+        capture = self._capture
+        stream = self._camera
+        if capture is None or stream is None:
+            raise HandeyeError("camera_not_connected", "相机尚未连接")
+        pose = self._parse_pose(p.get("pose"))
+        if (capture["K"] is None or capture["dist"] is None
+                or capture["camera_intrinsics"] is None):
+            raise HandeyeError("missing_intrinsics",
+                               "相机需要有效的内参：请先标定或导入匹配的内参文件")
+        T = make_T(rpy_to_R(pose[3:6]), pose[:3])
+        last_T = capture.get("last_pose_T")
+        last_at = float(capture.get("last_pose_at") or 0.0)
+        if last_T is not None and time.monotonic() - last_at <= 2.0:
+            dt = float(np.linalg.norm(np.asarray(pose[:3]) - last_T[:3, 3]))
+            dR = rpy_to_R(pose[3:6]).T @ last_T[:3, :3]
+            cos_angle = float(np.clip((np.trace(dR) - 1.0) / 2.0, -1.0, 1.0))
+            angle = float(np.degrees(np.arccos(cos_angle)))
+            if dt > 0.003 or angle > 0.35:
+                raise HandeyeError("capture_rejected", "机械臂仍在移动，请停稳后重试")
+        frame = stream.latest_frame()
+        if frame is None:
+            raise HandeyeError(
+                "camera_not_connected",
+                str(stream.status().get("error") or "相机尚未返回画面"))
+        min_corners = int(self._state.min_corners)
+        max_reproj = float(self._state.max_reproj_px)
+        try:
+            obs = detect_board(
+                frame, capture["board"], capture["K"], capture["dist"],
+                min_corners=min_corners)
+        except Exception:
+            obs = None
+        if obs is None:
+            raise HandeyeError(
+                "board_not_detected",
+                f"未检测到满足 {min_corners} 角点的标定板，拒绝采集")
+        if obs.reproj_px > max_reproj:
+            raise HandeyeError(
+                "capture_rejected",
+                f"重投影 {obs.reproj_px:.2f} px 超过阈值，拒绝采集")
+        try:
+            if capture["session"] is None:
+                from handeye_studio.core.capture import CaptureSession
+                board_spec = obs.board
+                capture["session"] = CaptureSession(
+                    capture["folder"], capture["mode"], board_spec,
+                    capture["camera_intrinsics"])
+                capture["board"] = board_spec
+                stream.set_detect_spec(board_spec)
+            capture["session"].add(frame, pose, T, obs)
+        except Exception as exc:  # noqa: BLE001
+            raise HandeyeError("capture_failed", str(exc)) from exc
+        capture["last_pose_T"] = T
+        capture["last_pose_at"] = time.monotonic()
+        self._emit()
+        return self.snapshot()
+
+    def _capture_undo(self, _p: dict) -> dict[str, Any]:
+        capture = self._capture
+        session = capture.get("session") if isinstance(capture, dict) else None
+        if session is not None and session.count > 0:
+            session.undo_last()
+            self._emit()
+        return self.snapshot()
+
+    def _capture_finish(self, _p: dict) -> dict[str, Any]:
+        capture = self._capture
+        session = capture.get("session") if isinstance(capture, dict) else None
+        if capture is None or session is None or session.count < 3:
+            raise HandeyeError("capture_not_enough", "至少需要 3 组采集数据")
+        try:
+            session.finalize()
+        except Exception as exc:  # noqa: BLE001
+            raise HandeyeError("capture_failed", str(exc)) from exc
+        folder = session.folder
+        self._capture = None
+        self._stop_camera_stream()
+        self._load(folder, source="path")
+        return self.snapshot()
+
+    def _capture_reset(self, _p: dict) -> dict[str, Any]:
+        self._capture = None
+        self._stop_camera_stream()
+        self._emit()
+        return self.snapshot()
+
     # ------------------------------------------------------------ internals
+    @staticmethod
+    def _parse_pose(value: Any) -> list[float]:
+        if not isinstance(value, (list, tuple)) or len(value) != 6:
+            raise HandeyeError("invalid_pose", "末端位姿必须是 6 个数字")
+        try:
+            pose = [float(v) for v in value]
+        except (TypeError, ValueError):
+            raise HandeyeError("invalid_pose", "末端位姿必须是 6 个数字") from None
+        if not np.isfinite(pose).all():
+            raise HandeyeError("invalid_pose", "末端位姿包含非有限值")
+        return pose
+
+    def _capture_software_intrinsics(
+        self, backend: str, path: str, width: int, height: int,
+    ) -> Optional[tuple[np.ndarray, np.ndarray]]:
+        if self._state.K is None or self._state.dist is None:
+            return None
+        intr = self._intrinsics or {}
+        if (intr.get("width"), intr.get("height")) != (width, height):
+            return None
+        meta = intr.get("meta") or {}
+        source = str(intr.get("source") or "")
+        has_identity = bool(
+            meta.get("path") or meta.get("serial") or meta.get("device"))
+        identity_ok = camera_identity_matches(meta, backend, path)
+        if backend == "uvc":
+            if not (identity_ok or (source == "json" and not has_identity)):
+                return None
+        elif source == "factory" or not identity_ok:
+            return None
+        return (
+            np.asarray(self._state.K, dtype=float).copy(),
+            np.asarray(self._state.dist, dtype=float).reshape(-1).copy(),
+        )
+
+    @staticmethod
+    def _unique_capture_folder(base: Path) -> Path:
+        candidate = base
+        suffix = 1
+        while candidate.exists():
+            candidate = base.with_name(f"{base.name}_{suffix}")
+            suffix += 1
+        return candidate
+
+    def _capture_info(self) -> Optional[dict[str, Any]]:
+        capture = self._capture
+        if capture is None:
+            return None
+        session = capture.get("session")
+        captures: list[dict[str, Any]] = []
+        diversity = None
+        if session is not None:
+            captures = [
+                {
+                    "index": r.index,
+                    "image": r.image_name,
+                    "nCorners": int(r.n_corners),
+                    "reprojPx": float(r.reproj_px),
+                }
+                for r in session.captures
+            ]
+            if len(session.captures) >= 2:
+                d = pose_diversity([r.T_base_flange for r in session.captures])
+                diversity = {
+                    "level": _DIVERSITY_CODES.get(d.level, "low"),
+                    "medianDeg": float(d.median_deg),
+                    "maxDeg": float(d.max_deg),
+                    "spanMm": float(d.span_mm),
+                }
+        return {
+            "active": True,
+            "mode": capture["mode"],
+            "folder": str(capture["folder"]) if capture.get("folder") else None,
+            "board": _board_info(capture["board"]) if capture.get("board") else None,
+            "captures": captures,
+            "diversity": diversity,
+            "warning": capture.get("warning"),
+        }
+
     @staticmethod
     def _empty_calibration() -> dict[str, Any]:
         return {
@@ -689,6 +1029,21 @@ class HandeyeSession:
             ],
             "board": _board_info(board) if board is not None else None,
             "result": result_info,
+        }
+
+    def _diversity_info(self) -> Optional[dict[str, Any]]:
+        state = self._state
+        if state.dataset is None:
+            return None
+        poses, _obs, _idx = state.included_poses_and_observations()
+        if len(poses) < 2:
+            return None
+        diversity = pose_diversity(poses)
+        return {
+            "level": _DIVERSITY_CODES.get(diversity.level, "low"),
+            "medianDeg": float(diversity.median_deg),
+            "maxDeg": float(diversity.max_deg),
+            "spanMm": float(diversity.span_mm),
         }
 
     def _intrinsics_root(self) -> Path:
@@ -778,6 +1133,7 @@ class HandeyeSession:
         self._state.K = None
         self._state.dist = None
         self._intrinsics = None
+        self._detect_issues = []
         self._source = source
         self._last_export = None
         applied = False
@@ -814,10 +1170,16 @@ class HandeyeSession:
         if dataset is None or state.K is None or state.dist is None:
             return
         observations = []
+        mismatched = 0
+        wrong_layout = 0
         for sample in dataset.samples:
             image = cv2.imread(str(sample.image_path))
             obs = None
-            if image is not None and image.shape[:2] == (dataset.height, dataset.width):
+            if image is None:
+                pass
+            elif image.shape[:2] != (dataset.height, dataset.width):
+                mismatched += 1
+            else:
                 spec = dataset.board if dataset.board and dataset.board.legacy_pattern else None
                 try:
                     obs = detect_board(image, spec, state.K, state.dist, min_corners=4)
@@ -828,8 +1190,19 @@ class HandeyeSession:
                     dataset.board = state.board = obs.board
                     state.min_corners = min(state.min_corners, obs.board.corner_count)
                 elif obs.board != dataset.board:
+                    wrong_layout += 1
                     obs = None
             observations.append(obs)
+        issues = []
+        if mismatched:
+            issues.append(
+                f"已跳过 {mismatched} 张分辨率不符的图像，要求 "
+                f"{dataset.width} × {dataset.height} px。")
+        if wrong_layout:
+            issues.append(
+                f"已跳过 {wrong_layout} 张板型不符的图像，本组使用 "
+                f"{dataset.board.layout_name}。")
+        self._detect_issues = issues
         state.observations = observations
         state.detections_done = True
         state.invalidate_run()
@@ -844,6 +1217,8 @@ class HandeyeSession:
             payload = build_result_payload(state, solution)
         except Exception:  # noqa: BLE001 - a partial state just has no payload yet
             return None
+        poses, _obs, _idx = state.included_poses_and_observations()
+        diversity = pose_diversity(poses)
         transforms = [
             {
                 "name": name,
@@ -870,13 +1245,17 @@ class HandeyeSession:
             "quality": _QUALITY_CODES.get(payload["quality"], "low"),
             "methods": methods,
             "metrics": payload["metrics"],
-            "poseDiversity": payload["pose_diversity"],
+            "poseDiversity": {
+                **payload["pose_diversity"],
+                "level": _DIVERSITY_CODES.get(diversity.level, "low"),
+            },
             "transforms": transforms,
             "poses": [
                 {
                     "image": row["image"],
                     "residualMm": float(row["residual_mm"]),
                     "residualDeg": float(row["residual_deg"]),
+                    "TBaseFlange": row["T_base_flange"],
                 }
                 for row in payload["poses"]
             ],

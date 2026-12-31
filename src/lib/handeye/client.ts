@@ -135,7 +135,25 @@ export type HandeyeCameraStatus = {
     squaresX: number
     squaresY: number
     layoutName: string
+    reprojPx: number | null
   } | null
+}
+
+export type HandeyeCaptureRecord = {
+  index: number
+  image: string
+  nCorners: number
+  reprojPx: number
+}
+
+export type HandeyeCaptureInfo = {
+  active: boolean
+  mode: HandeyeMode
+  folder: string | null
+  board: HandeyeBoardInfo | null
+  captures: HandeyeCaptureRecord[]
+  diversity: HandeyeDiversity | null
+  warning: string | null
 }
 
 export type HandeyeView = {
@@ -144,6 +162,16 @@ export type HandeyeView = {
   nCorners: number | null
   reprojPx: number | null
   status: HandeyeViewStatus
+  poseMm: number[] | null
+}
+
+export type HandeyeDiversityLevel = 'sufficient' | 'moderate' | 'low'
+
+export type HandeyeDiversity = {
+  level: HandeyeDiversityLevel
+  medianDeg: number
+  maxDeg: number
+  spanMm: number
 }
 
 export type HandeyeCounts = Record<HandeyeViewStatus, number>
@@ -188,9 +216,15 @@ export type HandeyeResult = {
     median_relative_rotation_deg: number
     max_relative_rotation_deg: number
     translation_span_mm: number
+    level: HandeyeDiversityLevel
   }
   transforms: HandeyeTransform[]
-  poses: { image: string; residualMm: number; residualDeg: number }[]
+  poses: {
+    image: string
+    residualMm: number
+    residualDeg: number
+    TBaseFlange: number[][]
+  }[]
 }
 
 export type HandeyeState = {
@@ -200,6 +234,8 @@ export type HandeyeState = {
   defaultBoard: HandeyeBoardInfo | null
   intrinsics: HandeyeIntrinsicsInfo | null
   intrinsicsCalibration: HandeyeIntrinsicsCalibration
+  capture: HandeyeCaptureInfo | null
+  diversity: HandeyeDiversity | null
   thresholds: { minCorners: number; maxReprojPx: number }
   detected: boolean
   views: HandeyeView[]
@@ -248,6 +284,23 @@ function numList(value: unknown): number[] {
 
 function qualityOf(value: unknown): HandeyeQuality {
   return QUALITIES.includes(value as HandeyeQuality) ? (value as HandeyeQuality) : 'low'
+}
+
+function diversityLevelOf(value: unknown): HandeyeDiversityLevel {
+  return value === 'sufficient' || value === 'moderate' || value === 'low'
+    ? value
+    : 'low'
+}
+
+function diversityOf(value: unknown): HandeyeDiversity | null {
+  if (value == null) return null
+  const raw = rec(value)
+  return {
+    level: diversityLevelOf(raw.level),
+    medianDeg: num(raw.medianDeg),
+    maxDeg: num(raw.maxDeg),
+    spanMm: num(raw.spanMm),
+  }
 }
 
 function statusOf(value: unknown): HandeyeViewStatus {
@@ -387,8 +440,31 @@ export function normalizeCameraStatus(value: unknown): HandeyeCameraStatus {
           squaresX: num(rawDetection.squaresX),
           squaresY: num(rawDetection.squaresY),
           layoutName: str(rawDetection.layoutName),
+          reprojPx: optionalNum(rawDetection.reprojPx),
         }
       : null,
+  }
+}
+
+function captureOf(value: unknown): HandeyeCaptureInfo | null {
+  if (value == null) return null
+  const raw = rec(value)
+  return {
+    active: raw.active === true,
+    mode: raw.mode === 'eye_to_hand' ? 'eye_to_hand' : 'eye_in_hand',
+    folder: optStr(raw.folder) ?? null,
+    board: boardOf(raw.board),
+    captures: (Array.isArray(raw.captures) ? raw.captures : []).map((entry, i) => {
+      const row = rec(entry)
+      return {
+        index: num(row.index, i),
+        image: str(row.image),
+        nCorners: num(row.nCorners),
+        reprojPx: num(row.reprojPx),
+      }
+    }),
+    diversity: diversityOf(raw.diversity),
+    warning: optStr(raw.warning) ?? null,
   }
 }
 
@@ -447,6 +523,7 @@ export function normalizeHandeyeState(msg: Rec): HandeyeState {
       nCorners: optionalNum(r.nCorners),
       reprojPx: optionalNum(r.reprojPx),
       status: statusOf(r.status),
+      poseMm: Array.isArray(r.poseMm) && r.poseMm.length >= 3 ? numList(r.poseMm) : null,
     }
   })
   const rawResult = msg.result == null ? null : rec(msg.result)
@@ -482,6 +559,7 @@ export function normalizeHandeyeState(msg: Rec): HandeyeState {
         median_relative_rotation_deg: num(diversity.median_relative_rotation_deg),
         max_relative_rotation_deg: num(diversity.max_relative_rotation_deg),
         translation_span_mm: num(diversity.translation_span_mm),
+        level: diversityLevelOf(diversity.level),
       },
       transforms: (Array.isArray(rawResult.transforms) ? rawResult.transforms : []).map(
         (t) => {
@@ -505,6 +583,9 @@ export function normalizeHandeyeState(msg: Rec): HandeyeState {
           image: str(r.image),
           residualMm: num(r.residualMm),
           residualDeg: num(r.residualDeg),
+          TBaseFlange: Array.isArray(r.TBaseFlange)
+            ? r.TBaseFlange.map((row) => numList(row))
+            : [],
         }
       }),
     }
@@ -529,6 +610,8 @@ export function normalizeHandeyeState(msg: Rec): HandeyeState {
     defaultBoard: boardOf(msg.defaultBoard),
     intrinsics: intrinsicsOf(msg.intrinsics),
     intrinsicsCalibration: calibrationOf(msg.intrinsicsCalibration),
+    capture: captureOf(msg.capture),
+    diversity: diversityOf(msg.diversity),
     thresholds: {
       minCorners: num(thresholds.minCorners, 8),
       maxReprojPx: num(thresholds.maxReprojPx, 2),
@@ -598,6 +681,10 @@ export class HandeyeClient {
 
   async exclude(indices: number[]): Promise<void> {
     await this._snapshot('handeye.exclude', { indices })
+  }
+
+  async redetect(): Promise<void> {
+    await this._snapshot('handeye.redetect', {})
   }
 
   async solve(): Promise<void> {
@@ -687,6 +774,36 @@ export class HandeyeClient {
 
   async resetIntrinsicsCalibration(): Promise<void> {
     await this._snapshot('handeye.intrinsics.reset', {})
+  }
+
+  async captureStart(params: {
+    backend: string
+    path: string
+    width: number
+    height: number
+    fps: number
+  }): Promise<void> {
+    await this._snapshot('handeye.capture.start', params)
+  }
+
+  async capturePose(pose: number[]): Promise<void> {
+    await this._cmd<unknown>('handeye.capture.pose', { pose })
+  }
+
+  async captureTake(pose: number[]): Promise<void> {
+    await this._snapshot('handeye.capture.take', { pose })
+  }
+
+  async captureUndo(): Promise<void> {
+    await this._snapshot('handeye.capture.undo', {})
+  }
+
+  async captureFinish(): Promise<void> {
+    await this._snapshot('handeye.capture.finish', {})
+  }
+
+  async captureReset(): Promise<void> {
+    await this._snapshot('handeye.capture.reset', {})
   }
 
   private _cmd<T>(m: string, p?: Record<string, unknown>): Promise<T> {
