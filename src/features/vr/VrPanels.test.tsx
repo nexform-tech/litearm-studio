@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import i18n from '@/i18n'
 import { VrControlPanel } from './VrControlPanel'
 import { VrGripperPanel } from './VrGripperPanel'
@@ -61,9 +61,11 @@ function viewOf(
       console: consoleSignals,
     }),
     actionError,
+    armDevices: [],
     startFollow: () => {},
     stopFollow: () => {},
     emergencyStop: () => {},
+    releasePort: () => Promise.resolve({ released: false, devices: [] }),
   }
 }
 
@@ -407,6 +409,131 @@ describe('VR 面板 · 真实固件渲染', () => {
     const takeover = screen.getByRole('button', { name: '接管并开始遥操' })
     takeover.click()
     expect(calls).toEqual([true])
+  })
+
+  it.each([
+    { devices: ['arm:serial'] },
+    { devices: ['arm:serial', 'gripper:can0:8'] },
+  ])('控制面板：遥操已停时释放 $devices，串口归属更新为未占用', async ({ devices }) => {
+    let calls = 0
+    const held = {
+      id: 'arm:serial',
+      kind: 'arm' as const,
+      label: 'serial',
+      address: '/dev/ttyACM0',
+      owner: 'vr',
+      ownerLabel: 'VR 遥操作',
+      mode: 'exclusive',
+      since: null,
+      abnormal: null,
+    }
+    const vm: VrLinkView = {
+      ...viewOf(SNAP_STOPPED),
+      armDevices: [held],
+      releasePort: () => {
+        calls += 1
+        return Promise.resolve({ released: true, devices })
+      },
+    }
+    const { rerender } = render(<VrControlPanel vm={vm} />)
+
+    expect(screen.getByTestId('vr-port-ownership').textContent).toContain('VR 桥占用')
+    const button = screen.getByRole('button', { name: '释放串口' }) as HTMLButtonElement
+    expect(button.disabled).toBe(false)
+    fireEvent.click(button)
+    await waitFor(() => expect(calls).toBe(1))
+    await waitFor(() => expect(button.textContent).toBe('释放串口'))
+
+    rerender(
+      <VrControlPanel
+        vm={{ ...vm, armDevices: [{ ...held, owner: null, ownerLabel: undefined }] }}
+      />,
+    )
+    expect(screen.queryByRole('button', { name: '释放串口' })).toBeNull()
+    expect(screen.getByTestId('vr-port-ownership').textContent).toContain('未占用')
+    expect(screen.getByTestId('vr-port-released').textContent).toContain('串口已释放')
+
+    rerender(
+      <VrControlPanel
+        vm={{
+          ...vm,
+          armDevices: [{ ...held, owner: 'manual', ownerLabel: '手动控制' }],
+        }}
+      />,
+    )
+    expect(screen.queryByTestId('vr-port-released')).toBeNull()
+    expect(screen.getByTestId('vr-port-ownership').textContent).toContain('手动控制')
+  })
+
+  it('控制面板：daemon 返回未释放时不显示成功提示', async () => {
+    const held = {
+      id: 'arm:serial',
+      kind: 'arm' as const,
+      label: 'serial',
+      address: '/dev/ttyACM0',
+      owner: 'vr',
+      ownerLabel: 'VR 遥操作',
+      mode: 'exclusive',
+      since: null,
+      abnormal: null,
+    }
+    const vm: VrLinkView = {
+      ...viewOf(SNAP_STOPPED),
+      armDevices: [held],
+      releasePort: () => Promise.resolve({ released: false, devices: [] }),
+    }
+    render(<VrControlPanel vm={vm} />)
+
+    fireEvent.click(screen.getByRole('button', { name: '释放串口' }))
+    await waitFor(() =>
+      expect((screen.getByRole('button', { name: '释放串口' }) as HTMLButtonElement).disabled).toBe(
+        false,
+      ),
+    )
+    expect(screen.queryByTestId('vr-port-released')).toBeNull()
+  })
+
+  it('控制面板：释放被拦住时显示原因并允许重试', async () => {
+    let calls = 0
+    const held = {
+      id: 'arm:serial',
+      kind: 'arm' as const,
+      label: 'serial',
+      address: '/dev/ttyACM0',
+      owner: 'vr',
+      ownerLabel: 'VR 遥操作',
+      mode: 'exclusive',
+      since: null,
+      abnormal: null,
+    }
+    const rejection = Object.assign(
+      new Error('无法确认遥操已停止并持位：跟随服务不可达或拒绝'),
+      {
+        err: {
+          kind: 'VrReleaseBlockedError',
+          reason: 'vr_stop_unconfirmed',
+          msg: '无法确认遥操已停止并持位：跟随服务不可达或拒绝',
+        },
+      },
+    )
+    const vm: VrLinkView = {
+      ...viewOf(SNAP_FOLLOWING),
+      armDevices: [held],
+      releasePort: () => {
+        calls += 1
+        return Promise.reject(rejection)
+      },
+    }
+    render(<VrControlPanel vm={vm} />)
+
+    const button = screen.getByRole('button', { name: '释放串口' }) as HTMLButtonElement
+    fireEvent.click(button)
+    const alert = await screen.findByTestId('vr-release-error')
+    expect(alert.textContent).toContain('无法确认遥操已停止并持位：跟随服务不可达或拒绝')
+    expect(alert.textContent).toContain('重试')
+    await waitFor(() => expect(button.disabled).toBe(false))
+    fireEvent.click(button)
+    await waitFor(() => expect(calls).toBe(2))
   })
 
   it('夹爪卡片：服务不可达时说出原因，并提供重新确认按钮', () => {

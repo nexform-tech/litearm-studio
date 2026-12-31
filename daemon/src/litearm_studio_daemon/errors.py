@@ -145,6 +145,18 @@ class VrBridgeUnreachableError(DaemonError):
         self.action = action
 
 
+class VrReleaseBlockedError(DaemonError):
+    """释放 VR 持有的串口被拦住或失败 (`kind` = `VrReleaseBlockedError`)。"""
+
+    def __init__(self, reason: str, message: str, *,
+                 message_en: Optional[str] = None,
+                 detail: Optional[dict] = None):
+        super().__init__(message)
+        self.reason = str(reason)
+        self.message_en = message_en or message
+        self.detail = dict(detail or {})
+
+
 class TuningError(DaemonError):
     """Parameter tuning failure (`kind` = `TuningError`).
 

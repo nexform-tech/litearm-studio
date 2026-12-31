@@ -1,4 +1,4 @@
-import { vrBridge } from './vrDaemonClient'
+import { vrBridge, type VrReleaseResult } from './vrDaemonClient'
 import type { VrBridgeEvent, VrBridgeSnapshot, VrLinkSnapshot, VrLinkState, VrProcessInfo } from './vrTypes'
 
 /**
@@ -524,6 +524,8 @@ class VrLink {
   emergencyStop = () => {
     vrBridge.sendAction('estop')
   }
+
+  releasePort = (): Promise<VrReleaseResult | null> => vrBridge.releasePort()
 
   private handleBridgeChange = () => {
     this.update(performance.now())

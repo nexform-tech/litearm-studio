@@ -124,7 +124,16 @@
     "notStarted": "遥操尚未开始 —— 点“开始遥操”才会拉起 teleop 与跟随服务。",
     "armHeldTitle": "机械臂正被占用",
     "takeoverAndStart": "接管并开始遥操",
-    "gripperHeldTitle": "夹爪正被占用"
+    "gripperHeldTitle": "夹爪正被占用",
+    "portOwnershipLabel": "机械臂串口",
+    "portOwnerVr": "VR 桥占用",
+    "portOwnerFree": "未占用",
+    "releasePort": "释放串口",
+    "releasingPort": "正在释放…",
+    "releasePortHint": "停止遥操并确认机械臂就地持位后，让桥释放串口。释放后外部程序可以打开；Studio 不会自动收回。",
+    "portReleased": "串口已释放，外部程序现在可以打开。需要时点「开始遥操」或到控制页重新连接。",
+    "releaseFailedTitle": "释放串口失败",
+    "releaseRetryHint": "解决上面的原因后可直接重试。"
   },
   "manifest": {
     "title": "臂映射",

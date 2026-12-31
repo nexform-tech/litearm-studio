@@ -1,7 +1,9 @@
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { TriangleAlert } from 'lucide-react'
 import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
+import { formatArmError } from '@/lib/arm'
 import type { VrLinkView } from './useVrLink'
 import { consoleActivityLabel } from './vrOwnership'
 
@@ -16,6 +18,9 @@ import { consoleActivityLabel } from './vrOwnership'
  */
 export function VrControlPanel({ vm }: { vm: VrLinkView }) {
   const { t } = useTranslation(['vr', 'common'])
+  const [releasing, setReleasing] = useState(false)
+  const [releaseError, setReleaseError] = useState<string | null>(null)
+  const [releasedDevices, setReleasedDevices] = useState<string[] | null>(null)
   const offline = !vm.headsetOnline
   // 桥没连上就什么都发不出去：三个按钮一起禁用
   const unavailable = !vm.bridgeOnline
@@ -27,6 +32,63 @@ export function VrControlPanel({ vm }: { vm: VrLinkView }) {
   const gripperConflict = vm.gripperConflict ?? null
   const deviceConflict = armConflict ?? gripperConflict
   const heldByOther = deviceConflict !== null
+  const armDevices = vm.armDevices ?? []
+  const heldByVr = armDevices.some((d) => d.owner === 'vr')
+  const otherArm = armDevices.find((d) => d.owner !== null || d.abnormal !== null)
+  const portOwnerLabel =
+    armDevices.length === 0
+      ? ''
+      : heldByVr
+        ? t('control.portOwnerVr')
+        : armDevices.every((d) => d.owner === null && d.abnormal === null)
+          ? t('control.portOwnerFree')
+          : otherArm?.abnormal
+            ? t('common:ownership.abnormalTitle')
+            : t(`common:ownership.holders.${otherArm?.owner ?? ''}`, {
+                defaultValue: otherArm?.ownerLabel || otherArm?.owner || '',
+              })
+  const releasedStillFree =
+    releasedDevices !== null &&
+    releasedDevices.length > 0 &&
+    releasedDevices.every((id) => {
+      const device = armDevices.find((d) => d.id === id)
+      return device !== undefined && device.owner === null && device.abnormal === null
+    })
+  useEffect(() => {
+    if (heldByVr) {
+      setReleasedDevices(null)
+      setReleaseError(null)
+    }
+  }, [heldByVr])
+  const releasedInvalid =
+    releasedDevices !== null &&
+    releasedDevices.some((id) => {
+      const device = armDevices.find((d) => d.id === id)
+      return (
+        device === undefined ||
+        device.abnormal !== null ||
+        (device.owner !== null && device.owner !== 'vr')
+      )
+    })
+  useEffect(() => {
+    if (releasedInvalid) setReleasedDevices(null)
+  }, [releasedInvalid])
+  const onReleasePort = () => {
+    if (releasing) return
+    setReleasing(true)
+    setReleaseError(null)
+    setReleasedDevices(null)
+    vm.releasePort().then(
+      (result) => {
+        setReleasing(false)
+        setReleasedDevices(result?.released ? result.devices.filter((id) => id.startsWith('arm:')) : null)
+      },
+      (err: unknown) => {
+        setReleasing(false)
+        setReleaseError(formatArmError(err) || (err instanceof Error ? err.message : String(err)))
+      },
+    )
+  }
   // 会话是否**真的**开了：`link.enabled` 一个人说了不算 —— 桥开机就报 true
   // （governor 的初始值），那时 teleop / follow_server 一个都没起。判据取
   // teleop 订上了帧话题，或桥托管的进程真的在跑（issue #27：只看 enabled 会把
@@ -41,6 +103,16 @@ export function VrControlPanel({ vm }: { vm: VrLinkView }) {
   return (
     <Card className="flex-none gap-3 rounded-[0.875rem] px-3.5 py-3.5">
       <div className="text-[0.90625rem] font-semibold text-foreground">{t('control.title')}</div>
+
+      {armDevices.length > 0 ? (
+        <div
+          data-testid="vr-port-ownership"
+          className="flex items-center justify-between gap-2 text-[0.75rem]"
+        >
+          <span className="text-muted-foreground">{t('control.portOwnershipLabel')}</span>
+          <span className="font-semibold text-foreground">{portOwnerLabel}</span>
+        </div>
+      ) : null}
 
       {/* 设备所有权：机械臂被手动/升级/遥操占用或上次异常释放时, 只有显式「接管」才交棒 */}
       {heldByOther ? (
@@ -120,6 +192,55 @@ export function VrControlPanel({ vm }: { vm: VrLinkView }) {
           {t('control.stop')}
         </Button>
       </div>
+
+      {heldByVr ? (
+        <div className="flex flex-col gap-1.5">
+          <Button
+            type="button"
+            variant="outline"
+            data-testid="vr-release-port"
+            disabled={releasing}
+            onClick={onReleasePort}
+            className="h-10 w-full rounded-[0.625rem] text-[0.84375rem] font-semibold"
+          >
+            {releasing ? t('control.releasingPort') : t('control.releasePort')}
+          </Button>
+          <div className="text-[0.6875rem] leading-relaxed text-muted-foreground">
+            {t('control.releasePortHint')}
+          </div>
+        </div>
+      ) : null}
+
+      {releasedStillFree && !heldByVr ? (
+        <div
+          role="status"
+          data-testid="vr-port-released"
+          className="rounded-[0.625rem] border border-ok-line bg-ok-soft px-2.5 py-2 text-[0.71875rem] leading-relaxed text-ok"
+        >
+          {t('control.portReleased')}
+        </div>
+      ) : null}
+
+      {releaseError ? (
+        <div
+          role="alert"
+          data-testid="vr-release-error"
+          className="flex items-start gap-2 rounded-[0.625rem] border border-danger-line bg-danger-soft px-2.5 py-2"
+        >
+          <TriangleAlert size="0.9375rem" className="mt-[0.0625rem] flex-none text-danger" />
+          <div className="min-w-0">
+            <div className="text-[0.78125rem] font-semibold text-danger">
+              {t('control.releaseFailedTitle')}
+            </div>
+            <div className="break-words text-[0.6875rem] leading-relaxed text-danger/85">
+              {releaseError}
+            </div>
+            <div className="mt-0.5 text-[0.6875rem] leading-relaxed text-danger/70">
+              {t('control.releaseRetryHint')}
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {/* 桥拒绝/失败的原话：不让"点了没反应"成为唯一现象（issue #27）。
           急停失败也走这里——"没停成"必须看得见。 */}

@@ -464,7 +464,8 @@ class DeviceRegistry:
             message_en=message_en)
 
     def claim(self, owner: str, mode: str, devices: Sequence[Device], *,
-              takeover: bool = False) -> Lease:
+              takeover: bool = False,
+              check_deadline: Optional[Callable[[], None]] = None) -> Lease:
         """为 `owner` 申请 `devices` 的独占租约。
 
         冲突时默认抛 `OwnershipConflict` (带当前持有者); `takeover=True` 时先调用
@@ -484,6 +485,9 @@ class DeviceRegistry:
                 while True:
                     holders: List[Tuple[Device, Lease]] = []
                     with self._lock:
+                        # A queued request can expire before it gets the registry locks.
+                        if check_deadline is not None:
+                            check_deadline()
                         if guarded:
                             # Under the same `_lock` as release(): a lease being
                             # released cannot make us reuse its closed guard fd.

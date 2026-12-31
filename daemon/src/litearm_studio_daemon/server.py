@@ -50,7 +50,8 @@ from . import (__version__, device_locks, display_settings_store, logread,
                waypoint_store, window)
 from .errors import (OwnershipConflict, UnknownCommandError,
                      UpdateInProgressError, UpdateRequiredError,
-                     VrBridgeUnreachableError, error_to_dict)
+                     VrBridgeUnreachableError, VrReleaseBlockedError,
+                     error_to_dict)
 from .statemap import jsonable
 from .session import (ENERGY_DOWN_COMMANDS, READ_COMMANDS,
                       READBACK_COMMANDS, SESSION_FREE_COMMANDS,
@@ -60,6 +61,7 @@ from .teleop.session import TeleopError, TeleopSession
 from .trajectory_replay import (TRAJECTORY_MAX_SPEED, TRAJECTORY_MIN_SPEED,
                                 TRAJECTORY_RECORD_TIMEOUT_S,
                                 TRAJECTORY_TIMEOUT_HEADROOM_S)
+from .vr.session import SNAPSHOT_STALE_S
 
 log = logging.getLogger("litearm_studio_daemon.server")
 
@@ -535,13 +537,22 @@ class Daemon:
         self.bridge_status = bridge_status
         #: 本进程最后一次**下达成功**的 VR 链路动作（`"start"` / `"stop"` / `None`）。
         self._vr_link_cmd: Optional[str] = None
+        self._vr_started_at = 0.0
+        self._vr_frame_times: dict[str, tuple[int, float]] = {}
         #: VR 当前持有的设备租约（daemon 代表桥持有）。
         self._vr_lease: Optional[ownership.Lease] = None
         #: 桥可用且没被手动接管时, 机械臂串口归桥 —— 手动连接必须先显式接管。
         self._vr_reserved = bool(vr_owns_serial)
+        #: 正在执行一次显式「释放串口」，期间快照同步不再补登记 VR 租约。
+        self._vr_releasing = False
+        #: 操作员显式释放过串口：桥重启等非显式动作不自动把它收回 VR。
+        self._vr_released = False
+        self._vr_released_pids: dict[str, Optional[int]] = {}
         self._vr_connected = False
         #: zenoh 线程按快照补登记夹爪，与命令线程的 takeover 共用这把锁。
         self._vr_claim_lock = threading.Lock()
+        #: 开始遥操与释放串口都跨阻塞的桥回调，必须全程互斥 (不能靠 `_vr_claim_lock` 短临界区)。
+        self._vr_handoff_lock = threading.Lock()
         #: 启动时本机枚举到的机械臂 —— 桥快照还没到的时候先按它预占。
         self._vr_discovered_arms: List[ownership.Device] = []
         #: VR 连接态的重播任务 (见 `_vr_conn_loop`) —— 只有起了 VR 通道才起。
@@ -690,7 +701,7 @@ class Daemon:
         except Exception:  # noqa: BLE001 - 已被别处占用就保持现状
             log.warning("启动时登记 VR 设备租约失败", exc_info=True)
 
-    def _sync_vr_devices_from_snapshot(self) -> None:
+    def _sync_vr_devices_from_snapshot(self, arm: str, snap: dict, received: float) -> None:
         """收到桥快照后把新认到的设备（尤其是夹爪 CAN 口）补进 VR 租约。
 
         启动时 `_preclaim_vr_devices` 可能早于桥的首个快照，只能先占本机枚举到的
@@ -699,11 +710,39 @@ class Daemon:
         """
         if self.vr is None or bool(getattr(self.session, "fake", False)):
             return
-        devices = self._desired_vr_devices()
-        if not devices:
-            return
-        desired = {dev.id for dev in devices}
         with self._vr_claim_lock:
+            # Order frames on the bridge clock, measure age only on our monotonic clock.
+            ts = snap.get("ts")
+            if isinstance(ts, int):
+                previous = self._vr_frame_times.get(arm)
+                if previous and ts <= previous[0]:
+                    return
+                self._vr_frame_times[arm] = (ts, received)
+            if self._vr_releasing:
+                return
+            if self._vr_released:
+                if not isinstance(ts, int):
+                    return
+                if not self._vr_snapshot_active(snap):
+                    if snap.get("owner") == "none" and self._vr_follow_stopped(snap):
+                        self._vr_released_pids.pop(arm, None)
+                    return
+                # A newer frame can still be in flight from before release.
+                # Until we see idle, only a changed follow PID proves a restart.
+                if arm in self._vr_released_pids:
+                    old_pid = self._vr_released_pids[arm]
+                    pid = self._vr_follow_pid(arm, snap)
+                    if old_pid is None or pid is None or pid == old_pid:
+                        return
+            elif not self._vr_reserved and self._vr_lease is None:
+                link = snap.get("link")
+                if not (isinstance(link, dict) and link.get("forward_enabled")
+                        or self._vr_snapshot_active(snap)):
+                    return
+            devices = self._desired_vr_devices()
+            if not devices:
+                return
+            desired = {dev.id for dev in devices}
             if self._vr_lease is not None and set(self._vr_lease.devices) == desired:
                 return
             try:
@@ -715,7 +754,8 @@ class Daemon:
             old, self._vr_lease = self._vr_lease, lease
             if old is not None and old.id != lease.id:
                 self.ownership.release(old)
-        self._vr_reserved = True
+            self._vr_reserved = True
+            self._vr_released = False
 
     def _discovered_arm_devices(self) -> List[ownership.Device]:
         found: List[ownership.Device] = []
@@ -758,7 +798,9 @@ class Daemon:
                         devices.append(dev)
         return devices
 
-    def _vr_claim_devices(self, *, takeover: bool) -> Optional[ownership.Lease]:
+    def _vr_claim_devices(
+            self, *, takeover: bool,
+            check_deadline: Optional[Callable[[], None]] = None) -> Optional[ownership.Lease]:
         """为 VR 申请设备租约 (fake 会话用 `arm:fake` 走同一套所有权)。"""
         if self.vr is None:
             return None
@@ -772,23 +814,191 @@ class Daemon:
             return None
         with self._vr_claim_lock:
             lease = self.ownership.claim(
-                ownership.VR, ownership.EXCLUSIVE, devices, takeover=takeover)
+                ownership.VR, ownership.EXCLUSIVE, devices, takeover=takeover,
+                check_deadline=check_deadline)
             old, self._vr_lease = self._vr_lease, lease
             if old is not None and old.id != lease.id:
                 self.ownership.release(old)
-        self._vr_reserved = True
+            self._vr_reserved = True
+            self._vr_released = False
         return lease
 
+    def _vr_snapshot_active(self, snap: dict) -> bool:
+        """桥快照是否表明跟随服务正占着机械臂（在跟随或在跑 follow 进程）。"""
+        if snap.get("owner") == "vr":
+            return True
+        procs = snap.get("processes")
+        if isinstance(procs, dict):
+            for name, state in procs.items():
+                if (isinstance(name, str) and state == "running"
+                        and name.startswith("follow_server")):
+                    return True
+        link = snap.get("link")
+        if isinstance(link, dict) and link.get("state") == "following":
+            return True
+        return False
+
+    @staticmethod
+    def _vr_follow_pid(arm: str, snap: dict) -> Optional[int]:
+        details = snap.get("processes_detail")
+        if not isinstance(details, dict):
+            return None
+        follow = details.get(f"follow_server_{arm}") or details.get("follow_server")
+        pid = follow.get("pid") if isinstance(follow, dict) else None
+        return pid if isinstance(pid, int) and pid > 0 else None
+
+    @staticmethod
+    def _vr_follow_stopped(snap: dict) -> bool:
+        procs = snap.get("processes")
+        if not isinstance(procs, dict):
+            return False
+        follow = [state for name, state in procs.items()
+                  if isinstance(name, str) and name.startswith("follow_server")]
+        return bool(follow) and all(state == "stopped" for state in follow)
+
+    def _vr_teleop_stopped_confirmed(self) -> bool:
+        """正向证据：快照明确报了状态且都表明遥操没在跟随/跟随进程没在跑。"""
+        if self.vr is None:
+            return False
+        snapshots = self.vr.snapshots()
+        now = time.monotonic()
+        for arm, snap in snapshots.items():
+            if not isinstance(snap, dict) or snap.get("owner") != "none":
+                return False
+            latest = self._vr_frame_times.get(arm)
+            if (not latest or snap.get("ts") != latest[0] or latest[1] <= self._vr_started_at
+                    or now - latest[1] > SNAPSHOT_STALE_S):
+                return False
+            link = snap.get("link")
+            if (not isinstance(link, dict) or link.get("state") not in ("idle", "latched")
+                    or not self._vr_follow_stopped(snap)):
+                return False
+        return bool(snapshots)
+
     def _vr_stop_teleop(self) -> None:
-        """交棒时让桥停止转发并 latch 持位; 桥不可达视为已停。"""
+        """交棒时让桥停止转发并 latch 持位; 无法确认已停且持位则拒绝释放。"""
         if self.vr is None:
             return
         try:
-            self.vr.execute("vr.teleop_stop", {})
-        except VrBridgeUnreachableError:
-            log.info("交棒时 VR 桥不可达 (视为已停)")
+            receipt = self.vr.execute("vr.teleop_stop", {})
+        except VrBridgeUnreachableError as exc:
+            if self._vr_teleop_stopped_confirmed():
+                log.info("交棒时 VR 桥不可达但快照确认遥操未在运行 (视为已停)")
+                self._vr_link_cmd = "stop"
+                return
+            raise VrReleaseBlockedError(
+                "vr_bridge_unreachable",
+                f"无法确认遥操已停止：VR 桥不可达（{exc}）",
+                message_en=(
+                    "Cannot confirm teleoperation stopped: "
+                    f"the VR bridge is unreachable ({exc})"),
+            ) from exc
+        if isinstance(receipt, dict) and receipt.get("ok") is True:
+            self._vr_link_cmd = "stop"
             return
-        self._vr_link_cmd = "stop"
+        if self._vr_teleop_stopped_confirmed():
+            # 快照确认跟随服务本来就没在跑/没在跟随：没有需要持位的运动，串口可以放。
+            self._vr_link_cmd = "stop"
+            return
+        code = receipt.get("code") if isinstance(receipt, dict) else None
+        detail = _vr_refusal_message(receipt)
+        raise VrReleaseBlockedError(
+            "vr_stop_unconfirmed",
+            f"无法确认遥操已停止并持位：{detail}",
+            message_en=(
+                "Cannot confirm teleoperation stopped and the arm is holding: "
+                "the follow server refused the stop or was unreachable"
+                + (f" ({code})" if isinstance(code, str) and code else "")
+            ),
+            detail={"receipt": receipt} if isinstance(receipt, dict) else {},
+        )
+
+    def _vr_release_port(self) -> dict:
+        """显式释放 VR 持有的机械臂串口：复用交棒顺序，成功后不自动回收。"""
+        with self._vr_handoff_lock:
+            with self._vr_claim_lock:
+                lease = self._vr_lease
+                if lease is None:
+                    return {"released": False, "devices": []}
+                # A manual takeover can supersede part or all of the cached lease.
+                devices = [d for d in lease.devices if self.ownership.lease_for(d) is lease]
+                if not any(d.startswith(f"{ownership.ARM}:") for d in devices):
+                    return {"released": False, "devices": []}
+                follow_pids = {
+                    arm: self._vr_follow_pid(arm, snap)
+                    for arm, snap in self.vr.snapshots().items() if isinstance(snap, dict)
+                }
+                self._vr_releasing = True
+            try:
+                try:
+                    self.vr_owner.release(devices)
+                except VrReleaseBlockedError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - 交棒失败/超时统一成结构化原因
+                    raise VrReleaseBlockedError(
+                        "vr_release_failed",
+                        f"释放串口失败：串口仍被占用或等待超时（{exc}）",
+                        message_en=(
+                            "Release failed: the serial port is still busy or "
+                            f"release timed out ({exc})"),
+                        detail={"devices": devices},
+                    ) from exc
+                with self._vr_claim_lock:
+                    if self._vr_lease is not lease or not self.ownership.release(lease):
+                        return {"released": False, "devices": []}
+                    self._vr_lease = None
+                    self._vr_reserved = False
+                    self._vr_released = True
+                    self._vr_released_pids = follow_pids
+                    self._vr_link_cmd = "stop"
+            finally:
+                with self._vr_claim_lock:
+                    self._vr_releasing = False
+            return {"released": True, "devices": devices}
+
+    def _vr_start_teleop(self, payload: dict, *, takeover: bool,
+                         deadline: Optional[float] = None) -> dict:
+        """开始遥操的全程（claim → 桥执行 → 成功/回滚）与释放串口互斥。"""
+        # wait_for cannot cancel a worker blocked on the handoff lock or claim.
+        def check_deadline() -> None:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise asyncio.TimeoutError
+
+        with self._vr_handoff_lock:
+            with self._vr_claim_lock:
+                previous_lease = self._vr_lease
+                previous_reserved = self._vr_reserved
+                previous_released = self._vr_released
+            check_deadline()
+            claimed = self._vr_claim_devices(takeover=takeover, check_deadline=check_deadline)
+            handover = ({"released": True, "takeover": takeover,
+                         "devices": list(claimed.devices)}
+                        if claimed is not None else {})
+
+            def rollback() -> None:
+                if claimed is None:
+                    return
+                with self._vr_claim_lock:
+                    lease = self._vr_lease
+                    if lease is claimed and lease is not previous_lease:
+                        self._vr_lease = previous_lease
+                        self._vr_reserved = previous_reserved
+                        self._vr_released = previous_released
+                        self.ownership.release(lease)
+
+            try:
+                check_deadline()
+                value = self.vr.execute("vr.teleop_start", payload)
+            except Exception:
+                rollback()
+                raise
+            ok = bool(isinstance(value, dict) and value.get("ok"))
+            if ok:
+                self._vr_started_at = time.monotonic()
+                self._vr_link_cmd = "start"
+            else:
+                rollback()
+            return {"ok": ok, "value": value, "handover": handover}
 
     def _vr_owner_status(self) -> dict:
         status: dict = {"link": self._vr_link_cmd}
@@ -951,12 +1161,8 @@ class Daemon:
             # 时同样在这里补登记 VR 租约。
             snap = event.get("state")
             snap = snap if isinstance(snap, dict) else {}
-            link = snap.get("link") if isinstance(snap.get("link"), dict) else {}
-            if (self._vr_reserved
-                    or self._vr_lease is not None
-                    or link.get("forward_enabled")
-                    or snap.get("owner") == "vr"):
-                self._sync_vr_devices_from_snapshot()
+            arm = str(event.get("arm") or snap.get("arm_id") or "armA")
+            self._sync_vr_devices_from_snapshot(arm, snap, event.get("stamp") or time.monotonic())
         self.broadcast_threadsafe(event)
 
     # ------------------------------------------------------------ 同构遥操 (#294)
@@ -2014,39 +2220,76 @@ class Daemon:
             })
             return
 
-        payload = dict(params)
-        takeover = payload.pop("takeover", False) is True
-        handover: dict = {}
-        previous_lease = self._vr_lease
-        claimed: Optional[ownership.Lease] = None
-        if method == "vr.teleop_start":
+        if method == "vr.release_port":
             try:
-                claimed = await asyncio.to_thread(
-                    self._vr_claim_devices, takeover=takeover)
-            except Exception as e:  # noqa: BLE001 - 冲突按结构化错误应答
+                value = await asyncio.to_thread(self._vr_release_port)
+            except Exception as e:  # noqa: BLE001 - 拦住/失败都回结构化原因
                 await self._send_direct(ws, client, {
                     "t": "res", "id": mid, "ok": False,
                     "err": error_to_dict(e, method=method),
                 })
                 return
-            if claimed is not None:
-                handover = {"released": True, "takeover": takeover,
-                            "devices": list(claimed.devices)}
+            await self._send_direct(ws, client, {
+                "t": "res", "id": mid, "ok": True, "v": value,
+            })
+            return
 
-        def _release_failed_claim() -> None:
-            lease = self._vr_lease
-            if (claimed is not None and lease is claimed
-                    and lease is not previous_lease):
-                self._vr_lease = previous_lease
-                self.ownership.release(lease)
+        if method == "vr.teleop_start":
+            payload = dict(params)
+            takeover = payload.pop("takeover", False) is True
+            try:
+                outcome = await asyncio.wait_for(
+                    asyncio.to_thread(self._vr_start_teleop, payload, takeover=takeover,
+                                      deadline=time.monotonic() + VR_ACTION_TIMEOUT_S),
+                    timeout=VR_ACTION_TIMEOUT_S)
+            except asyncio.TimeoutError:
+                obs.error(obs.COMMAND_TIMEOUT,
+                          body=f"{method} 超过 {VR_ACTION_TIMEOUT_S:.0f}s 未返回",
+                          fields={"method": method, "timeout_s": VR_ACTION_TIMEOUT_S,
+                                  "scope": "vr"},
+                          trace_id=trace_id)
+                await self._send_direct(ws, client, {
+                    "t": "res", "id": mid, "ok": False,
+                    "err": {"kind": "CommandTimeoutError",
+                            "msg": f"{method} 超过 {VR_ACTION_TIMEOUT_S:.0f}s 未返回",
+                            "method": method},
+                })
+                return
+            except Exception as e:  # noqa: BLE001 - 冲突/桥失败按结构化错误应答
+                await self._send_direct(ws, client, {
+                    "t": "res", "id": mid, "ok": False,
+                    "err": error_to_dict(e, method=method),
+                })
+                return
+            value = outcome["value"]
+            handover = outcome["handover"]
+            if not outcome["ok"]:
+                detail = value if isinstance(value, dict) else {"raw": value}
+                await self._send_direct(ws, client, {
+                    "t": "res", "id": mid, "ok": False,
+                    "err": {
+                        "kind": "VrActionRefused" if isinstance(value, dict)
+                                else "VrActionFailed",
+                        "msg": _vr_refusal_message(value),
+                        "method": method,
+                        "receipt": detail,
+                        "handover": handover,
+                    },
+                })
+                return
+            await self._send_direct(ws, client, {
+                "t": "res", "id": mid, "ok": True,
+                "v": {"receipt": value, "handover": handover},
+            })
+            return
 
+        payload = dict(params)
+        payload.pop("takeover", False)
         try:
             value = await asyncio.wait_for(
                 asyncio.to_thread(self.vr.execute, method, payload),
                 timeout=VR_ACTION_TIMEOUT_S)
         except asyncio.TimeoutError:
-            if method == "vr.teleop_start":
-                _release_failed_claim()
             obs.error(obs.COMMAND_TIMEOUT,
                       body=f"{method} 超过 {VR_ACTION_TIMEOUT_S:.0f}s 未返回",
                       fields={"method": method, "timeout_s": VR_ACTION_TIMEOUT_S,
@@ -2060,8 +2303,6 @@ class Daemon:
             })
             return
         except Exception as e:  # noqa: BLE001 - 任何失败都回一条结构化 err
-            if method == "vr.teleop_start":
-                _release_failed_claim()
             await self._send_direct(ws, client, {
                 "t": "res", "id": mid, "ok": False,
                 "err": error_to_dict(e, method=method),
@@ -2070,13 +2311,7 @@ class Daemon:
 
         ok = bool(isinstance(value, dict) and value.get("ok"))
         if method in VR_LINK_METHODS:
-            if method == "vr.teleop_start":
-                if ok:
-                    self._vr_link_cmd = "start"
-                else:
-                    _release_failed_claim()
-            else:
-                self._vr_link_cmd = "stop"
+            self._vr_link_cmd = "stop"
         if not ok:
             detail = value if isinstance(value, dict) else {"raw": value}
             await self._send_direct(ws, client, {
@@ -2087,13 +2322,13 @@ class Daemon:
                     "msg": _vr_refusal_message(value),
                     "method": method,
                     "receipt": detail,
-                    "handover": handover,
+                    "handover": {},
                 },
             })
             return
         await self._send_direct(ws, client, {
             "t": "res", "id": mid, "ok": True,
-            "v": {"receipt": value, "handover": handover},
+            "v": {"receipt": value, "handover": {}},
         })
 
     async def _run_teleop_command(self, ws: WebSocket, client: _Client, mid: Any,

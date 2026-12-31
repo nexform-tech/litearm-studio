@@ -3,6 +3,7 @@ import { armClient, useArmConnection, useOwnership } from '../../lib/arm'
 import type { OwnershipDevice } from '../../lib/arm'
 import { synthesizeOwnership, type VrOwnership } from './vrOwnership'
 import { vrLink, type VrArmView } from './vrLink'
+import type { VrReleaseResult } from './vrDaemonClient'
 import type { VrLinkSnapshot } from './vrTypes'
 
 export type VrLinkView = VrLinkSnapshot & {
@@ -23,9 +24,12 @@ export type VrLinkView = VrLinkSnapshot & {
   armConflict?: OwnershipDevice | null
   /** 夹爪正被其它持有者占用或上次异常释放；没有则 null。 */
   gripperConflict?: OwnershipDevice | null
+  /** daemon ownership 帧里的机械臂设备（串口归属：vr / manual / null …）。 */
+  armDevices?: OwnershipDevice[]
   startFollow: (takeover?: boolean) => void
   stopFollow: () => void
   emergencyStop: () => void
+  releasePort: () => Promise<VrReleaseResult | null>
 }
 
 /**
@@ -46,6 +50,7 @@ export function useVrLink(): VrLinkView {
   // 这样机械臂静止时（50Hz 广播内容不变）不会带着整页重渲染。
   const robotStateName = useSyncExternalStore(armClient.subscribeState, () => armClient.state?.state ?? null)
   const ownershipSnapshot = useOwnership()
+  const armDevices = ownershipSnapshot?.devices.filter((d) => d.kind === 'arm') ?? []
   const armConflict =
     ownershipSnapshot?.devices.find(
       (d) =>
@@ -85,8 +90,10 @@ export function useVrLink(): VrLinkView {
     actionError: vrLink.actionError,
     armConflict,
     gripperConflict,
+    armDevices,
     startFollow: vrLink.startFollow,
     stopFollow: vrLink.stopFollow,
     emergencyStop: vrLink.emergencyStop,
+    releasePort: vrLink.releasePort,
   }
 }

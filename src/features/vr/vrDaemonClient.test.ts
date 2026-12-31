@@ -139,6 +139,21 @@ describe('VR 通道客户端（走 daemon）', () => {
     expect(client.lastActionError).toBeNull()
   })
 
+  it('释放串口走 vr.release_port 并保留结果（未释放也是结果）', async () => {
+    const fake = fakeSocket()
+    fake.sendCmd.mockResolvedValueOnce({ released: true, devices: ['arm:serial'] })
+    const client = new VrDaemonClient(fake.socket)
+    fake.emit('vr_conn', connFrame)
+    await expect(client.releasePort()).resolves.toEqual({
+      released: true,
+      devices: ['arm:serial'],
+    })
+    expect(fake.sendCmd).toHaveBeenCalledWith('vr.release_port')
+
+    fake.sendCmd.mockResolvedValueOnce({ released: false, devices: [] })
+    await expect(client.releasePort()).resolves.toEqual({ released: false, devices: [] })
+  })
+
   it('daemon 那条连接一动，读数全清（不保留最后一帧"桥在线"）', () => {
     const fake = fakeSocket()
     const client = new VrDaemonClient(fake.socket)

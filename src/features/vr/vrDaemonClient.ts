@@ -38,6 +38,12 @@ const ACTIONS: Record<string, string> = {
   'config.reset': 'vr.reset_config',
 }
 
+/** `vr.release_port` 的结果：是否真的完成释放，以及放开了哪些设备。 */
+export type VrReleaseResult = {
+  released: boolean
+  devices: string[]
+}
+
 /** daemon `vr_conn` 帧的连接信息。 */
 export type VrConnInfo = {
   status: string
@@ -267,6 +273,18 @@ export class VrDaemonClient {
    */
   startProcesses = async (processes: string[]): Promise<Json | null> =>
     asObject(await this.socket.sendCmd('vr.start_processes', { processes }))
+
+  /** 显式释放桥持有的机械臂串口：交棒停遥操/持位/停进程，成功后不自动回收。 */
+  releasePort = async (): Promise<VrReleaseResult | null> => {
+    const reply = asObject(await this.socket.sendCmd('vr.release_port'))
+    if (reply === null) return null
+    return {
+      released: reply.released === true,
+      devices: Array.isArray(reply.devices)
+        ? reply.devices.filter((d): d is string => typeof d === 'string')
+        : [],
+    }
+  }
 
   private _applyDevice<T>(msg: Json, into: Map<string, T>) {
     const arm = typeof msg.arm === 'string' ? msg.arm : ''
