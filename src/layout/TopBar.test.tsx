@@ -253,7 +253,8 @@ describe('TopBar live arm state', () => {
     mocks.armState.current = {
       enabled: true, state: 'fault', faulted: false, faultDetail: '',
       errs: [1, 1, 1, 1], fault: [], jointFault: 0b1000, faultAxes: [3],
-      faultDetailAvailable: true, faultReasons: [{ joint: 4, reason: 1 }],
+      faultDetailAvailable: true,
+      faultReasons: [{ joint: 4, reason: 1, title: 'CAN 反馈丢失', action: '检查 CAN 线与端子 → 检查驱动供电 → 复位后重新使能' }],
       dropHoldReason: 1,
     }
     render(<TopBar />)
@@ -261,11 +262,9 @@ describe('TopBar live arm state', () => {
     fireEvent.click(screen.getByTestId('topbar-alert'))
     const popover = screen.getByTestId('alert-popover')
     expect(popover.textContent).toContain(
-      i18n.t('solo:fault.jointReason', {
-        joint: 4, reason: i18n.t('solo:fault.reason.feedbackStale.title'),
-      }),
+      i18n.t('solo:fault.jointReason', { joint: 4, reason: 'CAN 反馈丢失' }),
     )
-    expect(popover.textContent).toContain(i18n.t('solo:fault.reason.feedbackStale.action'))
+    expect(popover.textContent).toContain('检查 CAN 线与端子 → 检查驱动供电 → 复位后重新使能')
     expect(popover.textContent).toContain(i18n.t('solo:fault.dropHold.feedbackStale.title'))
   })
 })

@@ -158,7 +158,7 @@ describe('useSoloState joint labels follow the interface language', () => {
       faultAxes: [0],
       jointFault: 1,
       faultDetailAvailable: true,
-      faultReasons: [{ joint: 1, reason: 6 }],
+      faultReasons: [{ joint: 1, reason: 6, title: 'following error too large', action: 'check load and jamming → reset' }],
     }
 
     const { result } = await renderSolo()

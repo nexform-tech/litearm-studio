@@ -674,7 +674,7 @@ describe('ArmClient (daemon WebSocket)', () => {
         q: [0.1], dq: [0.2], tau: [0.3], errs: [1], temps: [{ mosTemp: 40, coilTemp: 35 }],
         fault: [], mode: 3, modeName: 'MOVE_J', flags: 520, flagNames: ['TEMP_WARN'], jointFault: 0,
         faultAxes: [], enabled: true, cartBusy: false, faulted: false, faultDetail: '',
-        faultDetailAvailable: true, faultReasons: [{ joint: 4, reason: 1 }], dropHoldReason: 2,
+        faultDetailAvailable: true, faultReasons: [{ joint: 4, reason: 1, title: 'CAN 反馈丢失' }], dropHoldReason: 2,
         faultTick: 9, faultCause: 3, seq: 12, state: 'ready',
       },
     })
@@ -682,7 +682,7 @@ describe('ArmClient (daemon WebSocket)', () => {
       q: [0.1], dq: [0.2], tau: [0.3], errs: [1], temps: [{ mosTemp: 40, coilTemp: 35 }],
       fault: [], mode: 3, modeName: 'MOVE_J', flags: 520, flagNames: ['TEMP_WARN'], jointFault: 0,
       faultAxes: [], enabled: true, cartBusy: false, faulted: false, faultDetail: '',
-      faultDetailAvailable: true, faultReasons: [{ joint: 4, reason: 1 }], dropHoldReason: 2,
+      faultDetailAvailable: true, faultReasons: [{ joint: 4, reason: 1, title: 'CAN 反馈丢失' }], dropHoldReason: 2,
       faultTick: 9, faultCause: 3, seq: 12, state: 'ready',
     })
   })

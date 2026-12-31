@@ -23,27 +23,33 @@ from litearm_studio_daemon.errors import (
     UpdateInProgressError,
     UnknownCommandError,
 )
+from litearm_studio_daemon.budgets import (
+    HOME_TIMEOUT_MAX_S,
+    HOME_TIMEOUT_MIN_S,
+    MOVE_PATH_TIMEOUT_MIN_S,
+    home_timeout_s,
+    joint_move_timeout_s,
+)
 from litearm_studio_daemon.session import (
     COMMANDS,
     ENERGY_DOWN_COMMANDS,
-    HOME_TIMEOUT_MAX_S,
-    HOME_TIMEOUT_MIN_S,
     MOTION_COMMANDS,
     MOTION_UNKNOWN_MAX_S,
-    MOVE_PATH_TIMEOUT_MIN_S,
     PARAM_MODEL_COMMANDS,
     READ_COMMANDS,
     READBACK_COMMANDS,
     TAKEOVER_COMMANDS,
     Session,
     _LatestWinsExecutor,
-    _home_timeout_s,
     build_fake_transport_factory,
-    joint_move_timeout_s,
 )
 
 Q7 = [0.1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 POSE = [0.30, 0.0, 0.40, 3.1416, 0.0, 0.0]
+
+
+def _reason_pairs(doc) -> list:
+    return [(r["joint"], r["reason"]) for r in (doc or {}).get("faultReasons") or []]
 
 
 def _wait(pred, timeout: float = 15.0) -> bool:
@@ -1559,11 +1565,11 @@ def test_home_timeout_is_travel_based_and_bounded() -> None:
     现场日志：16:08:20 点回零，16:08:35 报 `未到位, 超时 15.0s`，而臂其实
     还在走。固定 15s 只够 1.5 rad，折叠姿态回零必然误报。
     """
-    assert _home_timeout_s(None) == HOME_TIMEOUT_MIN_S
+    assert home_timeout_s(None) == HOME_TIMEOUT_MIN_S
     # 1.5 rad / 0.10 + 5s 余量 = 20s
-    assert _home_timeout_s(SimpleNamespace(q=[0.1, -1.5])) == pytest.approx(20.0)
+    assert home_timeout_s(SimpleNamespace(q=[0.1, -1.5])) == pytest.approx(20.0)
     # 上限：10 rad / 0.10 + 5s = 105s ⇒ 夹到 60s
-    assert _home_timeout_s(SimpleNamespace(q=[10.0])) == HOME_TIMEOUT_MAX_S
+    assert home_timeout_s(SimpleNamespace(q=[10.0])) == HOME_TIMEOUT_MAX_S
 
 
 def test_home_passes_the_travel_based_timeout_to_the_sdk(
@@ -1771,8 +1777,7 @@ def test_fault_detail_is_queried_once_per_latch(fake_session: Session) -> None:
     tr.fault_detail_available = True
     tr.joint_fault = 0b1000
     tr.fault_detail = (12345, 0x05, [0, 0, 0, 1, 0, 0, 0], 1)
-    assert _wait(lambda: (fake_session.state() or {}).get(
-        "faultReasons") == [{"joint": 4, "reason": 1}]), fake_session.state()
+    assert _wait(lambda: _reason_pairs(fake_session.state()) == [(4, 1)]), fake_session.state()
     doc = fake_session.state() or {}
     assert doc["faultDetailAvailable"] is True
     assert doc["dropHoldReason"] == 1
@@ -1789,29 +1794,40 @@ def test_fault_detail_requeries_on_changed_bitmap_and_after_clear(
     tr.fault_detail_available = True
     tr.joint_fault = 0b1000
     tr.fault_detail = (1, 1, [0, 0, 0, 1, 0, 0, 0], 0)
-    assert _wait(lambda: (fake_session.state() or {}).get(
-        "faultReasons") == [{"joint": 4, "reason": 1}]), fake_session.state()
+    assert _wait(lambda: _reason_pairs(fake_session.state()) == [(4, 1)]), fake_session.state()
 
     # 位图变了: 上一份原因不再描述当前锁存, 先丢掉再查。
     tr.fault_detail = (2, 2, [0, 6, 0, 0, 0, 0, 0], 0)
     tr.joint_fault = 0b10
-    assert _wait(lambda: (fake_session.state() or {}).get(
-        "faultReasons") == [{"joint": 2, "reason": 6}]), fake_session.state()
+    assert _wait(lambda: _reason_pairs(fake_session.state()) == [(2, 6)]), fake_session.state()
     assert sum(1 for c, _ in tr.tx_log if c == P.CMD_GET_FAULT) == 2
 
     # clear_faults 成功后缓存作废: 同一份位图仍锁存时要有新原因。
     tr.fault_detail = (3, 3, [0, 5, 0, 0, 0, 0, 0], 0)
     fake_session.execute("clear_faults", {})
-    assert _wait(lambda: (fake_session.state() or {}).get(
-        "faultReasons") == [{"joint": 2, "reason": 5}]), fake_session.state()
+    assert _wait(lambda: _reason_pairs(fake_session.state()) == [(2, 5)]), fake_session.state()
     assert sum(1 for c, _ in tr.tx_log if c == P.CMD_GET_FAULT) == 3
 
     # reset 与 clear_faults 同一条失效路径。
     tr.fault_detail = (4, 4, [0, 7, 0, 0, 0, 0, 0], 0)
     fake_session.execute("reset", {})
-    assert _wait(lambda: (fake_session.state() or {}).get(
-        "faultReasons") == [{"joint": 2, "reason": 7}]), fake_session.state()
+    assert _wait(lambda: _reason_pairs(fake_session.state()) == [(2, 7)]), fake_session.state()
     assert sum(1 for c, _ in tr.tx_log if c == P.CMD_GET_FAULT) == 4
+
+
+def test_state_frame_localizes_fault_reasons_by_ui_locale(
+        fake_session: Session) -> None:
+    tr = fake_session._arm._tr
+    tr.fault_detail_available = True
+    tr.joint_fault = 0b1000
+    tr.fault_detail = (1, 1, [0, 0, 0, 6, 0, 0, 0], 0)
+    fake_session.set_ui_locale("en-US")
+    try:
+        assert _wait(lambda: any(
+            r.get("title") == "following error too large"
+            for r in (fake_session.state() or {}).get("faultReasons") or []))
+    finally:
+        fake_session.set_ui_locale("zh-CN")
 
 
 def test_a_failed_fault_detail_query_stays_unavailable_and_is_not_retried(

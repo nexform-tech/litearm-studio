@@ -2180,7 +2180,15 @@ describe('TrajectoryPanel editor', () => {
 
   it('rejects invalid numbers and out-of-soft-limit values before applying an edit', () => {
     seed([saved])
-    renderPanel({ zeroGravity: false })
+    renderPanel({
+      zeroGravity: false,
+      jointLimits: [
+        { min: -2.809547, max: 2.809547 }, { min: -1.727547, max: 1.727547 },
+        { min: -2.809547, max: 2.809547 }, { min: -3.071547, max: 0.017547 },
+        { min: -2.809547, max: 2.809547 }, { min: -1.553547, max: 1.553547 },
+        { min: -1.553547, max: 1.553547 },
+      ],
+    })
     fireEvent.click(screen.getByTestId('trajectory-edit-saved'))
     fireEvent.click(screen.getByTestId('trajectory-editor-row-2'))
 
@@ -2405,21 +2413,21 @@ describe('TrajectoryPanel editor', () => {
     )
     expect(screen.queryByTestId('trajectory-editor-dirty')).toBeNull()
 
-    // 自定义限位内可应用；未提供限位的 J2 回退到内置 JOINT_LIMITS。
+    // 自定义限位内可应用；未提供限位的 J2 按 ±π 兜底。
     fireEvent.change(input, { target: { value: '0.2' } })
     fireEvent.click(screen.getByTestId('trajectory-editor-apply'))
     expect(screen.queryByTestId('trajectory-editor-error')).toBeNull()
     expect(screen.getByTestId('trajectory-editor-dirty')).toBeTruthy()
     fireEvent.change(screen.getByTestId('trajectory-editor-q-2'), {
-      target: { value: '2.9' },
+      target: { value: '4' },
     })
     fireEvent.click(screen.getByTestId('trajectory-editor-apply'))
     expect(screen.getByTestId('trajectory-editor-error').textContent).toBe(
       i18n.t('solo:trajectory.editorErrorOutOfLimit', {
         index: 2,
         joint: 2,
-        min: -1.727547,
-        max: 1.727547,
+        min: -Math.PI,
+        max: Math.PI,
       }),
     )
   })

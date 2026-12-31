@@ -14,6 +14,14 @@ from typing import Any, Callable
 log = logging.getLogger("litearm_studio_daemon.sdk_motion")
 
 
+def positive_motion_lock(arm: Any) -> Any:
+    """SDK 正向运动锁（`Arm._motion_serial`，RLock）；没有这把锁时返回 `None`。"""
+    lock = getattr(arm, "_motion_serial", None)
+    if lock is not None and isinstance(lock, type(threading.RLock())):
+        return lock
+    return None
+
+
 def sdk_motion_lock(arm: Any) -> Any:
     """SDK 正向运动锁（`Arm._motion_serial`，RLock）；没有就退化为空上下文。
 
@@ -26,10 +34,8 @@ def sdk_motion_lock(arm: Any) -> Any:
 
     ⚠ 必须是 RLock（SDK 里就是）: 持锁后调 `arm.movej()` 会再次进入同一把锁。
     """
-    lock = getattr(arm, "_motion_serial", None)
-    if lock is not None and isinstance(lock, type(threading.RLock())):
-        return lock
-    return contextlib.nullcontext()
+    lock = positive_motion_lock(arm)
+    return lock if lock is not None else contextlib.nullcontext()
 
 
 @contextlib.contextmanager

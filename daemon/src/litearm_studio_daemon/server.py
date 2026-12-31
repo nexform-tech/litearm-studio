@@ -25,7 +25,6 @@ import asyncio
 import contextvars
 import json
 import logging
-import math
 import os
 import socket
 import sys
@@ -51,15 +50,15 @@ from . import (__version__, device_locks, display_settings_store, logread,
 from .errors import (OwnershipConflict, UnknownCommandError,
                      UpdateInProgressError, UpdateRequiredError,
                      VrBridgeUnreachableError, error_to_dict)
+from .command_table import (
+    frame_lane, is_energy_down_msg, is_gripper_command, is_gripper_msg,
+    is_parallel_msg, is_supersede_msg,
+)
 from .statemap import jsonable
-from .session import (ENERGY_DOWN_COMMANDS, READ_COMMANDS,
-                      READBACK_COMMANDS, SESSION_FREE_COMMANDS,
-                      TAKEOVER_COMMANDS, Session, is_gripper_command,
-                      joint_move_timeout_s)
+from .session import Session
 from .teleop.session import TeleopError, TeleopSession
-from .trajectory_replay import (TRAJECTORY_MAX_SPEED, TRAJECTORY_MIN_SPEED,
-                                TRAJECTORY_RECORD_TIMEOUT_S,
-                                TRAJECTORY_TIMEOUT_HEADROOM_S)
+from .budgets import (COMMAND_TIMEOUT_S, MOVE_PATH_COMMAND_TIMEOUT_S,
+                      command_timeout_s)
 
 log = logging.getLogger("litearm_studio_daemon.server")
 
@@ -72,27 +71,6 @@ LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 #: 可能不同 (是否改写 Host 取决于代理实现) ⇒ 显式放行, 免得把开发环境挡在门外。
 DEV_ORIGINS = frozenset({"http://localhost:5173", "http://127.0.0.1:5173"})
 
-#: 单条命令的等待上限 (秒) —— 兜底, 防止某条 SDK 调用在**命令执行器**上永久卡住
-#: (那样后续所有命令都会陪等)。取 60s: `home`/`movej` 在真机上最坏十几秒
-#: (`move_timeout` 默认 15s), `enable` 的重试上界约 3.3s。
-#: ⚠ `move_path` 不套这个值: daemon 为它把 SDK 等待预算抬到 120s 以上, 见
-#: `MOVE_PATH_COMMAND_TIMEOUT_S` 与 `command_timeout_s`。
-COMMAND_TIMEOUT_S = 60.0
-
-#: `joint_jog_start` 是按住才返回的长 RPC: 最慢 1% 速度跨最高轴量程 (~5.6 rad)
-#: 约 320s, 留出余量取 600s; 到达软限位会自动结束, 所以等待有上界。
-JOINT_JOG_COMMAND_TIMEOUT_S = 600.0
-
-#: `move_path` 的等待上限 (秒) —— 与 daemon 的 `MOVE_PATH_TIMEOUT_MIN_S` (120s)
-#: 配套: 32 个路点 + 每帧 BEGIN/ADD 的 ACK 窗口 + 停稳等待都可能超过 60s。
-#: ⚠ 传输层超时**不会取消**工作线程里的 SDK 调用 (只会先回一条超时应答), 所以
-#: 这里的预算必须大于 SDK 侧的等待上限, 留出规划/收尾余量。
-MOVE_PATH_COMMAND_TIMEOUT_S = 180.0
-#: 传输层比 daemon 给 SDK 的等待预算多留的余量 (秒): daemon 的 `movej`/`movej_sync`
-#: 预算按行程与倍率计算 (低速就绪姿态/回零可以远超 60s), 传输层必须先等到那条
-#: 预算结束, 否则界面会先收到 `CommandTimeoutError` 而机械臂还在正常运动。
-COMMAND_TIMEOUT_HEADROOM_S = 15.0
-
 #: 会**改变串口归属**的 VR 动作：`teleop_start` 把臂交给桥那边的 follow，`stop`/`estop`
 #: 把它还回来。
 VR_LINK_METHODS = frozenset({"vr.teleop_start", "vr.teleop_stop", "vr.estop"})
@@ -104,59 +82,6 @@ VR_ACTION_TIMEOUT_S = 32.0
 #: 多久重播一次 `vr_conn`（VR 通道的连接态 + 认到几条臂）。
 VR_CONN_INTERVAL_S = 2.0
 
-
-def command_timeout_s(method: str, params: Optional[dict] = None,
-                      state: Optional[dict] = None) -> float:
-    """单条命令在传输层的兜底等待上限。
-
-    * `move_path` 固定用 180s（与 daemon 的 `MOVE_PATH_TIMEOUT_MIN_S` 配套）；
-    * `movej`/`movej_sync` 按目标行程与倍率估算，与 daemon 的
-      `joint_move_timeout_s` 同口径，再留出传输余量；
-    * `trajectory_replay` 按记录时长 / 回放倍率加 60s 余量估算（100Hz 流式回放
-      可能长达数分钟）；
-    * `trajectory_record` 是阻塞到操作员停止的长命令（最多 60000 点 @100Hz），
-      用固定 660s 上限；
-    * 其余命令套 `COMMAND_TIMEOUT_S` 兜底。
-    """
-    if method == "move_path":
-        return MOVE_PATH_COMMAND_TIMEOUT_S
-    if method == "trajectory_record":
-        return TRAJECTORY_RECORD_TIMEOUT_S
-    if method == "joint_jog_start":
-        return JOINT_JOG_COMMAND_TIMEOUT_S
-    if method in ("movej", "movej_sync") and isinstance(params, dict):
-        q = params.get("q")
-        if isinstance(q, (list, tuple)) and q:
-            speed = params.get("speed")
-            current_q = state.get("q") if isinstance(state, dict) else None
-            budget = joint_move_timeout_s(
-                0.0, q, current_q, 1.0 if speed is None else speed)
-            return max(COMMAND_TIMEOUT_S, budget + COMMAND_TIMEOUT_HEADROOM_S)
-    if method == "trajectory_replay" and isinstance(params, dict):
-        samples = params.get("samples")
-        speed = params.get("speed")
-        if speed is None:
-            speed = 1.0
-        duration_s: Optional[float] = None
-        if (isinstance(samples, (list, tuple)) and len(samples) >= 2
-                and isinstance(samples[0], dict)
-                and isinstance(samples[-1], dict)):
-            t0 = samples[0].get("t")
-            t1 = samples[-1].get("t")
-            if (isinstance(t0, (int, float)) and not isinstance(t0, bool)
-                    and isinstance(t1, (int, float)) and not isinstance(t1, bool)
-                    and math.isfinite(t0) and math.isfinite(t1)
-                    and t1 >= t0):
-                duration_s = float(t1) - float(t0)
-        if (duration_s is not None
-                and isinstance(speed, (int, float))
-                and not isinstance(speed, bool)
-                and math.isfinite(speed)
-                and TRAJECTORY_MIN_SPEED <= float(speed) <= TRAJECTORY_MAX_SPEED):
-            return max(COMMAND_TIMEOUT_S,
-                       duration_s / float(speed)
-                       + TRAJECTORY_TIMEOUT_HEADROOM_S)
-    return COMMAND_TIMEOUT_S
 
 #: 每个客户端**上行**队列的上限, 与下行队列的 256 同一条纪律 (见 `_enqueue_uplink`)。
 UPLINK_QUEUE_MAX = 256
@@ -248,77 +173,38 @@ def origin_allowed(origin: str, host: str, extra: Iterable[str] = ()) -> bool:
     return _hostname_of(host) in LOOPBACK_HOSTS
 
 
-def _is_energy_down_frame(raw: str) -> bool:
-    """这条上行帧是不是降能量方向的安全命令 (要绕开有序队列, 立刻处理)。
+@dataclass(frozen=True)
+class _UpstreamFrame:
+    """一条上行帧 —— JSON 只在收帧处解析一次, 路由与处理共用同一份结果。"""
 
-    ⚠ 解析失败 / 形状不对一律当**普通帧** —— 交给 `_on_upstream` 回 BadMessage,
-    坏 JSON 没必要走旁路。这里只偷看 `t`/`m` 两个字段, 真正的校验仍在 `_on_upstream`。
+    raw: str
+    msg: Any
+    parse_error: Optional[str] = None     # "invalid_json" | "not_an_object"
 
-    ⚠ 夹爪的 `gripper.stop` 也在这条旁路上 (§4.2): 它同样"永远可达" —— 排在一条
-    3 秒的闭合命令后面就不是急停了。夹爪的 `gripper.disable` **不走**旁路: 文档
-    明确要求它是普通排队命令。
-    """
+
+def _parse_upstream(raw: str) -> _UpstreamFrame:
     try:
         msg = json.loads(raw)
     except (ValueError, TypeError):
-        return False
-    if not isinstance(msg, dict) or msg.get("t") != "cmd":
-        return False
-    method = msg.get("m")
-    # `zero_stop` 是标零页的「停止并失能」: 与急停同一条纪律, 不能排在
-    # `zero_manual_write` 之类的长命令后面。
-    return (method in ENERGY_DOWN_COMMANDS or method == "gripper.stop"
-            or method == "zero_stop")
+        return _UpstreamFrame(raw=raw, msg=None, parse_error="invalid_json")
+    if not isinstance(msg, dict):
+        return _UpstreamFrame(raw=raw, msg=msg, parse_error="not_an_object")
+    return _UpstreamFrame(raw=raw, msg=msg)
+
+
+def _is_energy_down_frame(raw: str) -> bool:
+    """降能量方向的安全命令 (含夹爪 stop / zero_stop): 绕开有序队列, 立刻处理。"""
+    return is_energy_down_msg(_parse_upstream(raw).msg)
 
 
 def _is_parallel_frame(raw: str) -> bool:
-    """这条上行帧是不是必须绕开有序队列 (`get_tcp` / `stop_jog`)。
-
-    两类:
-
-    * `get_tcp` —— 只读, 但会被**同一条**有序 worker 挡住: 一条 `movej` 在途时,
-      worker 正 `await` 它, 后面排队的 `get_tcp` 直到运动结束才被取出来 —— 这正是
-      UI 上 X/Y/Z 在运动期间冻结的原因。
-    * `stop_jog` —— 松手停止必须能在续段 `movel` 在途时立刻执行; 排在后面就等于
-      "松手后继续走完 16×步长"。它在固件侧是受控接管, 不改变机器状态以外的语义。
-    * `trajectory_stop` —— 轨迹回放可能在 `_executor` 上流式跑几分钟, 停止请求
-      必须绕开有序队列走接管通道 (它本身不碰 SDK)。
-    * `READBACK_COMMANDS` 与 `SESSION_FREE_COMMANDS` —— 只读参数快照和纯静态/
-      会话无关命令同样不占臂的有序通道, 不该被在途运动挡住。
-
-    真正的 SDK 串行/同名命令配对由 `Session` 的只读通道、读回通道、`_tcp_gate`、
-    `_param_gate` 与 `_takeover_executor` 负责。
-
-    ⚠ 仍然只认 `t == "cmd"`; 坏 JSON / 别的帧交给 `_on_upstream` 回 BadMessage。
-    """
-    try:
-        msg = json.loads(raw)
-    except (ValueError, TypeError):
-        return False
-    if not isinstance(msg, dict) or msg.get("t") != "cmd":
-        return False
-    method = msg.get("m")
-    return (method in READ_COMMANDS or method in READBACK_COMMANDS
-            or method in TAKEOVER_COMMANDS
-            or method in SESSION_FREE_COMMANDS)
+    """只读 (`get_tcp`) 与受控停止/接管命令: 必须绕开有序队列。"""
+    return is_parallel_msg(_parse_upstream(raw).msg)
 
 
 def _is_supersede_frame(raw: str) -> bool:
-    """显式标记为受控接管的 `movej` / `movej_sync` —— 它必须绕开有序队列。
-
-    否则一条 15s 的 `movej` 正被 worker `await` 时, 后面的接管帧根本取不出来,
-    "允许接管"就只剩 daemon 里的准入判定, 传输层仍然把它排在旧命令后面。
-    """
-    try:
-        msg = json.loads(raw)
-    except (ValueError, TypeError):
-        return False
-    if not isinstance(msg, dict) or msg.get("t") != "cmd":
-        return False
-    if msg.get("m") not in ("movej", "movej_sync"):
-        return False
-    params = msg.get("p")
-    return isinstance(params, dict) and params.get("supersede") is True
+    """显式标记 `supersede` 的 `movej`/`movej_sync`: 必须与在途运动并行接管。"""
+    return is_supersede_msg(_parse_upstream(raw).msg)
 
 
 def ownership_frame(snapshot: Optional[dict] = None) -> dict:
@@ -392,19 +278,8 @@ def _teleop_list_arms() -> List[Dict[str, str]]:
 
 
 def _is_gripper_frame(raw: str) -> bool:
-    """这条上行帧是不是夹爪命令 —— 走夹爪自己的有序队列，不等臂运动。
-
-    ⚠ 只认 `t == "cmd"` 且 `m` 以 `gripper.` 开头；`gripper.stop` 会先被
-    `_is_energy_down_frame` 接走 (旁路), 不落到这里。
-    """
-    try:
-        msg = json.loads(raw)
-    except (ValueError, TypeError):
-        return False
-    if not isinstance(msg, dict) or msg.get("t") != "cmd":
-        return False
-    method = msg.get("m")
-    return isinstance(method, str) and is_gripper_command(method)
+    """夹爪命令走自己的有序队列; `gripper.stop` 先被 energy-down 旁路接走。"""
+    return is_gripper_msg(_parse_upstream(raw).msg)
 
 
 #: `pick_free_http_port` 从 `start` 起最多试几个端口。多实例并存时后启动的实例
@@ -1350,7 +1225,7 @@ class Daemon:
         self._log_dropped += 1
 
     @staticmethod
-    def _enqueue_uplink(queue: "asyncio.Queue[str]", client: _Client, raw: str,
+    def _enqueue_uplink(queue: "asyncio.Queue[Any]", client: _Client, frame: Any,
                         trace_id: Optional[str] = None) -> None:
         """把一条普通上行帧排进这个客户端的队列, 满了就挤掉**最旧**的一条。
 
@@ -1358,7 +1233,7 @@ class Daemon:
           `COMMAND_TIMEOUT_S`(60 s), 而 `_drain` 一次只取一条, 所以没有上限时任何本机
           进程都能让守护进程把帧无限攒在内存里 —— `/ws` 对不带 Origin 的本机客户端是
           放行的, 这不是网络暴露, 但确实是"没有背压"。
-        ⚠ 也**不能**改成 `await queue.put(raw)` 让它阻塞: 那会把 `receive_text` 一起挡住,
+        ⚠ 也**不能**改成 `await queue.put(...)` 让它阻塞: 那会把 `receive_text` 一起挡住,
           旁路的安全帧(急停)就进不来了。队列有界的代价不许落在"急停永远可达"上。
         ⚠ 挤掉的是**最旧**的一条(与 `_evict_one` 同一取舍): 被挤掉的命令由客户端自己的
           超时兜底(见 `src/lib/arm/socket.ts`), 这里计数、留下痕迹, 断开时结账。
@@ -1373,7 +1248,7 @@ class Daemon:
                 log.warning("上行队列已满(%d), 挤掉一条最旧的帧 —— 该客户端已挤掉 %d 条",
                             UPLINK_QUEUE_MAX, client.dropped_uplink)
         try:
-            queue.put_nowait(raw)
+            queue.put_nowait(frame)
         except asyncio.QueueFull:                                  # pragma: no cover
             # 单生产者/单消费者下取不到这里; 真到了这里说明上面那次 `get_nowait` 没腾出
             # 位置, 那就丢掉这一条新的, 但要说出来。
@@ -1442,12 +1317,12 @@ class Daemon:
         #: 普通上行帧的**有序**队列 —— 单条 worker 顺序消费, 保证「先发的先执行」
         #: (前端有依赖顺序的连招: set_speed 之后再 movej)。**有界**, 见
         #: `_enqueue_uplink`。
-        queue: asyncio.Queue[str] = asyncio.Queue(maxsize=UPLINK_QUEUE_MAX)
+        queue: asyncio.Queue[_UpstreamFrame] = asyncio.Queue(maxsize=UPLINK_QUEUE_MAX)
         #: 夹爪命令自己的有序队列 —— **不能和臂共用一条**: 一条 15s 的 `movej`
         #: 会把 `gripper.open`/`close` 一起挡在后面 (issue #250)。夹爪命令之间仍需
         #: 保序 (enable → move → stop), 所以是一条独立队列 + 独立 worker, 而不是
         #: 每帧起一个任务。
-        gripper_queue: asyncio.Queue[str] = asyncio.Queue(maxsize=UPLINK_QUEUE_MAX)
+        gripper_queue: asyncio.Queue[_UpstreamFrame] = asyncio.Queue(maxsize=UPLINK_QUEUE_MAX)
         #: **不进有序队列**的帧 —— 直接起任务, 于是不必等在途运动结束。两类:
         #: * 降能量方向的安全帧: 「急停永远可达」在传输层的另一半 (另一半是
         #:   `Session` 的专用执行器); 原来的 `await self._on_upstream(...)` 会把
@@ -1537,16 +1412,17 @@ class Daemon:
                 raw = await ws.receive_text()
                 # 上行帧是最强的"操作员还在"证据, 连上之后立刻补一次 (连接本身也算)。
                 self.stamp_gripper_heartbeat()
-                if (_is_energy_down_frame(raw) or _is_parallel_frame(raw)
-                        or _is_supersede_frame(raw)):
+                frame = _parse_upstream(raw)
+                lane = frame_lane(frame.msg)
+                if lane == "bypass":
                     task = asyncio.create_task(
-                        self._on_upstream(ws, client, raw, trace_id, execute))
+                        self._on_upstream(ws, client, frame, trace_id, execute))
                     bypass.add(task)
                     task.add_done_callback(_bypass_done)
-                elif _is_gripper_frame(raw):
-                    self._enqueue_uplink(gripper_queue, client, raw, trace_id)
+                elif lane == "gripper":
+                    self._enqueue_uplink(gripper_queue, client, frame, trace_id)
                 else:
-                    self._enqueue_uplink(queue, client, raw, trace_id)
+                    self._enqueue_uplink(queue, client, frame, trace_id)
         except WebSocketDisconnect:
             pass
         except Exception:  # noqa: BLE001 - 一个客户端坏了不该影响别人
@@ -1610,14 +1486,14 @@ class Daemon:
         return run
 
     async def _drain(self, ws: WebSocket, client: _Client,
-                     queue: "asyncio.Queue[str]",
+                     queue: "asyncio.Queue[Any]",
                      trace_id: Optional[str] = None,
                      execute: Optional[Callable[..., Any]] = None) -> None:
         """顺序消费普通上行帧 (单条 worker ⇒ 保序)。"""
         while True:
-            raw = await queue.get()
+            frame = await queue.get()
             try:
-                await self._on_upstream(ws, client, raw, trace_id, execute)
+                await self._on_upstream(ws, client, frame, trace_id, execute)
             except asyncio.CancelledError:
                 raise
             except Exception as e:                                 # noqa: BLE001
@@ -1630,9 +1506,10 @@ class Daemon:
                 #   所说的"看不见的哑掉"。所以这里必须把异常变成一条**给操作员看的应答**。
                 log.warning("处理上行帧时异常, 已回一条失败应答", exc_info=True,
                             extra={"trace_id": trace_id})
-                await self._answer_rescued_frame(ws, client, raw, e)
+                await self._answer_rescued_frame(ws, client, frame, e)
 
-    async def _answer_rescued_frame(self, ws: WebSocket, client: _Client, raw: str,
+    async def _answer_rescued_frame(self, ws: WebSocket, client: _Client,
+                                    frame: _UpstreamFrame,
                                     exc: BaseException) -> None:
         """`_drain` 从异常里救下的那条帧, 回一条最小失败 `res`。
 
@@ -1641,21 +1518,16 @@ class Daemon:
         有意义的动作 —— 与 `_send_direct` 对编不出来的 `res` 的处理同一条思路: 那边
         兜住了"值编不出来", 这边兜住"整条帧处理都炸了"。
 
-        `id` / `m` 只能从**原始帧**里重新取: 异常完全可能发生在 `_on_upstream` 把它们
-        解析出来之前 (`json.loads` 本身、或 `_run_command` 里回不去的那一步)。取不到
-        `id` 就原样留 `None` —— 那一头没有在等这条应答 (帧连 id 都没有), 而编造一个
-        数字会去结算另一条无关的在途命令。
+        取不到 `id` 就原样留 `None` —— 那一头没有在等这条应答 (帧连 id 都没有),
+        而编造一个数字会去结算另一条无关的在途命令。
 
         错误形状复用 `error_to_dict` (与 `_run_command` 的 `except` 同一个来源):
         `kind` 因此是 `RuntimeError` / `ValueError` 这类 Python 类名 —— 它是**守护进程
         自己的**内部故障, 不是设备故障, 而这一点正是操作员要知道的。
         """
+        msg = frame.msg if frame.parse_error is None else None
         mid: Any = None
         method: Optional[str] = None
-        try:
-            msg = json.loads(raw)
-        except (ValueError, TypeError):
-            msg = None
         if isinstance(msg, dict):
             mid = msg.get("id")
             raw_method = msg.get("m")
@@ -1706,31 +1578,31 @@ class Daemon:
                 log.debug("推送 %s 帧失败, 停止该客户端的推送: %s", message.get("t"), e)
                 return
 
-    async def _on_upstream(self, ws: WebSocket, client: _Client, raw: str,
+    async def _on_upstream(self, ws: WebSocket, client: _Client,
+                           frame: _UpstreamFrame,
                            trace_id: Optional[str] = None,
                            execute: Optional[Callable[..., Any]] = None) -> None:
         """上行帧分发 —— 格式不对就回一条 `res` 错误, 不静默吞。"""
-        try:
-            msg = json.loads(raw)
-        except (ValueError, TypeError):
+        if frame.parse_error == "invalid_json":
             obs.warning(obs.UPSTREAM_INVALID, body="上行帧不是合法 JSON",
-                        fields={"reason": "invalid_json", "bytes": len(raw)},
+                        fields={"reason": "invalid_json", "bytes": len(frame.raw)},
                         trace_id=trace_id)
             await self._send_direct(ws, client, {
                 "t": "res", "id": None, "ok": False,
                 "err": {"kind": "BadMessage", "msg": "不是合法 JSON"},
             })
             return
-        if not isinstance(msg, dict):
+        if frame.parse_error == "not_an_object":
             obs.warning(obs.UPSTREAM_INVALID, body="上行帧顶层不是 JSON 对象",
                         fields={"reason": "not_an_object",
-                                "type": type(msg).__name__},
+                                "type": type(frame.msg).__name__},
                         trace_id=trace_id)
             await self._send_direct(ws, client, {
                 "t": "res", "id": None, "ok": False,
                 "err": {"kind": "BadMessage", "msg": "顶层需是 JSON 对象"},
             })
             return
+        msg = frame.msg
         kind = msg.get("t")
         if kind == "connect":
             # `port` (可选) = 顶栏下拉里选的那个口。缺省/空串 ⇒ 交给会话自己解析
@@ -1795,6 +1667,16 @@ class Daemon:
             await self._send_direct(ws, client, {
                 "t": "res", "id": msg.get("id"), "ok": True, "v": {"stopped": stopped},
             })
+            return
+        if kind == "ui_language":
+            locale = msg.get("locale")
+            if not isinstance(locale, str):
+                await self._send_direct(ws, client, {
+                    "t": "res", "id": msg.get("id"), "ok": False,
+                    "err": {"kind": "BadMessage", "msg": "ui_language 的 locale 需是字符串"},
+                })
+                return
+            self.session.set_ui_locale(locale)
             return
         if kind != "cmd":
             obs.warning(obs.UPSTREAM_INVALID, body=f"未知上行消息类型 {kind!r}",

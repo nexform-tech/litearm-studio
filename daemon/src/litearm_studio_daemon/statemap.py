@@ -11,6 +11,8 @@ import math
 from dataclasses import fields, is_dataclass
 from typing import Any, List, Optional
 
+from litearm import errors as litearm_errors
+
 #: 固件 `mode` 里本包要单独认的值 (其余一律走 `mode_name`)。
 #: ⚠ 只有零重力一个 —— **`mode` 不携带使能信息**, 不能拿它判 disabled。真机
 #: (`Litearm1.8.0-7J`) 的 `mode` 只在运动命令被接受时才写 (`MOVE_J`/`MOVE_JS`/
@@ -114,20 +116,29 @@ def _fault_pairs(source: Any) -> List[tuple]:
     return out
 
 
-def fault_reasons(state: Any, fault_detail: Any = None) -> List[dict]:
-    """固件按轴故障原因 `[{joint, reason}]` (joint 1 基)。
+def fault_reasons(state: Any, fault_detail: Any = None,
+                  locale: Optional[str] = None) -> List[dict]:
+    """固件按轴故障原因 `[{joint, reason, title?, action?}]` (joint 1 基)。
 
     来源优先级与 `litearm-tool-stm32` 一致: 0x51 应答 (`FaultDetail`) 优先, 没有时
     回退到 1.12.2 状态帧自带的 `fault_reason`。1.12.3 起状态帧该字段恒空 —— 此时
     未取到 0x51 就是空列表, 前端据此显示"原因不可知"而不是"无故障"。
+    文案由 SDK `FAULT_TEXT` 按 `locale` 给出; 未登记的原因不带 title/action。
     """
     source = None
     if fault_detail is not None and _fault_pairs(fault_detail):
         source = fault_detail
     else:
         source = state
-    return [{"joint": joint + 1, "reason": reason}
-            for joint, reason in _fault_pairs(source)]
+    known = litearm_errors.FAULT_TEXT[litearm_errors.normalize_locale(locale)]
+    out = []
+    for joint, reason in _fault_pairs(source):
+        item = {"joint": joint + 1, "reason": reason}
+        hit = known.get(reason)
+        if hit is not None:
+            item["title"], _cause, item["action"] = hit
+        out.append(item)
+    return out
 
 
 def drop_hold_reason(state: Any, fault_detail: Any = None) -> int:
@@ -143,7 +154,8 @@ def drop_hold_reason(state: Any, fault_detail: Any = None) -> int:
 def state_to_dict(state: Any, *, enabled: Optional[bool] = None,
                   zero_g_active: bool = False,
                   motion_in_flight: bool = False,
-                  fault_detail: Any = None) -> dict:
+                  fault_detail: Any = None,
+                  locale: Optional[str] = None) -> dict:
     """`RobotState` → 3.3 节那张表的 JSON 对象 (纯转换, 不做任何判断以外的加工)。
 
     三个参数各有各的来源, 别把它们当成同一个口径:
@@ -185,7 +197,7 @@ def state_to_dict(state: Any, *, enabled: Optional[bool] = None,
         # [1.12.3] 按轴故障原因 (0x51) —— 前端按原因码本地化; 旧固件 bit11=0。
         "faultDetailAvailable": bool(
             getattr(state, "fault_detail_available", False)),
-        "faultReasons": fault_reasons(state, fault_detail),
+        "faultReasons": fault_reasons(state, fault_detail, locale),
         "dropHoldReason": drop_hold_reason(state, fault_detail),
         "faultTick": int(getattr(fault_detail, "fault_tick", 0) or 0)
         if fault_detail is not None else 0,

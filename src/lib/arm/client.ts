@@ -1,5 +1,5 @@
 import type { CommandError } from './socket'
-import { DaemonSocket, REQUEST_TIMEOUT_MS } from './socket'
+import { DaemonSocket } from './socket'
 import { formatArmError } from './errors'
 import type { DaemonErrorInfo } from './errors'
 import i18n from '@/i18n'
@@ -129,8 +129,8 @@ export type RobotState = {
   faultDetail: string
   /** 固件 1.12.3+ 状态帧 flags bit11：可以按需查询 0x51 故障详情。 */
   faultDetailAvailable: boolean
-  /** 0x51（或 1.12.2 状态帧）给出的按轴原因码，`joint` 为 1 基轴号。 */
-  faultReasons: { joint: number; reason: number }[]
+  /** 0x51（或 1.12.2 状态帧）给出的按轴原因码，`joint` 为 1 基轴号；文案由 daemon 按界面语言给出。 */
+  faultReasons: { joint: number; reason: number; title?: string; action?: string }[]
   /** 整臂掉线刚性持位的首次原因码（`DROP_R_*`，0 = 无）。 */
   dropHoldReason: number
   /** 0x51 应答里的锁存拍与 cause 位；未取到详情时为 0。 */
@@ -286,71 +286,13 @@ export type JointParams = {
 
 type Listener = () => void
 
-/** 固件关节速度上限的最小值（1.12.3：J1/J2/J5–J7=2.0，J3/J4=1.75 rad/s）。 */
-const JOINT_SPEED_LIMIT_RAD_S = 1.75
-const JOINT_MOVE_TIMEOUT_MARGIN_MS = 5_000
-/** daemon 给传输层的余量（与 server 的 `COMMAND_TIMEOUT_HEADROOM_S` 对齐）。 */
-const COMMAND_TIMEOUT_HEADROOM_MS = 15_000
-/** 客户端 socket 兜底再比 daemon 的应答晚 15s（与默认 60s → 75s 同口径）。 */
-const REQUEST_TIMEOUT_HEADROOM_MS = 15_000
-
 /**
- * `movej`/`movej_sync` 的请求兜底超时（毫秒）：按最大关节行程与倍率估算，与
- * daemon 的 `joint_move_timeout_s` 同口径。低于默认值时仍用 `REQUEST_TIMEOUT_MS`。
+ * 长时间运动命令的 socket 兜底超时（毫秒）。
+ *
+ * daemon 按 `budgets.py` 的预算等待，到点回 `CommandTimeoutError`；客户端不再复算
+ * 同一套公式，这里只防"应答彻底丢失"时 promise 永不落地。
  */
-export function jointMoveTimeoutMs(
-  q: unknown,
-  currentQ: unknown,
-  speed: unknown,
-): number {
-  if (!Array.isArray(q) || q.length === 0) return REQUEST_TIMEOUT_MS
-  const target = q.map(Number)
-  if (target.some((v) => !Number.isFinite(v))) return REQUEST_TIMEOUT_MS
-  const v = speed == null ? 1 : Number(speed)
-  if (!Number.isFinite(v) || v <= 0) return REQUEST_TIMEOUT_MS
-  const current =
-    Array.isArray(currentQ) && currentQ.length === target.length
-      ? currentQ.map(Number)
-      : null
-  const travel =
-    current && current.every((x) => Number.isFinite(x))
-      ? Math.max(...target.map((t, i) => Math.abs(t - current[i])))
-      : Math.max(...target.map((t) => Math.abs(t))) + Math.PI
-  const needed =
-    (travel / (v * JOINT_SPEED_LIMIT_RAD_S)) * 1000 +
-    JOINT_MOVE_TIMEOUT_MARGIN_MS +
-    COMMAND_TIMEOUT_HEADROOM_MS +
-    REQUEST_TIMEOUT_HEADROOM_MS
-  return Math.max(REQUEST_TIMEOUT_MS, Math.ceil(needed))
-}
-
-/** 关节点动 RPC 在按住期间阻塞；比服务端 600s 上限晚 15s。 */
-const JOINT_JOG_TIMEOUT_MS = 615_000
-
-/** 轨迹回放 socket 兜底比 daemon 服务端预算（duration/speed + 60s）再晚 15s。 */
-const TRAJECTORY_REPLAY_TIMEOUT_HEADROOM_MS = 75_000
-
-/**
- * `trajectory_replay` 的 socket 兜底超时（毫秒）：按整条轨迹的记录时长与回放倍率估算。
- * 空列表或时间戳非法时退回默认值（daemon 会当场拒绝，不需要为一条坏请求等更久）。
- */
-export function trajectoryReplayTimeoutMs(samples: unknown, speed: unknown = 1): number {
-  if (!Array.isArray(samples) || samples.length === 0) return REQUEST_TIMEOUT_MS
-  const first = samples[0] as { t?: unknown } | null | undefined
-  const last = samples[samples.length - 1] as { t?: unknown } | null | undefined
-  const t0 = typeof first?.t === 'number' ? first.t : Number.NaN
-  const t1 = typeof last?.t === 'number' ? last.t : Number.NaN
-  const s = speed == null ? 1 : Number(speed)
-  if (!Number.isFinite(t0) || !Number.isFinite(t1) || !Number.isFinite(s) || s <= 0) {
-    return REQUEST_TIMEOUT_MS
-  }
-  const durationMs = (t1 - t0) * 1000
-  if (!Number.isFinite(durationMs) || durationMs <= 0) return REQUEST_TIMEOUT_MS
-  return Math.max(
-    REQUEST_TIMEOUT_MS,
-    Math.round(durationMs / s) + TRAJECTORY_REPLAY_TIMEOUT_HEADROOM_MS,
-  )
-}
+export const LONG_COMMAND_TIMEOUT_MS = 24 * 60 * 60_000
 
 /** 归一化 `trajectory_progress` 帧；认不出的相位退成 `stream`，字段全部防守式取数。 */
 export function normalizeTrajectoryReplayProgress(raw: unknown): TrajectoryReplayProgress {
@@ -413,12 +355,6 @@ export function normalizeTrajectoryRecordResult(raw: unknown): TrajectoryRecordR
     durationMs: finiteNum(r.durationMs),
   }
 }
-
-/**
- * `trajectory_record` 的 socket 兜底超时（毫秒）：daemon 侧上限 60000 点 @100Hz =
- * 600s，加 60s 余量（与 server 的 `TRAJECTORY_RECORD_TIMEOUT_S` 对齐）。
- */
-export const TRAJECTORY_RECORD_TIMEOUT_MS = 660_000
 
 function arraysEqual(a: number[] | undefined, b: number[] | undefined) {
   if (a === b) return true
@@ -499,7 +435,12 @@ export function normalizeRobotState(raw: RobotState | null | undefined): RobotSt
     faultReasons: Array.isArray(raw.faultReasons)
       ? raw.faultReasons
           .filter((r) => r && Number.isFinite(r.joint) && Number.isFinite(r.reason))
-          .map((r) => ({ joint: num(r.joint), reason: num(r.reason) }))
+          .map((r) => ({
+            joint: num(r.joint),
+            reason: num(r.reason),
+            ...(typeof r.title === 'string' ? { title: r.title } : {}),
+            ...(typeof r.action === 'string' ? { action: r.action } : {}),
+          }))
       : [],
     dropHoldReason: num(raw.dropHoldReason),
     faultTick: num(raw.faultTick),
@@ -559,7 +500,9 @@ function robotStatesEqual(a: RobotState, b: RobotState): boolean {
   for (let i = 0; i < a.faultReasons.length; i++) {
     if (
       a.faultReasons[i].joint !== b.faultReasons[i].joint ||
-      a.faultReasons[i].reason !== b.faultReasons[i].reason
+      a.faultReasons[i].reason !== b.faultReasons[i].reason ||
+      a.faultReasons[i].title !== b.faultReasons[i].title ||
+      a.faultReasons[i].action !== b.faultReasons[i].action
     ) {
       return false
     }
@@ -1080,12 +1023,11 @@ export class ArmClient {
    */
   movej(q: number[], speed?: number, opts?: { supersede?: boolean }): Promise<unknown> {
     const params = speed == null ? { q } : { q, speed }
-    const timeoutMs = jointMoveTimeoutMs(q, this._state?.q, speed ?? 1)
     return this._guardMotion(
       () => this._sendCmd(
         'movej',
         opts?.supersede ? { ...params, supersede: true } : params,
-        timeoutMs,
+        LONG_COMMAND_TIMEOUT_MS,
       ),
       opts?.supersede === true,
     )
@@ -1100,12 +1042,11 @@ export class ArmClient {
    */
   movejSync(q: number[], speed?: number, opts?: { supersede?: boolean }): Promise<unknown> {
     const params = speed == null ? { q } : { q, speed }
-    const timeoutMs = jointMoveTimeoutMs(q, this._state?.q, speed ?? 1)
     return this._guardMotion(
       () => this._sendCmd(
         'movej_sync',
         opts?.supersede ? { ...params, supersede: true } : params,
-        timeoutMs,
+        LONG_COMMAND_TIMEOUT_MS,
       ),
       opts?.supersede === true,
     )
@@ -1122,7 +1063,9 @@ export class ArmClient {
   /** 笛卡尔多路点运动：1..32 个 6 元组位姿，由固件依次规划。 */
   movePath(poses: Pose6[], speed?: number): Promise<unknown> {
     const params = speed == null ? { poses } : { poses, speed }
-    return this._guardMotion(() => this._sendCmd('move_path', params))
+    return this._guardMotion(() =>
+      this._sendCmd('move_path', params, LONG_COMMAND_TIMEOUT_MS),
+    )
   }
 
   /**
@@ -1143,7 +1086,7 @@ export class ArmClient {
    */
   jointJogStart(joint: number, sign: 1 | -1, speed: number): Promise<unknown> {
     return this._guardMotion(
-      () => this._sendCmd('joint_jog_start', { joint, sign, speed }, JOINT_JOG_TIMEOUT_MS),
+      () => this._sendCmd('joint_jog_start', { joint, sign, speed }, LONG_COMMAND_TIMEOUT_MS),
       true,
     )
   }
@@ -1164,9 +1107,12 @@ export class ArmClient {
     samples: TrajectoryReplaySample[],
     speed = 1,
   ): Promise<TrajectoryReplayResult> {
-    const timeoutMs = trajectoryReplayTimeoutMs(samples, speed)
     return this._guardMotion(async () => {
-      const raw = await this._sendCmd('trajectory_replay', { samples, speed }, timeoutMs)
+      const raw = await this._sendCmd(
+        'trajectory_replay',
+        { samples, speed },
+        LONG_COMMAND_TIMEOUT_MS,
+      )
       return normalizeTrajectoryReplayResult(raw)
     })
   }
@@ -1197,7 +1143,7 @@ export class ArmClient {
    * 也不该拦住录制。
    */
   async trajectoryRecord(): Promise<TrajectoryRecordResult> {
-    const raw = await this._sendCmd('trajectory_record', {}, TRAJECTORY_RECORD_TIMEOUT_MS)
+    const raw = await this._sendCmd('trajectory_record', {}, LONG_COMMAND_TIMEOUT_MS)
     return normalizeTrajectoryRecordResult(raw)
   }
 

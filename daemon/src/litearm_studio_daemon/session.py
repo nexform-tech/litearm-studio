@@ -52,6 +52,13 @@ from . import ownership
 from . import ports
 from . import trajectory_replay
 from . import zeroing
+from .command_table import (
+    COMMANDS, COMMAND_SPECS, ENERGY_DOWN_COMMANDS, FOLLOW_HOLD_KEEP_COMMANDS,
+    MOTION_COMMANDS, PARAM_MODEL_COMMANDS, READ_COMMANDS, READBACK_COMMANDS,
+    SESSION_FREE_COMMANDS, TAKEOVER_COMMANDS, ZEROING_COMMANDS,
+    ZEROING_HOLD_HANDOFF_COMMANDS, ZEROING_HOLD_KEEP_COMMANDS,
+    ZEROING_LIMITS_FAULT_BLOCKED_COMMANDS,
+)
 from .sdk_motion import call_with_move_timeout as _call_with_move_timeout
 from .sdk_motion import sdk_motion_lock as _sdk_motion_lock
 from .errors import (NOT_CONNECTED_DFU_PRESENT, NOT_CONNECTED_NO_SESSION,
@@ -69,8 +76,10 @@ from .trajectory_replay import (TRAJECTORY_APPROACH_SPEED,
                                 TRAJECTORY_HOLD_SPEED,
                                 TRAJECTORY_HOLD_TOLERANCE_RAD, TRAJECTORY_KD,
                                 TRAJECTORY_KP, TRAJECTORY_STOP_WAIT_S,
-                                TRAJECTORY_STREAM_RATE_HZ,
-                                TRAJECTORY_TIMEOUT_HEADROOM_S)
+                                TRAJECTORY_STREAM_RATE_HZ)
+from .budgets import (home_timeout_s as _home_timeout_s,
+                      joint_move_timeout_s,
+                      move_path_timeout_s as _move_path_timeout_s)
 
 log = logging.getLogger("litearm_studio_daemon.session")
 
@@ -143,102 +152,6 @@ MOTION_UNKNOWN_SPEED_RAD_S = 0.10
 MOTION_UNKNOWN_STEP_TOL_RAD = 5e-4
 RECONNECT_WINDOW_S = 60.0
 
-#: 固件 `home` 的关节速度是写死的 **0.10 rad/s**（SDK `Arm.home` 的文档）。
-#: 主机等多久必须按**当前姿态到零位的行程**算，不能像 `movej` 那样固定 15s：
-#: 折叠姿态回零可能要 30s+，固定值会把一次正常的回零报成 `MotionTimeoutError`
-#: （现场日志：16:08:20 开始，16:08:35 报超时，手臂其实还在走）。
-HOME_SPEED_RAD_S = 0.10
-#: 回零等待的下限（与旧行为一致）与上限（约 5.5 rad 行程 + 余量）。
-HOME_TIMEOUT_MIN_S = 15.0
-HOME_TIMEOUT_MAX_S = 60.0
-#: 到位判据要连续静止若干帧，另给启停/调度留余量。
-HOME_TIMEOUT_MARGIN_S = 5.0
-
-#: `move_path` 等待预算的下限 (秒)。SDK 的 `Arm.move_path` 用 `arm.move_timeout`
-#: (默认 15s) 同时等 `0x4E` 应答与 `_wait_settled` 停稳: 32 个路点在 50% 速度下
-#: 可以明显超过 15s, 固定 15s 会把一次正常运动误报成 `MotionTimeoutError`
-#: (进而落进"结果未知")。调用期间临时把 `arm.move_timeout` 抬到至少这个值,
-#: 结束时 (finally) 恢复。与 server 的 `MOVE_PATH_COMMAND_TIMEOUT_S` (180s) 配套。
-MOVE_PATH_TIMEOUT_MIN_S = 120.0
-
-#: 固件关节速度上限（1.12.3 的 `speed_limit`：J1/J2=2.0、J3/J4=1.75、
-#: J5–J7=2.0 rad/s）里的最小值。`movej_sync` 由最慢轴决定整条轨迹时长，
-#: `movej` 的最慢轴同样是耗时上界；统一按 1.75 rad/s 估只会偏大、不会偏小。
-#: 10% 倍率下 J4 从 -3.07 到 0 的 3.07 rad 行程约 17.5s，已超过 SDK 默认的
-#: `move_timeout=15s`；就绪姿态走全局滑条（最低 1%）时更长。
-MOVEJ_SPEED_LIMIT_RAD_S = 1.75
-#: 关节运动等待预算的启停/调度余量（秒）。
-MOVEJ_TIMEOUT_MARGIN_S = 5.0
-
-
-def joint_move_timeout_s(current: Any, target: Any, current_q: Any,
-                         speed: Any) -> float:
-    """`movej` / `movej_sync` 的 SDK 等待预算 —— 按最大关节行程与倍率算。
-
-    `current` 是 `arm.move_timeout` 的当前值（缺省/非法时按 0 处理）；只升不降，
-    尊重调用方设得更大的值。`current_q` 与 `target` 轴数不一致（或还没收到状态帧）
-    时按“起点可能在目标反方向 π 之外”保守估计。速度非法或为 0 时不抬高预算，
-    保持原有行为（SDK 会自己校验或等待默认值）。
-    """
-    try:
-        base = float(current)
-    except (TypeError, ValueError):
-        base = 0.0
-    if not math.isfinite(base):
-        base = 0.0
-    try:
-        v = float(speed)
-    except (TypeError, ValueError):
-        v = 0.0
-    if not math.isfinite(v) or v <= 0.0:
-        return base
-    try:
-        tgt = [float(x) for x in target]
-    except (TypeError, ValueError):
-        return base
-    if not tgt:
-        return base
-    try:
-        cur = [float(x) for x in current_q] if current_q is not None else []
-    except (TypeError, ValueError):
-        cur = []
-    if len(cur) == len(tgt):
-        travel = max(abs(a - b) for a, b in zip(tgt, cur))
-    else:
-        travel = max(abs(a) for a in tgt) + math.pi
-    needed = travel / (v * MOVEJ_SPEED_LIMIT_RAD_S) + MOVEJ_TIMEOUT_MARGIN_S
-    return max(base, needed)
-
-
-def _move_path_timeout_s(current: Any) -> float:
-    """`move_path` 期间给 SDK 的等待预算 —— 至少 :data:`MOVE_PATH_TIMEOUT_MIN_S`。
-
-    `current` 是 `arm.move_timeout` 的当前值 (缺省/非法时按 0 处理)。只升不降:
-    调用方如果自己把 `move_timeout` 设得更大, 尊重它。
-    """
-    try:
-        base = float(current)
-    except (TypeError, ValueError):
-        base = 0.0
-    return max(base, MOVE_PATH_TIMEOUT_MIN_S)
-
-
-def _home_timeout_s(state: Any) -> float:
-    """按 `max|q| / 0.10 rad/s + 余量` 算回零要等多久，夹在 [15, 60] 秒。
-
-    `state` 为 `None` 或没有 `q`（还没收到状态帧）时退回下限：那说明连接本身
-    可能有问题，保持旧的 15s，不把等待拉长。全部关节同时回零，最慢的那根轴
-    决定完成时间，所以取 `max` 而不是求和。
-    """
-    q = getattr(state, "q", None) if state is not None else None
-    if not q:
-        return HOME_TIMEOUT_MIN_S
-    travel = max(abs(float(v)) for v in q)
-    return min(HOME_TIMEOUT_MAX_S,
-               max(HOME_TIMEOUT_MIN_S,
-                   travel / HOME_SPEED_RAD_S + HOME_TIMEOUT_MARGIN_S))
-
-
 def exit_zero_g_and_hold(arm: Any, timeout: float = 1.0,
                          speed: float = 0.15) -> Any:
     """退出零重力后补一条零位移 `movej`，把臂留在持位态。
@@ -292,141 +205,6 @@ FLASH_STALL_COMMANDS = frozenset({"save_params", "reset_factory_params"})
 #: `TransportError` 都会当场判死, 见 `execute`) —— 而擦写要求失能态, 静默 12s 不危险。
 FLASH_STALL_GRACE_S = 12.0
 
-#: 运动类命令 —— 这些在途时, 新的运动命令立刻被拒 (计划 2 节原则 3)。
-#: ⚠ `trajectory_replay` 也在其中: 100Hz 流式回放期间任何别的运动都不许插进来,
-#: 包括带 `supersede` 的 `movej`/`movej_sync` (见 `_execute_command` 的显式检查)。
-#: ⚠ `estop`/`disable`/`zero_g_stop` **不在此列**: 降能量方向的动作永远可达,
-#: 这正是原则 4 要的 (急停不能因为"运动互斥"而被挡住)。
-MOTION_COMMANDS = frozenset({"home", "movej", "movej_sync", "movel", "move_path",
-                             "trajectory_replay", "joint_jog_start"})
-
-#: Joint zero-calibration commands (issue #273).  While a zeroing job is active
-#: these are the only non-energy commands admitted; every other command is
-#: refused with MotionBusyError so nothing else drives the arm concurrently.
-ZEROING_COMMANDS = frozenset({
-    "zero_state", "zero_auto", "zero_manual_start", "zero_jog",
-    "zero_manual_write", "zero_manual_cancel", "zero_home", "zero_stop",
-})
-
-#: 回放后的 follow 保持保活期间**仍可执行**的命令 —— 只读查询与不切换控制模式的
-#: 参数写入 (固件对它们都不清 joint_follow 会话, 也不会与保活线程抢伺服环)。
-#: 其余命令 (运动/零重力/使能/故障/失能/录制/升级等) 执行前先停保活再下发。
-FOLLOW_HOLD_KEEP_COMMANDS = frozenset({
-    "list_ports", "get_tcp", "ik", "get_joint_params", "get_ff_vec",
-    "get_ff_scalar", "get_gravity", "kin_bench", "license",
-    "set_speed", "set_payload", "set_gravity_vector", "set_gravity_scale",
-    "set_inertia_scale", "set_joint_param", "set_joint_limits",
-    "trajectory_stop", "trajectory_record_stop",
-    "joint_jog_stop",
-    "firmware_inspect", "firmware_status",
-})
-
-#: 标零完成后的「保持」期间仍可与 MIT 保持流并行的命令 —— 只读查询、参数读写
-#: 与调参/模型操作 (都不切换控制模式, 也不会与保持流抢伺服环)。软限位在进入保持时
-#: 已恢复, 所以控制页与调参页读到的是真实限位。
-ZEROING_HOLD_KEEP_COMMANDS = FOLLOW_HOLD_KEEP_COMMANDS | frozenset({
-    "get_joint_motion", "set_joint_motion",
-    "tuning_catalog", "tuning_snapshot", "get_ff_mask", "set_ff_mask",
-    "set_ff_vec", "set_ff_scalar", "ff_preset", "tuning_preset_preview",
-    "tuning_apply_snapshot", "tuning_export", "tuning_hyy_preview",
-    "tuning_hyy_apply", "model_probe", "model_get", "model_set_body",
-    "model_set_jm", "model_status",
-})
-
-#: 标零保持期间直接驱动机械臂的命令 —— 在真正下发 SDK 运动前释放保持会话
-#: (停保持流 + 恢复软限, 不失能), 让该命令立即接管已使能的机械臂, 与回放后的
-#: follow 保持交棒同一条路。
-ZEROING_HOLD_HANDOFF_COMMANDS = frozenset({
-    "home", "movej", "movej_sync", "movel", "move_path", "stop_jog",
-    "zero_g_start", "trajectory_replay", "joint_jog_start",
-})
-
-#: 标零软限位恢复未确认时仍被拒绝的命令（普通运动接管与录制）。
-#: 停止/失能等 ENERGY_DOWN_COMMANDS 与只读命令不在此列，始终可用。
-ZEROING_LIMITS_FAULT_BLOCKED_COMMANDS = MOTION_COMMANDS | frozenset({
-    "stop_jog", "zero_g_start", "trajectory_record", "save_params",
-})
-
-#: 只读、可运动并行的查询 —— 走 `_read_executor`, 不排在在途运动后面。
-#:
-#: 目前只有 `get_tcp`: 位姿轮询是 UI 的"数字反馈", 运动期间正需要它; 而它不改变
-#: 机器状态, SDK 的应答队列按帧 id 区分, 与 `movej`/`home` 并发是安全的。
-#: ⚠ `movel` 是例外: `move_l(wait=True)` 收尾时自己会调一次 `get_tcp`, 两条同名
-#:   命令并发时线上无法配对 ⇒ 由 `_tcp_gate` 单独串行 (见 `Session.__init__`)。
-#: ⚠ 别顺手把 `get_joint_params`/`get_ff_*` 加进来: 那些是低频配置读取, 串在命令
-#:   通道上没有危害; 而每多一条并发写者, 就要多论证一次它与固件应答 FIFO 的关系。
-READ_COMMANDS = frozenset({"get_tcp"})
-
-#: 只读参数快照 —— 走 `_readback_executor`, 不排在在途运动后面。与 10Hz `get_tcp`
-#: 分通道, 一次约 90 次串行往返的快照不冻结位姿轮询。
-READBACK_COMMANDS = frozenset({"tuning_snapshot"})
-
-#: 读写参数/模型的命令 —— 它们共享同一批 SDK 应答队列 (0x24/0x2B/0x2C/0x0E/0x34
-#: 等); `READBACK_COMMANDS` 走独立通道后, 靠 `_param_gate` 与 `_executor` 互斥,
-#: 否则同名命令写前清队会吃掉对方的应答。
-PARAM_MODEL_COMMANDS = frozenset({
-    "get_joint_params", "set_joint_param", "set_joint_limits",
-    "get_joint_motion", "set_joint_motion", "save_params",
-    "reset_factory_params", "tuning_snapshot", "get_ff_mask", "set_ff_mask",
-    "set_ff_vec", "set_ff_scalar", "ff_preset", "tuning_preset_preview",
-    "tuning_apply_snapshot", "tuning_export", "tuning_hyy_preview",
-    "tuning_hyy_apply", "model_probe", "model_get", "model_set_body",
-    "model_set_jm", "model_commit", "model_revert", "model_status",
-    "set_payload", "set_gravity_scale", "set_inertia_scale",
-    "set_gravity_vector", "get_ff_vec", "get_ff_scalar", "get_gravity",
-})
-
-
-def is_gripper_command(method: str) -> bool:
-    """`gripper.` 前缀是夹爪命令的唯一判据 (与 `server` 的分流同一口径)。"""
-    return method.startswith("gripper.")
-
-#: 运动中**允许接管**的动作 —— 目前只有"松开点动盘时受控停住"。
-#:
-#: `stop_jog` 发一条 `movej` 到**最近的关节角**; 固件收到新的 `movej` 会先
-#: `cart_invalidate_before_motion()` 作废在途笛卡尔规划, 然后从当前状态收口 ——
-#: SDK 文档把这条语义称为"受控接管", 比 `estop`(丢位置环) 温和, 比等 16×步长
-#: 的续段走完安全。
-#: ⚠ 它必须**不排在**在途运动后面, 所以走自己的执行器; 也**不能**与急停抢
-#: `_safety_executor` —— 操作员松手后立刻按 STOP 时, 急停仍要最先可达。
-#:
-#: `trajectory_stop` / `trajectory_record_stop` 同理: 回放/录制阻塞在各自的
-#: 执行器上时, 停止请求必须立刻执行 (置取消事件并等收尾), 不能排在后面。它们
-#: **不碰 SDK**, 所以放在这条通道上不会与在途运动抢串口。
-TAKEOVER_COMMANDS = frozenset({"stop_jog", "trajectory_stop",
-                               "trajectory_record_stop", "joint_jog_stop"})
-
-#: 降能量方向的安全命令 —— 不仅豁免运动互斥, 还**不排在**普通命令的执行器后面。
-#:
-#: ⚠ 光"不在 `MOTION_COMMANDS` 里"是不够的: 所有 SDK 调用原本共用同一条单线程
-#: 执行器, 而 `movej`/`movel`/`home` 会阻塞到`move_timeout` (真机默认 15s) 甚至更久。
-#: 于是急停虽然过了互斥判定, 却仍要**排队**等运动结束 —— 实测按住 2s 的 movej 时
-#: `estop` 要等 1.8s 才返回。这与计划 3.2「永远可达」直接冲突。这组命令改走
-#: `_safety_executor`, 与普通命令**并行**执行。
-#: ⚠ SDK 侧本来就为这种并发留了口子: `emergency_stop`/`disable` 明确**不取**
-#: `_cart_serial` 锁 (见 litearm-python `arm.py` 的锁序说明), 就是为了让持锁者
-#: 阻塞到 `move_timeout` 时它们仍然可达。
-#: ⚠ 只收**安全动作**: `zero_g_stop` 虽然也降能量, 但它会改写会话自己的零重力记录
-#: (`_note_zero_g`), 与状态轮询共享状态, 不放进这条并行通道。
-ENERGY_DOWN_COMMANDS = frozenset({"estop", "disable"})
-
-#: 固件升级（USB DFU）相关命令 —— 与臂的命令空间分开看。
-FIRMWARE_COMMANDS = frozenset({"firmware_inspect", "firmware_upgrade",
-                               "firmware_status", "firmware_cancel"})
-
-#: **不依赖机械臂会话**的命令。DFU 期间恰恰没有会话（设备在 ROM bootloader 里），
-#: 而"看一眼进度""取消"必须仍然可用 —— 否则升级一开始，界面就再也问不动守护进程了。
-#: ⚠ `firmware_upgrade` **不**在这里: 它要先失能、再交棒, 必须有活着的会话。
-SESSION_FREE_COMMANDS = frozenset({"firmware_inspect", "firmware_status",
-                                   "firmware_cancel",
-                                   "zero_state",
-                                   # 选端口**发生在连接之前**: 连接判定在这里会
-                                   # 把"这台机器上有哪些口"变成一句"请先连接设备",
-                                   # 而那正是操作员此刻做不到的事。
-                                   "list_ports",
-                                   # 参数目录是静态数据, 没连机械臂也能看。
-                                   "tuning_catalog"})
-
 #: 等 `0483:DF11` 枚举出来的上限 (秒)。固件侧从登记到交棒的上界是 100ms, 但 USB
 #: **重枚举**要时间 —— 这里等的是枚举, 不是等固件。
 DFU_APPEAR_TIMEOUT_S = 10.0
@@ -454,106 +232,6 @@ MAX_TUNING_SOURCE_BYTES = 1024 * 1024
 #: 操作员在"选错了"之后退回去重试, 不必重新上传 (一个大文件 base64 要几 MB)。
 KEEP_INSPECTED_IMAGES = 3
 
-#: 命令白名单 —— (方法名 → 中文说明)。**唯一**的准入判据: 表里没有的一律
-#: `UnknownCommandError`, 不接受任意方法调用 (计划 3.2)。
-COMMANDS: Dict[str, str] = {
-    # ---- 设备发现 (界面上的端口下拉; 没连也能问, 见 SESSION_FREE_COMMANDS) ----
-    "list_ports": "枚举本机可能的机械臂串口 (STM32 CDC 排最前) → [path, …]",
-    "enable": "使能全关节 (arm.enable)",
-    "disable": "失能 (arm.disable)",
-    "estop": "急停, 降能量方向永远可达 (arm.emergency_stop)",
-    "clear_faults": "清故障 (arm.clear_faults)",
-    "reset": "复位 (arm.reset)",
-    "home": "固件低速度回零 (arm.home)",
-    "movej": "关节运动 (arm.movej)",
-    "movej_sync": "同步关节运动: 全关节同一拍到达 (arm.movej_sync)",
-    "movel": "笛卡尔直线 (arm.move_l)",
-    "move_path": "笛卡尔多路点 (arm.move_path, 1..32 个位姿)",
-    "trajectory_replay": "回放示教轨迹: 100Hz joint_follow 流式跟踪 "
-                         "(samples 为 [{t, q, dq}], speed 0.1..2.0)",
-    "trajectory_stop": "停止轨迹回放: 置取消并等待回放收尾 (不碰 SDK)",
-    "trajectory_record": "录制示教轨迹: 零重力下以 100Hz 采样 SDK 关节状态帧, "
-                         "停止后返回 {samples: [{t, q, dq}], count, durationMs}",
-    "trajectory_record_stop": "停止轨迹录制: 置取消并等待录制收尾 (不碰 SDK)",
-    "joint_jog_start": "关节连续点动: daemon 侧 100Hz joint_follow 流 "
-                       "(joint 0 基, sign ±1, speed 0..0.1)",
-    "joint_jog_stop": "停止关节连续点动: 置取消并等待收流 (不碰 SDK)",
-    "stop_jog": "受控停止点动: movej 到最近一帧状态的关节角 (作废在途笛卡尔规划)",
-    "set_speed": "全局调速 0-100 (arm.set_speed)",
-    "get_tcp": "当前末端位姿 (arm.get_tcp)",
-    "ik": "逆解 (arm.ik)",
-    "zero_g_start": "进入拖动示教 (arm.zero_g_start)",
-    "zero_g_stop": "退出拖动示教 (arm.zero_g_stop)",
-    # ---- 关节级参数 (控制页的滑条量程 / 设置页的增益与限位都要用) ----
-    "get_joint_params": "读回全部关节参数: kp/kd/tau_max/软限位 (逐轴 N 次往返)",
-    "set_joint_param": "改写单关节 MIT 刚度/阻尼/力矩钳幅 (RAM, 须 save_params 才持久化)",
-    "set_joint_limits": "改写单关节软限位 (RAM, 须 save_params 才持久化)",
-    "get_joint_motion": "读回单关节运动限制 speed_limit/vel_max/acc_max/jerk (0x0E, RAM-only)",
-    "set_joint_motion": "改写单关节运动限制 (0x0D, RAM-only; 重启回固件默认)",
-    "save_params": "把当前参数持久化到 flash (固件要求失能态)",
-    "reset_factory_params": "恢复出厂参数 (固件要求失能态)",
-    # ---- 参数调参 (0x26/0x27/0x28 + 读回 0x2B/0x2C) ----
-    "tuning_catalog": "参数目录 (双语静态数据; 会话无关)",
-    "tuning_snapshot": "读回板子支持的整套参数 + 运动限制 + 模型导入能力 (0x24/0x2B/0x2C/0x0E/0x34)",
-    "get_ff_mask": "读回前馈使能位 (0x2C item 9)",
-    "set_ff_mask": "写前馈使能位 (0x27, 0..0x1FF)",
-    "set_ff_vec": "写 0x26 向量 (item + 7 值, 一次写满 7 关节)",
-    "set_ff_scalar": "写 0x28 标量 (item + sub + 值)",
-    "ff_preset": "前馈预设 (0x31: 0 全关 / 1 出厂 / 2 全开)",
-    "tuning_preset_preview": "解析 YAML/JSON 预设并与当前设备值做 diff (不写设备)",
-    "tuning_apply_snapshot": "下发整套参数快照 (只写与当前值不同的组; 可选固化 flash)",
-    "tuning_export": "把当前参数导出为 YAML 文本",
-    "tuning_hyy_preview": "解析 HYY DeviceConfig.yaml, 映射/校验并返回 diff 与未映射清单 (不写设备)",
-    "tuning_hyy_apply": "应用 HYY 辨识结果: 摩擦三元组 → 模型帧 → commit → 读回比对 → 可选固化",
-    # ---- 动力学模型在线导入 (0x30/0x32/0x33/0x34/0x37/0x38) ----
-    "model_probe": "探测固件是否支持模型在线导入 (0x34)",
-    "model_get": "读回生效模型 body[9] + jm[7] + 状态 (0x34/0x35/0x38)",
-    "model_set_body": "写模型暂存区 body (0x30, 不生效)",
-    "model_set_jm": "写模型暂存区 jm (0x33, 不生效)",
-    "model_commit": "提交模型暂存区 (0x32, 须失能态)",
-    "model_revert": "回退模型到出厂编译期常量 (0x37, 只动 RAM, 须失能态)",
-    "model_status": "读模型状态 override/staged_mask/dirty (0x38)",
-    # ---- 载荷 / 前馈系数 / 固件自检 (计划第 5 节列为「有对应, 直接接线」) ----
-    "set_payload": "设末端载荷质量与质心 (前馈 item 4/5)",
-    "set_gravity_scale": "设重力前馈系数 (前馈 vec item 7, 7 值)",
-    "set_inertia_scale": "设惯量前馈系数 (前馈 vec item 8, 7 值)",
-    "set_gravity_vector": "设重力方向向量 (前馈 scalar item 6, 3 值)",
-    "get_ff_vec": "读回前馈向量 (item 7=重力系数 / 8=惯量系数)",
-    "get_ff_scalar": "读回前馈标量 (item 4=载荷质量 / 5=质心 / 6=重力向量)",
-    "get_gravity": "读固件动力学模型在给定关节角下的重力项 G(q) (0x39, 纯读) —— "
-                   "安装方向下发后的\"真的进了模型\"自检用它, 省略 q 则用最近一帧状态的姿态",
-    "kin_bench": "固件运动学自检 + 链路诊断计数",
-    # ---- 授权/激活 (只读那一半; 提交凭据要等凭据格式定稿, 见 docs/ACTIVATION.md) ----
-    "license": "读设备授权记录: 是否已激活 + 设备 UID (arm.license) —— "
-               "**未激活是一种状态, 不是错误**",
-    # ---- 激活 (写入; 在线领凭据) ----
-    "activate": "把注册信息提交给激活服务, 拿回本机凭据并写入设备 "
-                "(唯一出网的设备命令; 须失能态)",
-    # ---- 固件升级 (USB DFU; 路线 A) ----
-    # ⚠ 这四条**不走** `_run_command`: 升级会把设备从应用态交出去 (进 ROM
-    #   bootloader), 而 `_executor` 是给"还在应用态的臂"准备的单线程串行域。
-    #   见 `_begin_upgrade` / `_run_upgrade`。
-    "firmware_inspect": "离线解析并校验一份固件镜像 (.hex/.bin), 返回摘要与 token "
-                        "(不碰设备; 覆盖受保护区 6+7 的镜像直接拒绝)",
-    "firmware_upgrade": "开始固件升级: 失能 → 进 DFU → 擦写+读回校验 → 复位 → 重连 "
-                        "(进度与结果走 firmware_progress / firmware_result 帧)",
-    "firmware_status": "查当前升级进度快照 (会话无关; 界面重连后用它恢复)",
-    "firmware_cancel": "请求取消升级 (只在可取消的相位生效; 进入擦写后无效)",
-    # ---- 关节标零 (issue #273): 引擎在 litearm_auto_zero 库, 由 ZeroingManager 驱动 ----
-    "zero_state": "查标零作业快照 (会话无关; 界面重连后用它恢复)",
-    "zero_auto": "开始自动标零: 逐轴顶向硬限位并写入新零点 "
-                 "(axes 可选, 默认 J7→J1; v_seek 可选 0.02–3.0 rad/s, "
-                 "默认 0.3; 进度走 zero_state 帧)",
-    "zero_manual_start": "开始手动标零: 整臂保持并松开指定关节 "
-                          "(axis 1..7; v_seek 可选 0.02–3.0 rad/s 点动速度, "
-                          "默认 0.3)",
-    "zero_jog": "手动标零点动方向 (-1/0/1; 按住反复发送, 松开/停止发 0)",
-    "zero_manual_write": "把手动标零关节的当前位置写成零点",
-    "zero_manual_cancel": "取消手动标零并失能整臂",
-    "zero_home": "以当前速度把整臂移回 0 rad 并保持 "
-                 "(v_seek 可选 0.02–3.0 rad/s, 默认 0.3)",
-    "zero_stop": "停止标零并失能整臂 (已有结果保留; 降能量方向, 走安全执行器)",
-}
 
 
 def find_cdc_port() -> Optional[str]:
@@ -1028,6 +706,8 @@ class Session:
         self._last_error: Optional[str] = None
         self._state: Any = None                # 最近一帧 RobotState
         self._state_dict: Optional[dict] = None
+        #: 界面语言 (BCP 47) —— 状态帧里的故障原因文案按它给出。
+        self._ui_locale: str = "zh-CN"
         #: 最近一次**看到**的使能位。断链会清掉 `_state_dict`, 但更新安装的安全
         #: 确认不能因此以为"臂没使能": 退出不会主动失能, 重启后会带着能量回来。
         self._last_arm_enabled = False
@@ -1246,6 +926,14 @@ class Session:
     def connected(self) -> bool:
         with self._lock:
             return self._arm is not None and self._status == "connected"
+
+    def set_ui_locale(self, locale: str) -> None:
+        """界面语言 —— 影响状态帧里故障原因 (title/action) 的文案。"""
+        with self._lock:
+            if locale == self._ui_locale:
+                return
+            self._ui_locale = locale
+            self._last_emit_key = None         # 下一拍重推, 让文案跟着换
 
     def set_command_gate(self, gate: Optional[Callable[[str], bool]]) -> None:
         """注入"这条命令现在能不能执行"的额外准入 (更新安装用)。
@@ -2324,6 +2012,7 @@ class Session:
                 motion_in_flight=(self._motion_in_flight_locked()
                                   or zeroing_busy),
                 fault_detail=self._fault_detail,
+                locale=self._ui_locale,
             )
             self._last_arm_enabled = bool(self._state_dict.get("enabled"))
             doc = dict(self._state_dict)
@@ -2657,7 +2346,9 @@ class Session:
         #: 固件收到新的关节目标会先作废在途笛卡尔规划, 再从当前状态收口 (SDK 称为
         #: 受控接管)。`movel`/`home` 仍受运动互斥, 不许无提示地抢占。
         #: `movej_sync` 是就绪姿态用的同步 PTP; 回零**不**带 supersede, 运动中必须被拒。
-        supersede = m in ("movej", "movej_sync") and params.get("supersede") is True
+        spec = COMMAND_SPECS.get(m)
+        supersede = bool(spec is not None and spec.supersede
+                         and params.get("supersede") is True)
         #: 接管命令在准入锁内取得的单调序号 (见 `_LatestWinsExecutor`) ——
         #: `finally` 也用它判断这条命令超时时是否已被更新的接管取代
         #: （被取代的旧超时不能把 unknown 标回去）。
@@ -2669,7 +2360,7 @@ class Session:
         #: 本条 `joint_jog_start` 的控制块 (准入时登记, finally 里清掉并置 done)。
         jog_control: Optional[_ActiveJog] = None
         with self._lock:
-            if m not in COMMANDS:
+            if m not in COMMANDS or spec is None:
                 raise UnknownCommandError(m, sorted(COMMANDS))
             # 标零作业独占机械臂: 执行期间除标零命令与降能量命令外一律拒绝。
             if (self._zeroing.busy() and m not in ZEROING_COMMANDS
@@ -2775,22 +2466,22 @@ class Session:
             # 豁免运动互斥是不够的, 那样它仍会排在阻塞十几秒的 movej 后面。
             # ⚠ 只读的 `get_tcp` 也走自己的通道 (见 `READ_COMMANDS`): 位姿反馈不该
             # 被在途运动冻结。
-            if m == "zero_stop" or m in ENERGY_DOWN_COMMANDS:
+            if spec.lane == "safety":
                 executor = self._safety_executor
             elif supersede:
                 # 接管命令必须与在途 `movej` 并行 —— 在 `_executor` 上会排在它后面。
                 # latest-wins 合并由 `_LatestWinsExecutor` 负责：在途时只保留最新
                 # 一条目标，不把每 120ms 的点动拍子都排到 SDK 锁上。
                 executor = self._supersede_executor
-            elif m in TAKEOVER_COMMANDS:
+            elif spec.lane == "takeover":
                 executor = self._takeover_executor
-            elif m == "trajectory_record":
+            elif spec.lane == "record":
                 # 录制是长阻塞命令: 不能占住 `_executor`, 否则 `zero_g_stop`
                 # 等普通命令要等录制结束才能执行。
                 executor = self._record_executor
-            elif m in READ_COMMANDS:
+            elif spec.lane == "read":
                 executor = self._read_executor
-            elif m in READBACK_COMMANDS:
+            elif spec.lane == "readback":
                 executor = self._readback_executor
             else:
                 executor = self._executor
@@ -4133,7 +3824,8 @@ class Session:
                 enabled=bool(getattr(self._state, "enabled", False)),
                 zero_g_active=active,
                 motion_in_flight=self._motion_in_flight_locked(),
-                fault_detail=self._fault_detail)
+                fault_detail=self._fault_detail,
+                locale=self._ui_locale)
             if doc is not None:
                 self._state_dict = doc
                 self._last_arm_enabled = bool(doc.get("enabled"))

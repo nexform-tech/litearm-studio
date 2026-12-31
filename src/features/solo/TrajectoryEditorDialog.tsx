@@ -38,7 +38,7 @@ export type TrajectoryEditorSaveResult =
 
 export type TrajectoryEditorDialogProps = {
   trajectory: Trajectory
-  /** daemon `get_joint_params` 读回的软限位；为空时回退内置 `JOINT_LIMITS`。 */
+  /** daemon `get_joint_params` 读回的软限位；为空时按 ±π 兜底。 */
   limits?: readonly JointLimits[] | null
   /** 回放进行中时锁定编辑操作（打开入口本身也会被禁用，这里再兜底一层）。 */
   locked: boolean

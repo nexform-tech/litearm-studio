@@ -95,7 +95,7 @@ export type TrajectoryPanelProps = {
   simMode: boolean
   /** 有运动在执行：禁用录制入口（录制会自动进入零重力，运动中进入会丢掉在途关节目标）。 */
   motionActive?: boolean
-  /** daemon `get_joint_params` 读回的软限位；为空时编辑器/校验回退到内置 `JOINT_LIMITS`。 */
+  /** daemon `get_joint_params` 读回的软限位；为空时编辑器/校验按 ±π 兜底。 */
   jointLimits?: JointLimits[] | null
   /**
    * 录制前若尚未进入零重力，自动进入零重力；成功返回 true，失败/不可用返回 false。

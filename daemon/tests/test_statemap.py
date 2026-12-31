@@ -172,14 +172,25 @@ def test_fault_reasons_prefer_051_detail_and_fall_back_to_frame() -> None:
 
     doc = statemap.state_to_dict(st, fault_detail=detail)
     assert doc["faultDetailAvailable"] is True
-    assert doc["faultReasons"] == [{"joint": 4, "reason": 6}]
+    assert doc["faultReasons"] == [{
+        "joint": 4, "reason": 6,
+        "title": "跟随误差超限", "action": "检查负载与堵转 → 复位",
+    }]
+    english = statemap.state_to_dict(st, fault_detail=detail, locale="en-US")
+    assert english["faultReasons"] == [{
+        "joint": 4, "reason": 6,
+        "title": "following error too large", "action": "check load and jamming → reset",
+    }]
     assert doc["dropHoldReason"] == 2
     assert doc["faultTick"] == 42
     assert doc["faultCause"] == 0x05
 
     # 没有 0x51 应答 -> 状态帧自带的回退
     fallback = statemap.state_to_dict(st)
-    assert fallback["faultReasons"] == [{"joint": 4, "reason": 2}]
+    assert fallback["faultReasons"] == [{
+        "joint": 4, "reason": 2,
+        "title": "位置越软限位", "action": "推回限位内 → 复位 → 重新使能",
+    }]
     assert fallback["dropHoldReason"] == 1
     assert fallback["faultTick"] == 0
     assert fallback["faultCause"] == 0
