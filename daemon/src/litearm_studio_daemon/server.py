@@ -3210,6 +3210,39 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
         return Response(content=data, media_type="image/png",
                         headers={"cache-control": "no-store"})
 
+    @app.api_route("/api/handeye/camera/status", methods=["GET"])
+    async def _handeye_camera_status(request: Request) -> Response:
+        if not _origin_ok(request):
+            return JSONResponse({"ok": False, "error": "cross-origin"}, status_code=403)
+        if daemon.handeye is None:
+            return JSONResponse({"ok": False, "error": "unavailable"}, status_code=404)
+        status = await asyncio.to_thread(daemon.handeye.camera_status)
+        return JSONResponse(status, headers={"cache-control": "no-store"})
+
+    @app.api_route("/api/handeye/camera/frame", methods=["GET"])
+    async def _handeye_camera_frame(request: Request, overlay: int = 1) -> Response:
+        if not _origin_ok(request):
+            return JSONResponse({"ok": False, "error": "cross-origin"}, status_code=403)
+        if daemon.handeye is None:
+            return JSONResponse({"ok": False, "error": "unavailable"}, status_code=404)
+        data = await asyncio.to_thread(daemon.handeye.camera_frame, bool(overlay))
+        if data is None:
+            return JSONResponse({"ok": False, "error": "no-frame"}, status_code=404)
+        return Response(content=data, media_type="image/jpeg",
+                        headers={"cache-control": "no-store"})
+
+    @app.api_route("/api/handeye/intrinsics/view", methods=["GET"])
+    async def _handeye_intrinsics_view(request: Request, index: int = 0) -> Response:
+        if not _origin_ok(request):
+            return JSONResponse({"ok": False, "error": "cross-origin"}, status_code=403)
+        if daemon.handeye is None:
+            return JSONResponse({"ok": False, "error": "unavailable"}, status_code=404)
+        data = await asyncio.to_thread(daemon.handeye.calibration_view_image, index)
+        if data is None:
+            return JSONResponse({"ok": False, "error": "not-found"}, status_code=404)
+        return Response(content=data, media_type="image/jpeg",
+                        headers={"cache-control": "no-store"})
+
     # ── 日志历史回读 (issue #79 第 5 点 / #80) ──────────────────────────────
     #
     # ⚠ 这两条路由服务的才是**权威历史**: daemon 的 JSONL 文件。页面自己那份 IndexedDB

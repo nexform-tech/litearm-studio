@@ -5,8 +5,11 @@ import json
 import shutil
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
+import cv2
 import pytest
 from fastapi.testclient import TestClient
 from handeye_studio.data import demo_dataset_dir
@@ -14,6 +17,27 @@ from handeye_studio.data import demo_dataset_dir
 from litearm_studio_daemon.handeye import HandeyeError, HandeyeSession, is_handeye_command
 from litearm_studio_daemon.server import create_app
 from litearm_studio_daemon.session import Session
+
+
+class _FakeCamera:
+    def __init__(self, image):
+        self._lock = threading.Lock()
+        self._image = image
+        self.reads = 0
+        self.stopped = False
+
+    def set_image(self, image) -> None:
+        with self._lock:
+            self._image = image
+
+    def read(self, timeout_ms: int = 800):
+        time.sleep(0.01)
+        with self._lock:
+            self.reads += 1
+            return None if self._image is None else self._image.copy()
+
+    def stop(self) -> None:
+        self.stopped = True
 
 
 def _dataset_without_metadata(tmp_path: Path) -> Path:
@@ -220,6 +244,133 @@ def test_use_camera_intrinsics_from_sdk_scan(tmp_path: Path, monkeypatch) -> Non
     assert snap["intrinsics"]["meta"]["name"] == "D435i"
     assert snap["intrinsics"]["meta"]["adaptation"]["original"] == "brown_conrady"
     assert snap["counts"]["pass"] == 14
+
+
+def test_intrinsics_calibration_camera_flow(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    from litearm_studio_daemon.handeye import camera as camera_mod
+    from litearm_studio_daemon.handeye import probe
+
+    images = [
+        cv2.imread(str(demo_dataset_dir("eye_in_hand") / f"{i:04d}.jpg"))
+        for i in range(6)
+    ]
+    assert all(image is not None for image in images)
+    fake = _FakeCamera(images[0])
+    opened = []
+
+    def fake_open(backend, path, width, height, fps):
+        opened.append((backend, path, width, height, fps))
+        return fake, camera_mod.CameraInfo("uvc", "Fake UVC", path, width, height, fps)
+
+    monkeypatch.setattr(camera_mod, "open_camera", fake_open)
+    monkeypatch.setattr(
+        probe, "scan_cameras", lambda _root: {"cameras": [], "errors": []})
+    session = HandeyeSession(results_dir=tmp_path / "results")
+    arm = Session(port_finder=lambda: None)
+    app = create_app(arm, handeye=session, version="test",
+                     repo_dist=Path("/nonexistent-ui"))
+    try:
+        dataset = _dataset_without_metadata(tmp_path)
+        session.execute("handeye.load_dataset", {"path": str(dataset)})
+        with pytest.raises(HandeyeError) as exc:
+            session.execute("handeye.intrinsics.capture", {})
+        assert exc.value.reason == "camera_not_connected"
+        with pytest.raises(HandeyeError) as exc:
+            session.execute("handeye.intrinsics.solve", {})
+        assert exc.value.reason == "intrinsics_not_enough_views"
+
+        session.execute("handeye.camera.start", {
+            "backend": "uvc", "path": "/dev/video-fake",
+            "width": 960, "height": 720, "fps": 30})
+        assert opened == [("uvc", "/dev/video-fake", 960, 720, 30)]
+        deadline = time.time() + 3.0
+        status = {}
+        while time.time() < deadline:
+            status = session.camera_status()
+            if status["connected"] and status["detection"]["nCorners"] >= 8:
+                break
+            time.sleep(0.05)
+        assert status["connected"] is True
+        assert status["camera"]["name"] == "Fake UVC"
+        assert status["detection"]["detected"] is True
+        assert status["detection"]["squaresX"] == 7
+        assert session.execute("handeye.scan_cameras", {})["cameras"] == []
+
+        with TestClient(app) as client:
+            frame = client.get("/api/handeye/camera/frame")
+            assert frame.status_code == 200
+            assert frame.headers["content-type"] == "image/jpeg"
+            assert frame.content.startswith(b"\xff\xd8")
+            stat = client.get("/api/handeye/camera/status")
+            assert stat.status_code == 200 and stat.json()["connected"] is True
+
+            for i, image in enumerate(images):
+                before = fake.reads
+                fake.set_image(image)
+                deadline = time.time() + 2.0
+                while fake.reads < before + 2 and time.time() < deadline:
+                    time.sleep(0.01)
+                snap = session.execute("handeye.intrinsics.capture", {})
+                assert len(snap["intrinsicsCalibration"]["views"]) == i + 1
+            view = client.get("/api/handeye/intrinsics/view", params={"index": 0})
+            assert view.status_code == 200
+            assert view.headers["content-type"] == "image/jpeg"
+
+            snap = session.execute("handeye.intrinsics.solve", {"fix_k3": True})
+            result = snap["intrinsicsCalibration"]["result"]
+            assert result is not None
+            assert (result["width"], result["height"]) == (960, 720)
+            assert result["matrix"][0][0] > 0 and result["rmsPx"] > 0
+            assert len(result["distortion"]) == 5
+
+            outcome = session.execute("handeye.intrinsics.apply", {})
+            assert outcome["applied"] is True and outcome["warning"] is None
+            written = Path(outcome["path"])
+            assert written.is_file()
+            assert str(tmp_path / "data") in str(written)
+            snap = session.snapshot()
+            assert snap["intrinsics"]["source"] == "calibrated"
+            assert snap["intrinsics"]["rms"] == pytest.approx(result["rmsPx"])
+            assert snap["intrinsicsCalibration"]["views"] == []
+            assert session.camera_status()["connected"] is False
+            assert fake.stopped is True
+    finally:
+        arm.close()
+        session.close()
+
+
+def test_intrinsics_reset_stops_camera_and_keeps_views_locked(tmp_path: Path, monkeypatch) -> None:
+    from litearm_studio_daemon.handeye import camera as camera_mod
+
+    image = cv2.imread(str(demo_dataset_dir("eye_in_hand") / "0000.jpg"))
+    assert image is not None
+    fake = _FakeCamera(image)
+    monkeypatch.setattr(
+        camera_mod, "open_camera",
+        lambda backend, path, width, height, fps: (
+            fake, camera_mod.CameraInfo("uvc", "Fake UVC", path, width, height, fps)))
+    session = HandeyeSession(results_dir=tmp_path / "results")
+    try:
+        session.execute("handeye.camera.start", {
+            "backend": "uvc", "path": "/dev/video-fake",
+            "width": 960, "height": 720, "fps": 30})
+        deadline = time.time() + 3.0
+        while time.time() < deadline:
+            if session.camera_status()["detection"]["nCorners"] >= 8:
+                break
+            time.sleep(0.05)
+        session.execute("handeye.intrinsics.capture", {})
+        with pytest.raises(HandeyeError) as exc:
+            session.execute("handeye.camera.start", {
+                "backend": "uvc", "path": "/dev/video-other",
+                "width": 960, "height": 720, "fps": 30})
+        assert exc.value.reason == "calibration_busy"
+        snap = session.execute("handeye.intrinsics.reset", {})
+        assert snap["intrinsicsCalibration"]["views"] == []
+        assert session.camera_status()["connected"] is False
+    finally:
+        session.close()
 
 
 def test_daemon_imports_without_the_handeye_library() -> None:

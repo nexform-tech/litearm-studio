@@ -34,6 +34,15 @@ const mocks = vi.hoisted(() => {
     ),
     useCameraIntrinsics: vi.fn((_params: unknown) => Promise.resolve()),
     importIntrinsics: vi.fn((_path: string) => Promise.resolve()),
+    cameraStatus: vi.fn(() =>
+      Promise.resolve({ connected: false, error: '', camera: null, detection: null }),
+    ),
+    cameraStart: vi.fn((_params: unknown) => Promise.resolve()),
+    cameraStop: vi.fn(() => Promise.resolve()),
+    resetIntrinsicsCalibration: vi.fn(() => Promise.resolve()),
+    applyIntrinsicsCalibration: vi.fn(() =>
+      Promise.resolve({ path: '/tmp/intrinsics.json', applied: true, warning: null }),
+    ),
     solve: vi.fn(),
     exclude: vi.fn((..._args: unknown[]) => {}),
     exportResult: vi.fn((..._args: unknown[]) =>
@@ -53,6 +62,15 @@ vi.mock('@/lib/handeye/client', () => ({
     scanCameras: () => mocks.scanCameras(),
     useCameraIntrinsics: (params: unknown) => mocks.useCameraIntrinsics(params),
     importIntrinsics: (path: string) => mocks.importIntrinsics(path),
+    cameraStatus: () => mocks.cameraStatus(),
+    cameraStart: (params: unknown) => mocks.cameraStart(params),
+    cameraStop: () => mocks.cameraStop(),
+    captureCalibrationView: vi.fn(() => Promise.resolve()),
+    undoCalibrationView: vi.fn(() => Promise.resolve()),
+    clearCalibrationViews: vi.fn(() => Promise.resolve()),
+    solveIntrinsics: vi.fn((_fixK3: boolean) => Promise.resolve()),
+    applyIntrinsicsCalibration: () => mocks.applyIntrinsicsCalibration(),
+    resetIntrinsicsCalibration: () => mocks.resetIntrinsicsCalibration(),
     setMode: vi.fn(),
     loadDemo: vi.fn(),
     loadDataset: vi.fn(),
@@ -104,6 +122,7 @@ const base: HandeyeState = {
     meta: {},
     rms: null,
   },
+  intrinsicsCalibration: { views: [], board: null, result: null },
   thresholds: { minCorners: 8, maxReprojPx: 2 },
   detected: true,
   views: [
@@ -123,6 +142,8 @@ afterEach(() => {
   mocks.socket.open = false
   mocks.scanCameras.mockClear()
   mocks.useCameraIntrinsics.mockClear()
+  mocks.cameraStart.mockClear()
+  mocks.resetIntrinsicsCalibration.mockClear()
 })
 
 describe('HandeyePage', () => {
@@ -274,5 +295,53 @@ describe('HandeyePage', () => {
       width: 960,
       height: 720,
     })
+  })
+
+  it('opens the intrinsics calibration dialog and connects the selected camera', async () => {
+    mocks.scanCameras.mockResolvedValue({
+      cameras: [
+        {
+          backend: 'uvc',
+          name: 'Fake UVC',
+          path: '/dev/video-fake',
+          preferred: [960, 720],
+          sizes: [
+            {
+              width: 960,
+              height: 720,
+              source: null,
+              K: null,
+              dist: null,
+              rms: null,
+              file: null,
+              adaptation: null,
+              warning: null,
+            },
+          ],
+        },
+      ],
+      errors: [],
+    })
+    mocks.state.current = base
+    render(<HandeyePage />)
+
+    fireEvent.click(
+      screen.getByRole('button', { name: i18n.t('handeye:recalibrateIntrinsics') }),
+    )
+    expect(screen.getByText(i18n.t('handeye:calibrationTitle'))).toBeTruthy()
+    const connect = await screen.findByRole('button', {
+      name: i18n.t('handeye:calibrationConnect'),
+    })
+    await waitFor(() => expect(connect.hasAttribute('disabled')).toBe(false))
+    fireEvent.click(connect)
+    await waitFor(() =>
+      expect(mocks.cameraStart).toHaveBeenCalledWith({
+        backend: 'uvc',
+        path: '/dev/video-fake',
+        width: 960,
+        height: 720,
+        fps: 30,
+      }),
+    )
   })
 })

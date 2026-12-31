@@ -89,6 +89,55 @@ export type HandeyeCamera = {
 
 export type HandeyeCameraScan = { cameras: HandeyeCamera[]; errors: string[] }
 
+export type HandeyeCalibrationView = {
+  index: number
+  nCorners: number
+  cornerCount: number
+  layoutName: string
+}
+
+export type HandeyeCalibrationResult = {
+  matrix: number[][]
+  distortion: number[]
+  width: number
+  height: number
+  rmsPx: number
+  quality: HandeyeQuality
+  perViewErrors: number[]
+  views: number
+  fixK3: boolean
+  distortionWarning: boolean
+}
+
+export type HandeyeIntrinsicsCalibration = {
+  views: HandeyeCalibrationView[]
+  board: HandeyeBoardInfo | null
+  result: HandeyeCalibrationResult | null
+}
+
+export type HandeyeCameraStatus = {
+  connected: boolean
+  error: string
+  camera: {
+    backend: string
+    name: string
+    serial: string
+    width: number
+    height: number
+    fps: number
+    measuredFps: number
+    warning: string | null
+  } | null
+  detection: {
+    detected: boolean
+    nCorners: number
+    cornerCount: number
+    squaresX: number
+    squaresY: number
+    layoutName: string
+  } | null
+}
+
 export type HandeyeView = {
   index: number
   image: string
@@ -150,6 +199,7 @@ export type HandeyeState = {
   board: HandeyeBoardInfo | null
   defaultBoard: HandeyeBoardInfo | null
   intrinsics: HandeyeIntrinsicsInfo | null
+  intrinsicsCalibration: HandeyeIntrinsicsCalibration
   thresholds: { minCorners: number; maxReprojPx: number }
   detected: boolean
   views: HandeyeView[]
@@ -275,6 +325,70 @@ function intrinsicsOf(value: unknown): HandeyeIntrinsicsInfo | null {
     distortion: numList(raw.distortion),
     meta: metaOf(raw.meta),
     rms: optionalNum(raw.rms),
+  }
+}
+
+function calibrationOf(value: unknown): HandeyeIntrinsicsCalibration {
+  const raw = rec(value)
+  const views = (Array.isArray(raw.views) ? raw.views : []).map((entry, i) => {
+    const view = rec(entry)
+    return {
+      index: num(view.index, i),
+      nCorners: num(view.nCorners),
+      cornerCount: num(view.cornerCount),
+      layoutName: str(view.layoutName),
+    }
+  })
+  const rawResult = raw.result == null ? null : rec(raw.result)
+  const result = rawResult
+    ? {
+        matrix: Array.isArray(rawResult.matrix)
+          ? rawResult.matrix.map((row) => numList(row))
+          : [],
+        distortion: numList(rawResult.distortion),
+        width: num(rawResult.width),
+        height: num(rawResult.height),
+        rmsPx: num(rawResult.rmsPx),
+        quality: qualityOf(rawResult.quality),
+        perViewErrors: numList(rawResult.perViewErrors),
+        views: num(rawResult.views),
+        fixK3: rawResult.fixK3 !== false,
+        distortionWarning: rawResult.distortionWarning === true,
+      }
+    : null
+  return { views, board: boardOf(raw.board), result }
+}
+
+/** 把 `/api/handeye/camera/status` 的回应归一化。 */
+export function normalizeCameraStatus(value: unknown): HandeyeCameraStatus {
+  const raw = rec(value)
+  const rawCamera = raw.camera == null ? null : rec(raw.camera)
+  const rawDetection = raw.detection == null ? null : rec(raw.detection)
+  return {
+    connected: raw.connected === true,
+    error: str(raw.error),
+    camera: rawCamera
+      ? {
+          backend: str(rawCamera.backend),
+          name: str(rawCamera.name),
+          serial: str(rawCamera.serial),
+          width: num(rawCamera.width),
+          height: num(rawCamera.height),
+          fps: num(rawCamera.fps),
+          measuredFps: num(rawCamera.measuredFps),
+          warning: optStr(rawCamera.warning) ?? null,
+        }
+      : null,
+    detection: rawDetection
+      ? {
+          detected: rawDetection.detected === true,
+          nCorners: num(rawDetection.nCorners),
+          cornerCount: num(rawDetection.cornerCount),
+          squaresX: num(rawDetection.squaresX),
+          squaresY: num(rawDetection.squaresY),
+          layoutName: str(rawDetection.layoutName),
+        }
+      : null,
   }
 }
 
@@ -414,6 +528,7 @@ export function normalizeHandeyeState(msg: Rec): HandeyeState {
     board: boardOf(msg.board),
     defaultBoard: boardOf(msg.defaultBoard),
     intrinsics: intrinsicsOf(msg.intrinsics),
+    intrinsicsCalibration: calibrationOf(msg.intrinsicsCalibration),
     thresholds: {
       minCorners: num(thresholds.minCorners, 8),
       maxReprojPx: num(thresholds.maxReprojPx, 2),
@@ -516,6 +631,62 @@ export class HandeyeClient {
 
   async importIntrinsics(path: string): Promise<void> {
     await this._snapshot('handeye.import_intrinsics', { path })
+  }
+
+  async cameraStatus(): Promise<HandeyeCameraStatus> {
+    const response = await fetch('/api/handeye/camera/status', { cache: 'no-store' })
+    if (!response.ok) throw new Error(`HTTP ${response.status}`)
+    return normalizeCameraStatus(await response.json())
+  }
+
+  async cameraStart(params: {
+    backend: string
+    path: string
+    width: number
+    height: number
+    fps: number
+  }): Promise<void> {
+    await this._snapshot('handeye.camera.start', params)
+  }
+
+  async cameraStop(): Promise<void> {
+    await this._snapshot('handeye.camera.stop', {})
+  }
+
+  async captureCalibrationView(): Promise<void> {
+    await this._snapshot('handeye.intrinsics.capture', {})
+  }
+
+  async undoCalibrationView(): Promise<void> {
+    await this._snapshot('handeye.intrinsics.undo', {})
+  }
+
+  async clearCalibrationViews(): Promise<void> {
+    await this._snapshot('handeye.intrinsics.clear', {})
+  }
+
+  async solveIntrinsics(fixK3: boolean): Promise<void> {
+    await this._snapshot('handeye.intrinsics.solve', { fix_k3: fixK3 })
+  }
+
+  async applyIntrinsicsCalibration(): Promise<{
+    path: string
+    applied: boolean
+    warning: string | null
+  }> {
+    const value = rec(await this._cmd<Rec>('handeye.intrinsics.apply', {}))
+    if (value.snapshot != null) {
+      this._applyState(normalizeHandeyeState(rec(value.snapshot)))
+    }
+    return {
+      path: str(value.path),
+      applied: value.applied === true,
+      warning: optStr(value.warning) ?? null,
+    }
+  }
+
+  async resetIntrinsicsCalibration(): Promise<void> {
+    await this._snapshot('handeye.intrinsics.reset', {})
   }
 
   private _cmd<T>(m: string, p?: Record<string, unknown>): Promise<T> {

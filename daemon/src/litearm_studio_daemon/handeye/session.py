@@ -19,6 +19,9 @@ Commands (all synchronous, run on a worker thread by the server):
 * ``handeye.scan_cameras``
 * ``handeye.use_camera_intrinsics`` {backend, path, width, height}
 * ``handeye.import_intrinsics`` {path}
+* ``handeye.camera.start`` {backend, path, width, height, fps}
+* ``handeye.camera.stop``
+* ``handeye.intrinsics.capture`` / ``undo`` / ``clear`` / ``solve`` / ``apply`` / ``reset``
 """
 from __future__ import annotations
 
@@ -32,24 +35,31 @@ from typing import Any, Callable, Optional
 import cv2
 import numpy as np
 import yaml
-from handeye_studio.core.boards import BoardSpec, detect_board, render_board_image
+from handeye_studio.core.boards import (
+    BoardSpec, detect_board, detect_board_points, render_board_image,
+)
 from handeye_studio.core.calibration import solve_all
 from handeye_studio.core.dataset import load_dataset, normalize_mode, parse_intrinsics
 from handeye_studio.core.export import build_result_payload, write_result
 from handeye_studio.core.intrinsics import (
+    build_intrinsics_payload, calibrate_camera_intrinsics,
     camera_identity_matches, default_intrinsics_dir, list_saved_intrinsics,
-    load_saved_intrinsics, match_saved, validate_model,
+    load_saved_intrinsics, match_saved, save_intrinsics_payload, uvc_identity,
+    validate_model,
 )
 from handeye_studio.data import demo_dataset_dir
 from handeye_studio.state import AppState
 
 from .. import paths
+from . import camera as camera_stream
 from . import probe
 
 log = logging.getLogger("litearm_studio_daemon.handeye")
 
 RESULTS_SUBDIR = "handeye_results"
 BOARD_PDF = Path(__file__).resolve().parent / "assets" / "ChArUco_A4_7x5.pdf"
+CALIBRATION_MIN_CORNERS = 8
+CALIBRATION_MIN_VIEWS = 5
 
 
 def _board_info(board: BoardSpec) -> dict[str, Any]:
@@ -101,6 +111,8 @@ class HandeyeSession:
         self._last_export: Optional[dict[str, Any]] = None
         self._intrinsics: Optional[dict[str, Any]] = None
         self._camera_scan: Optional[dict[str, Any]] = None
+        self._camera: Optional[camera_stream.CameraStream] = None
+        self._calibration: dict[str, Any] = self._empty_calibration()
         self._listeners: list[Callable[[dict], None]] = []
         self._results_dir = Path(results_dir) if results_dir else default_results_dir()
         self._handlers = {
@@ -116,6 +128,14 @@ class HandeyeSession:
             "handeye.scan_cameras": self._scan_cameras,
             "handeye.use_camera_intrinsics": self._use_camera_intrinsics,
             "handeye.import_intrinsics": self._import_intrinsics,
+            "handeye.camera.start": self._camera_start,
+            "handeye.camera.stop": self._camera_stop,
+            "handeye.intrinsics.capture": self._intrinsics_capture,
+            "handeye.intrinsics.undo": self._intrinsics_undo,
+            "handeye.intrinsics.clear": self._intrinsics_clear,
+            "handeye.intrinsics.solve": self._intrinsics_solve,
+            "handeye.intrinsics.apply": self._intrinsics_apply,
+            "handeye.intrinsics.reset": self._intrinsics_reset,
         }
 
     # ------------------------------------------------------------ listeners
@@ -129,6 +149,7 @@ class HandeyeSession:
             pass
 
     def close(self) -> None:
+        self._stop_camera_stream()
         self._listeners.clear()
 
     def _emit(self) -> None:
@@ -180,6 +201,7 @@ class HandeyeSession:
                 "board": None if board is None else _board_info(board),
                 "defaultBoard": _board_info(BoardSpec()),
                 "intrinsics": self._intrinsics_info(),
+                "intrinsicsCalibration": self._calibration_info(),
                 "thresholds": {
                     "minCorners": int(state.min_corners),
                     "maxReprojPx": float(state.max_reproj_px),
@@ -216,6 +238,34 @@ class HandeyeSession:
         if not ok:
             raise RuntimeError("无法生成标定板预览")
         return encoded.tobytes()
+
+    def camera_status(self) -> dict[str, Any]:
+        with self._lock:
+            stream = self._camera
+        if stream is None:
+            return {"connected": False, "error": "", "camera": None, "detection": None}
+        return stream.status()
+
+    def camera_frame(self, overlay: bool = True) -> Optional[bytes]:
+        with self._lock:
+            stream = self._camera
+        if stream is None:
+            return None
+        return stream.frame_jpeg(overlay=overlay)
+
+    def calibration_view_image(self, index: Any) -> Optional[bytes]:
+        with self._lock:
+            views = self._calibration["views"]
+            try:
+                i = int(index)
+            except (TypeError, ValueError):
+                return None
+            if i < 0 or i >= len(views):
+                return None
+            image = views[i]["image"].copy()
+        ok, encoded = cv2.imencode(
+            ".jpg", image, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+        return encoded.tobytes() if ok else None
 
     # ------------------------------------------------------------ handlers
     def _status(self, _p: dict) -> dict[str, Any]:
@@ -347,6 +397,8 @@ class HandeyeSession:
     def _scan_cameras(self, _p: dict) -> dict[str, Any]:
         from handeye_studio.core.hardware import preferred_resolution
 
+        if self._camera is not None and self._camera.is_active():
+            return {"cameras": [], "errors": ["相机正在用于内参标定，请先关闭相机。"]}
         result = probe.scan_cameras(self._intrinsics_root())
         self._camera_scan = result
         cameras = []
@@ -428,7 +480,217 @@ class HandeyeSession:
         self._emit()
         return self.snapshot()
 
+    def _camera_start(self, p: dict) -> dict[str, Any]:
+        if self._calibration["views"]:
+            raise HandeyeError("calibration_busy", "已有标定图像，不能更换相机")
+        backend = str(p.get("backend") or "")
+        path = str(p.get("path") or "")
+        try:
+            width = int(p.get("width"))
+            height = int(p.get("height"))
+            fps = int(p.get("fps", 30))
+        except (TypeError, ValueError):
+            raise HandeyeError("invalid_camera", "相机参数无效") from None
+        if (backend not in ("realsense", "orbbec", "uvc") or not path
+                or min(width, height, fps) <= 0):
+            raise HandeyeError("invalid_camera", "相机参数无效")
+        self._stop_camera_stream()
+        stream = camera_stream.CameraStream(backend, path, width, height, fps)
+        try:
+            info = stream.start()
+        except Exception as exc:  # noqa: BLE001 - any open failure is a user-facing error
+            stream.stop()
+            raise HandeyeError("camera_open_failed", str(exc)) from exc
+        self._camera = stream
+        self._calibration = self._empty_calibration()
+        self._calibration["camera"] = info
+        self._emit()
+        return self.snapshot()
+
+    def _camera_stop(self, _p: dict) -> dict[str, Any]:
+        self._stop_camera_stream()
+        return self.snapshot()
+
+    def _intrinsics_capture(self, _p: dict) -> dict[str, Any]:
+        stream = self._camera
+        if stream is None:
+            raise HandeyeError("camera_not_connected", "相机尚未连接")
+        frame = stream.latest_frame()
+        if frame is None:
+            detail = str(stream.status().get("error") or "相机尚未返回画面")
+            raise HandeyeError("camera_not_connected", detail)
+        views = self._calibration["views"]
+        board = self._calibration["board"]
+        try:
+            corr = detect_board_points(
+                frame, board, min_corners=CALIBRATION_MIN_CORNERS)
+        except Exception:
+            corr = None
+        if corr is None:
+            raise HandeyeError("board_not_detected", "未检测到至少 8 个角点，拒绝采集")
+        views.append({"image": frame, "corr": corr})
+        if board is None:
+            self._calibration["board"] = corr.board
+            stream.set_detect_spec(corr.board)
+        self._calibration["result"] = None
+        self._calibration["payload"] = None
+        self._emit()
+        return self.snapshot()
+
+    def _intrinsics_undo(self, _p: dict) -> dict[str, Any]:
+        views = self._calibration["views"]
+        if views:
+            views.pop()
+            self._calibration["result"] = None
+            self._calibration["payload"] = None
+            if not views:
+                self._calibration["board"] = None
+                if self._camera is not None:
+                    self._camera.set_detect_spec(None)
+            self._emit()
+        return self.snapshot()
+
+    def _intrinsics_clear(self, _p: dict) -> dict[str, Any]:
+        if self._calibration["views"]:
+            self._clear_calibration_views()
+            self._emit()
+        return self.snapshot()
+
+    def _intrinsics_solve(self, p: dict) -> dict[str, Any]:
+        views = self._calibration["views"]
+        if len(views) < CALIBRATION_MIN_VIEWS:
+            raise HandeyeError("intrinsics_not_enough_views", "至少需要 5 张标定图像")
+        fix_k3 = bool(p.get("fix_k3", True))
+        image = views[0]["image"]
+        image_size = (int(image.shape[1]), int(image.shape[0]))
+        try:
+            result = calibrate_camera_intrinsics(
+                [v["corr"] for v in views], image_size, fix_k3=fix_k3)
+        except Exception as exc:  # noqa: BLE001
+            raise HandeyeError("solve_failed", str(exc)) from exc
+        info: Optional[camera_stream.CameraInfo] = self._calibration.get("camera")
+        payload = build_intrinsics_payload(
+            result,
+            camera_name=info.name if info is not None else "",
+            camera_path=info.serial if info is not None else "",
+            board=self._calibration["board"],
+        )
+        self._calibration["result"] = result
+        self._calibration["payload"] = payload
+        self._calibration["fix_k3"] = fix_k3
+        self._emit()
+        return self.snapshot()
+
+    def _intrinsics_apply(self, _p: dict) -> dict[str, Any]:
+        result = self._calibration["result"]
+        source_payload = self._calibration["payload"]
+        info: Optional[camera_stream.CameraInfo] = self._calibration.get("camera")
+        if result is None or source_payload is None or info is None:
+            raise HandeyeError("no_result", "还没有可应用的内参求解结果")
+        payload = dict(source_payload)
+        payload["camera"] = {
+            **source_payload.get("camera", {}),
+            "name": info.name,
+            "path": info.serial,
+            "backend": info.backend,
+        }
+        if info.backend == "uvc":
+            payload["camera"]["uvc_id"] = uvc_identity(info.serial)
+        try:
+            written = save_intrinsics_payload(
+                self._intrinsics_root(), payload,
+                camera_name=info.name, width=result.width, height=result.height)
+        except Exception as exc:  # noqa: BLE001
+            raise HandeyeError("intrinsics_save_failed", str(exc)) from exc
+        meta = {
+            "backend": info.backend,
+            "name": info.name,
+            "path": info.serial,
+            "file": str(written),
+        }
+        applied = False
+        warning: Optional[str] = None
+        try:
+            self._apply_intrinsics(
+                result.K, result.dist, result.width, result.height,
+                source="calibrated", meta=meta, rms=result.rms_px)
+            applied = True
+        except HandeyeError as exc:
+            warning = str(exc)
+        self._calibration = self._empty_calibration()
+        self._stop_camera_stream()
+        self._emit()
+        return {
+            "snapshot": self.snapshot(),
+            "path": str(written),
+            "applied": applied,
+            "warning": warning,
+        }
+
+    def _intrinsics_reset(self, _p: dict) -> dict[str, Any]:
+        self._calibration = self._empty_calibration()
+        self._stop_camera_stream()
+        self._emit()
+        return self.snapshot()
+
     # ------------------------------------------------------------ internals
+    @staticmethod
+    def _empty_calibration() -> dict[str, Any]:
+        return {
+            "views": [], "board": None, "result": None, "payload": None,
+            "camera": None, "fix_k3": True,
+        }
+
+    def _clear_calibration_views(self) -> None:
+        self._calibration["views"].clear()
+        self._calibration["board"] = None
+        self._calibration["result"] = None
+        self._calibration["payload"] = None
+        if self._camera is not None:
+            self._camera.set_detect_spec(None)
+
+    def _stop_camera_stream(self) -> None:
+        stream, self._camera = self._camera, None
+        if stream is not None:
+            try:
+                stream.stop()
+            except Exception:  # noqa: BLE001
+                log.warning("停止相机视频流失败", exc_info=True)
+
+    def _calibration_info(self) -> dict[str, Any]:
+        views = self._calibration["views"]
+        board = self._calibration["board"]
+        result = self._calibration["result"]
+        result_info = None
+        if result is not None:
+            dist = np.asarray(result.dist, dtype=float).reshape(-1)
+            result_info = {
+                "matrix": np.asarray(result.K, dtype=float).tolist(),
+                "distortion": [float(v) for v in dist],
+                "width": int(result.width),
+                "height": int(result.height),
+                "rmsPx": float(result.rms_px),
+                "quality": _QUALITY_CODES.get(result.quality, "low"),
+                "perViewErrors": [float(v) for v in result.per_view_errors],
+                "views": int(result.n_views),
+                "fixK3": bool(self._calibration.get("fix_k3", True)),
+                "distortionWarning": bool(
+                    dist.size and float(np.max(np.abs(dist))) > 1.0),
+            }
+        return {
+            "views": [
+                {
+                    "index": i,
+                    "nCorners": int(v["corr"].n_corners),
+                    "cornerCount": int(v["corr"].board.corner_count),
+                    "layoutName": v["corr"].board.layout_name,
+                }
+                for i, v in enumerate(views)
+            ],
+            "board": _board_info(board) if board is not None else None,
+            "result": result_info,
+        }
+
     def _intrinsics_root(self) -> Path:
         return paths.default_data_dir()
 

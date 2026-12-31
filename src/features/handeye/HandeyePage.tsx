@@ -30,6 +30,7 @@ import type {
   HandeyeState,
   HandeyeViewStatus,
 } from '@/lib/handeye/client'
+import { IntrinsicsCalibrationDialog } from './IntrinsicsCalibrationDialog'
 import { useHandeye } from './useHandeye'
 
 function fmt(value: number, digits = 3): string {
@@ -695,10 +696,12 @@ function IntrinsicsCard({
   t,
   state,
   vm,
+  onCalibrate,
 }: {
   t: TFunction
   state: HandeyeState
   vm: ReturnType<typeof useHandeye>
+  onCalibrate: () => void
 }) {
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [cameraKeySel, setCameraKeySel] = useState('')
@@ -738,6 +741,7 @@ function IntrinsicsCard({
     statusVariant = 'success'
     if (info.source === 'factory') status = t('handeye:intrinsicsStatusFactory')
     else if (info.source === 'saved') status = t('handeye:intrinsicsStatusSaved')
+    else if (info.source === 'calibrated') status = t('handeye:intrinsicsStatusCalibrated')
     else status = t('handeye:intrinsicsStatusLoaded')
   } else if (mismatch) {
     status = t('handeye:intrinsicsStatusMismatch')
@@ -908,6 +912,15 @@ function IntrinsicsCard({
               size="sm"
               variant="outline"
               className="h-7"
+              disabled={vm.busy || vm.scanning}
+              onClick={onCalibrate}
+            >
+              {info ? t('handeye:recalibrateIntrinsics') : t('handeye:calibrateIntrinsics')}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7"
               disabled={vm.busy || vm.scanning || !canApplyCamera}
               onClick={() => {
                 if (!selectedCamera || !selectedSize) return
@@ -954,6 +967,7 @@ export function HandeyePage() {
   const { t } = useTranslation(['common', 'handeye'])
   const vm = useHandeye()
   const state = vm.state
+  const [calibrationOpen, setCalibrationOpen] = useState(false)
 
   // 当前标定方式下还没有数据集时，默认载入对应的内置示例。
   const autoLoadedMode = useRef<string | null>(null)
@@ -1107,7 +1121,12 @@ export function HandeyePage() {
 
           <div className="grid flex-none gap-3 lg:grid-cols-2">
             <BoardCard t={t} state={state} vm={vm} />
-            <IntrinsicsCard t={t} state={state} vm={vm} />
+            <IntrinsicsCard
+              t={t}
+              state={state}
+              vm={vm}
+              onCalibrate={() => setCalibrationOpen(true)}
+            />
           </div>
 
           <div style={WORKSPACE}>
@@ -1147,6 +1166,15 @@ export function HandeyePage() {
               <ResultCard t={t} state={state} vm={vm} />
             </div>
           </div>
+
+          {calibrationOpen ? (
+            <IntrinsicsCalibrationDialog
+              t={t}
+              state={state}
+              vm={vm}
+              onClose={() => setCalibrationOpen(false)}
+            />
+          ) : null}
         </>
       )}
     </div>

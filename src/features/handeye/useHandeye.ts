@@ -51,12 +51,14 @@ export function useHandeye() {
     void refreshCameras()
   }, [state, cameras, scanning, refreshCameras])
 
-  const run = useCallback(async (fn: () => Promise<void>): Promise<void> => {
+  const run = useCallback(async (fn: () => Promise<void>): Promise<boolean> => {
     setBusy(true)
     try {
       await fn()
+      return true
     } catch (err) {
       toast.error(describeError(err), { id: 'handeye-action-error' })
+      return false
     } finally {
       setBusy(false)
     }
@@ -151,6 +153,66 @@ export function useHandeye() {
     }
   }, [run])
 
+  const startCalibrationCamera = useCallback(
+    async (params: { backend: string; path: string; width: number; height: number; fps: number }) => {
+      await run(() => handeyeClient.cameraStart(params))
+    },
+    [run],
+  )
+
+  const stopCalibrationCamera = useCallback(async () => {
+    await run(() => handeyeClient.cameraStop())
+  }, [run])
+
+  const captureCalibrationView = useCallback(() => {
+    void run(() => handeyeClient.captureCalibrationView())
+  }, [run])
+
+  const undoCalibrationView = useCallback(() => {
+    void run(() => handeyeClient.undoCalibrationView())
+  }, [run])
+
+  const clearCalibrationViews = useCallback(() => {
+    void run(() => handeyeClient.clearCalibrationViews())
+  }, [run])
+
+  const solveIntrinsics = useCallback(
+    (fixK3: boolean) => {
+      void run(() => handeyeClient.solveIntrinsics(fixK3))
+    },
+    [run],
+  )
+
+  const applyIntrinsicsCalibration = useCallback(async (): Promise<{
+    path: string
+    applied: boolean
+    warning: string | null
+  } | null> => {
+    setBusy(true)
+    try {
+      const outcome = await handeyeClient.applyIntrinsicsCalibration()
+      if (outcome.applied) {
+        toast.success(i18n.t('handeye:intrinsicsApplied', { path: outcome.path }), {
+          id: 'handeye-calibration',
+        })
+      } else {
+        toast.warning(
+          i18n.t('handeye:intrinsicsSavedNotApplied', {
+            path: outcome.path,
+            warning: outcome.warning ?? '',
+          }),
+          { id: 'handeye-calibration' },
+        )
+      }
+      return outcome
+    } catch (err) {
+      toast.error(describeError(err), { id: 'handeye-calibration-error' })
+      return null
+    } finally {
+      setBusy(false)
+    }
+  }, [])
+
   const downloadBoard = useCallback(async () => {
     try {
       const response = await fetch('/api/handeye/board/pdf')
@@ -174,6 +236,13 @@ export function useHandeye() {
     refreshCameras,
     applyCameraIntrinsics,
     importIntrinsics,
+    startCalibrationCamera,
+    stopCalibrationCamera,
+    captureCalibrationView,
+    undoCalibrationView,
+    clearCalibrationViews,
+    solveIntrinsics,
+    applyIntrinsicsCalibration,
     downloadBoard,
     setMode,
     loadDemo,
