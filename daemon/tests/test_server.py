@@ -1237,6 +1237,8 @@ def test_gripper_frame_detection(raw: str, expected: bool) -> None:
 
 @pytest.mark.parametrize("raw,expected", [
     ('{"t":"cmd","id":1,"m":"get_tcp","p":{}}', True),
+    ('{"t":"cmd","id":1,"m":"tuning_snapshot","p":{}}', True),
+    ('{"t":"cmd","id":1,"m":"tuning_catalog","p":{}}', True),
     ('{"t":"cmd","id":1,"m":"stop_jog","p":{}}', True),
     ('{"t":"cmd","id":1,"m":"trajectory_stop","p":{}}', True),
     ('{"t":"cmd","id":1,"m":"joint_jog_stop","p":{}}', True),
