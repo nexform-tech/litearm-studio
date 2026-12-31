@@ -3175,6 +3175,29 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
             return JSONResponse({"ok": False, "error": "not-found"}, status_code=404)
         return FileResponse(str(path), headers={"cache-control": "no-store"})
 
+    @app.api_route("/api/handeye/board/pdf", methods=["GET"])
+    async def _handeye_board_pdf(request: Request) -> Response:
+        if not _origin_ok(request):
+            return JSONResponse({"ok": False, "error": "cross-origin"}, status_code=403)
+        if daemon.handeye is None:
+            return JSONResponse({"ok": False, "error": "unavailable"}, status_code=404)
+        path = await asyncio.to_thread(daemon.handeye.board_pdf_path)
+        if path is None or not Path(path).is_file():
+            return JSONResponse({"ok": False, "error": "not-found"}, status_code=404)
+        return FileResponse(str(path), media_type="application/pdf",
+                            filename="ChArUco_A4_7x5.pdf",
+                            headers={"cache-control": "no-store"})
+
+    @app.api_route("/api/handeye/board/preview", methods=["GET"])
+    async def _handeye_board_preview(request: Request) -> Response:
+        if not _origin_ok(request):
+            return JSONResponse({"ok": False, "error": "cross-origin"}, status_code=403)
+        if daemon.handeye is None:
+            return JSONResponse({"ok": False, "error": "unavailable"}, status_code=404)
+        data = await asyncio.to_thread(daemon.handeye.board_preview_png)
+        return Response(content=data, media_type="image/png",
+                        headers={"cache-control": "no-store"})
+
     # ── 日志历史回读 (issue #79 第 5 点 / #80) ──────────────────────────────
     #
     # ⚠ 这两条路由服务的才是**权威历史**: daemon 的 JSONL 文件。页面自己那份 IndexedDB

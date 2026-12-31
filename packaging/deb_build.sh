@@ -59,7 +59,7 @@ done
 #   冻结产物里就没有 `gripper/factory_calibration.json`, 而 `.deb` 恰好因为启动器导出了
 #   `LITEGRIP_FACTORY_CALIB` 而看不出来 (丢的是便携形态的产物)。deps 已由构建镜像钉住,
 #   这里通常一个包都不用再下载; `[test]`/`[ui]` 与发布任务保持一致, 免得两边多装少装。
-"$PY" -m pip install -q -e "./daemon[test,ui]" pyinstaller
+"$PY" -m pip install -q -e "./daemon[test,ui,camera]" pyinstaller
 
 echo "[deb 2/5] checking the window backend is GTK, not a silent fallback"
 "$PY" -c "import gi; gi.require_version('WebKit2', '4.1'); \

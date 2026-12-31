@@ -2,9 +2,10 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import { toast } from 'sonner'
 import i18n from '@/i18n'
 import { formatArmError } from '@/lib/arm/errors'
+import { exportFile } from '@/lib/export'
 import { handeyeClient } from '@/lib/handeye/client'
-import type { HandeyeMode } from '@/lib/handeye/client'
-import { pickDirectoryThroughDaemon } from '@/lib/pickFile'
+import type { HandeyeCameraScan, HandeyeMode } from '@/lib/handeye/client'
+import { pickDirectoryThroughDaemon, pickFileThroughDaemon } from '@/lib/pickFile'
 
 function errorInfo(err: unknown): { reason?: string; msg?: string } {
   const info = (err as { err?: { reason?: unknown; msg?: unknown } } | null)?.err
@@ -27,10 +28,28 @@ function describeError(err: unknown): string {
 export function useHandeye() {
   const state = useSyncExternalStore(handeyeClient.subscribe, () => handeyeClient.state)
   const [busy, setBusy] = useState(false)
+  const [cameras, setCameras] = useState<HandeyeCameraScan | null>(null)
+  const [scanning, setScanning] = useState(false)
+
+  const refreshCameras = useCallback(async (): Promise<void> => {
+    setScanning(true)
+    try {
+      setCameras(await handeyeClient.scanCameras())
+    } catch (err) {
+      setCameras({ cameras: [], errors: [describeError(err)] })
+    } finally {
+      setScanning(false)
+    }
+  }, [])
 
   useEffect(() => {
     if (handeyeClient.socket.open) void handeyeClient.refresh().catch(() => {})
   }, [])
+
+  useEffect(() => {
+    if (!handeyeClient.socket.open || cameras !== null || scanning) return
+    void refreshCameras()
+  }, [state, cameras, scanning, refreshCameras])
 
   const run = useCallback(async (fn: () => Promise<void>): Promise<void> => {
     setBusy(true)
@@ -114,9 +133,48 @@ export function useHandeye() {
     })()
   }, [])
 
+  const applyCameraIntrinsics = useCallback(
+    (params: { backend: string; path: string; width: number; height: number }) => {
+      void run(() => handeyeClient.useCameraIntrinsics(params))
+    },
+    [run],
+  )
+
+  const importIntrinsics = useCallback(async () => {
+    const outcome = await pickFileThroughDaemon(undefined, 'data')
+    if (outcome.kind === 'picked') {
+      await run(() => handeyeClient.importIntrinsics(outcome.path))
+    } else if (outcome.kind === 'failed') {
+      toast.error(outcome.detail, { id: 'handeye-import-failed' })
+    } else if (outcome.kind === 'unavailable') {
+      toast.warning(i18n.t('handeye:noWindowFile'), { id: 'handeye-no-window' })
+    }
+  }, [run])
+
+  const downloadBoard = useCallback(async () => {
+    try {
+      const response = await fetch('/api/handeye/board/pdf')
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      const outcome = await exportFile(await response.blob(), 'ChArUco_A4_7x5.pdf')
+      if (outcome.kind === 'saved' || outcome.kind === 'browser') {
+        toast.success(i18n.t('handeye:boardPdfSaved'), { id: 'handeye-board-pdf' })
+      } else if (outcome.kind === 'failed') {
+        toast.error(outcome.detail, { id: 'handeye-board-pdf' })
+      }
+    } catch (err) {
+      toast.error(String((err as Error)?.message ?? err), { id: 'handeye-board-pdf' })
+    }
+  }, [])
+
   return {
     state,
     busy,
+    cameras,
+    scanning,
+    refreshCameras,
+    applyCameraIntrinsics,
+    importIntrinsics,
+    downloadBoard,
     setMode,
     loadDemo,
     importDataset,

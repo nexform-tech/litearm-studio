@@ -82,6 +82,10 @@ ui-qt = [
     "PyQt6-WebEngine; sys_platform == 'linux'",
 ]
 
+# 相机 SDK 内参读取 (RealSense / Orbbec)。pyorbbecsdk2 单独用 --no-deps 安装:
+# 它声明的依赖会拉 opencv-python, 与固定的 headless 版冲突 (见 packaging/deb.Dockerfile)。
+camera = ["pyrealsense2>=2.54,<3"]
+
 [project.scripts]
 litearm-studio-daemon = "litearm_studio_daemon.__main__:main"
 
@@ -107,4 +111,7 @@ litearm_studio_daemon = [
 ]
 "litearm_studio_daemon.teleop.ref._vendor.litearm" = [
     "py.typed", "LICENSE", "VENDORED.md",
+]
+"litearm_studio_daemon.handeye" = [
+    "assets/*.pdf",
 ]

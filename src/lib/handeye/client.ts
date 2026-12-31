@@ -23,9 +23,71 @@ export type HandeyeDatasetInfo = {
   samples: number
   width: number
   height: number
+  warnings: string[]
 }
 
-export type HandeyeBoardInfo = { squaresX: number; squaresY: number; cornerCount: number }
+export type HandeyeBoardInfo = {
+  squaresX: number
+  squaresY: number
+  cornerCount: number
+  squareLengthMm: number
+  markerLengthMm: number
+  dictionary: string
+  layoutName: string
+  physicalWidthMm: number
+  physicalHeightMm: number
+}
+
+export type HandeyeIntrinsicsSource = 'dataset' | 'factory' | 'json' | 'saved' | 'calibrated'
+
+export type HandeyeAdaptation = {
+  original?: string
+  status?: string
+  max_px?: number
+  roundtrip_px?: number
+}
+
+export type HandeyeIntrinsicsMeta = {
+  backend?: string
+  name?: string
+  path?: string
+  serial?: string
+  device?: string
+  file?: string
+  adaptation?: HandeyeAdaptation
+}
+
+export type HandeyeIntrinsicsInfo = {
+  source: HandeyeIntrinsicsSource
+  width: number
+  height: number
+  matrix: number[][]
+  distortion: number[]
+  meta: HandeyeIntrinsicsMeta
+  rms: number | null
+}
+
+export type HandeyeCameraSizeProfile = {
+  width: number
+  height: number
+  source: 'factory' | 'saved' | null
+  K: number[][] | null
+  dist: number[] | null
+  rms: number | null
+  file: string | null
+  adaptation: HandeyeAdaptation | null
+  warning: string | null
+}
+
+export type HandeyeCamera = {
+  backend: string
+  name: string
+  path: string
+  preferred: [number, number] | null
+  sizes: HandeyeCameraSizeProfile[]
+}
+
+export type HandeyeCameraScan = { cameras: HandeyeCamera[]; errors: string[] }
 
 export type HandeyeView = {
   index: number
@@ -86,6 +148,8 @@ export type HandeyeState = {
   mode: HandeyeMode
   dataset: HandeyeDatasetInfo | null
   board: HandeyeBoardInfo | null
+  defaultBoard: HandeyeBoardInfo | null
+  intrinsics: HandeyeIntrinsicsInfo | null
   thresholds: { minCorners: number; maxReprojPx: number }
   detected: boolean
   views: HandeyeView[]
@@ -142,10 +206,123 @@ function statusOf(value: unknown): HandeyeViewStatus {
     : 'undetected'
 }
 
+function optStr(value: unknown): string | undefined {
+  return typeof value === 'string' && value ? value : undefined
+}
+
+function boardOf(value: unknown): HandeyeBoardInfo | null {
+  if (value == null) return null
+  const raw = rec(value)
+  return {
+    squaresX: num(raw.squaresX),
+    squaresY: num(raw.squaresY),
+    cornerCount: num(raw.cornerCount),
+    squareLengthMm: num(raw.squareLengthMm),
+    markerLengthMm: num(raw.markerLengthMm),
+    dictionary: str(raw.dictionary),
+    layoutName: str(raw.layoutName),
+    physicalWidthMm: num(raw.physicalWidthMm),
+    physicalHeightMm: num(raw.physicalHeightMm),
+  }
+}
+
+function adaptationOf(value: unknown): HandeyeAdaptation | undefined {
+  const raw = rec(value)
+  const out: HandeyeAdaptation = {}
+  const original = optStr(raw.original)
+  const status = optStr(raw.status)
+  const maxPx = optionalNum(raw.max_px)
+  const roundtripPx = optionalNum(raw.roundtrip_px)
+  if (original) out.original = original
+  if (status) out.status = status
+  if (maxPx != null) out.max_px = maxPx
+  if (roundtripPx != null) out.roundtrip_px = roundtripPx
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
+function metaOf(value: unknown): HandeyeIntrinsicsMeta {
+  const raw = rec(value)
+  const meta: HandeyeIntrinsicsMeta = {}
+  for (const key of ['backend', 'name', 'path', 'serial', 'device', 'file'] as const) {
+    const text = optStr(raw[key])
+    if (text) meta[key] = text
+  }
+  const adaptation = adaptationOf(raw.adaptation)
+  if (adaptation) meta.adaptation = adaptation
+  return meta
+}
+
+function intrinsicsOf(value: unknown): HandeyeIntrinsicsInfo | null {
+  if (value == null) return null
+  const raw = rec(value)
+  const sources: readonly HandeyeIntrinsicsSource[] = [
+    'dataset',
+    'factory',
+    'json',
+    'saved',
+    'calibrated',
+  ]
+  const source = sources.includes(raw.source as HandeyeIntrinsicsSource)
+    ? (raw.source as HandeyeIntrinsicsSource)
+    : 'dataset'
+  return {
+    source,
+    width: num(raw.width),
+    height: num(raw.height),
+    matrix: Array.isArray(raw.matrix)
+      ? raw.matrix.map((row) => numList(row))
+      : [],
+    distortion: numList(raw.distortion),
+    meta: metaOf(raw.meta),
+    rms: optionalNum(raw.rms),
+  }
+}
+
+/** 把 daemon 的 `handeye.scan_cameras` 扫描结果归一化。 */
+export function normalizeCameraScan(value: unknown): HandeyeCameraScan {
+  const raw = rec(value)
+  const cameras = (Array.isArray(raw.cameras) ? raw.cameras : []).map((entry) => {
+    const camera = rec(entry)
+    const preferred =
+      Array.isArray(camera.preferred) && camera.preferred.length === 2
+        ? ([num(camera.preferred[0]), num(camera.preferred[1])] as [number, number])
+        : null
+    const sizes = (Array.isArray(camera.sizes) ? camera.sizes : [])
+      .map((sizeEntry) => {
+        const size = rec(sizeEntry)
+        const width = num(size.width)
+        const height = num(size.height)
+        if (!width || !height) return null
+        const source =
+          size.source === 'factory' || size.source === 'saved' ? size.source : null
+        return {
+          width,
+          height,
+          source,
+          K: Array.isArray(size.K) ? size.K.map((row) => numList(row)) : null,
+          dist: Array.isArray(size.dist) ? numList(size.dist) : null,
+          rms: optionalNum(size.rms),
+          file: optStr(size.file) ?? null,
+          adaptation: adaptationOf(size.adaptation) ?? null,
+          warning: optStr(size.warning) ?? null,
+        } satisfies HandeyeCameraSizeProfile
+      })
+      .filter((item): item is HandeyeCameraSizeProfile => item != null)
+    return {
+      backend: str(camera.backend),
+      name: str(camera.name),
+      path: str(camera.path),
+      preferred,
+      sizes,
+    } satisfies HandeyeCamera
+  })
+  const errors = (Array.isArray(raw.errors) ? raw.errors : []).map(str).filter(Boolean)
+  return { cameras, errors }
+}
+
 /** 把 daemon 的 `handeye_state` 快照归一化; 缺字段按空值处理, 不抛。 */
 export function normalizeHandeyeState(msg: Rec): HandeyeState {
   const dataset = msg.dataset == null ? null : rec(msg.dataset)
-  const board = msg.board == null ? null : rec(msg.board)
   const thresholds = rec(msg.thresholds)
   const counts = rec(msg.counts)
   const views: HandeyeView[] = (Array.isArray(msg.views) ? msg.views : []).map((v, i) => {
@@ -229,15 +406,14 @@ export function normalizeHandeyeState(msg: Rec): HandeyeState {
           samples: num(dataset.samples),
           width: num(dataset.width),
           height: num(dataset.height),
+          warnings: (Array.isArray(dataset.warnings) ? dataset.warnings : [])
+            .map(str)
+            .filter(Boolean),
         }
       : null,
-    board: board
-      ? {
-          squaresX: num(board.squaresX),
-          squaresY: num(board.squaresY),
-          cornerCount: num(board.cornerCount),
-        }
-      : null,
+    board: boardOf(msg.board),
+    defaultBoard: boardOf(msg.defaultBoard),
+    intrinsics: intrinsicsOf(msg.intrinsics),
     thresholds: {
       minCorners: num(thresholds.minCorners, 8),
       maxReprojPx: num(thresholds.maxReprojPx, 2),
@@ -323,6 +499,23 @@ export class HandeyeClient {
       format: value.format === 'yaml' ? 'yaml' : 'json',
       path: str(value.path),
     }
+  }
+
+  async scanCameras(): Promise<HandeyeCameraScan> {
+    return normalizeCameraScan(await this._cmd<Rec>('handeye.scan_cameras'))
+  }
+
+  async useCameraIntrinsics(params: {
+    backend: string
+    path: string
+    width: number
+    height: number
+  }): Promise<void> {
+    await this._snapshot('handeye.use_camera_intrinsics', params)
+  }
+
+  async importIntrinsics(path: string): Promise<void> {
+    await this._snapshot('handeye.import_intrinsics', { path })
   }
 
   private _cmd<T>(m: string, p?: Record<string, unknown>): Promise<T> {

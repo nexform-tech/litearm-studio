@@ -178,6 +178,18 @@ def test_handeye_build_args_collects_core_and_excludes_the_qt_ui(monkeypatch):
     assert "--collect-data" in args
 
 
+def test_camera_build_args_collects_the_camera_sdks_or_fails(monkeypatch):
+    _installed(monkeypatch, "pyrealsense2", "pyorbbecsdk")
+    args = build.camera_build_args()
+    assert "pyrealsense2" in args
+    assert "pyorbbecsdk" in args
+
+    _installed(monkeypatch)
+    with pytest.raises(SystemExit) as excinfo:
+        build.camera_build_args()
+    assert "pyrealsense2" in str(excinfo.value)
+
+
 def test_window_build_args_refuses_to_package_a_windowless_build(monkeypatch):
     """缺 pywebview 时**判失败**, 而不是打出一个开不了窗口的产物。
 

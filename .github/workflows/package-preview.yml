@@ -101,7 +101,8 @@ jobs:
           "$PY" -m pip install --upgrade pip
           "$PY" -m pip install ./sdk/litearm-python ./sdk/litearm-tool-trajectory ./sdk/litearm-auto-zero ./sdk/litearm-hand-eye-calibration
           "$PY" -m pip install ./sdk/litegrip-python
-          "$PY" -m pip install -e "daemon[test,ui]" pyinstaller
+          "$PY" -m pip install -e "daemon[test,ui,camera]" pyinstaller
+          "$PY" -m pip install --no-deps pyorbbecsdk2==2.1.2
 
       - name: Check the window backend is the one we think it is
         working-directory: litearm-studio

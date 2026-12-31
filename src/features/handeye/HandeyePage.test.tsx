@@ -1,13 +1,39 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import i18n from '@/i18n'
 import type { HandeyeState } from '@/lib/handeye/client'
 
 const mocks = vi.hoisted(() => {
   const state = { current: null as HandeyeState | null }
+  const socket = { open: false }
   return {
     state,
+    socket,
     refresh: vi.fn(() => Promise.resolve()),
+    scanCameras: vi.fn(() =>
+      Promise.resolve({ cameras: [], errors: [] } as {
+        cameras: {
+          backend: string
+          name: string
+          path: string
+          preferred: [number, number] | null
+          sizes: {
+            width: number
+            height: number
+            source: 'factory' | 'saved' | null
+            K: number[][] | null
+            dist: number[] | null
+            rms: number | null
+            file: string | null
+            adaptation: Record<string, unknown> | null
+            warning: string | null
+          }[]
+        }[]
+        errors: string[]
+      }),
+    ),
+    useCameraIntrinsics: vi.fn((_params: unknown) => Promise.resolve()),
+    importIntrinsics: vi.fn((_path: string) => Promise.resolve()),
     solve: vi.fn(),
     exclude: vi.fn((..._args: unknown[]) => {}),
     exportResult: vi.fn((..._args: unknown[]) =>
@@ -18,12 +44,15 @@ const mocks = vi.hoisted(() => {
 
 vi.mock('@/lib/handeye/client', () => ({
   handeyeClient: {
-    socket: { open: false },
+    socket: mocks.socket,
     get state() {
       return mocks.state.current
     },
     subscribe: () => () => {},
     refresh: () => mocks.refresh(),
+    scanCameras: () => mocks.scanCameras(),
+    useCameraIntrinsics: (params: unknown) => mocks.useCameraIntrinsics(params),
+    importIntrinsics: (path: string) => mocks.importIntrinsics(path),
     setMode: vi.fn(),
     loadDemo: vi.fn(),
     loadDataset: vi.fn(),
@@ -37,6 +66,18 @@ vi.mock('@/lib/handeye/client', () => ({
 
 const { HandeyePage } = await import('./HandeyePage')
 
+const board = {
+  squaresX: 7,
+  squaresY: 5,
+  cornerCount: 24,
+  squareLengthMm: 30,
+  markerLengthMm: 22,
+  dictionary: 'DICT_5X5_1000',
+  layoutName: '7×5 格',
+  physicalWidthMm: 210,
+  physicalHeightMm: 150,
+}
+
 const base: HandeyeState = {
   mode: 'eye_in_hand',
   dataset: {
@@ -46,8 +87,23 @@ const base: HandeyeState = {
     samples: 2,
     width: 960,
     height: 720,
+    warnings: [],
   },
-  board: { squaresX: 7, squaresY: 5, cornerCount: 24 },
+  board,
+  defaultBoard: board,
+  intrinsics: {
+    source: 'dataset',
+    width: 960,
+    height: 720,
+    matrix: [
+      [700, 0, 480],
+      [0, 700, 360],
+      [0, 0, 1],
+    ],
+    distortion: [0, 0, 0, 0, 0],
+    meta: {},
+    rms: null,
+  },
   thresholds: { minCorners: 8, maxReprojPx: 2 },
   detected: true,
   views: [
@@ -64,6 +120,9 @@ const base: HandeyeState = {
 afterEach(() => {
   cleanup()
   mocks.state.current = null
+  mocks.socket.open = false
+  mocks.scanCameras.mockClear()
+  mocks.useCameraIntrinsics.mockClear()
 })
 
 describe('HandeyePage', () => {
@@ -159,5 +218,61 @@ describe('HandeyePage', () => {
     expect(screen.getAllByText(i18n.t('handeye:quality_excellent')).length).toBeGreaterThan(0)
     fireEvent.click(screen.getByRole('button', { name: i18n.t('handeye:exportJson') }))
     expect(mocks.exportResult).toHaveBeenCalledWith('json')
+  })
+
+  it('shows the default board and applies intrinsics from a scanned camera', async () => {
+    mocks.socket.open = true
+    mocks.scanCameras.mockResolvedValue({
+      cameras: [
+        {
+          backend: 'realsense',
+          name: 'D435i',
+          path: '123',
+          preferred: [960, 720],
+          sizes: [
+            {
+              width: 960,
+              height: 720,
+              source: 'factory',
+              K: [[700, 0, 480], [0, 700, 360], [0, 0, 1]],
+              dist: [0, 0, 0, 0, 0],
+              rms: null,
+              file: null,
+              adaptation: null,
+              warning: null,
+            },
+          ],
+        },
+      ],
+      errors: [],
+    })
+    mocks.state.current = {
+      ...base,
+      intrinsics: null,
+      views: [],
+      detected: false,
+      included: 0,
+      canSolve: false,
+      counts: { pass: 0, undetected: 0, excluded: 0, low_corners: 0, high_error: 0 },
+    }
+    render(<HandeyePage />)
+
+    expect(screen.getByText(i18n.t('handeye:boardTitle'))).toBeTruthy()
+    expect(screen.getByText(i18n.t('handeye:boardLayout', { squares: '7×5' }))).toBeTruthy()
+    expect(
+      screen.getByText(i18n.t('handeye:boardPatternSize', { width: 210, height: 150 })),
+    ).toBeTruthy()
+    expect(screen.getByRole('button', { name: i18n.t('handeye:downloadBoardPdf') })).toBeTruthy()
+    expect(screen.getByText(i18n.t('handeye:viewsNeedIntrinsics'))).toBeTruthy()
+
+    const apply = screen.getByRole('button', { name: i18n.t('handeye:applyCameraIntrinsics') })
+    await waitFor(() => expect(apply.hasAttribute('disabled')).toBe(false))
+    fireEvent.click(apply)
+    expect(mocks.useCameraIntrinsics).toHaveBeenCalledWith({
+      backend: 'realsense',
+      path: '123',
+      width: 960,
+      height: 720,
+    })
   })
 })

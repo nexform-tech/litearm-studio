@@ -291,6 +291,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     if raw and raw[0] == "--teleop-worker":
         from .teleop.worker import main as worker_main
         return worker_main(raw[1:])
+    if raw and raw[0] == "--handeye-camera-probe":
+        from .handeye.probe import probe_main
+        return probe_main(raw[1:])
     # ⚠ 这两件必须最先做, 且排在 `obs.configure` / `logging.basicConfig` **之前**:
     # 打出来的 Windows 产物是 GUI 子系统的 exe (见 `packaging/build.py` 的
     # `console_build_args`), 从终端启动时两个流都还没接上, 而那两个处理器在构造时就把

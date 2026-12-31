@@ -327,6 +327,23 @@ def handeye_build_args() -> list[str]:
     ]
 
 
+def camera_build_args() -> list[str]:
+    """相机 SDK (`pyrealsense2` / `pyorbbecsdk`): 读取出厂内参的探测子进程要用。"""
+    missing = [name for name in ("pyrealsense2", "pyorbbecsdk") if not sdk_available(name)]
+    if missing:
+        raise SystemExit(
+            f"找不到相机 SDK {', '.join(missing)} —— 发布出来的产物无法从相机 SDK 读取内参。\n"
+            "    pip install -e 'daemon[camera]'\n"
+            "    pip install --no-deps pyorbbecsdk2==2.1.2")
+    print("[package] 收集相机 SDK pyrealsense2 / pyorbbecsdk")
+    return [
+        "--collect-all", "pyrealsense2",
+        "--hidden-import", "pyrealsense2",
+        "--hidden-import", "pyorbbecsdk",
+        "--hidden-import", "pyorbbecsdk.pyorbbecsdk",
+    ]
+
+
 def gripper_build_args() -> list[str]:
     """夹爪 SDK 的 PyInstaller 参数, 或一句"为什么没有它"。
 
@@ -896,6 +913,7 @@ def main() -> int:
             *trajectory_tool_build_args(),
             *zeroing_build_args(),
             *handeye_build_args(),
+            *camera_build_args(),
             *gripper_build_args(),
             *teleop_build_args(),
             *dfu_build_args(),

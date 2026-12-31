@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
-import { ChevronLeft, ChevronRight, Copy, ZoomIn } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Copy, Download, RefreshCw, ZoomIn } from 'lucide-react'
 import { toast } from 'sonner'
 import { SegmentedControl } from '@/components/SegmentedControl'
 import { Badge } from '@/components/ui/badge'
@@ -24,6 +24,8 @@ import {
 } from '@/components/ui/table'
 import { cn } from '@/lib/utils'
 import type {
+  HandeyeCamera,
+  HandeyeIntrinsicsSource,
   HandeyeQuality,
   HandeyeState,
   HandeyeViewStatus,
@@ -32,6 +34,32 @@ import { useHandeye } from './useHandeye'
 
 function fmt(value: number, digits = 3): string {
   return Number.isFinite(value) ? value.toFixed(digits) : '—'
+}
+
+function sig(value: number | undefined, digits = 8): string {
+  return value != null && Number.isFinite(value)
+    ? Number(value.toPrecision(digits)).toString()
+    : '—'
+}
+
+const INTRINSICS_SOURCE_KEYS: Record<HandeyeIntrinsicsSource, string> = {
+  dataset: 'handeye:intrinsicsSourceDataset',
+  factory: 'handeye:intrinsicsSourceFactory',
+  json: 'handeye:intrinsicsSourceJson',
+  saved: 'handeye:intrinsicsSourceSaved',
+  calibrated: 'handeye:intrinsicsSourceCalibrated',
+}
+
+const DISTORTION_KEYS = [
+  'k1', 'k2', 'p1', 'p2', 'k3', 'k4', 'k5', 'k6', 's1', 's2', 's3', 's4', 'τx', 'τy',
+]
+
+function cameraKey(camera: HandeyeCamera): string {
+  return JSON.stringify([camera.backend, camera.path])
+}
+
+function sizeKey(size: { width: number; height: number }): string {
+  return `${size.width}x${size.height}`
 }
 
 function QualityBadge({ t, quality }: { t: TFunction; quality: HandeyeQuality }) {
@@ -266,7 +294,11 @@ function ViewsPanel({
             </label>
           </div>
         </div>
-        {state.views.length === 0 ? (
+        {state.dataset && !state.intrinsics ? (
+          <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-center text-sm text-muted-foreground">
+            {t('handeye:viewsNeedIntrinsics')}
+          </div>
+        ) : state.views.length === 0 ? (
           <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-sm text-muted-foreground">
             {vm.busy ? t('common:loading') : t('handeye:viewsEmpty')}
           </div>
@@ -596,6 +628,328 @@ function ResultCard({
   )
 }
 
+function BoardCard({
+  t,
+  state,
+  vm,
+}: {
+  t: TFunction
+  state: HandeyeState
+  vm: ReturnType<typeof useHandeye>
+}) {
+  const board = state.defaultBoard
+  return (
+    <Card className="rounded-[0.875rem]">
+      <CardHeader className="pb-2">
+        <CardTitle>{t('handeye:boardTitle')}</CardTitle>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-3 sm:flex-row">
+        <img
+          src="/api/handeye/board/preview"
+          alt={t('handeye:boardPreviewAlt')}
+          className="h-auto w-28 flex-none self-start rounded-md border border-line-soft bg-white"
+        />
+        <div className="flex min-w-0 flex-1 flex-col gap-1.5 text-xs">
+          {board ? (
+            <>
+              <div className="font-medium text-foreground">
+                {t('handeye:boardLayout', {
+                  squares: `${board.squaresX}×${board.squaresY}`,
+                })}
+              </div>
+              <div className="text-muted-foreground">
+                {t('handeye:boardPatternSize', {
+                  width: board.physicalWidthMm,
+                  height: board.physicalHeightMm,
+                })}
+              </div>
+              <div className="text-muted-foreground">
+                {t('handeye:boardSquareLength', { size: board.squareLengthMm })} ·{' '}
+                {t('handeye:boardMarkerLength', { size: board.markerLengthMm })}
+              </div>
+              <div className="text-muted-foreground">
+                {t('handeye:boardPrintHint', {
+                  width: board.physicalWidthMm,
+                  height: board.physicalHeightMm,
+                })}
+              </div>
+            </>
+          ) : null}
+          <Button
+            size="sm"
+            variant="outline"
+            className="mt-1 self-start"
+            disabled={vm.busy}
+            onClick={() => void vm.downloadBoard()}
+          >
+            <Download className="size-3.5" />
+            {t('handeye:downloadBoardPdf')}
+          </Button>
+        </div>
+      </CardContent>
+    </Card>
+  )
+}
+
+function IntrinsicsCard({
+  t,
+  state,
+  vm,
+}: {
+  t: TFunction
+  state: HandeyeState
+  vm: ReturnType<typeof useHandeye>
+}) {
+  const [detailsOpen, setDetailsOpen] = useState(false)
+  const [cameraKeySel, setCameraKeySel] = useState('')
+  const [sizeKeySel, setSizeKeySel] = useState('')
+  const cameras = vm.cameras?.cameras ?? []
+  const errors = vm.cameras?.errors ?? []
+  const activeCameraKey = cameras.some((camera) => cameraKey(camera) === cameraKeySel)
+    ? cameraKeySel
+    : cameras[0]
+      ? cameraKey(cameras[0])
+      : ''
+  const selectedCamera = cameras.find((camera) => cameraKey(camera) === activeCameraKey) ?? null
+  const sizes = selectedCamera?.sizes ?? []
+  const datasetSizeKey = state.dataset ? sizeKey(state.dataset) : ''
+  const preferredSizeKey = selectedCamera?.preferred ? sizeKey({
+    width: selectedCamera.preferred[0],
+    height: selectedCamera.preferred[1],
+  }) : ''
+  const fallbackSizeKey = sizes.some((size) => sizeKey(size) === datasetSizeKey)
+    ? datasetSizeKey
+    : sizes.some((size) => sizeKey(size) === preferredSizeKey)
+      ? preferredSizeKey
+      : sizes[0]
+        ? sizeKey(sizes[0])
+        : ''
+  const activeSizeKey = sizes.some((size) => sizeKey(size) === sizeKeySel)
+    ? sizeKeySel
+    : fallbackSizeKey
+  const selectedSize = sizes.find((size) => sizeKey(size) === activeSizeKey) ?? null
+  const info = state.intrinsics
+  const meta = info?.meta ?? {}
+  const adaptation = meta.adaptation
+  const mismatch = !info && Boolean(state.dataset?.warnings.some((w) => w.includes('分辨率')))
+  let status = t('handeye:intrinsicsStatusNone')
+  let statusVariant: 'success' | 'outline' | 'destructive' = 'outline'
+  if (info) {
+    statusVariant = 'success'
+    if (info.source === 'factory') status = t('handeye:intrinsicsStatusFactory')
+    else if (info.source === 'saved') status = t('handeye:intrinsicsStatusSaved')
+    else status = t('handeye:intrinsicsStatusLoaded')
+  } else if (mismatch) {
+    status = t('handeye:intrinsicsStatusMismatch')
+    statusVariant = 'destructive'
+  } else if (selectedCamera) {
+    status = t('handeye:intrinsicsStatusNeedsCalibration')
+  }
+  const cameraName =
+    meta.name || meta.path || meta.serial || meta.device || t('handeye:intrinsicsUnknownDevice')
+  const hasIdentity = Boolean(meta.path || meta.serial || meta.device)
+  const matrix = info?.matrix ?? []
+  const fx = matrix[0]?.[0]
+  const fy = matrix[1]?.[1]
+  const cx = matrix[0]?.[2]
+  const cy = matrix[1]?.[2]
+  const canApplyCamera = Boolean(
+    selectedCamera && selectedSize && selectedSize.source && selectedSize.K && selectedSize.dist,
+  )
+  return (
+    <Card className="rounded-[0.875rem]">
+      <CardHeader className="pb-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <CardTitle>{t('handeye:intrinsicsTitle')}</CardTitle>
+            <Badge variant={statusVariant}>{status}</Badge>
+          </div>
+          {info ? (
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() => setDetailsOpen((open) => !open)}
+            >
+              {detailsOpen
+                ? t('handeye:intrinsicsDetailsHide')
+                : t('handeye:intrinsicsDetailsShow')}
+            </Button>
+          ) : null}
+        </div>
+      </CardHeader>
+      <CardContent className="flex flex-col gap-3">
+        <div className="flex flex-col gap-0.5 text-xs text-muted-foreground">
+          {info ? (
+            <>
+              <span>{t('handeye:intrinsicsCamera', { name: cameraName })}</span>
+              <span>
+                {t('handeye:intrinsicsResolution', {
+                  width: info.width,
+                  height: info.height,
+                })}
+              </span>
+              <span>
+                {t('handeye:intrinsicsSource', {
+                  source: t(INTRINSICS_SOURCE_KEYS[info.source]),
+                })}
+              </span>
+              {info.rms != null ? (
+                <span>{t('handeye:intrinsicsRms', { rms: info.rms.toFixed(3) })}</span>
+              ) : null}
+              {info.source === 'json' && !hasIdentity ? (
+                <span>{t('handeye:intrinsicsNoIdentity')}</span>
+              ) : null}
+            </>
+          ) : (
+            <span className="whitespace-pre-line">
+              {state.dataset
+                ? t('handeye:intrinsicsDatasetNeeds', {
+                    width: state.dataset.width,
+                    height: state.dataset.height,
+                  })
+                : selectedSize?.warning ||
+                  (selectedSize && !selectedSize.source
+                    ? t('handeye:intrinsicsSelectedNoSource')
+                    : t('handeye:intrinsicsNoneHint'))}
+            </span>
+          )}
+        </div>
+        {info && detailsOpen ? (
+          <div className="flex flex-col gap-1 rounded-lg border border-line bg-muted/30 px-3 py-2 font-mono text-[11px] leading-5 text-muted-foreground">
+            {adaptation ? (
+              <>
+                <div>
+                  {t('handeye:intrinsicsAdaptation', {
+                    model:
+                      adaptation.original ||
+                      t('handeye:intrinsicsAdaptationOriginalUnknown'),
+                    count: info.distortion.length,
+                  })}
+                </div>
+                {adaptation.status ? (
+                  <div>
+                    {t('handeye:intrinsicsAdaptationStatus', { status: adaptation.status })}
+                  </div>
+                ) : null}
+                {adaptation.max_px != null ? (
+                  <div>
+                    {t('handeye:intrinsicsMaxPx', { px: adaptation.max_px.toFixed(4) })}
+                  </div>
+                ) : null}
+                {adaptation.roundtrip_px != null ? (
+                  <div>
+                    {t('handeye:intrinsicsRoundtripPx', {
+                      px: Number(adaptation.roundtrip_px.toPrecision(4)),
+                    })}
+                  </div>
+                ) : null}
+              </>
+            ) : null}
+            <div className="whitespace-pre-wrap">
+              {`fx = ${sig(fx)}    fy = ${sig(fy)} px\ncx = ${sig(cx)}    cy = ${sig(cy)} px`}
+            </div>
+            <div className="whitespace-pre-wrap">
+              {info.distortion
+                .map((value, index) => `${DISTORTION_KEYS[index] ?? `c${index}`} = ${sig(value)}`)
+                .join('    ')}
+            </div>
+            {meta.file ? <div className="break-all">{meta.file}</div> : null}
+          </div>
+        ) : null}
+        <div className="flex flex-col gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <select
+              aria-label={t('handeye:cameraLabel')}
+              className="h-7 min-w-0 flex-1 rounded-md border border-line bg-background px-2 text-xs"
+              value={activeCameraKey}
+              disabled={cameras.length === 0 || vm.busy || vm.scanning}
+              onChange={(event) => {
+                setCameraKeySel(event.target.value)
+                setSizeKeySel('')
+              }}
+            >
+              {cameras.length === 0 ? (
+                <option value="">
+                  {vm.scanning ? t('common:loading') : t('handeye:cameraNone')}
+                </option>
+              ) : (
+                cameras.map((camera) => (
+                  <option key={cameraKey(camera)} value={cameraKey(camera)}>
+                    {camera.name} · {camera.path}
+                  </option>
+                ))
+              )}
+            </select>
+            <select
+              aria-label={t('handeye:cameraSizeLabel')}
+              className="h-7 rounded-md border border-line bg-background px-2 text-xs tabular-nums"
+              value={activeSizeKey}
+              disabled={sizes.length === 0 || vm.busy || vm.scanning}
+              onChange={(event) => setSizeKeySel(event.target.value)}
+            >
+              {sizes.map((size) => (
+                <option key={sizeKey(size)} value={sizeKey(size)}>
+                  {size.width} × {size.height}
+                </option>
+              ))}
+            </select>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="h-7 px-2"
+              disabled={vm.scanning}
+              title={errors.length > 0 ? errors.join('\n') : undefined}
+              onClick={() => void vm.refreshCameras()}
+            >
+              <RefreshCw className={cn('size-3.5', vm.scanning && 'animate-spin')} />
+              {t('handeye:refreshCameras')}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7"
+              disabled={vm.busy || vm.scanning || !canApplyCamera}
+              onClick={() => {
+                if (!selectedCamera || !selectedSize) return
+                vm.applyCameraIntrinsics({
+                  backend: selectedCamera.backend,
+                  path: selectedCamera.path,
+                  width: selectedSize.width,
+                  height: selectedSize.height,
+                })
+              }}
+            >
+              {t('handeye:applyCameraIntrinsics')}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7"
+              disabled={vm.busy || vm.scanning}
+              onClick={() => void vm.importIntrinsics()}
+            >
+              {info ? t('handeye:replaceIntrinsicsFile') : t('handeye:loadIntrinsicsFile')}
+            </Button>
+          </div>
+          {selectedSize?.warning ? (
+            <div className="text-xs text-destructive">{selectedSize.warning}</div>
+          ) : null}
+          {!selectedSize?.warning && selectedSize && !selectedSize.source ? (
+            <div className="text-xs text-muted-foreground">
+              {t('handeye:intrinsicsSelectedNoSource')}
+            </div>
+          ) : null}
+          {errors.length > 0 && cameras.length === 0 ? (
+            <div className="text-xs text-muted-foreground">
+              {t('handeye:scanErrorHint')}
+            </div>
+          ) : null}
+        </div>
+      </CardContent>
+    </Card>
+  )
+}
+
 export function HandeyePage() {
   const { t } = useTranslation(['common', 'handeye'])
   const vm = useHandeye()
@@ -724,21 +1078,37 @@ export function HandeyePage() {
                       height: state.dataset.height,
                     })}
                   </span>
-                  {state.board ? (
+                  <span>
+                    {t('handeye:boardLabel')}:{' '}
+                    {state.board
+                      ? t('handeye:boardLayout', {
+                          squares: `${state.board.squaresX}×${state.board.squaresY}`,
+                        })
+                      : t('handeye:boardAuto')}
+                  </span>
+                  {state.intrinsics ? (
                     <span>
-                      {t('handeye:boardLabel')}:{' '}
-                      {t('handeye:boardLayout', {
-                        squares: `${state.board.squaresX}×${state.board.squaresY}`,
+                      {t('handeye:intrinsicsSource', {
+                        source: t(INTRINSICS_SOURCE_KEYS[state.intrinsics.source]),
                       })}
                     </span>
                   ) : null}
-                  <span>{t('handeye:intrinsicsNote')}</span>
+                  {state.dataset.warnings.length > 0 ? (
+                    <div className="w-full text-destructive">
+                      {state.dataset.warnings.slice(0, 3).join(' · ')}
+                    </div>
+                  ) : null}
                 </>
               ) : (
                 <span>{vm.busy ? t('common:loading') : t('handeye:datasetNone')}</span>
               )}
             </div>
           </Card>
+
+          <div className="grid flex-none gap-3 lg:grid-cols-2">
+            <BoardCard t={t} state={state} vm={vm} />
+            <IntrinsicsCard t={t} state={state} vm={vm} />
+          </div>
 
           <div style={WORKSPACE}>
             <ViewsPanel t={t} state={state} vm={vm} />
@@ -755,7 +1125,11 @@ export function HandeyePage() {
                   </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-3">
-                  {state.dataset && !state.canSolve ? (
+                  {state.dataset && !state.intrinsics ? (
+                    <span className="text-xs text-muted-foreground">
+                      {t('handeye:needIntrinsics')}
+                    </span>
+                  ) : state.dataset && !state.canSolve ? (
                     <span className="text-xs text-muted-foreground">
                       {t('handeye:solveNeedMore')}
                     </span>

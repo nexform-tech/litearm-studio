@@ -18,7 +18,7 @@ PYPROJECT = ROOT / "daemon" / "pyproject.toml"
 #: Extras of `daemon/pyproject.toml` the image installs. `ui-qt` is deliberately absent:
 #: Qt is the self-contained fallback for machines without the system WebKitGTK, and baking
 #: it would add ~200 MB to every image for a backend the release build does not use.
-EXTRAS = ("test", "ui")
+EXTRAS = ("test", "ui", "camera")
 
 
 #: The Dockerfile delimits the pin with these comments, so this test does not have to
@@ -76,6 +76,11 @@ def test_image_pins_every_version():
     """
     unpinned = [req for req in _pin_requirements() if "==" not in req]
     assert unpinned == [], f"unpinned in packaging/deb.Dockerfile: {unpinned}"
+
+
+def test_image_installs_orbbec_without_dependencies():
+    text = DOCKERFILE.read_text(encoding="utf-8")
+    assert "--no-deps" in text and "pyorbbecsdk2==2.1.2" in text
 
 
 def test_image_does_not_bake_the_daemon_or_the_sdks():

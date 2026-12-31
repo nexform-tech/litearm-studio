@@ -1,4 +1,4 @@
-"""Offline hand-eye calibration session.
+"""Hand-eye calibration session (datasets, board, camera intrinsics, solving).
 
 Wraps ``handeye_studio.state.AppState`` and the engine workflow (load dataset,
 detect boards, solve, export) as daemon commands ``handeye.*``. Every piece of
@@ -16,9 +16,13 @@ Commands (all synchronous, run on a worker thread by the server):
 * ``handeye.solve``
 * ``handeye.select_method`` {method}
 * ``handeye.export`` {format}
+* ``handeye.scan_cameras``
+* ``handeye.use_camera_intrinsics`` {backend, path, width, height}
+* ``handeye.import_intrinsics`` {path}
 """
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
@@ -26,18 +30,41 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 import cv2
-from handeye_studio.core.boards import detect_board
+import numpy as np
+import yaml
+from handeye_studio.core.boards import BoardSpec, detect_board, render_board_image
 from handeye_studio.core.calibration import solve_all
-from handeye_studio.core.dataset import load_dataset, normalize_mode
+from handeye_studio.core.dataset import load_dataset, normalize_mode, parse_intrinsics
 from handeye_studio.core.export import build_result_payload, write_result
+from handeye_studio.core.intrinsics import (
+    camera_identity_matches, default_intrinsics_dir, list_saved_intrinsics,
+    load_saved_intrinsics, match_saved, validate_model,
+)
 from handeye_studio.data import demo_dataset_dir
 from handeye_studio.state import AppState
 
 from .. import paths
+from . import probe
 
 log = logging.getLogger("litearm_studio_daemon.handeye")
 
 RESULTS_SUBDIR = "handeye_results"
+BOARD_PDF = Path(__file__).resolve().parent / "assets" / "ChArUco_A4_7x5.pdf"
+
+
+def _board_info(board: BoardSpec) -> dict[str, Any]:
+    width_m, height_m = board.physical_size_m()
+    return {
+        "squaresX": int(board.squares_x),
+        "squaresY": int(board.squares_y),
+        "cornerCount": int(board.corner_count),
+        "squareLengthMm": round(board.square_length_m * 1000, 6),
+        "markerLengthMm": round(board.marker_length_m * 1000, 6),
+        "dictionary": board.dictionary,
+        "layoutName": board.layout_name,
+        "physicalWidthMm": round(width_m * 1000, 6),
+        "physicalHeightMm": round(height_m * 1000, 6),
+    }
 
 #: The engine labels quality and per-view status in Chinese (its own UI is
 #: Chinese-only). The wire carries stable codes so the studio UI can translate.
@@ -72,6 +99,8 @@ class HandeyeSession:
         self._state = AppState()
         self._source: Optional[str] = None
         self._last_export: Optional[dict[str, Any]] = None
+        self._intrinsics: Optional[dict[str, Any]] = None
+        self._camera_scan: Optional[dict[str, Any]] = None
         self._listeners: list[Callable[[dict], None]] = []
         self._results_dir = Path(results_dir) if results_dir else default_results_dir()
         self._handlers = {
@@ -84,6 +113,9 @@ class HandeyeSession:
             "handeye.solve": self._solve,
             "handeye.select_method": self._select_method,
             "handeye.export": self._export,
+            "handeye.scan_cameras": self._scan_cameras,
+            "handeye.use_camera_intrinsics": self._use_camera_intrinsics,
+            "handeye.import_intrinsics": self._import_intrinsics,
         }
 
     # ------------------------------------------------------------ listeners
@@ -143,12 +175,11 @@ class HandeyeSession:
                     "samples": len(dataset.samples),
                     "width": int(dataset.width),
                     "height": int(dataset.height),
+                    "warnings": [str(w) for w in dataset.warnings],
                 },
-                "board": None if board is None else {
-                    "squaresX": int(board.squares_x),
-                    "squaresY": int(board.squares_y),
-                    "cornerCount": int(board.corner_count),
-                },
+                "board": None if board is None else _board_info(board),
+                "defaultBoard": _board_info(BoardSpec()),
+                "intrinsics": self._intrinsics_info(),
                 "thresholds": {
                     "minCorners": int(state.min_corners),
                     "maxReprojPx": float(state.max_reproj_px),
@@ -176,6 +207,16 @@ class HandeyeSession:
                 return None
             return dataset.samples[i].image_path
 
+    def board_pdf_path(self) -> Path:
+        return BOARD_PDF
+
+    def board_preview_png(self) -> bytes:
+        image = render_board_image(BoardSpec(), dpi=220, margin_mm=8, max_size_px=520)
+        ok, encoded = cv2.imencode(".png", image)
+        if not ok:
+            raise RuntimeError("无法生成标定板预览")
+        return encoded.tobytes()
+
     # ------------------------------------------------------------ handlers
     def _status(self, _p: dict) -> dict[str, Any]:
         return self.snapshot()
@@ -186,6 +227,10 @@ class HandeyeSession:
             raise HandeyeError("invalid_mode", "未知的标定方式")
         if mode != self._state.mode:
             self._state.reset_for_mode(mode)
+            self._state.board = None
+            self._state.K = None
+            self._state.dist = None
+            self._intrinsics = None
             self._source = None
         self._emit()
         return self.snapshot()
@@ -245,6 +290,8 @@ class HandeyeSession:
         state = self._state
         if state.dataset is None:
             raise HandeyeError("no_dataset", "请先载入数据集")
+        if state.K is None or state.dist is None:
+            raise HandeyeError("missing_intrinsics", "请先读取相机内参或导入内参文件")
         if not state.can_solve():
             raise HandeyeError("not_enough_views", "至少需要 3 组有效视角才能求解")
         poses, observations, _indices = state.included_poses_and_observations()
@@ -297,22 +344,206 @@ class HandeyeSession:
         self._emit()
         return result
 
+    def _scan_cameras(self, _p: dict) -> dict[str, Any]:
+        from handeye_studio.core.hardware import preferred_resolution
+
+        result = probe.scan_cameras(self._intrinsics_root())
+        self._camera_scan = result
+        cameras = []
+        for raw in result.get("cameras", []) if isinstance(result, dict) else []:
+            if not isinstance(raw, dict):
+                continue
+            sizes = raw.get("sizes") if isinstance(raw.get("sizes"), list) else []
+            preferred = preferred_resolution([
+                (int(s["width"]), int(s["height"]))
+                for s in sizes
+                if isinstance(s, dict) and s.get("width") and s.get("height")
+            ])
+            cameras.append({**raw, "preferred": list(preferred) if preferred else None})
+        errors = result.get("errors") if isinstance(result, dict) else []
+        return {"cameras": cameras, "errors": [str(e) for e in errors or []]}
+
+    def _use_camera_intrinsics(self, p: dict) -> dict[str, Any]:
+        backend = str(p.get("backend") or "")
+        ident = str(p.get("path") or "")
+        try:
+            width = int(p.get("width"))
+            height = int(p.get("height"))
+        except (TypeError, ValueError):
+            raise HandeyeError("invalid_intrinsics", "分辨率无效") from None
+        if not backend or not ident:
+            raise HandeyeError("camera_not_found", "缺少相机信息")
+        if not isinstance(self._camera_scan, dict):
+            self._scan_cameras({})
+        cameras = (self._camera_scan or {}).get("cameras") or []
+        camera = next((c for c in cameras if isinstance(c, dict)
+                       and c.get("backend") == backend and c.get("path") == ident), None)
+        if camera is None:
+            raise HandeyeError("camera_not_found", "未找到所选相机，请刷新后重试")
+        sizes = camera.get("sizes") if isinstance(camera.get("sizes"), list) else []
+        profile = next((s for s in sizes if isinstance(s, dict)
+                        and int(s.get("width") or 0) == width
+                        and int(s.get("height") or 0) == height), None)
+        if profile is None:
+            raise HandeyeError("camera_not_found", "未找到所选分辨率，请刷新后重试")
+        if profile.get("warning"):
+            raise HandeyeError("camera_unavailable", str(profile["warning"]))
+        source = str(profile.get("source") or "")
+        if source not in ("factory", "saved") or "K" not in profile or "dist" not in profile:
+            raise HandeyeError("camera_unavailable", "当前相机和分辨率没有可用内参")
+        meta = {
+            "backend": camera.get("backend") or backend,
+            "name": camera.get("name") or "",
+            "path": camera.get("path") or ident,
+        }
+        if profile.get("file"):
+            meta["file"] = profile["file"]
+        if profile.get("adaptation"):
+            meta["adaptation"] = profile["adaptation"]
+        self._apply_intrinsics(profile["K"], profile["dist"], width, height,
+                               source=source, meta=meta, rms=profile.get("rms"))
+        self._emit()
+        return self.snapshot()
+
+    def _import_intrinsics(self, p: dict) -> dict[str, Any]:
+        raw = p.get("path")
+        if not isinstance(raw, str) or not raw.strip():
+            raise HandeyeError("missing_path", "缺少内参文件路径")
+        path = Path(raw).expanduser()
+        try:
+            record = load_saved_intrinsics(path)
+        except (OSError, ValueError, TypeError):
+            record = None
+        try:
+            if record is not None:
+                K, dist, width, height = record.K, record.dist, record.width, record.height
+                meta = {**record.camera_meta(), "file": str(path)}
+                rms = record.rms_px
+            else:
+                K, dist, width, height, meta = self._read_intrinsics_file(path)
+                rms = None
+        except (OSError, ValueError, TypeError, yaml.YAMLError) as exc:
+            raise HandeyeError("invalid_intrinsics", str(exc)) from exc
+        self._apply_intrinsics(K, dist, width, height, source="json", meta=meta, rms=rms)
+        self._emit()
+        return self.snapshot()
+
     # ------------------------------------------------------------ internals
+    def _intrinsics_root(self) -> Path:
+        return paths.default_data_dir()
+
+    @staticmethod
+    def _read_intrinsics_file(path: Path):
+        text = path.read_text(encoding="utf-8")
+        if path.suffix.lower() in {".yaml", ".yml"}:
+            doc = yaml.safe_load(text)
+        else:
+            doc = json.loads(text)
+        if isinstance(doc, dict) and any(key in doc for key in ("transforms", "methods", "poses")):
+            raise ValueError("请导入相机内参文件，不要使用手眼标定结果。")
+        K, dist, width, height = parse_intrinsics(doc)
+        if K is None or dist is None:
+            raise ValueError("文件中没有可识别的相机矩阵 / 畸变系数")
+        meta: dict[str, Any] = {"file": str(path)}
+        if isinstance(doc, dict) and isinstance(doc.get("camera"), dict):
+            camera = doc["camera"]
+            meta.update({
+                "backend": camera.get("backend"),
+                "name": camera.get("name"),
+                "path": camera.get("path") or camera.get("serial") or camera.get("device"),
+            })
+        return K, dist, width, height, meta
+
+    def _apply_intrinsics(self, K, dist, width: int, height: int, *,
+                          source: str, meta: Optional[dict[str, Any]] = None,
+                          rms: Optional[float] = None) -> None:
+        K = np.array(K, dtype=float, copy=True)
+        dist = np.array(dist, dtype=float, copy=True).reshape(-1)
+        width, height = int(width), int(height)
+        try:
+            validate_model(K, dist, width, height)
+        except ValueError as exc:
+            raise HandeyeError("invalid_intrinsics", str(exc)) from exc
+        dataset = self._state.dataset
+        if dataset is not None:
+            if (width, height) != (int(dataset.width), int(dataset.height)):
+                raise HandeyeError(
+                    "intrinsics_mismatch",
+                    f"内参为 {width}×{height}，数据集图像为 {dataset.width}×{dataset.height}，请使用相同分辨率。",
+                )
+            cam = dataset.camera_meta or {}
+            identifier = cam.get("path") or cam.get("serial") or cam.get("device")
+            meta_identity = bool(meta and (
+                meta.get("path") or meta.get("serial") or meta.get("device")))
+            if identifier and meta_identity and not camera_identity_matches(
+                    meta, cam.get("backend"), str(identifier)):
+                raise HandeyeError("intrinsics_mismatch", "内参记录的相机与数据集不一致，请核对设备。")
+        self._state.K = K
+        self._state.dist = dist
+        self._intrinsics = {"source": source, "meta": meta or {}, "rms": rms,
+                            "width": width, "height": height}
+        if dataset is not None:
+            dataset.K = K
+            dataset.dist = dist
+            self._detect()
+
+    def _intrinsics_info(self) -> Optional[dict[str, Any]]:
+        state = self._state
+        if state.K is None or state.dist is None:
+            return None
+        intr = self._intrinsics or {}
+        width = intr.get("width") or (state.dataset.width if state.dataset else 0)
+        height = intr.get("height") or (state.dataset.height if state.dataset else 0)
+        return {
+            "source": str(intr.get("source") or "dataset"),
+            "width": int(width),
+            "height": int(height),
+            "matrix": np.asarray(state.K, dtype=float).tolist(),
+            "distortion": [float(v) for v in np.asarray(state.dist, dtype=float).reshape(-1)],
+            "meta": dict(intr.get("meta") or {}),
+            "rms": intr.get("rms"),
+        }
+
     def _load(self, path: Path, *, source: str) -> None:
         try:
             dataset = load_dataset(path, fallback_mode=self._state.mode)
         except Exception as exc:  # noqa: BLE001 - missing/invalid folder is a user error
             raise HandeyeError("load_failed", str(exc)) from exc
-        if dataset.board is None:
-            raise HandeyeError("missing_board", "数据集缺少标定板参数")
-        if not dataset.has_intrinsics:
-            raise HandeyeError("missing_intrinsics", "数据集缺少相机内参")
         mode = dataset.mode or self._state.mode
         self._state.reset_for_mode(mode)
         self._state.attach_dataset(dataset)
+        self._state.board = dataset.board
+        self._state.K = None
+        self._state.dist = None
+        self._intrinsics = None
         self._source = source
         self._last_export = None
-        self._detect()
+        applied = False
+        if dataset.has_intrinsics:
+            try:
+                self._apply_intrinsics(dataset.K, dataset.dist, dataset.width,
+                                       dataset.height, source="dataset",
+                                       meta=dataset.camera_meta)
+                applied = True
+            except HandeyeError as exc:
+                dataset.warnings.append(str(exc))
+        else:
+            cam = dataset.camera_meta or {}
+            identifier = cam.get("path") or cam.get("serial") or cam.get("device")
+            record = match_saved(
+                list_saved_intrinsics(default_intrinsics_dir(self._intrinsics_root())),
+                cam.get("backend"), identifier, (dataset.width, dataset.height))
+            if record is not None:
+                try:
+                    self._apply_intrinsics(record.K, record.dist, record.width,
+                                           record.height, source="saved",
+                                           meta=record.camera_meta(), rms=record.rms_px)
+                    applied = True
+                except HandeyeError as exc:
+                    dataset.warnings.append(str(exc))
+        if not applied:
+            self._state.K = None
+            self._state.dist = None
         self._emit()
 
     def _detect(self) -> None:
@@ -330,7 +561,11 @@ class HandeyeSession:
                     obs = detect_board(image, spec, state.K, state.dist, min_corners=4)
                 except Exception:  # noqa: BLE001 - an unreadable frame is just undetected
                     obs = None
-                if obs is not None and dataset.board is not None and obs.board != dataset.board:
+            if obs is not None:
+                if dataset.board is None:
+                    dataset.board = state.board = obs.board
+                    state.min_corners = min(state.min_corners, obs.board.corner_count)
+                elif obs.board != dataset.board:
                     obs = None
             observations.append(obs)
         state.observations = observations

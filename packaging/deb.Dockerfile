@@ -91,6 +91,7 @@ RUN /venv/bin/python -m pip install -q \
         eclipse-zenoh==1.10.2 \
         numpy==2.2.6 \
         opencv-contrib-python-headless==4.10.0.84 \
+        pyrealsense2==2.59.2.11152 \
         pywebview==6.2.1 \
         pytest==9.1.1 \
         httpx==0.28.1 \
@@ -98,6 +99,10 @@ RUN /venv/bin/python -m pip install -q \
         pyyaml==6.0.3 \
         pyinstaller==6.22.3
 # --- end of the dependency pin ---
+
+# Orbbec SDK is installed without its metadata dependencies: they pull opencv-python,
+# which conflicts with the pinned opencv-contrib-python-headless.
+RUN /venv/bin/python -m pip install -q --no-deps pyorbbecsdk2==2.1.2
 
 # `packaging/deb_build.sh` runs inside this image; `scripts/build-deb.sh` is the entry point
 # on the host. Neither is copied in — they are mounted read-only per run, so editing them
