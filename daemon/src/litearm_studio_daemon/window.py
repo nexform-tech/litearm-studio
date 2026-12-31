@@ -33,6 +33,8 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 from urllib.parse import urlsplit
 
+from . import __version__
+
 log = logging.getLogger(__name__)
 
 #: 窗口标题, 也是桌面条目里的 `Name`。
@@ -45,6 +47,11 @@ APP_NAME = "LiteArm Studio"
 #: ⚠ 三者必须相等, 否则桌面会把窗口和启动图标当成两个不同的程序 —— 表现就是任务栏里
 #: 显示的是别人的图标。`packaging/tests/test_deb.py` 钉住这个等式。
 WINDOW_CLASS = "litearm-studio"
+
+
+def window_title(version: str = __version__) -> str:
+    return f"{APP_NAME} {version}" if version else APP_NAME
+
 
 #: 窗口的初始尺寸与下限。取自旧 Tauri 壳的 `tauri.conf.json`, 界面在更小的尺寸下会挤。
 WINDOW_SIZE = (1440, 900)
@@ -1038,7 +1045,7 @@ class WindowHandle:
 
 
 def run_window(url: str, *, on_ready: Callable[[Any], None],
-               title: str = APP_NAME) -> None:
+               title: Optional[str] = None) -> None:
     """在 `url` 打开应用窗口, 并**阻塞到窗口关闭**。
 
     `on_ready` 在 GUI 起来之前拿到 `WindowHandle`, 供 `/api/focus`、`/api/export`
@@ -1050,7 +1057,7 @@ def run_window(url: str, *, on_ready: Callable[[Any], None],
     webview = _import_webview()
     _enable_downloads(webview)
     _set_desktop_identity()
-    window = webview.create_window(title, url=url,
+    window = webview.create_window(title or window_title(), url=url,
                                    width=WINDOW_SIZE[0], height=WINDOW_SIZE[1],
                                    min_size=WINDOW_MIN_SIZE)
     if window is None:  # pragma: no cover - 只有后端异常时才会
