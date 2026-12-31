@@ -2,7 +2,7 @@ import { StrictMode, Suspense } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import './styles/index.css'
-import './i18n'
+import i18n, { i18nReady } from './i18n'
 import { AppShell } from './layout/AppShell'
 import { LogsPage, SettingsPage, SoloConsole, TeleopConsole, TuningPage, VrConsole } from './routes'
 import { telemetryRecorder } from './features/telemetry/telemetryRecorder'
@@ -21,6 +21,13 @@ initTheme()
 // 避免首屏是 /teleop 或 /vr 时手动会话先抢占设备。
 // `disconnect()` 在 socket 尚未打开时只重置本地状态并把 `_wantSession` 置假，
 // 随后的 `socket.connect()` 只开 WebSocket，不在 onOpen 发手动 `connect` 帧。
+// daemon 按界面语言给故障原因文案（状态帧里的 title/action）。
+function sendUiLanguage() {
+  if (i18n.language) armClient.socket.sendFrame({ t: 'ui_language', locale: i18n.language })
+}
+armClient.socket.onOpen(sendUiLanguage)
+i18n.on('languageChanged', sendUiLanguage)
+void i18nReady.then(sendUiLanguage)
 void armClient.disconnect()
 // 网页版标签页标题与桌面窗口标题同口径，带上 daemon 版本号。
 armClient.socket.onFrame('hello', (msg) => {

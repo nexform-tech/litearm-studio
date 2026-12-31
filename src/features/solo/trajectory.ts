@@ -9,7 +9,7 @@
  * 只作后备与缓存；v2 模型与旧 v1（只有 `points`）不兼容，旧键丢弃。
  */
 
-import { JOINT_LIMITS, type JointLimits } from './soloUtils'
+import { fallbackJointLimit, type JointLimits } from './soloUtils'
 
 export const TRAJECTORY_STORAGE_KEY = 'litearm_trajectories_v2'
 /** 轨迹库条数固定上限，与 daemon `trajectory_store.MAX_TRAJECTORIES` 同口径。 */
@@ -404,18 +404,18 @@ export type ValidateTrajectoryOptions = {
   /** 期望的关节数；不传时取首点 `q` 的长度。 */
   jointCount?: number
   /**
-   * daemon `get_joint_params` 读回的软限位表；缺省或某轴缺项时按 `JOINT_LIMITS`
-   * 对应轴兜底，表长之外再按 ±π 兜底（与关节滑条的 `limitsOf` 一致）。
+   * daemon `get_joint_params` 读回的软限位表；缺省或某轴缺项时按 ±π 兜底
+   * （与关节滑条的 `limitsOf` 一致）。
    */
   limits?: readonly JointLimits[] | null
 }
 
-/** 取某轴的软限位：优先 daemon 限位，其次内置 `JOINT_LIMITS`，最后 ±π。 */
+/** 取某轴的软限位：优先 daemon 限位，缺失时按 ±π。 */
 export function jointLimitFor(
   joint: number,
   limits?: readonly JointLimits[] | null,
 ): JointLimits {
-  return limits?.[joint] ?? JOINT_LIMITS[joint] ?? { min: -Math.PI, max: Math.PI }
+  return limits?.[joint] ?? fallbackJointLimit()
 }
 
 function cloneSample(s: TrajectorySample): TrajectorySample {
@@ -443,7 +443,7 @@ export function parseJointInput(raw: string): number | null {
  *
  * 不变量：至少 2 点、至多 60000 点；时间有限且非负、严格递增；所有采样点关节数
  * 与 `jointCount` 一致且 `q`/`dq` 等长；数值全部有限；`q` 落在该关节的控制器软
- * 限位内（`options.limits`，缺省回退 `JOINT_LIMITS`）。`dq` 是回放时送给
+ * 限位内（`options.limits`，缺省回退 ±π）。`dq` 是回放时送给
  * `joint_follow` 的速度前馈，这里只要求有限，不限制范围。
  */
 export function validateTrajectorySamples(

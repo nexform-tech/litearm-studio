@@ -15,7 +15,6 @@ import {
   JOINT_JOG_INTERVAL_MS,
   JOINT_JOG_SPEED,
   JOINT_JOG_STEP_PCT,
-  JOINT_LIMITS,
   MODE_INTENT_TIMEOUT_MS,
   ROT_STEPS,
   SEED_JOINT_PCT,
@@ -24,10 +23,11 @@ import {
   ZERO_JOINTS,
   cartUnsupportedHintKey,
   describeArmFault,
-  describeFirmwareReason,
   describeReadyPoseError,
   describeReadyPoseTargetError,
+  fallbackJointLimit,
   faultReasonByJoint,
+  firmwareReasonTitle,
   fitJointPct,
   fitJoints,
   isOutsideJointLimits,
@@ -45,12 +45,12 @@ import {
   validateReadyPose,
   writeStoredReadyPose,
 } from './soloUtils'
-import type { JointLimits, StoredReadyPose } from './soloUtils'
+import type { FirmwareFaultReason, JointLimits, StoredReadyPose } from './soloUtils'
 import { collectArmFaults } from './faults'
 
 // 兼容旧公开入口：纯函数/常量已迁移到 ./soloUtils，这里保持 re-export，
 // 避免外部（含测试）在拆分后改动 import 路径。
-export { HOME_JOINTS, JOINT_LIMITS, ZERO_JOINTS, normalizeLimits, pctToRad, pctToRadNum, radToPct, readStoredSpeed } from './soloUtils'
+export { HOME_JOINTS, ZERO_JOINTS, normalizeLimits, readStoredSpeed } from './soloUtils'
 
 type Frame = 'base' | 'tool'
 type ArmMode = '位置' | '零重力'
@@ -274,7 +274,7 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
     : null
 
   // 滑条 0–100 的弧度映射：优先用 daemon get_joint_params 的实际软限位，
-  // 未连接/拿不到时回退到固件出厂默认那张表（见 `soloUtils.JOINT_LIMITS`）。
+  // 未连接/拿不到时回退 ±π（见 `soloUtils.fallbackJointLimit`）。
   const [jointLimits, setJointLimits] = useState<JointLimits[] | null>(null)
 
   // 当前生效的就绪/折叠姿态：保存的自定义姿态按当前轴数与软限位重新校验，
@@ -314,7 +314,7 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
         // ⚠ 不许静默回退：滑条会退回**内置**量程，但界面仍宣称是这台臂的范围。
         // 静默的话，按滑条的百分比换算出的目标角可能落在固件软限位之外。至少说一声。
         if (cancelled) return
-        console.warn('get_joint_params failed; falling back to built-in joint limits', err)
+        console.warn('get_joint_params failed; falling back to ±π joint limits', err)
         toast.warning(t('common:errors.jointLimitsFallback'), { id: 'joint-limits-fallback' })
       })
     return () => {
@@ -336,7 +336,7 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
   }, [connected, s.real])
 
   const limitsOf = useCallback(
-    (i: number) => jointLimits?.[i] ?? JOINT_LIMITS[i] ?? { min: -Math.PI, max: Math.PI },
+    (i: number) => jointLimits?.[i] ?? fallbackJointLimit(),
     [jointLimits],
   )
   const toRad = useCallback((pct: number, i: number) => {
@@ -980,7 +980,7 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
         ]
 
   // 滑条用 `displayPct`（在途目标优先），状态卡 `poseJoint` 仍用 `jointPct`（测量值）。
-  const faultReasonByAxis = s.real ? faultReasonByJoint(armState) : new Map<number, number>()
+  const faultReasonByAxis = s.real ? faultReasonByJoint(armState) : new Map<number, FirmwareFaultReason>()
   const latchedAxes = new Set(s.real ? latchedFaultAxes(armState) : [])
   const joints = displayPct.map((pct, i) => {
     // 实机：按驱动状态码逐关节显示（0=未使能、1=正常/运动中、≥8=故障）；
@@ -1006,7 +1006,7 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
     // 早已本地化，两边对不上。
     const label = t('solo:pose.jointLabel', { n: i + 1 })
     const warnTitle = reason
-      ? `${label} · ${describeFirmwareReason(reason, t).title}`
+      ? `${label} · ${firmwareReasonTitle(reason, t)}`
       : `${label} · ${t('solo:jointSpace.dotFault')}`
     const DOT = {
       ok: { c: 'var(--ok)', t: `${label} · ${t('solo:jointSpace.dotOk')}` },
@@ -1370,7 +1370,7 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
       // 回零/就绪姿态顺手写它会让之后的滑条被一个看不见的上限夹住（issue #236）。
       dispatchJointTarget(
         target.map((rad, i) => {
-          const lim = fresh[i] ?? JOINT_LIMITS[i] ?? { min: -Math.PI, max: Math.PI }
+          const lim = fresh[i] ?? fallbackJointLimit()
           return Math.min(100, Math.max(0, ((rad - lim.min) / (lim.max - lim.min)) * 100))
         }),
         () => armClient.movejSync(target, s.speed / 100, { supersede: true }),

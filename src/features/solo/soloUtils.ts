@@ -208,17 +208,6 @@ export function cartUnsupportedHintKey(probeSilent: boolean): string {
   return probeSilent ? 'solo:cartesian.probeSilentHint' : 'solo:cartesian.unsupportedHint'
 }
 
-/** 固件按轴故障原因码 (`FAULT_R_*`) -> `solo:fault.reason.*` 词条名。 */
-const FAULT_REASON_KEY: Record<number, string> = {
-  1: 'feedbackStale',
-  2: 'positionLimit',
-  3: 'overspeed',
-  4: 'motorSelfProtection',
-  5: 'overTemperature',
-  6: 'followingError',
-  7: 'nonFinite',
-}
-
 /** 整臂掉线刚性持位原因码 (`DROP_R_*`) -> `solo:fault.dropHold.*` 词条名。
  *  与 `FAULT_R_*` 是两个枚举: 2 是电机自保护失能, 不是位置越限。 */
 const DROP_HOLD_KEY: Record<number, string> = {
@@ -226,9 +215,17 @@ const DROP_HOLD_KEY: Record<number, string> = {
   2: 'motorSelfProtection',
 }
 
-/** 固件按轴原因（1 基轴号 → 原因码）；缺失/非法项一律忽略。 */
-export function faultReasonByJoint(st: RobotState | null): Map<number, number> {
-  const out = new Map<number, number>()
+export type FirmwareFaultReason = {
+  joint: number
+  reason: number
+  /** 由 daemon 按界面语言给出的文案；未登记的原始原因码没有 title。 */
+  title?: string
+  action?: string
+}
+
+/** 固件按轴原因（1 基轴号 → 原因 + 文案）；缺失/非法项一律忽略。 */
+export function faultReasonByJoint(st: RobotState | null): Map<number, FirmwareFaultReason> {
+  const out = new Map<number, FirmwareFaultReason>()
   if (!st) return out
   const list = Array.isArray(st.faultReasons) ? st.faultReasons : []
   for (const r of list) {
@@ -236,10 +233,19 @@ export function faultReasonByJoint(st: RobotState | null): Map<number, number> {
       Number.isInteger(r?.joint) && r.joint >= 1 &&
       Number.isFinite(r?.reason) && r.reason > 0
     ) {
-      out.set(r.joint, r.reason)
+      out.set(r.joint, {
+        joint: r.joint,
+        reason: r.reason,
+        ...(typeof r.title === 'string' ? { title: r.title } : {}),
+        ...(typeof r.action === 'string' ? { action: r.action } : {}),
+      })
     }
   }
   return out
+}
+
+export function firmwareReasonTitle(reason: FirmwareFaultReason, t: Translate): string {
+  return reason.title ?? t('solo:fault.reason.unknown', { code: reason.reason })
 }
 
 /** 固件锁存的轴（1 基）：joint_fault 位图 / faultAxes / `fault` 里 errCode=0 的轴。 */
@@ -257,15 +263,6 @@ export function latchedFaultAxes(st: RobotState | null): number[] {
     if (f && Number.isInteger(f.joint) && f.joint >= 1 && f.errCode === 0) axes.add(f.joint)
   }
   return [...axes].sort((a, b) => a - b)
-}
-
-export function describeFirmwareReason(reason: number, t: Translate): { title: string; action: string } {
-  const key = FAULT_REASON_KEY[reason]
-  if (!key) return { title: t('solo:fault.reason.unknown', { code: reason }), action: '' }
-  return {
-    title: t(`solo:fault.reason.${key}.title`),
-    action: t(`solo:fault.reason.${key}.action`),
-  }
 }
 
 export function describeDropHoldReason(reason: number, t: Translate): { title: string; action: string } {
@@ -303,11 +300,10 @@ export function describeArmFaultParts(st: RobotState | null, t: Translate): ArmF
   for (const joint of [...latched].sort((a, b) => a - b)) {
     const reason = reasonByJoint.get(joint)
     if (reason) {
-      const { title, action } = describeFirmwareReason(reason, t)
       parts.push({
         kind: 'joint',
-        text: t('solo:fault.jointReason', { joint, reason: title }),
-        body: action || undefined,
+        text: t('solo:fault.jointReason', { joint, reason: firmwareReasonTitle(reason, t) }),
+        body: reason.action || undefined,
       })
       shownReasonJoints.add(joint)
     } else if (st.faultDetailAvailable === true) {
@@ -347,33 +343,17 @@ export function describeArmFault(st: RobotState | null, t: Translate): string | 
   return parts.length ? parts.map((p) => p.text).join(t('solo:fault.listSeparator')) : null
 }
 
-/** 关节滑条的**回退**量程（rad）—— 连上后优先用 daemon `get_joint_params` 报的实际软限位
- *  （见 `useSoloState`），只有那条路拿不到时才用这张表。
- *
- *  数字 = 固件出厂默认的 7J 软限位，两份上游拷贝一致：
- *  `litearm-tool-for-stm32/presets/current_master_defaults.yaml`（由固件 `defaults.c` 的
- *  7J 表生成）与 `pylitearm/src/pylitearm/config/litearm.yaml`。各轴范围不同，J4 非对称。
- *
- *  ⚠ 这张表从前更宽（J4 上限 0.647 rad ≈ 37°，固件在 0.017547 rad ≈ 1° 就停）：滑条推到底
- *  等于要求一个固件会拒绝或钳住的角度，于是"命令目标"与"读数"从此对不上，而界面上看不出
- *  哪边错了（issue #133）。刷新时照上面两个文件抄，别凭手感收窄 —— `soloUtils.test.ts`
- *  逐轴钉着它们。 */
-export const JOINT_LIMITS: JointLimits[] = [
-  { min: -2.809547, max: 2.809547 },
-  { min: -1.727547, max: 1.727547 },
-  { min: -2.809547, max: 2.809547 },
-  { min: -3.071547, max: 0.017547 },
-  { min: -2.809547, max: 2.809547 },
-  { min: -1.553547, max: 1.553547 },
-  { min: -1.553547, max: 1.553547 },
-]
+/** daemon 未报回软限位（未连接 / `get_joint_params` 失败）时的保守回退。 */
+export function fallbackJointLimit(): JointLimits {
+  return { min: -Math.PI, max: Math.PI }
+}
 
 /** 当前实测关节角是否越出软限位。用于回零：`movej_sync` 可能不接受越限起点，
  *  此时必须退回固件 `home`（它明确允许从越软限/贴端发起）。 */
 export function isOutsideJointLimits(q: readonly number[], limits: JointLimits[] | null): boolean {
   return q.some((v, i) => {
-    const lim = limits?.[i] ?? JOINT_LIMITS[i]
-    return !!lim && (v < lim.min || v > lim.max)
+    const lim = limits?.[i] ?? fallbackJointLimit()
+    return v < lim.min || v > lim.max
   })
 }
 
@@ -401,7 +381,7 @@ export type ReadyPoseValidationResult =
   | ReadyPoseValidationFailure
 
 /** 校验一组候选就绪姿态：轴数匹配、全为有限数、且落在软限位内（issue #291）。
- *  `limits` 为 daemon `get_joint_params` 读回的实测软限位；缺失时退回内置 {@link JOINT_LIMITS}。
+ *  `limits` 为 daemon `get_joint_params` 读回的实测软限位；缺失时退回 ±π。
  *  轴号从 1 开始，与界面上的 J1–J7 一致。 */
 export function validateReadyPose(
   joints: unknown,
@@ -419,8 +399,8 @@ export function validateReadyPose(
     if (typeof value !== 'number' || !Number.isFinite(value)) {
       return { ok: false, reason: 'nonFinite', joint: i + 1 }
     }
-    const lim = limits?.[i] ?? JOINT_LIMITS[i]
-    if (lim && (value < lim.min || value > lim.max)) {
+    const lim = limits?.[i] ?? fallbackJointLimit()
+    if (value < lim.min || value > lim.max) {
       return { ok: false, reason: 'outOfLimits', joint: i + 1, value, min: lim.min, max: lim.max }
     }
   }
@@ -612,21 +592,3 @@ export function normalizeLimits(raw: unknown): JointLimits[] | null {
   return out
 }
 
-export function jointRange(joint: number) {
-  return JOINT_LIMITS[joint] ?? { min: -Math.PI, max: Math.PI }
-}
-
-export function pctToRadNum(pct: number, joint: number) {
-  const { min, max } = jointRange(joint)
-  return min + ((max - min) * pct) / 100
-}
-
-export function pctToRad(pct: number, joint: number) {
-  return pctToRadNum(pct, joint).toFixed(3)
-}
-
-/** Inverse of pctToRad — real joint radians back to a 0–100 slider position. */
-export function radToPct(rad: number, joint: number) {
-  const { min, max } = jointRange(joint)
-  return Math.min(100, Math.max(0, ((rad - min) / (max - min)) * 100))
-}

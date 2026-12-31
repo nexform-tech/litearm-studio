@@ -3,13 +3,15 @@ from __future__ import annotations
 
 import logging
 import math
-import threading
 import time
 from typing import Any, Callable, Dict, Optional, Sequence, Tuple
 
 import litearm
 
 from .errors import JointJogError
+from .budgets import MOVEJ_SPEED_LIMIT_RAD_S
+from .sdk_motion import positive_motion_lock
+from .state_view import field as _field, flag as _flag
 from .trajectory_replay import (
     TRAJECTORY_FAULT_CHECK_EVERY,
     TRAJECTORY_KD,
@@ -19,9 +21,8 @@ from .trajectory_replay import (
 
 log = logging.getLogger("litearm_studio_daemon.joint_jog")
 
-#: 与前端 JOINT_JOG_SPEED、session.MOVEJ_SPEED_LIMIT_RAD_S 同口径。
+#: 与前端 JOINT_JOG_SPEED 同口径。
 JOG_MAX_SPEED_FACTOR = 0.1
-JOG_SPEED_LIMIT_RAD_S = 1.75
 #: 起步斜坡时长 (秒)；松手立即停，不再前进。
 JOG_RAMP_S = 0.2
 #: 单拍积分步长上限 (秒)：调度卡顿时不把目标一次推出去很远。
@@ -34,17 +35,6 @@ _JOINT_FOLLOW_REJECT_TEXT = {
     0x04: "零重力拖动示教进行中，无法点动 —— 请先退出拖动示教",
     0x06: "掉线刚性持位锁存中，无法点动",
 }
-
-
-def _field(state: Any, name: str, default: Any = None) -> Any:
-    if state is None:
-        return default
-    return state.get(name, default) if isinstance(state, dict) else getattr(state, name, default)
-
-
-def _flag(state: Any, name: str, default: bool) -> bool:
-    val = _field(state, name, None)
-    return default if val is None else bool(val)
 
 
 def validate_params(p: Any, *, n_joints: int) -> Tuple[int, int, float]:
@@ -107,8 +97,8 @@ def acquire_motion_lock(arm: Any, cancelled: Callable[[], bool]) -> Optional[Any
 
     返回已持有的锁 (调用方必须 release)；无锁的假臂返回 `None` 且无法打断等待。
     """
-    target = getattr(arm, "_motion_serial", None)
-    if not isinstance(target, type(threading.RLock())):
+    target = positive_motion_lock(arm)
+    if target is None:
         if cancelled():
             raise Cancelled
         return None
@@ -167,7 +157,7 @@ def stream_joint_jog(
     kp_all = [float(kp)] * n
     kd_all = [float(kd)] * n
     period = 1.0 / float(rate_hz)
-    v_max = float(speed) * JOG_SPEED_LIMIT_RAD_S
+    v_max = float(speed) * MOVEJ_SPEED_LIMIT_RAD_S
     accel = v_max / JOG_RAMP_S
     v = 0.0
     frames = 0

@@ -46,6 +46,10 @@ from litearm_tool_trajectory import (
 from .errors import TrajectoryRecordError, TrajectoryReplayError
 from .sdk_motion import exact_move_timeout as _exact_move_timeout
 from .sdk_motion import sdk_motion_lock as _sdk_motion_lock
+from .state_view import field as _field, flag as _flag
+from .budgets import (
+    TRAJECTORY_MAX_SPEED, TRAJECTORY_MIN_SPEED, TRAJECTORY_SPEED_LIMIT_RAD_S,
+)
 
 log = logging.getLogger("litearm_studio_daemon.trajectory_replay")
 
@@ -63,19 +67,9 @@ TRAJECTORY_APPROACH_TOLERANCE_RAD = 0.10
 TRAJECTORY_HOLD_TOLERANCE_RAD = 0.10
 #: `trajectory_stop` / `trajectory_record_stop` 等收尾的上限 (秒)。
 TRAJECTORY_STOP_WAIT_S = 15.0
-#: 服务层 (server.py) 在回放时长之外多留的等待余量 (秒)。
-TRAJECTORY_TIMEOUT_HEADROOM_S = 60.0
-#: `trajectory_record` 的传输层等待上限 (秒): 最多 60000 点 @100Hz = 600s + 余量。
-TRAJECTORY_RECORD_TIMEOUT_S = 660.0
-#: 固件关节速度上限的最小值 (rad/s), 与 `session.MOVEJ_SPEED_LIMIT_RAD_S` 同口径。
-TRAJECTORY_SPEED_LIMIT_RAD_S = 1.75
 #: 采样点数量上限 —— 60000 ≈ 100Hz × 10 分钟。
 TRAJECTORY_MIN_SAMPLES = 2
 TRAJECTORY_MAX_SAMPLES = 60000
-#: 回放倍率范围 (1.0 = 记录时节奏)。只允许放慢: >1 会压缩时间轴并放大 dq 前馈,
-#: 固件 joint-follow 的速度表跟不上时轨迹会变形 (PR #292 review)。
-TRAJECTORY_MIN_SPEED = 0.1
-TRAJECTORY_MAX_SPEED = 1.0
 #: 每 N 帧查一次缓存的故障位。
 TRAJECTORY_FAULT_CHECK_EVERY = 10
 #: 接近/保持预算的下限与余量 (秒)。
@@ -118,12 +112,6 @@ class TrajectoryPlan:
 
 # ---------------------------------------------------------------------- 状态读取
 
-def _field(state: Any, name: str, default: Any = None) -> Any:
-    if state is None:
-        return default
-    return state.get(name, default) if isinstance(state, dict) else getattr(state, name, default)
-
-
 def state_q(state: Any) -> Optional[List[float]]:
     """最近状态里的关节角 (有限数值的列表); 读不到/格式不对返回 `None`。"""
     q = _field(state, "q")
@@ -141,11 +129,6 @@ def state_q(state: Any) -> Optional[List[float]]:
 def _q(state: Any, n: int) -> Optional[List[float]]:
     q = state_q(state)
     return q if q is not None and len(q) == n else None
-
-
-def _flag(state: Any, name: str, default: bool = False) -> bool:
-    val = _field(state, name, None)
-    return bool(default) if val is None else bool(val)
 
 
 def _enabled_ok(state: Any) -> bool:

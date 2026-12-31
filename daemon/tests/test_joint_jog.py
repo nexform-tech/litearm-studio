@@ -67,7 +67,7 @@ def test_stream_ramps_target_along_one_joint_and_stops_on_release() -> None:
     dqs = [c[1] for c in arm.follow_calls]
     assert all(q[1] == 0.0 and q[0] >= 0.0 for q in qs)
     assert qs[-1][0] > qs[0][0] == 0.0
-    assert all(abs(d[0]) <= 0.1 * jj.JOG_SPEED_LIMIT_RAD_S + 1e-9 for d in dqs)
+    assert all(abs(d[0]) <= 0.1 * jj.MOVEJ_SPEED_LIMIT_RAD_S + 1e-9 for d in dqs)
     assert dqs[0][0] == 0.0 and dqs[-1][0] > 0.0
     assert all(d[1] == 0.0 for d in dqs)
 

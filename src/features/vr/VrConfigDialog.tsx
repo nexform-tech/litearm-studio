@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { SlidersHorizontal, TriangleAlert } from 'lucide-react'
@@ -20,7 +20,8 @@ import {
 import { SegmentedControl } from '@/components/SegmentedControl'
 import { useBridgeConfig } from './useBridgeConfig'
 import type { BridgeConfigRow } from './useBridgeConfig'
-import { JOINT_LIMITS } from '../solo/soloUtils'
+import { armClient } from '@/lib/arm'
+import { normalizeLimits, type JointLimits } from '../solo/soloUtils'
 import { vrLink } from './vrLink'
 import type { VrLinkSnapshot } from './vrTypes'
 
@@ -115,12 +116,14 @@ const JOINT_LABELS = ['J1', 'J2', 'J3', 'J4', 'J5', 'J6', 'J7']
 const RAD2DEG = 180 / Math.PI
 const DEG2RAD = Math.PI / 180
 
-/** 7J 固件出厂软限位（与关节页同一张表），换算成度并向内取两位小数。
- *  显示出来的范围就是校验用的范围 —— 不会出现「界面写着 161° 允许、输入 161° 却报超限」。 */
-const HOME_SOFT_LIMITS_DEG = JOINT_LIMITS.map(({ min, max }) => ({
-  min: Math.ceil(min * RAD2DEG * 100) / 100,
-  max: Math.floor(max * RAD2DEG * 100) / 100,
-}))
+/** 软限位（弧度）换算成度并向内取两位小数；范围显示与校验用同一组值。 */
+function softLimitsDeg(limits: JointLimits[] | null): { min: number; max: number }[] | null {
+  if (!limits) return null
+  return limits.map(({ min, max }) => ({
+    min: Math.ceil(min * RAD2DEG * 100) / 100,
+    max: Math.floor(max * RAD2DEG * 100) / 100,
+  }))
+}
 
 function rangeText(range: { min: number; max: number }): string {
   const lo = fmtNum(range.min, 2)
@@ -197,6 +200,43 @@ export function VrConfigDialog({
     teleopSingleQHome: snap.teleopSingleQHome,
   }
   const [invalid, setInvalid] = useState<Record<string, string>>({})
+  const [jointLimits, setJointLimits] = useState<JointLimits[] | null>(null)
+  useEffect(() => {
+    if (!open) return
+    let cancelled = false
+    armClient
+      .getJointParams()
+      .then((raw) => {
+        if (cancelled) return
+        const normalized = normalizeLimits(raw)
+        if (normalized) setJointLimits(normalized)
+      })
+      .catch(() => {
+        // 手动臂未连接时读不到限位：范围与预校验留空，由桥侧拒绝超限值。
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [open])
+  const homeLimitsDeg = useMemo(() => softLimitsDeg(jointLimits), [jointLimits])
+  const validateHomePose = useCallback(
+    (numbers: number[]) => {
+      for (let i = 0; i < numbers.length; i++) {
+        const lim = homeLimitsDeg?.[i]
+        const degrees = numbers[i] * RAD2DEG
+        if (lim && (degrees < lim.min - 1e-9 || degrees > lim.max + 1e-9)) {
+          return t('config.homeOutOfLimits', {
+            joint: i + 1,
+            value: fmtNum(degrees, 2),
+            min: fmtNum(lim.min, 2),
+            max: fmtNum(lim.max, 2),
+          })
+        }
+      }
+      return null
+    },
+    [homeLimitsDeg, t],
+  )
   const setValidity = useCallback((path: string, message: string | null) => {
     setInvalid((prev) => {
       if (message === null) {
@@ -237,6 +277,8 @@ export function VrConfigDialog({
                     key={row.path}
                     row={row}
                     teleop={teleop}
+                    homeLimitsDeg={homeLimitsDeg}
+                    validateHomePose={validateHomePose}
                     disabled={!v.canEdit || !row.writable}
                     onChange={(next) => v.set(row.path, next)}
                     onRevert={() => {
@@ -346,6 +388,8 @@ type ValidityReporter = (path: string, message: string | null) => void
 function ConfigRow({
   row,
   teleop,
+  homeLimitsDeg,
+  validateHomePose,
   disabled,
   onChange,
   onRevert,
@@ -354,6 +398,8 @@ function ConfigRow({
 }: {
   row: BridgeConfigRow
   teleop: TeleopInfo
+  homeLimitsDeg: { min: number; max: number }[] | null
+  validateHomePose: (numbers: number[]) => string | null
   disabled: boolean
   onChange: (value: unknown) => void
   onRevert: () => void
@@ -383,6 +429,8 @@ function ConfigRow({
       <Control
         row={row}
         teleop={teleop}
+        homeLimitsDeg={homeLimitsDeg}
+        validateHomePose={validateHomePose}
         disabled={disabled}
         onChange={onChange}
         onValidity={onValidity}
@@ -425,12 +473,16 @@ function ConfigRow({
 function Control({
   row,
   teleop,
+  homeLimitsDeg,
+  validateHomePose,
   disabled,
   onChange,
   onValidity,
 }: {
   row: BridgeConfigRow
   teleop: TeleopInfo
+  homeLimitsDeg: { min: number; max: number }[] | null
+  validateHomePose: (numbers: number[]) => string | null
   disabled: boolean
   onChange: (value: unknown) => void
   onValidity: ValidityReporter
@@ -491,22 +543,8 @@ function Control({
           })
           return numbers.some((n) => n === null) ? null : (numbers as number[])
         }}
-        validate={(numbers) => {
-          for (let i = 0; i < numbers.length; i++) {
-            const lim = HOME_SOFT_LIMITS_DEG[i]
-            const degrees = numbers[i] * RAD2DEG
-            if (lim && (degrees < lim.min - 1e-9 || degrees > lim.max + 1e-9)) {
-              return t('config.homeOutOfLimits', {
-                joint: i + 1,
-                value: fmtNum(degrees, 2),
-                min: fmtNum(lim.min, 2),
-                max: fmtNum(lim.max, 2),
-              })
-            }
-          }
-          return null
-        }}
-        ranges={HOME_SOFT_LIMITS_DEG}
+        validate={validateHomePose}
+        ranges={homeLimitsDeg ?? undefined}
         invalidMessage={t('config.homeInvalid')}
         hint={hint}
         disabled={disabled}
@@ -643,7 +681,14 @@ function VectorEditor({
   const baseRef = useRef(base)
   baseRef.current = base
   const [texts, setTexts] = useState<string[]>(base)
-  const [error, setError] = useState<string | null>(null)
+  // 每次渲染按当前规则（含晚到的软限位）校验已改的格子，不做成一次性状态。
+  const edited = texts.some((text, i) => text !== (base[i] ?? ''))
+  const numbers = edited ? parseEdited(texts, base, effective) : null
+  const error = !edited
+    ? null
+    : numbers === null
+      ? invalidMessage
+      : (validate?.(numbers) ?? null)
   // 首次挂载时 state 已经是 base，同步 effect 只在桥里的值或 dirty 真的变了时才跑：
   // 否则 async 加载出来的行在挂载 effect 落地前就被改动时（单测里 findBy* 看到 DOM
   // 就输入），刚输入的内容和校验错误会被这次多余的同步抹掉。
@@ -656,31 +701,23 @@ function VectorEditor({
     if (row.dirty) return
     if (previous.baseKey === baseKey && previous.dirty === row.dirty) return
     setTexts(baseRef.current)
-    setError(null)
     onValidity(row.path, null)
   }, [row.dirty, baseKey, onValidity, row.path])
 
   // 行被卸载（刷新后消失 / 弹窗关闭）时清掉它留下的校验错误，别把保存永远锁住
   useEffect(() => () => onValidity(row.path, null), [onValidity, row.path])
 
+  useEffect(() => {
+    onValidity(row.path, error)
+  }, [error, onValidity, row.path])
+
   const change = (index: number, next: string) => {
     const nextTexts = texts.map((v, i) => (i === index ? next : v))
     setTexts(nextTexts)
-    const numbers = parseEdited(nextTexts, base, effective)
-    if (numbers === null) {
-      setError(invalidMessage)
-      onValidity(row.path, invalidMessage)
-      return
-    }
-    const problem = validate?.(numbers) ?? null
-    if (problem) {
-      setError(problem)
-      onValidity(row.path, problem)
-      return
-    }
-    setError(null)
-    onValidity(row.path, null)
-    onChange(JSON.stringify(numbers))
+    const nextNumbers = parseEdited(nextTexts, base, effective)
+    if (nextNumbers === null) return
+    if (validate?.(nextNumbers)) return
+    onChange(JSON.stringify(nextNumbers))
   }
 
   return (

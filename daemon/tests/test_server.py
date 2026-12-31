@@ -27,6 +27,7 @@ from litearm_studio_daemon.server import (
     _is_loopback,
     _is_parallel_frame,
     _is_supersede_frame,
+    _parse_upstream,
     command_timeout_s,
     create_app,
     origin_allowed,
@@ -932,12 +933,12 @@ def test_command_timeout_covers_long_trajectory_replay() -> None:
 
 def test_ws_move_path_uses_the_longer_command_timeout(monkeypatch) -> None:
     """传输层对 `move_path` 必须套更长的预算, 不能按 60s 超时先回失败。"""
-    import litearm_studio_daemon.server as server_mod
+    import litearm_studio_daemon.budgets as budgets
 
     session, app = _client()
     release = threading.Event()
     try:
-        monkeypatch.setattr(server_mod, "MOVE_PATH_COMMAND_TIMEOUT_S", 0.05)
+        monkeypatch.setattr(budgets, "MOVE_PATH_COMMAND_TIMEOUT_S", 0.05)
 
         def fake_execute(m, p=None, *, on_event=None, trace=None):
             if m == "move_path":
@@ -1197,6 +1198,23 @@ def test_ws_superseding_movej_does_not_wait_for_the_old_movej() -> None:
 ])
 def test_supersede_frame_detection(raw: str, expected: bool) -> None:
     assert _is_supersede_frame(raw) is expected
+
+
+def test_ui_language_frame_sets_the_session_locale() -> None:
+    session, app = _client()
+    try:
+        with TestClient(app) as client:
+            with client.websocket_connect("/ws") as ws:
+                ws.receive_json()               # hello
+                ws.receive_json()               # conn
+                ws.receive_json()               # log_meta
+                ws.send_json({"t": "ui_language", "locale": "en-US"})
+                deadline = time.monotonic() + 2.0
+                while session._ui_locale != "en-US" and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                assert session._ui_locale == "en-US"
+    finally:
+        session.close()
 
 
 def test_ws_gripper_command_does_not_wait_for_an_arm_command() -> None:
@@ -1572,8 +1590,8 @@ def test_a_rescued_frame_answers_the_client_with_its_own_id() -> None:
             sent.append(message)
 
     async def run() -> None:
-        queue: asyncio.Queue[str] = asyncio.Queue()
-        queue.put_nowait(json.dumps({"t": "cmd", "id": 7, "m": "enable"}))
+        queue: asyncio.Queue = asyncio.Queue()
+        queue.put_nowait(_parse_upstream(json.dumps({"t": "cmd", "id": 7, "m": "enable"})))
         worker = asyncio.create_task(
             Daemon._drain(Stub(), object(), _Client(q=asyncio.Queue()), queue))
         try:
@@ -1617,8 +1635,8 @@ def test_a_command_whose_value_cannot_be_serialised_still_gets_a_res() -> None:
         cyclic.append(cyclic)
 
         async def run() -> None:
-            queue: asyncio.Queue[str] = asyncio.Queue()
-            queue.put_nowait(json.dumps({"t": "cmd", "id": 5, "m": "read_all"}))
+            queue: asyncio.Queue = asyncio.Queue()
+            queue.put_nowait(_parse_upstream(json.dumps({"t": "cmd", "id": 5, "m": "read_all"})))
             worker = asyncio.create_task(
                 Daemon._drain(daemon, WS(), client, queue,
                               execute=lambda *a, **k: cyclic))

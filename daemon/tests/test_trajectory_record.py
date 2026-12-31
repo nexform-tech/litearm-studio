@@ -17,6 +17,7 @@ from litearm_studio_daemon.errors import (
     MotionBusyError,
     TrajectoryRecordError,
 )
+from litearm_studio_daemon import budgets
 from litearm_studio_daemon.server import command_timeout_s
 from litearm_studio_daemon.session import (
     COMMANDS,
@@ -184,7 +185,7 @@ def test_command_registrations() -> None:
     assert "trajectory_record_stop" in TAKEOVER_COMMANDS
     assert "trajectory_record" not in MOTION_COMMANDS
     assert "trajectory_record_stop" not in MOTION_COMMANDS
-    assert command_timeout_s("trajectory_record") == tr.TRAJECTORY_RECORD_TIMEOUT_S
+    assert command_timeout_s("trajectory_record") == budgets.TRAJECTORY_RECORD_TIMEOUT_S
 
 
 def test_session_record_streams_progress_and_stops(record_session) -> None:

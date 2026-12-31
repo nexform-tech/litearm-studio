@@ -5,7 +5,6 @@ import {
   JOINT_JOG_INTERVAL_MS,
   JOINT_JOG_SPEED,
   JOINT_JOG_STEP_PCT,
-  JOINT_LIMITS,
   NEXT_SEGMENT_MAX_ROT_RAD,
   NEXT_SEGMENT_MAX_TRANS_M,
   NEXT_SEGMENT_POINTS,
@@ -22,7 +21,6 @@ import {
   jointTargetFrom,
   movelUnsettled,
   nextSegmentPoints,
-  pctToRadNum,
   readStoredReadyPose,
   resolveReadyPose,
   validateReadyPose,
@@ -136,7 +134,7 @@ describe('joint jog step rate', () => {
     // 固件 speed_limit 1.75 rad/s × 点动倍率上限 10% = 0.175 rad/s；最广的关节量程
     // 约 5.62 rad（J3）。目标推进速度超过它，长按目标就会跑在手臂前面、松手拖尾
     // （PR #292 实机观察约 2 s）。
-    const maxRangeRad = Math.max(...JOINT_LIMITS.map((r) => r.max - r.min))
+    const maxRangeRad = 5.62
     const pctPerSec = (JOINT_JOG_STEP_PCT * 1000) / JOINT_JOG_INTERVAL_MS
     const targetRadPerSec = (pctPerSec / 100) * maxRangeRad
     const trackableRadPerSec = 1.75 * JOINT_JOG_SPEED
@@ -145,40 +143,6 @@ describe('joint jog step rate', () => {
   })
 })
 
-describe('fallback joint limits', () => {
-  //: 固件出厂默认的 7J 软限位。抄自 `litearm-tool-for-stm32/presets/current_master_defaults.yaml`
-  //: （由固件 `defaults.c` 的 7J 表生成）与 `pylitearm/src/pylitearm/config/litearm.yaml` ——
-  //: 就是说，回退量程必须**不比固件允许的范围宽**，否则滑条推到底就是在要求一个固件会拒绝
-  //: 或钳住的角度（issue #133）。
-  const FIRMWARE_SOFT_LIMITS: [number, number][] = [
-    [-2.809547, 2.809547],
-    [-1.727547, 1.727547],
-    [-2.809547, 2.809547],
-    [-3.071547, 0.017547],
-    [-2.809547, 2.809547],
-    [-1.553547, 1.553547],
-    [-1.553547, 1.553547],
-  ]
-
-  it('is the firmware default table, axis by axis', () => {
-    expect(JOINT_LIMITS).toHaveLength(FIRMWARE_SOFT_LIMITS.length)
-    JOINT_LIMITS.forEach((range, i) => {
-      expect([range.min, range.max]).toEqual(FIRMWARE_SOFT_LIMITS[i])
-    })
-  })
-
-  it('maps a slider at 100% onto the firmware limit, not past it', () => {
-    // 最坏的一轴：旧表给到 0.647 rad（37°），而固件在 0.017547 rad（1°）就停下。
-    JOINT_LIMITS.forEach((_range, i) => {
-      expect(pctToRadNum(0, i)).toBeCloseTo(FIRMWARE_SOFT_LIMITS[i][0], 9)
-      expect(pctToRadNum(100, i)).toBeCloseTo(FIRMWARE_SOFT_LIMITS[i][1], 9)
-      // 端点用浮点算出来会差最后一位（`min + (max - min)` 不保证退回 max），所以给个容差。
-      expect(pctToRadNum(100, i)).toBeLessThanOrEqual(FIRMWARE_SOFT_LIMITS[i][1] + 1e-9)
-      expect(pctToRadNum(0, i)).toBeGreaterThanOrEqual(FIRMWARE_SOFT_LIMITS[i][0] - 1e-9)
-    })
-    expect(JOINT_LIMITS[3].max).toBeLessThan(0.02)
-  })
-})
 
 describe('describeArmFault with daemon state shapes', () => {
   beforeEach(async () => {
@@ -210,7 +174,12 @@ describe('describeArmFault with daemon state shapes', () => {
   it('shows firmware per-axis reasons with remedies and the arm hold reason', () => {
     const st = {
       errs: [1, 1, 1, 1, 1, 1, 1], fault: [], jointFault: 0b1000, faultAxes: [3],
-      faultDetailAvailable: true, faultReasons: [{ joint: 4, reason: 1 }],
+      faultDetailAvailable: true,
+      faultReasons: [{
+        joint: 4, reason: 1,
+        title: 'CAN 反馈丢失',
+        action: '检查 CAN 线与端子 → 检查驱动供电 → 复位后重新使能',
+      }],
       dropHoldReason: 1,
     } as any
     expect(describeArmFault(st, t)).toBe(
@@ -219,7 +188,7 @@ describe('describeArmFault with daemon state shapes', () => {
     const parts = describeArmFaultParts(st, t)
     expect(parts[0]).toMatchObject({
       kind: 'joint', text: 'J4：CAN 反馈丢失',
-      body: i18n.t('solo:fault.reason.feedbackStale.action'),
+      body: '检查 CAN 线与端子 → 检查驱动供电 → 复位后重新使能',
     })
     expect(parts[1]).toMatchObject({
       kind: 'hold', text: '整臂刚性持位：CAN 反馈丢失',
@@ -240,11 +209,16 @@ describe('describeArmFault with daemon state shapes', () => {
     try {
       const st = {
         errs: [1], fault: [], jointFault: 1, faultAxes: [0],
-        faultDetailAvailable: true, faultReasons: [{ joint: 1, reason: 6 }],
+        faultDetailAvailable: true,
+        faultReasons: [{
+          joint: 1, reason: 6,
+          title: 'following error too large',
+          action: 'check load and jamming → reset',
+        }],
       } as any
       expect(describeArmFault(st, t)).toBe('J1: following error too large')
       expect(describeArmFaultParts(st, t)[0].body).toBe(
-        i18n.t('solo:fault.reason.followingError.action'),
+        'check load and jamming → reset',
       )
     } finally {
       await i18n.changeLanguage('zh')
@@ -279,24 +253,21 @@ describe('ready/folded pose validation and persistence (issue #291)', () => {
   })
 
   it('rejects values outside the soft limits, honouring runtime limits when given', () => {
-    const out = [...HOME_JOINTS]
-    out[3] = 0.5 // J4 upper soft limit is 0.017547 rad
-    const result = validateReadyPose(out, 7)
-    expect(result).toMatchObject({
-      ok: false,
-      reason: 'outOfLimits',
-      joint: 4,
-      min: JOINT_LIMITS[3].min,
-      max: JOINT_LIMITS[3].max,
-    })
-
-    // get_joint_params 读回的限位比内置表更窄时按实测限位判定。
+    // get_joint_params 读回的实测限位。
     const narrow = Array.from({ length: 7 }, () => ({ min: -1, max: 1 }))
     expect(validateReadyPose(custom, 7, narrow).ok).toBe(true)
     const overNarrow = [...custom]
     overNarrow[0] = 1.2
     expect(validateReadyPose(overNarrow, 7, narrow)).toMatchObject({
       ok: false, reason: 'outOfLimits', joint: 1, value: 1.2,
+    })
+
+    // 未给实测限位时按 ±π 兜底。
+    const beyondPi = [...custom]
+    beyondPi[0] = 4
+    expect(validateReadyPose(beyondPi, 7)).toMatchObject({
+      ok: false, reason: 'outOfLimits', joint: 1, value: 4,
+      min: -Math.PI, max: Math.PI,
     })
   })
 
@@ -382,8 +353,8 @@ describe('ready/folded pose validation and persistence (issue #291)', () => {
     expect(resolveReadyPose(stored, 9)).toEqual({
       joints: [...HOME_JOINTS, 0, 0], custom: false,
     })
-    // 存储里的自定义姿态越限时也回退默认。
-    const outOfLimits = { custom: true, joints: [...custom.slice(0, 3), 0.5, ...custom.slice(4)] }
+    // 存储里的自定义姿态越限（未给实测限位时按 ±π 兜底）时也回退默认。
+    const outOfLimits = { custom: true, joints: [...custom.slice(0, 3), 4, ...custom.slice(4)] }
     expect(resolveReadyPose(outOfLimits, 7)).toEqual({ joints: HOME_JOINTS, custom: false })
     expect(resolveReadyPose({ custom: false, joints: null }, 7)).toEqual({
       joints: HOME_JOINTS, custom: false,

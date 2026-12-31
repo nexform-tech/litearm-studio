@@ -149,7 +149,7 @@ describe('collectArmFaults', () => {
         faulted: true,
         state: 'fault',
         faultDetailAvailable: true,
-        faultReasons: [{ joint: 4, reason: 1 }],
+        faultReasons: [{ joint: 4, reason: 1, title: 'CAN 反馈丢失' }],
       }),
       t,
     )

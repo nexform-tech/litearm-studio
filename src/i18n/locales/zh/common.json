@@ -206,7 +206,7 @@
     "jogFailed": "点动未执行：{{message}}",
     "disconnectFailed": "断开未确认：{{message}}。机械臂可能仍然连着，请重试",
     "notEnabled": "机械臂未使能 —— 请先使能再操作",
-    "jointLimitsFallback": "未能从控制器读取关节软限位，滑条已退回内置默认量程",
+    "jointLimitsFallback": "未能从控制器读取关节软限位，滑条已退回 ±π 量程",
     "opFailed": "{{op}}失败：{{message}}",
     "unknownError": "操作失败：{{message}}",
     "notActivated": "这台机械臂尚未激活，固件拒绝使能：请到「设置 → 授权激活」填写注册信息并提交激活",

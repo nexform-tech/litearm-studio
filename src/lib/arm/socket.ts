@@ -129,8 +129,8 @@ export class DaemonSocket {
   /**
    * 发送一条 `cmd` 帧并等待同 id 的 `res`。socket 未开时立即拒绝。
    *
-   * `timeoutMs` 默认是全局兜底 `REQUEST_TIMEOUT_MS`；慢速关节运动
-   * (`movej`/`movej_sync`) 会按行程传更大的值，与 daemon 的等待预算对齐。
+   * `timeoutMs` 默认是全局兜底 `REQUEST_TIMEOUT_MS`；长时间运动命令由客户端传入
+   * `LONG_COMMAND_TIMEOUT_MS`（真正的等待预算由 daemon 执行）。
    */
   sendCmd(m: string, p?: Record<string, unknown>,
           timeoutMs: number = REQUEST_TIMEOUT_MS): Promise<unknown> {
