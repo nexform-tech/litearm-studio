@@ -208,7 +208,7 @@ jobs:
           echo "PYTHON=$PY" >> "$GITHUB_ENV"
           "$PY" -m pip install --upgrade pip
           # SDK 与轨迹工具库都不在 PyPI 上: 从本仓的 submodule 装 (与 `make sdk` 一致)。
-          "$PY" -m pip install ./sdk/litearm-python ./sdk/litearm-tool-trajectory ./sdk/litearm-auto-zero
+          "$PY" -m pip install ./sdk/litearm-python ./sdk/litearm-tool-trajectory ./sdk/litearm-auto-zero ./sdk/litearm-hand-eye-calibration
           if [ "${{ runner.os }}" = "Linux" ]; then
             "$PY" -m pip install ./sdk/litegrip-python
           fi
@@ -217,7 +217,8 @@ jobs:
           # 里"关掉窗口就是退出"根本无从谈起。
           # ⚠ 这里**不**装 `ui-qt`: 那会把 Qt WebEngine 拉进构建机, 而它只在拿不到
           # 系统 GTK 时才是需要的后端。
-          "$PY" -m pip install -e "daemon[test,ui]" pyinstaller
+          "$PY" -m pip install -e "daemon[test,ui,camera]" pyinstaller
+          "$PY" -m pip install --no-deps pyorbbecsdk2==2.1.2
 
       - name: Check the window backend is the one we think it is
         if: runner.os == 'Linux'

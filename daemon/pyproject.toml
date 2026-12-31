@@ -50,6 +50,12 @@ dependencies = [
     "eclipse-zenoh",
     # Parameter presets (YAML/JSON) and HYY DeviceConfig.yaml import.
     "pyyaml",
+    # 手眼标定离线流程 (检测/求解/导出): 引擎在 submodule
+    # `sdk/litearm-hand-eye-calibration` (`handeye_studio`, 不在 PyPI 上, 不进这里),
+    # 这几项是它声明的核心依赖。OpenCV 固定 4.10.0.84 —— 4.14+/5.x 改了
+    # calibrateCamera 数值, 且 headless 版不与 GTK webview 的 Qt 插件冲突。
+    "numpy>=1.24",
+    "opencv-contrib-python-headless==4.10.0.84",
 ]
 
 [project.optional-dependencies]
@@ -76,6 +82,10 @@ ui-qt = [
     "PyQt6-WebEngine; sys_platform == 'linux'",
 ]
 
+# 相机 SDK 内参读取 (RealSense / Orbbec)。pyorbbecsdk2 单独用 --no-deps 安装:
+# 它声明的依赖会拉 opencv-python, 与固定的 headless 版冲突 (见 packaging/deb.Dockerfile)。
+camera = ["pyrealsense2>=2.54,<3"]
+
 [project.scripts]
 litearm-studio-daemon = "litearm_studio_daemon.__main__:main"
 
@@ -101,4 +111,7 @@ litearm_studio_daemon = [
 ]
 "litearm_studio_daemon.teleop.ref._vendor.litearm" = [
     "py.typed", "LICENSE", "VENDORED.md",
+]
+"litearm_studio_daemon.handeye" = [
+    "assets/*.pdf",
 ]

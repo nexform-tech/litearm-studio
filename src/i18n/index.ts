@@ -24,6 +24,8 @@ import teleopZh from './locales/zh/teleop.json'
 import teleopEn from './locales/en/teleop.json'
 import zeroingZh from './locales/zh/zeroing.json'
 import zeroingEn from './locales/en/zeroing.json'
+import handeyeZh from './locales/zh/handeye.json'
+import handeyeEn from './locales/en/handeye.json'
 
 declare global {
   interface Window {
@@ -62,6 +64,7 @@ export const resources = {
     tuning: tuningZh,
     teleop: teleopZh,
     zeroing: zeroingZh,
+    handeye: handeyeZh,
   },
   en: {
     common: commonEn,
@@ -75,6 +78,7 @@ export const resources = {
     tuning: tuningEn,
     teleop: teleopEn,
     zeroing: zeroingEn,
+    handeye: handeyeEn,
   },
 } as const
 
@@ -86,7 +90,7 @@ export const i18nReady = i18n
     resources,
     fallbackLng: 'zh',
     defaultNS,
-    ns: ['common', 'nav', 'solo', 'settings', 'logs', 'gripper', 'update', 'vr', 'tuning', 'teleop', 'zeroing'],
+    ns: ['common', 'nav', 'solo', 'settings', 'logs', 'gripper', 'update', 'vr', 'tuning', 'teleop', 'zeroing', 'handeye'],
     interpolation: {
       escapeValue: false,
     },

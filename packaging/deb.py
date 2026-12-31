@@ -271,6 +271,12 @@ def udev_rule() -> str:
         "# running the standalone executable, reproduce it by hand (docs/INSTALL.md).\n"
         'SUBSYSTEM=="tty", ATTRS{idVendor}=="%s", ATTRS{idProduct}=="%s", '
         'ENV{ID_MM_DEVICE_IGNORE}="1", TAG+="uaccess"\n' % (vendor, product)
+        + 'SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="2bc5", '
+        'TAG+="uaccess"\n'
+        'SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="8086", '
+        'ATTR{product}=="*RealSense*", TAG+="uaccess"\n'
+        'SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="8086", '
+        'ATTR{idProduct}=="0b3a", TAG+="uaccess"\n'
     )
 
 

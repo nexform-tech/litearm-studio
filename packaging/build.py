@@ -300,6 +300,50 @@ def zeroing_build_args() -> list[str]:
     return ["--collect-submodules", "litearm_auto_zero"]
 
 
+def handeye_build_args() -> list[str]:
+    """手眼标定库 (`handeye_studio`) 的 PyInstaller 参数。
+
+    它是离线标定流程的引擎 (检测/求解/导出), 随本仓 submodule
+    (`sdk/litearm-hand-eye-calibration`) 安装, 同样不在 PyPI 上。缺了要判失败:
+    PyInstaller 会把解析不到的 import 当 WARNING 放行, 产物一打开标定页就报
+    ModuleNotFoundError。
+
+    只收 `core` 与包数据 (内置示例): 桌面 Qt 界面 (`handeye_studio.ui`) 与
+    matplotlib / PyQt5 不进入产物 —— 那套界面与 studio 无关。
+    """
+    if not sdk_available("handeye_studio"):
+        raise SystemExit(
+            "找不到手眼标定库 `handeye_studio` —— 发布出来的产物无法做离线标定。"
+            "它随本仓的 submodule 一起来"
+            "（`sdk/litearm-hand-eye-calibration`）：\n"
+            "    make sdk        # 或 git submodule update --init --recursive")
+    print("[package] 收集手眼标定库 handeye_studio")
+    return [
+        "--collect-submodules", "handeye_studio.core",
+        "--collect-data", "handeye_studio",
+        "--exclude-module", "handeye_studio.ui",
+        "--exclude-module", "PyQt5",
+        "--exclude-module", "matplotlib",
+    ]
+
+
+def camera_build_args() -> list[str]:
+    """相机 SDK (`pyrealsense2` / `pyorbbecsdk`): 读取出厂内参的探测子进程要用。"""
+    missing = [name for name in ("pyrealsense2", "pyorbbecsdk") if not sdk_available(name)]
+    if missing:
+        raise SystemExit(
+            f"找不到相机 SDK {', '.join(missing)} —— 发布出来的产物无法从相机 SDK 读取内参。\n"
+            "    pip install -e 'daemon[camera]'\n"
+            "    pip install --no-deps pyorbbecsdk2==2.1.2")
+    print("[package] 收集相机 SDK pyrealsense2 / pyorbbecsdk")
+    return [
+        "--collect-all", "pyrealsense2",
+        "--hidden-import", "pyrealsense2",
+        "--hidden-import", "pyorbbecsdk",
+        "--hidden-import", "pyorbbecsdk.pyorbbecsdk",
+    ]
+
+
 def gripper_build_args() -> list[str]:
     """夹爪 SDK 的 PyInstaller 参数, 或一句"为什么没有它"。
 
@@ -868,6 +912,8 @@ def main() -> int:
             *arm_build_args(),
             *trajectory_tool_build_args(),
             *zeroing_build_args(),
+            *handeye_build_args(),
+            *camera_build_args(),
             *gripper_build_args(),
             *teleop_build_args(),
             *dfu_build_args(),

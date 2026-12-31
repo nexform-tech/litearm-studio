@@ -17,5 +17,7 @@
   "tuning": "调参",
   "tuningTitle": "参数调参",
   "teleop": "同构",
-  "teleopTitle": "同构遥操"
+  "teleopTitle": "同构遥操",
+  "handeye": "标定",
+  "handeyeTitle": "手眼标定"
 }
