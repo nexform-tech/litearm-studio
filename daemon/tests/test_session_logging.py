@@ -63,7 +63,7 @@ def logging_daemon(tmp_path: Path):
 
 def records(tmp_path: Path) -> list[dict]:
     obs.flush()
-    path = tmp_path / handlers.LOG_FILE_NAME
+    path = tmp_path / handlers.log_file_name()
     if not path.exists():
         return []
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
@@ -298,7 +298,7 @@ def test_activation_request_never_reaches_the_file(logging_daemon) -> None:
         # 激活服务不可达 ⇒ 这条命令注定失败, 但"失败"也要留下记录。
         session.execute("activate", request, trace="trace-activate")
     obs.flush()
-    blob = (tmp_path / handlers.LOG_FILE_NAME).read_text(encoding="utf-8")
+    blob = (tmp_path / handlers.log_file_name()).read_text(encoding="utf-8")
     for secret in (SECRET_UID, SECRET_NAME, SECRET_PHONE, SECRET_EMAIL, "wx-1"):
         assert secret not in blob, f"日志文件泄露了 {secret!r}"
     rows = records(tmp_path)
@@ -321,7 +321,7 @@ def test_firmware_image_bytes_never_reach_the_file(logging_daemon) -> None:
     with pytest.raises(Exception):
         session.execute("firmware_inspect", {"name": "fw.hex", "data": image_text})
     obs.flush()
-    blob = (tmp_path / handlers.LOG_FILE_NAME).read_text(encoding="utf-8")
+    blob = (tmp_path / handlers.log_file_name()).read_text(encoding="utf-8")
     assert "A" * 64 not in blob
     failed = [row for row in records(tmp_path) if row["event"] == obs.COMMAND_FAILED]
     assert failed
@@ -339,7 +339,7 @@ def test_every_line_is_a_parseable_json_object(logging_daemon) -> None:
         except Exception:  # noqa: BLE001 - 参数不被接受的命令也算一次尝试
             pass
     obs.flush()
-    path = tmp_path / handlers.LOG_FILE_NAME
+    path = tmp_path / handlers.log_file_name()
     lines = path.read_text(encoding="utf-8").splitlines()
     assert lines
     for line in lines:
