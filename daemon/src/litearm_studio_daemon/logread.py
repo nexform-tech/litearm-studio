@@ -11,10 +11,12 @@ after a reconnect, or after a gap.
 
 How the read works:
 
+* only the running instance's files (named by its PID) are read, so records from
+  another Studio instance sharing the log directory never appear in this page;
 * rotated files are ordered oldest → newest by the `RotatingFileHandler` suffix
-  (`daemon.jsonl.3` is older than `daemon.jsonl.1`, which is older than
-  `daemon.jsonl`) — do not sort those names as strings, `daemon.jsonl.10` would land
-  next to `daemon.jsonl.1`;
+  (`daemon-41233.jsonl.3` is older than `daemon-41233.jsonl.1`, which is older than
+  `daemon-41233.jsonl`) — do not sort those names as strings, `.10` would land
+  next to `.1`;
 * the file being written is read **snapshot-first** (`size()` at the start) so a
   record appended mid-read cannot appear twice or tear a line;
 * a page walks backwards with an opaque cursor of `(file, line index)`. The index
@@ -28,7 +30,6 @@ of good ones behind it.
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -40,17 +41,13 @@ from .obs import handlers, schema
 DEFAULT_LIMIT = 200
 MAX_LIMIT = 1000
 
-#: `RotatingFileHandler`'s suffix: `daemon.jsonl.1`, `daemon.jsonl.2`, …
-_ROTATED = re.compile(rf"^{re.escape(handlers.LOG_FILE_NAME)}\.(\d+)$")
-
-
 @dataclass(frozen=True)
 class Cursor:
     """Where a backwards walk has reached.
 
     A cursor is the **record's own timestamp plus a tiebreaker**, not a position in a
-    file. That choice is what makes it survive rotation: `daemon.jsonl` can become
-    `daemon.jsonl.1` between two requests and the next request still means the same
+    file. That choice is what makes it survive rotation: the live file can become
+    `.1` between two requests and the next request still means the same
     thing, whereas a `(file, line)` cursor would be pointing at a file that no longer
     holds those bytes.
 
@@ -80,16 +77,20 @@ class Cursor:
         return f"{self.ts_ns}-{self.tie}"
 
 
-def log_files(directory: Path) -> List[Path]:
-    """Oldest → newest: rotated files first (highest suffix oldest), live file last."""
+def log_files(directory: Path, file_name: Optional[str] = None) -> List[Path]:
+    """Oldest → newest for one instance: rotated files first (highest suffix oldest), live file last."""
     if not directory.is_dir():
         return []
-    live = directory / handlers.LOG_FILE_NAME
+    name = file_name or handlers.log_file_name()
+    live = directory / name
+    prefix = f"{name}."
     rotated: List[Tuple[int, Path]] = []
     for path in directory.iterdir():
-        match = _ROTATED.match(path.name)
-        if match:
-            rotated.append((int(match.group(1)), path))
+        if not path.name.startswith(prefix):
+            continue
+        suffix = path.name[len(prefix):]
+        if suffix.isdigit():
+            rotated.append((int(suffix), path))
     rotated.sort(key=lambda item: item[0], reverse=True)   # .3 oldest → .1 newest
     files = [path for _, path in rotated]
     if live.exists():
@@ -105,12 +106,22 @@ class LogReader:
     which is keyed by file and invalidated by rotation.
     """
 
-    def __init__(self, directory: Optional[Path] = None) -> None:
-        self.directory = directory if directory is not None else handlers.read_log_dir()
+    def __init__(self, directory: Optional[Path] = None,
+                 file_name: Optional[str] = None) -> None:
+        active = handlers.read_log_file()
+        if directory is None:
+            self.directory = active.parent if active is not None else None
+        else:
+            self.directory = Path(directory)
+        if file_name is None:
+            same_active = active is not None and active.parent == self.directory
+            file_name = active.name if same_active else handlers.log_file_name()
+        self.file_name = file_name
         self._index: Dict[str, List[int]] = {}
 
     def available(self) -> bool:
-        return self.directory is not None and bool(log_files(self.directory))
+        return self.directory is not None and bool(
+            log_files(self.directory, self.file_name))
 
     # ------------------------------------------------------------------ public API
     def history(self, *, limit: int = DEFAULT_LIMIT,
@@ -140,7 +151,7 @@ class LogReader:
         if self.directory is None:
             return {"records": [], "cursor": None, "more": False, "fileCount": 0}
         limit = max(1, min(int(limit), MAX_LIMIT))
-        files = log_files(self.directory)
+        files = log_files(self.directory, self.file_name)
         if not files:
             return {"records": [], "cursor": None, "more": False, "fileCount": 0}
 
@@ -195,7 +206,7 @@ class LogReader:
         catalog = schema.event_catalog()
         counts: Dict[str, int] = {}
         if self.directory is not None:
-            files = log_files(self.directory)
+            files = log_files(self.directory, self.file_name)
             if files:
                 for _, record in self._walk_backwards(files[-1], None):
                     name = str(record.get("event") or "")

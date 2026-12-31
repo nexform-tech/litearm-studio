@@ -55,7 +55,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set
 
-from . import obs
+from . import obs, paths
 
 log = logging.getLogger(__name__)
 
@@ -88,7 +88,7 @@ KEEP_ENV = "LITEARM_KEEP_BRIDGE"
 
 #: 归属标记所在的目录 (默认按平台惯例, 与日志目录同一套状态目录). 测试与"状态放
 #: 别处"的操作员用得到 —— 与 `LITEARM_STUDIO_LOG_DIR` 同一条思路.
-STATE_DIR_ENV = "LITEARM_STUDIO_STATE_DIR"
+STATE_DIR_ENV = paths.STATE_DIR_ENV
 
 #: 归属标记文件名. 内容只记"哪一份桥是本程序拉起的", 不记任何设备或用户数据.
 OWNER_FILE_NAME = "bridge-owner.json"  # v1 单文件；v2 起按端口分文件
@@ -193,24 +193,8 @@ def _int_or_0(value: Any) -> int:
 
 
 def _default_state_dir() -> Path:
-    """归属标记放在哪 —— 跟日志目录同一套平台惯例 (Linux 是 XDG 状态目录).
-
-    ⚠ 与 `obs.handlers.default_log_dir` 分开写而不是复用它: 那个函数在 Windows 上
-    会多带一层 `Logs` (日志的位置), 而标记不是日志。这里只写读路径, 不创建目录。
-    """
-    override = (os.environ.get(STATE_DIR_ENV) or "").strip()
-    if override:
-        return Path(override).expanduser()
-    home = Path.home()
-    if sys.platform == "darwin":
-        return home / "Library" / "Application Support" / "litearm-studio"
-    if os.name == "nt":
-        base = (os.environ.get("LOCALAPPDATA") or "").strip()
-        root = Path(base).expanduser() if base else home / "AppData" / "Local"
-        return root / "litearm-studio"
-    base = (os.environ.get("XDG_STATE_HOME") or "").strip()
-    root = Path(base).expanduser() if base else home / ".local" / "state"
-    return root / "litearm-studio"
+    """归属标记放在哪 —— 跟日志目录同一套平台惯例 (Linux 是 XDG 状态目录)."""
+    return paths.default_state_dir()
 
 
 def _linux_boot_id() -> Optional[str]:

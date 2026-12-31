@@ -4,6 +4,7 @@ import i18n from '@/i18n'
 import { VrControlPanel } from './VrControlPanel'
 import { VrGripperPanel } from './VrGripperPanel'
 import { VrLinkPanel } from './VrLinkPanel'
+import { VrLinkSummary } from './VrLinkSummary'
 import { VrStopButton } from './VrStopButton'
 import { armFieldsOf, gripperFieldsOf, mapBridgeSnapshot, type VrArmView } from './vrLink'
 import type { VrBridgeSnapshot } from './vrTypes'
@@ -693,6 +694,50 @@ describe('VR 链路卡 · 双臂', () => {
     expect(screen.queryByTestId('vr-arm-rows')).toBeNull()
     // 同一条故障还是说出来，只是由整张卡的那条横幅说
     expect(screen.getByTestId('vr-arm-fault').textContent).toContain('J3: 5')
+  })
+
+  it('主页的链路概要也按臂显示链路状态、控制方与跟随进程', () => {
+    const proc = (name: string, status: string) => ({
+      name, status, pid: null, uptimeS: null, exitCode: null, lastError: null,
+    })
+    const armA = {
+      ...armViewOf('armA', '/dev/ttyACM0', ARM_FOLLOWING, 'left'),
+      linkState: 'following' as const,
+      following: true,
+      headsetOnline: true,
+      owner: 'vr',
+      processes: [proc('follow_server_armA', 'running')],
+    }
+    const armB = {
+      ...armViewOf('armB', 'can0', armStatus({ state: 'holding', flags: ['FB_STALE'] }), 'right'),
+      linkState: 'latched' as const,
+      following: false,
+      headsetOnline: true,
+      owner: 'none',
+      processes: [proc('follow_server_armB', 'crashed')],
+    }
+    render(<VrLinkSummary vm={viewOf(SNAP_FOLLOWING, CONSOLE_OFFLINE, [armA, armB])} />)
+
+    const rows = screen.getByTestId('vr-arm-rows')
+    const [rowA, rowB] = Array.from(rows.children) as HTMLElement[]
+    expect(rowA.textContent).toContain('armA')
+    expect(rowA.textContent).toContain('链路状态: 跟随中')
+    expect(rowA.textContent).toContain('控制方: VR 头显')
+    expect(rowA.textContent).toContain('follow_server_armA')
+    expect(rowA.textContent).toContain('运行中')
+    expect(rowB.textContent).toContain('armB')
+    expect(rowB.textContent).toContain('链路状态: 持位')
+    expect(rowB.textContent).toContain('控制方: 无')
+    expect(rowB.textContent).toContain('follow_server_armB')
+    expect(rowB.textContent).toContain('已崩溃')
+    expect(rowB.textContent).toContain('FB_STALE')
+  })
+
+  it('单臂时链路概要不出逐臂那一段', () => {
+    render(<VrLinkSummary vm={viewOf(SNAP_FOLLOWING, CONSOLE_OFFLINE,
+      [armViewOf('armA', '/dev/ttyACM0')])} />)
+
+    expect(screen.queryByTestId('vr-arm-rows')).toBeNull()
   })
 })
 

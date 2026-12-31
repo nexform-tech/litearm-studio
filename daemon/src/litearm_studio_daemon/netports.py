@@ -27,8 +27,7 @@ from typing import Dict, Optional
 #: daemon 的 HTTP/WS 默认端口。⚠ **不能回到 8765**: 那是 VR bridge 的默认端口。
 DEFAULT_HTTP_PORT = 49321
 
-#: `pick_free_http_port` 从 `start` 起最多试几个端口。复用探测
-#: (`instance.find_running`) **必须扫同一个范围**。
+#: `pick_free_http_port` 从 `start` 起最多试几个端口。
 HTTP_PORT_TRIES = 50
 
 #: VR bridge 头显那条 WebSocket 的默认端口 (与 `litearm-vr-bridge` 一致)。

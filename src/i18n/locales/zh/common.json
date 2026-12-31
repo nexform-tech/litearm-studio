@@ -37,11 +37,13 @@
     "conflictTitle": "设备被占用",
     "abnormalTitle": "设备需要处理",
     "needsTakeover": "接管会先让当前持有者安全停下并释放设备。",
+    "heldElsewhere": "请先在另一个窗口断开该设备，或改用另一台设备。",
     "holders": {
       "manual": "手动控制",
       "vr": "VR 遥操作",
       "teleop": "同构遥操作",
-      "upgrade": "固件升级"
+      "upgrade": "固件升级",
+      "external": "另一个 LiteArm Studio 实例"
     },
     "abnormalReasons": {
       "crash": "上一次持有者进程异常退出",
@@ -271,6 +273,7 @@
     "updateRequired": "当前版本必须更新后才能操作机械臂。请到「设置 → 关于与更新」安装更新。",
     "updateInProgress": "更新正在安装，程序即将重启；请等新版本启动完成后再操作机械臂。",
     "trajectoryReplayFailed": "轨迹回放失败：{{message}}",
+    "jointJogFailed": "关节点动失败：{{message}}",
     "mustDisableFirst": "该操作要求机械臂处于失能状态：请先按「失能」，再重试",
     "zeroingFailed": "标零失败"
   },

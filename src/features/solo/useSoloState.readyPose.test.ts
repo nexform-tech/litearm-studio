@@ -163,7 +163,7 @@ describe('useSoloState custom ready/folded pose', () => {
     expect(second.result.current.readyPoseCustom).toBe(true)
 
     await act(async () => {
-      second.result.current.homeJoints()
+      await second.result.current.homeJoints()
       await Promise.resolve()
       await Promise.resolve()
     })
@@ -201,7 +201,7 @@ describe('useSoloState custom ready/folded pose', () => {
     expect(mocks.home).not.toHaveBeenCalled()
 
     await act(async () => {
-      result.current.homeJoints()
+      await result.current.homeJoints()
       await Promise.resolve()
       await Promise.resolve()
     })
@@ -227,7 +227,7 @@ describe('useSoloState custom ready/folded pose', () => {
     expect(second.result.current.readyPoseStoredCustom).toBe(false)
 
     await act(async () => {
-      second.result.current.homeJoints()
+      await second.result.current.homeJoints()
       await Promise.resolve()
       await Promise.resolve()
     })
@@ -443,7 +443,7 @@ describe('useSoloState custom ready/folded pose', () => {
     // 存储里仍有自定义记录：界面可据此提供「恢复默认」来清掉这条过期记录。
     expect(result.current.readyPoseStoredCustom).toBe(true)
     await act(async () => {
-      result.current.homeJoints()
+      await result.current.homeJoints()
       await Promise.resolve()
       await Promise.resolve()
     })
@@ -644,6 +644,108 @@ describe('useSoloState custom ready/folded pose', () => {
       expect.objectContaining({ id: 'solo-ready-pose-target-invalid' }),
     )
     expect(result.current.readyPoseStoredCustom).toBe(true)
+  })
+
+  it('re-resolves the ready pose against fresh limits before dispatch (#363)', async () => {
+    const controllerLimits = LIMITS.map((limit) => ({ ...limit }))
+    mocks.getJointParams.mockImplementation(async () =>
+      controllerLimits.map((limit) => ({ ...limit })),
+    )
+    localStorage.setItem(
+      READY_POSE_STORAGE_KEY,
+      JSON.stringify({ version: 1, custom: true, joints: CUSTOM }),
+    )
+    const { result, rerender } = await renderSolo()
+    await flushAsync()
+    expect(result.current.readyPoseCustom).toBe(true)
+
+    // 另一个客户端把 J3 上限收紧到 0.2 rad，低于保存的自定义姿态的 J3 = 0.3 rad。
+    controllerLimits[2] = { ...controllerLimits[2], q_max: 0.2 }
+    act(() => rerender())
+
+    await act(async () => {
+      await result.current.homeJoints()
+    })
+
+    // 过期目标不能原样下发；按当前限位重新解析后回退的默认姿态合法，可以下发。
+    expect(mocks.movejSync).toHaveBeenCalledTimes(1)
+    expect(mocks.movejSync.mock.calls[0][0]).toEqual(HOME_JOINTS)
+    expect(result.current.readyPoseCustom).toBe(false)
+  })
+
+  it('blocks the fresh default ready pose when it violates the refreshed limits (#363)', async () => {
+    const controllerLimits = LIMITS.map((limit) => ({ ...limit }))
+    mocks.getJointParams.mockImplementation(async () =>
+      controllerLimits.map((limit) => ({ ...limit })),
+    )
+    const { result, rerender } = await renderSolo()
+    await flushAsync()
+
+    // J2 上限收紧到 0.2 rad：出厂默认的 J2 = 0.5 rad 超出当前软限位。
+    controllerLimits[1] = { ...controllerLimits[1], q_max: 0.2 }
+    act(() => rerender())
+
+    await act(async () => {
+      await result.current.homeJoints()
+    })
+
+    expect(mocks.movejSync).not.toHaveBeenCalled()
+    expect(mocks.toastWarning).toHaveBeenCalledWith(
+      expect.stringContaining('2'),
+      { id: 'solo-ready-pose-target-invalid' },
+    )
+  })
+
+  it('blocks dispatch when the limits cannot be refreshed and recovers on retry (#363)', async () => {
+    mocks.getJointParams
+      .mockResolvedValueOnce(LIMITS)
+      .mockRejectedValueOnce(new Error('readback timeout'))
+      .mockResolvedValueOnce(LIMITS)
+    const { result } = await renderSolo()
+
+    await act(async () => {
+      await result.current.homeJoints()
+    })
+
+    expect(mocks.movejSync).not.toHaveBeenCalled()
+    expect(mocks.toastWarning).toHaveBeenCalledWith(
+      i18n.t('solo:controlBar.readyPoseLimitRefreshFailed'),
+      { id: 'solo-ready-pose-limits-refresh-failed' },
+    )
+
+    await act(async () => {
+      await result.current.homeJoints()
+    })
+
+    expect(mocks.movejSync).toHaveBeenCalledTimes(1)
+    expect(mocks.movejSync.mock.calls[0][0]).toEqual(HOME_JOINTS)
+  })
+
+  it('blocks dispatch when the arm context changes during the refresh (#363)', async () => {
+    let resolveParams!: (value: unknown) => void
+    mocks.getJointParams
+      .mockResolvedValueOnce(LIMITS)
+      .mockReturnValueOnce(new Promise((resolve) => { resolveParams = resolve }))
+    const { result, rerender } = await renderSolo()
+    await flushAsync()
+
+    let move: Promise<void> = Promise.resolve()
+    await act(async () => {
+      move = result.current.homeJoints()
+      await Promise.resolve()
+    })
+
+    // 读回还没落地，连接已经断开。
+    mocks.status = 'disconnected'
+    mocks.conn = null
+    await act(async () => { rerender() })
+
+    await act(async () => {
+      resolveParams(LIMITS)
+      await move
+    })
+
+    expect(mocks.movejSync).not.toHaveBeenCalled()
   })
 
   it('localizes the save rejection and blocked-state messages in English', async () => {

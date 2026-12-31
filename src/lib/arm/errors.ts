@@ -76,6 +76,7 @@ const KIND_KEYS: Record<string, string> = {
   UnsupportedByFirmwareError: 'unsupportedByFirmware',
   // 示教轨迹流式回放失败（结构化字段见 DaemonErrorInfo 的 stage/sampleIndex/cause*）。
   TrajectoryReplayError: 'trajectoryReplayFailed',
+  JointJogError: 'jointJogFailed',
   ZeroingError: 'zeroingFailed',
 }
 
@@ -298,6 +299,7 @@ const FALLBACK_ZH: Record<string, string> = {
   motionSuperseded: '这条运动已被新的运动指令接管（不是故障）',
   unsupportedByFirmware: '当前固件不支持这条命令：请升级控制器固件',
   trajectoryReplayFailed: '轨迹回放失败：{{message}}',
+  jointJogFailed: '关节点动失败：{{message}}',
   unknownError: '操作失败：{{message}}',
 }
 

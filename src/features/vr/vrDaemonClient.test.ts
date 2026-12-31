@@ -64,6 +64,19 @@ describe('VR 通道客户端（走 daemon）', () => {
     expect(client.snapshot?.ts).toBe(1)             // 第一条
   })
 
+  it('桥重启后 armB 才开始发布：不用重连，臂清单跟着快照出现', () => {
+    const fake = fakeSocket()
+    const client = new VrDaemonClient(fake.socket)
+
+    fake.emit('vr_conn', { ...connFrame, arms: ['armA'] })
+    fake.emit('vr_state', { t: 'vr_state', arm: 'armA', state: { ts: 1 } })
+    expect(client.arms).toEqual(['armA'])
+
+    fake.emit('vr_state', { t: 'vr_state', arm: 'armB', state: { ts: 2 } })
+    expect(client.arms).toEqual(['armA', 'armB'])
+    expect(client.snapshotFor('armB')?.ts).toBe(2)
+  })
+
   it('真机状态与夹爪各存各的，按臂取', () => {
     const fake = fakeSocket()
     const client = new VrDaemonClient(fake.socket)

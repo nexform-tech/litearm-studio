@@ -46,6 +46,7 @@ from litearm.model import MODEL_JM_N as GRAVITY_JOINT_COUNT
 from . import statemap
 from . import activation
 from . import dfu
+from . import joint_jog
 from . import obs
 from . import ownership
 from . import ports
@@ -54,7 +55,7 @@ from . import zeroing
 from .sdk_motion import call_with_move_timeout as _call_with_move_timeout
 from .sdk_motion import sdk_motion_lock as _sdk_motion_lock
 from .errors import (NOT_CONNECTED_DFU_PRESENT, NOT_CONNECTED_NO_SESSION,
-                     FirmwareUpgradeError, MotionBusyError,
+                     FirmwareUpgradeError, JointJogError, MotionBusyError,
                      NotConnectedCommandError, PortChangeWhileConnectedError,
                      TrajectoryRecordError, TrajectoryReplayError, TuningError,
                      UpdateInProgressError, UpgradeBusyError,
@@ -297,7 +298,7 @@ FLASH_STALL_GRACE_S = 12.0
 #: ⚠ `estop`/`disable`/`zero_g_stop` **不在此列**: 降能量方向的动作永远可达,
 #: 这正是原则 4 要的 (急停不能因为"运动互斥"而被挡住)。
 MOTION_COMMANDS = frozenset({"home", "movej", "movej_sync", "movel", "move_path",
-                             "trajectory_replay"})
+                             "trajectory_replay", "joint_jog_start"})
 
 #: Joint zero-calibration commands (issue #273).  While a zeroing job is active
 #: these are the only non-energy commands admitted; every other command is
@@ -316,6 +317,7 @@ FOLLOW_HOLD_KEEP_COMMANDS = frozenset({
     "set_speed", "set_payload", "set_gravity_vector", "set_gravity_scale",
     "set_inertia_scale", "set_joint_param", "set_joint_limits",
     "trajectory_stop", "trajectory_record_stop",
+    "joint_jog_stop",
     "firmware_inspect", "firmware_status",
 })
 
@@ -336,7 +338,7 @@ ZEROING_HOLD_KEEP_COMMANDS = FOLLOW_HOLD_KEEP_COMMANDS | frozenset({
 #: follow 保持交棒同一条路。
 ZEROING_HOLD_HANDOFF_COMMANDS = frozenset({
     "home", "movej", "movej_sync", "movel", "move_path", "stop_jog",
-    "zero_g_start", "trajectory_replay",
+    "zero_g_start", "trajectory_replay", "joint_jog_start",
 })
 
 #: 标零软限位恢复未确认时仍被拒绝的命令（普通运动接管与录制）。
@@ -354,6 +356,25 @@ ZEROING_LIMITS_FAULT_BLOCKED_COMMANDS = MOTION_COMMANDS | frozenset({
 #: ⚠ 别顺手把 `get_joint_params`/`get_ff_*` 加进来: 那些是低频配置读取, 串在命令
 #:   通道上没有危害; 而每多一条并发写者, 就要多论证一次它与固件应答 FIFO 的关系。
 READ_COMMANDS = frozenset({"get_tcp"})
+
+#: 只读参数快照 —— 走 `_readback_executor`, 不排在在途运动后面。与 10Hz `get_tcp`
+#: 分通道, 一次约 90 次串行往返的快照不冻结位姿轮询。
+READBACK_COMMANDS = frozenset({"tuning_snapshot"})
+
+#: 读写参数/模型的命令 —— 它们共享同一批 SDK 应答队列 (0x24/0x2B/0x2C/0x0E/0x34
+#: 等); `READBACK_COMMANDS` 走独立通道后, 靠 `_param_gate` 与 `_executor` 互斥,
+#: 否则同名命令写前清队会吃掉对方的应答。
+PARAM_MODEL_COMMANDS = frozenset({
+    "get_joint_params", "set_joint_param", "set_joint_limits",
+    "get_joint_motion", "set_joint_motion", "save_params",
+    "reset_factory_params", "tuning_snapshot", "get_ff_mask", "set_ff_mask",
+    "set_ff_vec", "set_ff_scalar", "ff_preset", "tuning_preset_preview",
+    "tuning_apply_snapshot", "tuning_export", "tuning_hyy_preview",
+    "tuning_hyy_apply", "model_probe", "model_get", "model_set_body",
+    "model_set_jm", "model_commit", "model_revert", "model_status",
+    "set_payload", "set_gravity_scale", "set_inertia_scale",
+    "set_gravity_vector", "get_ff_vec", "get_ff_scalar", "get_gravity",
+})
 
 
 def is_gripper_command(method: str) -> bool:
@@ -373,7 +394,7 @@ def is_gripper_command(method: str) -> bool:
 #: 执行器上时, 停止请求必须立刻执行 (置取消事件并等收尾), 不能排在后面。它们
 #: **不碰 SDK**, 所以放在这条通道上不会与在途运动抢串口。
 TAKEOVER_COMMANDS = frozenset({"stop_jog", "trajectory_stop",
-                               "trajectory_record_stop"})
+                               "trajectory_record_stop", "joint_jog_stop"})
 
 #: 降能量方向的安全命令 —— 不仅豁免运动互斥, 还**不排在**普通命令的执行器后面。
 #:
@@ -454,6 +475,9 @@ COMMANDS: Dict[str, str] = {
     "trajectory_record": "录制示教轨迹: 零重力下以 100Hz 采样 SDK 关节状态帧, "
                          "停止后返回 {samples: [{t, q, dq}], count, durationMs}",
     "trajectory_record_stop": "停止轨迹录制: 置取消并等待录制收尾 (不碰 SDK)",
+    "joint_jog_start": "关节连续点动: daemon 侧 100Hz joint_follow 流 "
+                       "(joint 0 基, sign ±1, speed 0..0.1)",
+    "joint_jog_stop": "停止关节连续点动: 置取消并等待收流 (不碰 SDK)",
     "stop_jog": "受控停止点动: movej 到最近一帧状态的关节角 (作废在途笛卡尔规划)",
     "set_speed": "全局调速 0-100 (arm.set_speed)",
     "get_tcp": "当前末端位姿 (arm.get_tcp)",
@@ -918,6 +942,17 @@ class _ActiveRecord:
         self.elapsed_ms = 0
 
 
+class _ActiveJog:
+    """一次在途 `joint_jog_start` 的控制块。`abort` 表示降能量/断链，不收尾保活。"""
+
+    __slots__ = ("cancel", "abort", "done")
+
+    def __init__(self) -> None:
+        self.cancel = threading.Event()
+        self.abort = threading.Event()
+        self.done = threading.Event()
+
+
 def _fault_reason_title(reason: int) -> str:
     """故障原因码的标题 —— 只用于日志正文; 拿不到 SDK 文案就退回原始码。"""
     try:
@@ -1022,6 +1057,8 @@ class Session:
         self._active_replay: Optional[_ActiveReplay] = None
         #: 在途的轨迹录制控制块 (见 `trajectory_record` / `trajectory_record_stop`)。
         self._active_record: Optional[_ActiveRecord] = None
+        #: 在途的关节点动控制块 (见 `joint_jog_start` / `joint_jog_stop`)。
+        self._active_jog: Optional[_ActiveJog] = None
         #: 回放结束后的 joint-follow 保活线程 (见 `_start_follow_hold`): 同一模式
         #: 继续零速度 `joint_follow`, 直到下一条命令接管 (不切 MOVE_J 避免持位偏差)。
         self._follow_hold: Optional[trajectory_replay.FollowHold] = None
@@ -1115,6 +1152,11 @@ class Session:
         #:   这个通道必须继续把同类读请求串起来。
         self._read_executor = ThreadPoolExecutor(max_workers=1,
                                                  thread_name_prefix="litearm-read")
+        #: 只读参数快照专用单线程 —— 与运动并行, 且不挤占 10Hz `get_tcp` 通道。
+        self._readback_executor = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="litearm-readback")
+        #: 参数/模型读写的互斥闸 (见 PARAM_MODEL_COMMANDS)。
+        self._param_gate = threading.Lock()
         #: 0x51 故障详情按需查询专用单线程 —— 只在 joint_fault 位图变化时查一次;
         #: 不占 `_executor` (长命令), 也不排在 10Hz `get_tcp` 只读通道后面。
         self._fault_executor = ThreadPoolExecutor(max_workers=1,
@@ -1186,6 +1228,19 @@ class Session:
     @property
     def fake(self) -> bool:
         return self._fake
+
+    @property
+    def fixed_port(self) -> Optional[str]:
+        """`--port` fixed at construction; None means auto selection."""
+        return self._port
+
+    def enumerated_ports(self) -> List[str]:
+        """Serial ports `list_ports` reports; empty when enumeration fails."""
+        try:
+            return list(self._port_lister())
+        except Exception:  # noqa: BLE001 - fallback for auto selection only
+            log.warning("枚举串口失败", exc_info=True)
+            return []
 
     @property
     def connected(self) -> bool:
@@ -1803,6 +1858,9 @@ class Session:
                 self._active_replay.cancel.set()
             if self._active_record is not None:
                 self._active_record.cancel.set()
+            if self._active_jog is not None:
+                self._active_jog.abort.set()
+                self._active_jog.cancel.set()
             if self._arm is None:
                 was_busy = self._status == "connecting" or self._recovering
                 self._status = "disconnected"
@@ -1977,6 +2035,9 @@ class Session:
                 self._active_replay.cancel.set()
             if self._active_record is not None:
                 self._active_record.cancel.set()
+            if self._active_jog is not None:
+                self._active_jog.abort.set()
+                self._active_jog.cancel.set()
             self._clear_motion_unknown_locked()
             # ⚠ 死链路与「会话里没有 arm」**同一个临界区**发布: 一旦 `_arm` 变成 None,
             #    `connect()` 就可能进来 dial; 若这时 `_retired_arm` 还没登记上, 那次
@@ -2132,6 +2193,9 @@ class Session:
                 self._active_replay.cancel.set()
             if self._active_record is not None:
                 self._active_record.cancel.set()
+            if self._active_jog is not None:
+                self._active_jog.abort.set()
+                self._active_jog.cancel.set()
             self._zeroing.request_stop()
         self._zeroing.wait_stopped()
         self._zeroing.reset()
@@ -2142,6 +2206,7 @@ class Session:
         # SDK 读线程/应答队列不该与 `Arm.close()` 抢同一个会话。
         self._executor.shutdown(wait=True)
         self._read_executor.shutdown(wait=True)
+        self._readback_executor.shutdown(wait=True)
         self._fault_executor.shutdown(wait=True)
         self._takeover_executor.shutdown(wait=True)
         self._supersede_executor.shutdown(wait=True)
@@ -2601,6 +2666,8 @@ class Session:
         replay_control: Optional[_ActiveReplay] = None
         #: 本条 `trajectory_record` 的控制块 (同上)。
         record_control: Optional[_ActiveRecord] = None
+        #: 本条 `joint_jog_start` 的控制块 (准入时登记, finally 里清掉并置 done)。
+        jog_control: Optional[_ActiveJog] = None
         with self._lock:
             if m not in COMMANDS:
                 raise UnknownCommandError(m, sorted(COMMANDS))
@@ -2638,6 +2705,9 @@ class Session:
             if self._active_record is not None and (
                     m in MOTION_COMMANDS or m in ("stop_jog", "trajectory_record")):
                 raise MotionBusyError(m)
+            if self._active_jog is not None and (
+                    m in MOTION_COMMANDS or m in ("stop_jog", "trajectory_record")):
+                raise MotionBusyError(m)
             if m == "trajectory_record":
                 if self._motion_in_flight_locked() or self._active_replay is not None:
                     raise MotionBusyError(m)
@@ -2651,7 +2721,12 @@ class Session:
                     or self._active_replay is not None
                     or self._active_record is not None):
                 raise MotionBusyError(m)
-            if m in MOTION_COMMANDS and self._motion_in_flight_locked() and not supersede:
+            # 点动起步要接管在途的 1% 单击 movej: 允许在运动在途时进入, 流式前
+            # 等 SDK 运动锁释放; 结局未知 (超时) 时仍拒绝。
+            allow_start_during_motion = (m == "joint_jog_start"
+                                         and not self._motion_unknown)
+            if (m in MOTION_COMMANDS and self._motion_in_flight_locked()
+                    and not supersede and not allow_start_during_motion):
                 raise MotionBusyError(m)
             if m in MOTION_COMMANDS:
                 # 运动命令一起步就占坑: 提交是同步的, 所以"在途"从这一刻起成立,
@@ -2663,6 +2738,9 @@ class Session:
                     replay_control = _ActiveReplay(
                         len(raw_samples) if as_list else 0)
                     self._active_replay = replay_control
+                if m == "joint_jog_start":
+                    jog_control = _ActiveJog()
+                    self._active_jog = jog_control
                 if supersede:
                     # supersede 命令绕过运动互斥, 多条可以同时过审; 新旧由这里
                     # 的准入顺序定序, 不能靠随后锁外 `submit()` 的到达顺序。
@@ -2712,12 +2790,17 @@ class Session:
                 executor = self._record_executor
             elif m in READ_COMMANDS:
                 executor = self._read_executor
+            elif m in READBACK_COMMANDS:
+                executor = self._readback_executor
             else:
                 executor = self._executor
             try:
                 if supersede:
                     result = executor.submit(self._run_command, arm, m, params,
                                              on_event, seq=supersede_seq).result()
+                elif m in PARAM_MODEL_COMMANDS:
+                    result = executor.submit(self._run_command_gated, arm, m,
+                                             params, on_event).result()
                 else:
                     result = executor.submit(self._run_command, arm, m, params,
                                              on_event).result()
@@ -2742,6 +2825,7 @@ class Session:
         finally:
             if m in MOTION_COMMANDS:
                 replay_done: Optional[_ActiveReplay] = None
+                jog_done: Optional[_ActiveJog] = None
                 with self._lock:
                     self._motion_count = max(0, self._motion_count - 1)
                     # 回放结束 (成功/取消/校验或前置条件失败/异常) 都必须清掉在途记录
@@ -2750,6 +2834,10 @@ class Session:
                         if self._active_replay is replay_control:
                             self._active_replay = None
                         replay_done = replay_control
+                    if m == "joint_jog_start" and jog_control is not None:
+                        if self._active_jog is jog_control:
+                            self._active_jog = None
+                        jog_done = jog_control
                     # ⚠ 只有这条命令所面对的仍是同一个已连接会话才记账:
                     # `disconnect()` 可能在命令阻塞期间清掉 `_arm` 与 unknown,
                     # 这里若无条件重标 unknown, `/api/health` 的 motionInFlight
@@ -2769,6 +2857,8 @@ class Session:
                             self._clear_motion_unknown_locked()
                 if replay_done is not None:
                     replay_done.done.set()
+                if jog_done is not None:
+                    jog_done.done.set()
             if m == "trajectory_record" and record_control is not None:
                 with self._lock:
                     if self._active_record is record_control:
@@ -2997,6 +3087,102 @@ class Session:
             sleep=self._record_sleep,
         )
 
+    def _cancel_active_jog(self, *, abort: bool = False) -> None:
+        with self._lock:
+            jog = self._active_jog
+        if jog is None:
+            return
+        if abort:
+            jog.abort.set()
+        jog.cancel.set()
+
+    def _stop_joint_jog(self) -> dict:
+        """`joint_jog_stop`: 置取消并等流式收尾 (不碰 SDK, 走接管通道)。"""
+        with self._lock:
+            jog = self._active_jog
+        if jog is None:
+            return {"stopped": False}
+        jog.cancel.set()
+        wait_s = joint_jog.JOG_STOP_WAIT_S
+        if jog.done.wait(wait_s) or jog.done.is_set():
+            return {"stopped": True}
+        raise JointJogError(
+            f"停止关节点动超时 ({wait_s:g}s 内未结束) —— 请使用急停或失能")
+
+    def _run_joint_jog(self, arm: Arm, p: dict) -> dict:
+        """`joint_jog_start`: 100Hz joint_follow 流, 松开/到限位后转入 FollowHold。"""
+        with self._lock:
+            jog = self._active_jog
+            state = self._state
+            zero_g = self._zero_g_active_locked()
+        arm_n = int(getattr(arm, "n", 0) or 0)
+        if arm_n <= 0:
+            q_state = trajectory_replay.state_q(state)
+            if q_state is not None:
+                arm_n = len(q_state)
+        joint, sign, speed = joint_jog.validate_params(p, n_joints=arm_n)
+        joint_jog.check_preconditions(state, zero_g_active=zero_g)
+
+        def cancelled() -> bool:
+            return jog is not None and (jog.cancel.is_set() or jog.abort.is_set())
+
+        def none_result() -> dict:
+            return {"frames": 0, "elapsedMs": 0, "limited": False}
+
+        try:
+            lock = joint_jog.acquire_motion_lock(arm, cancelled)
+        except joint_jog.Cancelled:
+            return none_result()
+        try:
+            with self._lock:
+                state = self._state
+                zero_g = self._zero_g_active_locked()
+                unknown = self._motion_unknown
+            if unknown:
+                raise MotionBusyError("joint_jog_start")
+            joint_jog.check_preconditions(state, zero_g_active=zero_g)
+            q0 = trajectory_replay.state_q(state)
+            if q0 is None or len(q0) != arm_n:
+                raise JointJogError("读不到当前关节角，无法开始点动")
+            limits = joint_jog.read_joint_limits(arm, joint)
+        finally:
+            if lock is not None:
+                lock.release()
+        q_min, q_max = limits if limits is not None else (None, None)
+        if joint_jog.at_limit(q0, joint, sign, q_min, q_max):
+            return {"frames": 0, "elapsedMs": 0, "limited": True}
+        if cancelled():
+            return none_result()
+
+        self._zeroing.release_hold(disable=False)
+        self._stop_follow_hold()
+
+        def get_state() -> Any:
+            with self._lock:
+                return self._state
+
+        clock = self._trajectory_clock or time.monotonic
+        try:
+            stats = joint_jog.stream_joint_jog(
+                arm, q0, joint=joint, sign=sign, speed=speed,
+                q_min=q_min, q_max=q_max,
+                stop_event=jog.cancel if jog is not None else None,
+                get_state=get_state, clock=clock,
+                sleep=self._trajectory_sleep,
+            )
+        except joint_jog.Cancelled:
+            return none_result()
+        except Exception as exc:  # noqa: BLE001 - 统一转成可读的点动错误
+            raise joint_jog.wrap_stream_error(exc)
+        aborted = jog is not None and jog.abort.is_set()
+        if not aborted and joint_jog.state_allows_hold(get_state()):
+            try:
+                self._start_follow_hold(arm, stats["q"])
+            except Exception:  # noqa: BLE001 - 保活失败不掩盖已完成的停止
+                log.warning("点动结束后启动 follow 保活失败", exc_info=True)
+        return {"frames": stats["frames"], "elapsedMs": stats["elapsedMs"],
+                "limited": stats["limited"]}
+
     def _stop_trajectory_record(self) -> dict:
         """`trajectory_record_stop`: 置取消并等录制收尾 (不碰 SDK, 走接管通道)。"""
         with self._lock:
@@ -3031,6 +3217,7 @@ class Session:
         # 标零会持续发 MIT 帧: 先置取消，让标零线程在下一拍收手；降能量命令
         # 仍然立即下发，不等待标零线程退出（急停永远可达）。
         self._zeroing.request_stop()
+        self._cancel_active_jog(abort=True)
         ok = False
         try:
             if m == "disable":
@@ -3418,6 +3605,11 @@ class Session:
         result["modelNow"] = tuning_model.read_model_safe(arm)
         return result
 
+    def _run_command_gated(self, arm: Arm, m: str, p: dict,
+                           on_event: Optional[Callable[[dict], None]]) -> Any:
+        with self._param_gate:
+            return self._run_command(arm, m, p, on_event)
+
     def _run_command(self, arm: Arm, m: str, p: dict,
                      on_event: Optional[Callable[[dict], None]]) -> Any:
         """在命令执行器线程上跑一条 SDK 调用 (串行域内)。"""
@@ -3425,9 +3617,10 @@ class Session:
             # ⚠ 派发**之前**也落一次让路窗口 (见 `FLASH_STALL_GRACE_S`): 擦写可能在命令
             # 还在途中就开始了, 而这一条命令本身可能一直不返回。
             self._note_flash_stall()
-        if m not in FOLLOW_HOLD_KEEP_COMMANDS:
+        if m not in FOLLOW_HOLD_KEEP_COMMANDS and m != "joint_jog_start":
             # 回放后的 joint-follow 保活在跑: 先停掉再下发, 否则两个写者会同时驱动
             # 伺服环 (运动/零重力/失能等命令本身就会结束 joint_follow 会话)。
+            # 点动由自己在校验通过、真正开始流式前才接手伺服环。
             self._stop_follow_hold()
         if (self._zeroing.busy() and m not in ZEROING_COMMANDS
                 and m not in ENERGY_DOWN_COMMANDS):
@@ -3456,6 +3649,10 @@ class Session:
             if m == "trajectory_replay":
                 # 流式回放: 100Hz joint_follow (无逐点到位门限), 自带接近/保持。
                 return self._run_trajectory_replay(arm, p, on_event)
+            if m == "joint_jog_start":
+                return self._run_joint_jog(arm, p)
+            if m == "joint_jog_stop":
+                return self._stop_joint_jog()
             if m == "trajectory_stop":
                 # 不碰 SDK: 只置取消事件并等回放线程收尾。
                 return self._stop_trajectory()

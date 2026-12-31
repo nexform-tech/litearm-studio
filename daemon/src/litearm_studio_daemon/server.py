@@ -44,15 +44,18 @@ from starlette.exceptions import HTTPException
 from starlette.responses import Response
 from starlette.types import Scope
 
-from . import (__version__, display_settings_store, logread, netports, obs,
-               ownership, ports, ready_pose_store, trajectory_store, ui_language,
-               updates, waypoint_store, window)
-from .errors import (UnknownCommandError, UpdateInProgressError,
-                     UpdateRequiredError, VrBridgeUnreachableError,
-                     error_to_dict)
+from . import (__version__, device_locks, display_settings_store, logread,
+               netports, obs, ownership, ports, ready_pose_store,
+               trajectory_export, trajectory_store, ui_language, updates,
+               waypoint_store, window)
+from .errors import (OwnershipConflict, UnknownCommandError,
+                     UpdateInProgressError, UpdateRequiredError,
+                     VrBridgeUnreachableError, error_to_dict)
 from .statemap import jsonable
-from .session import (ENERGY_DOWN_COMMANDS, READ_COMMANDS, TAKEOVER_COMMANDS,
-                      Session, is_gripper_command, joint_move_timeout_s)
+from .session import (ENERGY_DOWN_COMMANDS, READ_COMMANDS,
+                      READBACK_COMMANDS, SESSION_FREE_COMMANDS,
+                      TAKEOVER_COMMANDS, Session, is_gripper_command,
+                      joint_move_timeout_s)
 from .teleop.session import TeleopError, TeleopSession
 from .trajectory_replay import (TRAJECTORY_MAX_SPEED, TRAJECTORY_MIN_SPEED,
                                 TRAJECTORY_RECORD_TIMEOUT_S,
@@ -75,6 +78,10 @@ DEV_ORIGINS = frozenset({"http://localhost:5173", "http://127.0.0.1:5173"})
 #: ⚠ `move_path` 不套这个值: daemon 为它把 SDK 等待预算抬到 120s 以上, 见
 #: `MOVE_PATH_COMMAND_TIMEOUT_S` 与 `command_timeout_s`。
 COMMAND_TIMEOUT_S = 60.0
+
+#: `joint_jog_start` 是按住才返回的长 RPC: 最慢 1% 速度跨最高轴量程 (~5.6 rad)
+#: 约 320s, 留出余量取 600s; 到达软限位会自动结束, 所以等待有上界。
+JOINT_JOG_COMMAND_TIMEOUT_S = 600.0
 
 #: `move_path` 的等待上限 (秒) —— 与 daemon 的 `MOVE_PATH_TIMEOUT_MIN_S` (120s)
 #: 配套: 32 个路点 + 每帧 BEGIN/ADD 的 ACK 窗口 + 停稳等待都可能超过 60s。
@@ -115,6 +122,8 @@ def command_timeout_s(method: str, params: Optional[dict] = None,
         return MOVE_PATH_COMMAND_TIMEOUT_S
     if method == "trajectory_record":
         return TRAJECTORY_RECORD_TIMEOUT_S
+    if method == "joint_jog_start":
+        return JOINT_JOG_COMMAND_TIMEOUT_S
     if method in ("movej", "movej_sync") and isinstance(params, dict):
         q = params.get("q")
         if isinstance(q, (list, tuple)) and q:
@@ -274,9 +283,11 @@ def _is_parallel_frame(raw: str) -> bool:
       "松手后继续走完 16×步长"。它在固件侧是受控接管, 不改变机器状态以外的语义。
     * `trajectory_stop` —— 轨迹回放可能在 `_executor` 上流式跑几分钟, 停止请求
       必须绕开有序队列走接管通道 (它本身不碰 SDK)。
+    * `READBACK_COMMANDS` 与 `SESSION_FREE_COMMANDS` —— 只读参数快照和纯静态/
+      会话无关命令同样不占臂的有序通道, 不该被在途运动挡住。
 
-    真正的 SDK 串行/同名命令配对由 `Session` 的只读通道、`_tcp_gate` 与
-    `_takeover_executor` 负责。
+    真正的 SDK 串行/同名命令配对由 `Session` 的只读通道、读回通道、`_tcp_gate`、
+    `_param_gate` 与 `_takeover_executor` 负责。
 
     ⚠ 仍然只认 `t == "cmd"`; 坏 JSON / 别的帧交给 `_on_upstream` 回 BadMessage。
     """
@@ -287,7 +298,9 @@ def _is_parallel_frame(raw: str) -> bool:
     if not isinstance(msg, dict) or msg.get("t") != "cmd":
         return False
     method = msg.get("m")
-    return method in READ_COMMANDS or method in TAKEOVER_COMMANDS
+    return (method in READ_COMMANDS or method in READBACK_COMMANDS
+            or method in TAKEOVER_COMMANDS
+            or method in SESSION_FREE_COMMANDS)
 
 
 def _is_supersede_frame(raw: str) -> bool:
@@ -394,9 +407,8 @@ def _is_gripper_frame(raw: str) -> bool:
     return isinstance(method, str) and is_gripper_command(method)
 
 
-#: `pick_free_http_port` 从 `start` 起最多试几个端口。⚠ 复用探测
-#: (`instance.find_running`) **必须扫同一个范围**: 上一个实例可能因为起点被别的程序
-#: 占着而挪到了下一个端口, 只问 `start` 会漏掉它 (issue #75)。
+#: `pick_free_http_port` 从 `start` 起最多试几个端口。多实例并存时后启动的实例
+#: 会在这里往后找一个空闲端口。
 HTTP_PORT_TRIES = netports.HTTP_PORT_TRIES
 
 
@@ -496,7 +508,11 @@ class Daemon:
             netports.ROLE_HTTP,
             netports.DEFAULT_HTTP_PORT if http_port is None else int(http_port))
         #: 设备所有权注册表 (issue #334) —— 设备身份、独占租约与有序交棒。
-        self.ownership = ownership.DeviceRegistry()
+        #: 真机设备另占跨进程文件锁, 两个 Studio 实例不能同时持有同一台设备。
+        fake = (bool(getattr(session, "fake", False))
+                or bool(getattr(gripper, "fake", False)))
+        self.ownership = ownership.DeviceRegistry(
+            guard=None if fake else device_locks.DeviceLocks())
         self.manual_owner = ownership.ManualOwner(session, gripper)
         self.upgrade_owner = ownership.UpgradeOwner(session)
         #: 手动连接申请租约时认定的设备 —— 连上后与实际链路身份对账 (自动发现可能
@@ -1030,33 +1046,43 @@ class Daemon:
         return ownership.resolve_arm_device(
             target, fake=bool(getattr(self.session, "fake", False)))
 
-    def _claim_and_connect_arm(self, raw_port: Optional[str], *, takeover: bool,
-                               trace_id: Optional[str]) -> bool:
-        """申请手动控制对这台机械臂的租约, 再发起连接。
-
-        租约先于打开串口 (冲突时直接拒绝, 不碰设备); 连接请求本身被同步拒绝
-        (例如已连着时换口) 时, 把这次新申请的租约退回去 —— 原有的不动。
-        异步握手/打开失败由 `_on_session_event` 的 `conn status=error` 收尾。
-        """
-        device = self._arm_device_for(raw_port)
+    def _acquire_manual_arm_lease(
+            self, device: ownership.Device, *,
+            takeover: bool) -> tuple[ownership.Lease, bool]:
+        created_vr: Optional[ownership.Lease] = None
         if (self._vr_reserved and self.vr is not None
                 and not bool(getattr(self.session, "fake", False))
                 and self.ownership.owner_of(device.id) is None):
             # 桥可用时串口归桥: 先以 VR 名义登记, 手动连接必须显式接管。
             try:
-                self._vr_lease = self.ownership.claim(
+                created_vr = self.ownership.claim(
                     ownership.VR, ownership.EXCLUSIVE, [device])
+                self._vr_lease = created_vr
             except Exception:  # noqa: BLE001 - 冲突照常交给下面的 claim
                 log.debug("登记 VR 机械臂租约失败", exc_info=True)
         already = self.ownership.owner_of(device.id) == ownership.MANUAL
-        lease = self.ownership.claim(
-            ownership.MANUAL, ownership.EXCLUSIVE, [device], takeover=takeover)
+        try:
+            lease = self.ownership.claim(
+                ownership.MANUAL, ownership.EXCLUSIVE, [device], takeover=takeover)
+        except OwnershipConflict as exc:
+            if (created_vr is not None
+                    and exc.holder.get("owner") == ownership.EXTERNAL):
+                self.ownership.release(created_vr)
+                if self._vr_lease is created_vr:
+                    self._vr_lease = None
+            raise
+        return lease, already
+
+    def _start_manual_arm_connect(
+            self, device: ownership.Device, lease: ownership.Lease,
+            already: bool, port: Optional[str],
+            trace_id: Optional[str]) -> bool:
         previous = (self._manual_arm_device, self._manual_arm_lease,
                     self._arm_connect_pending)
         self._manual_arm_device = device
         self._manual_arm_lease = lease
         try:
-            started = self.session.connect(raw_port, trace=trace_id)
+            started = self.session.connect(port, trace=trace_id)
         except Exception:
             (self._manual_arm_device, self._manual_arm_lease,
              self._arm_connect_pending) = previous
@@ -1065,6 +1091,78 @@ class Daemon:
             raise
         self._arm_connect_pending = not bool(self.session.connected)
         return started
+
+    def _claim_and_connect_arm(self, raw_port: Optional[str], *, takeover: bool,
+                               trace_id: Optional[str]) -> bool:
+        """申请手动控制对这台机械臂的租约, 再发起连接。
+
+        租约先于打开串口 (冲突时直接拒绝, 不碰设备); 连接请求本身被同步拒绝
+        (例如已连着时换口) 时, 把这次新申请的租约退回去 —— 原有的不动。
+        异步握手/打开失败由 `_on_session_event` 的 `conn status=error` 收尾。
+        自动连接时若首选臂被另一个 Studio 实例占用, 改选另一台空闲的臂。
+        """
+        port = (raw_port or "").strip() or None
+        if (port is not None
+                or bool(getattr(self.session, "fake", False))
+                or getattr(self.session, "fixed_port", None)):
+            device = self._arm_device_for(port)
+            lease, already = self._acquire_manual_arm_lease(
+                device, takeover=takeover)
+            return self._start_manual_arm_connect(
+                device, lease, already, port, trace_id)
+
+        target = self.session.connect_target(None)
+        primary = (ownership.resolve_arm_device(target, fake=False)
+                   if target is not None else None)
+        lister = getattr(self.session, "enumerated_ports", None)
+        listed = [str(p or "").strip() for p in
+                  (lister() if callable(lister) else [])]
+        listed = [p for p in listed if p]
+        listed_paths = {p if not p.startswith("/") else os.path.realpath(p)
+                        for p in listed}
+        target_path = (target if target is None or not target.startswith("/")
+                       else os.path.realpath(target))
+        first_conflict: Optional[OwnershipConflict] = None
+        # A port-name-only id that is no longer listed is a stale last port:
+        # locking it would not guard the arm `connect(None)` falls back to.
+        stale = (primary is not None
+                 and primary.id.startswith(ownership.ARM_PORT_ID_PREFIX)
+                 and target_path not in listed_paths)
+        if primary is not None and not stale:
+            try:
+                lease, already = self._acquire_manual_arm_lease(
+                    primary, takeover=takeover)
+            except OwnershipConflict as exc:
+                if exc.holder.get("owner") != ownership.EXTERNAL:
+                    raise
+                first_conflict = exc
+            else:
+                return self._start_manual_arm_connect(
+                    primary, lease, already, None, trace_id)
+
+        for candidate in listed:
+            other = ownership.resolve_arm_device(candidate, fake=False)
+            if primary is not None and other.id == primary.id:
+                continue
+            if other.id.startswith(ownership.ARM_PORT_ID_PREFIX):
+                continue  # no USB serial: not a stably lockable arm
+            try:
+                lease, already = self._acquire_manual_arm_lease(
+                    other, takeover=takeover)
+            except OwnershipConflict as exc:
+                if exc.holder.get("owner") != ownership.EXTERNAL:
+                    raise
+                first_conflict = first_conflict or exc
+                continue
+            return self._start_manual_arm_connect(
+                other, lease, already, candidate, trace_id)
+        if first_conflict is not None:
+            raise first_conflict
+        placeholder = self._arm_device_for(None)
+        lease, already = self._acquire_manual_arm_lease(
+            placeholder, takeover=takeover)
+        return self._start_manual_arm_connect(
+            placeholder, lease, already, None, trace_id)
 
     def _disconnect_manual_arm(self) -> bool:
         """断开会话 → 等串口真正关闭 → 释放租约 (顺序不能反)。"""
@@ -2537,18 +2635,15 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
                         media_type="application/javascript; charset=utf-8",
                         headers={"cache-control": "no-store"})
 
-    # ── 单实例: 第二次启动把已经在跑的窗口抬到前面 ──────────────────────────
+    # ── 把本进程的窗口抬到前面 ──────────────────────────────────────────────
     #
-    # 见 `instance` 与 `__main__._reuse_the_running_instance`。关掉窗口就是退出, 所以
-    # 正常路径上不会有第二个进程; 但"图标被点了两次"和"上一个版本的进程还活着"都会走到
-    # 这里。抬不起来 (无界面运行) 就如实说 `focused: false`, 由调用者去告诉操作员。
+    # 抬不起来 (无界面运行) 就如实说 `focused: false`。
     #
-    # ⚠ 这是**唯一**一条有副作用却没有同源判据的路由 —— 补上, 与 `/ws`、`/api/export`、
-    # `/api/pick-file` 同一套。别的网页 `fetch(..., {mode:"no-cors"})` 就能反复把窗口抬到
-    # 操作员脸上: 这是不发预检的简单请求, 响应虽然不透明, 副作用已经落地。抬窗口本身还是
-    # 针对一张握着机械臂控制的窗口的 UI-redress 原语。
-    # ⚠ 判据只在**带 Origin 时**生效: 第二个进程 (`instance.FOCUS_PATH`) 用 urllib 发,
-    # 不带这个头, 那是本机自己的调用。
+    # ⚠ 与 `/ws`、`/api/export`、`/api/pick-file` 同一套同源判据。别的网页
+    # `fetch(..., {mode:"no-cors"})` 就能反复把窗口抬到操作员脸上: 这是不发预检的简单
+    # 请求, 响应虽然不透明, 副作用已经落地。抬窗口本身还是针对一张握着机械臂控制的
+    # 窗口的 UI-redress 原语。
+    # ⚠ 判据只在**带 Origin 时**生效: 本机工具 (如 urllib) 不带这个头。
     @app.api_route("/api/focus", methods=["POST"])
     async def _focus_window(request: Request) -> JSONResponse:
         origin = request.headers.get("origin")
@@ -2675,51 +2770,235 @@ def create_app(session: Session, *, gripper: Optional[Any] = None,
     # 了。落盘位置由 `trajectory_store.default_store_path()` 决定, 与 HTTP 端口无关,
     # 换端口或重启 daemon 都还在; 页面那份 `localStorage` 降级成离线兜底。
     #
-    # 同源判据与 `/ws`、`/api/export` 同一套: 别的网页不该读写本机的轨迹库。两条
+    # 列表只回元数据, 采样点按条读取/保存: 条数上限固定为 MAX_TRAJECTORIES
+    # (daemon 侧强制执行), 库再大也不用整库传输或整库重写。
+    #
+    # 同源判据与 `/ws`、`/api/export` 同一套: 别的网页不该读写本机的轨迹库。这些
     # 路由与机械臂是否连接、有没有窗口都无关, 无界面 (`--no-open`) 下照常工作。
+
+    _MAX_RENAME_BODY_BYTES = 4096
+    _MAX_EXPORT_REQUEST_BYTES = 128 * 1024
+
+    async def _read_limited_json(request: Request, limit: int):
+        # 先看声明再读体: 一份声称巨大的请求不该先把我们自己的内存吃掉再拒绝。
+        declared = request.headers.get("content-length", "")
+        if declared.isdigit() and int(declared) > limit:
+            return None, JSONResponse({"ok": False, "error": "too-large"},
+                                      status_code=413)
+        data = await request.body()
+        if len(data) > limit:
+            return None, JSONResponse({"ok": False, "error": "too-large"},
+                                      status_code=413)
+        try:
+            return json.loads(data), None
+        except (ValueError, UnicodeDecodeError):
+            return None, JSONResponse({"ok": False, "error": "bad-json"},
+                                      status_code=400)
+
     @app.api_route("/api/trajectories", methods=["GET"])
     async def _trajectories_list(request: Request) -> JSONResponse:
         if not _origin_ok(request):
             return JSONResponse({"ok": False, "error": "cross-origin"}, status_code=403)
-        items = await asyncio.to_thread(store.load)
-        # 不要缓存: 页面刚 PUT 完再 GET 不能读到旧库。
-        return JSONResponse({"ok": True, "trajectories": items},
+        items = await asyncio.to_thread(store.list_trajectories)
+        # 不要缓存: 页面刚写/改名/删除完再 GET 不能读到旧数据。
+        return JSONResponse({"ok": True, "trajectories": items,
+                             "maxTrajectories": trajectory_store.MAX_TRAJECTORIES},
                             headers={"cache-control": "no-store"})
 
-    @app.api_route("/api/trajectories", methods=["PUT"])
-    async def _trajectories_save(request: Request) -> JSONResponse:
+    @app.api_route("/api/trajectories/import", methods=["POST"])
+    async def _trajectories_import(request: Request) -> JSONResponse:
         if not _origin_ok(request):
             return JSONResponse({"ok": False, "error": "cross-origin"}, status_code=403)
-        limit = trajectory_store.MAX_LIBRARY_BYTES
-        # 先看声明再读体: 一份声称巨大的请求不该先把我们自己的内存吃掉再拒绝。
-        declared = request.headers.get("content-length", "")
-        if declared.isdigit() and int(declared) > limit:
-            return JSONResponse({"ok": False, "error": "too-large"}, status_code=413)
-        data = await request.body()
-        if len(data) > limit:
-            return JSONResponse({"ok": False, "error": "too-large"}, status_code=413)
-        try:
-            payload = json.loads(data)
-        except (ValueError, UnicodeDecodeError):
-            return JSONResponse({"ok": False, "error": "bad-json"}, status_code=400)
+        payload, error = await _read_limited_json(
+            request, trajectory_store.MAX_IMPORT_BYTES)
+        if error is not None:
+            return error
         if not isinstance(payload, dict):
             return JSONResponse({"ok": False, "error": "bad-request",
                                  "detail": "请求体必须是对象"}, status_code=400)
-        if not isinstance(payload.get("trajectories"), list):
+        source_path = payload.get("path")
+        content = payload.get("content")
+        if isinstance(source_path, str) and source_path.strip():
+            def _read_file() -> str:
+                file_path = Path(source_path).expanduser()
+                if file_path.stat().st_size > trajectory_store.MAX_IMPORT_BYTES:
+                    raise ValueError("导入文件超过大小上限")
+                return file_path.read_text(encoding="utf-8")
+            try:
+                text = await asyncio.to_thread(_read_file)
+            except (OSError, UnicodeDecodeError, ValueError) as exc:
+                return JSONResponse({"ok": False, "error": "bad-import",
+                                     "detail": f"读取导入文件失败: {exc}"},
+                                    status_code=400)
+        elif isinstance(content, str):
+            if len(content.encode("utf-8")) > trajectory_store.MAX_IMPORT_BYTES:
+                return JSONResponse({"ok": False, "error": "too-large"},
+                                    status_code=413)
+            text = content
+        else:
             return JSONResponse({"ok": False, "error": "bad-request",
-                                 "detail": "trajectories 必须是数组"}, status_code=400)
+                                 "detail": "请求体需要 path 或 content"},
+                                status_code=400)
         try:
-            items = trajectory_store.validate_library(payload["trajectories"])
+            parsed = json.loads(text)
+        except ValueError:
+            return JSONResponse({"ok": False, "error": "bad-request",
+                                 "detail": "导入文件不是合法 JSON"},
+                                status_code=400)
+        try:
+            raw_items = trajectory_store.parse_import_payload(parsed)
         except ValueError as exc:
             return JSONResponse({"ok": False, "error": "bad-request",
                                  "detail": str(exc)}, status_code=400)
         try:
-            await asyncio.to_thread(store.save, items)
+            imported = await asyncio.to_thread(
+                store.import_trajectories, raw_items)
+        except trajectory_store.LibraryFullError as exc:
+            return JSONResponse({"ok": False, "error": "library-full",
+                                 "detail": str(exc)}, status_code=409)
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": "bad-request",
+                                 "detail": str(exc)}, status_code=400)
+        except OSError as exc:
+            return JSONResponse({"ok": False, "error": "write-failed",
+                                 "detail": str(exc)}, status_code=500)
+        return JSONResponse({"ok": True, "imported": imported})
+
+    @app.api_route("/api/trajectories/export", methods=["POST"])
+    async def _trajectories_export(request: Request) -> JSONResponse:
+        if not _origin_ok(request):
+            return JSONResponse({"ok": False, "error": "cross-origin"}, status_code=403)
+        payload, error = await _read_limited_json(request, _MAX_EXPORT_REQUEST_BYTES)
+        if error is not None:
+            return error
+        if not isinstance(payload, dict):
+            return JSONResponse({"ok": False, "error": "bad-request",
+                                 "detail": "请求体必须是对象"}, status_code=400)
+        raw_ids = payload.get("ids")
+        fmt = payload.get("format", "json")
+        if (not isinstance(raw_ids, list) or not raw_ids
+                or not all(isinstance(item, str) and item for item in raw_ids)):
+            return JSONResponse({"ok": False, "error": "bad-request",
+                                 "detail": "ids 必须是非空字符串数组"},
+                                status_code=400)
+        ids = list(dict.fromkeys(raw_ids))
+        if len(ids) > trajectory_store.MAX_TRAJECTORIES:
+            return JSONResponse({"ok": False, "error": "bad-request",
+                                 "detail": "导出条数超过上限"}, status_code=400)
+        if fmt != "json":
+            return JSONResponse({"ok": False, "error": "bad-request",
+                                 "detail": "导出仅支持 json"},
+                                status_code=400)
+        metas = await asyncio.to_thread(store.list_trajectories)
+        by_id = {meta["id"]: meta for meta in metas}
+        if any(traj_id not in by_id for traj_id in ids):
+            return JSONResponse({"ok": False, "error": "not-found",
+                                 "detail": "部分轨迹已不存在"}, status_code=404)
+        if len(ids) == 1:
+            base = by_id[ids[0]]["name"].strip() or "trajectory"
+            suggested = f"{base}.json"
+        else:
+            suggested = "litearm-trajectories.json"
+        filename = export_filename(suggested) or "trajectory.json"
+        if save_path is None:
+            return JSONResponse({"ok": True, "saved": False, "reason": "no-window"})
+        chosen = await asyncio.to_thread(save_path, filename)
+        if not chosen:
+            return JSONResponse({"ok": True, "saved": False, "reason": "cancelled"})
+        try:
+            written = await asyncio.to_thread(
+                trajectory_export.export_to_file, store, ids, Path(chosen))
+        except trajectory_export.TrajectoryExportError as exc:
+            return JSONResponse({"ok": False, "error": "not-found",
+                                 "detail": str(exc)}, status_code=404)
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": "bad-request",
+                                 "detail": str(exc)}, status_code=400)
+        except OSError as exc:
+            return JSONResponse({"ok": False, "error": "write-failed",
+                                 "detail": str(exc)}, status_code=500)
+        return JSONResponse({"ok": True, "saved": True, "path": str(chosen),
+                             "exported": written})
+
+    @app.api_route("/api/trajectories/{traj_id}", methods=["GET"])
+    async def _trajectory_get(request: Request, traj_id: str) -> JSONResponse:
+        if not _origin_ok(request):
+            return JSONResponse({"ok": False, "error": "cross-origin"}, status_code=403)
+        item = await asyncio.to_thread(store.get_trajectory, traj_id)
+        if item is None:
+            return JSONResponse({"ok": False, "error": "not-found"},
+                                status_code=404)
+        return JSONResponse({"ok": True, "trajectory": item},
+                            headers={"cache-control": "no-store"})
+
+    @app.api_route("/api/trajectories/{traj_id}", methods=["PUT"])
+    async def _trajectory_save(request: Request, traj_id: str) -> JSONResponse:
+        if not _origin_ok(request):
+            return JSONResponse({"ok": False, "error": "cross-origin"}, status_code=403)
+        payload, error = await _read_limited_json(
+            request, trajectory_store.MAX_TRAJECTORY_BYTES)
+        if error is not None:
+            return error
+        if (not isinstance(payload, dict)
+                or not isinstance(payload.get("trajectory"), dict)):
+            return JSONResponse({"ok": False, "error": "bad-request",
+                                 "detail": "请求体需为 {trajectory: {...}}"},
+                                status_code=400)
+        raw = payload["trajectory"]
+        if raw.get("id") != traj_id:
+            return JSONResponse({"ok": False, "error": "bad-request",
+                                 "detail": "轨迹 id 与请求路径不一致"},
+                                status_code=400)
+        try:
+            meta = await asyncio.to_thread(store.save_trajectory, raw)
+        except trajectory_store.LibraryFullError as exc:
+            return JSONResponse({"ok": False, "error": "library-full",
+                                 "detail": str(exc)}, status_code=409)
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": "bad-request",
+                                 "detail": str(exc)}, status_code=400)
         except OSError as exc:
             # 磁盘满 / 没有写权限: 如实回错误, 页面据此保留本地副本并提示。
             return JSONResponse({"ok": False, "error": "write-failed",
                                  "detail": str(exc)}, status_code=500)
-        return JSONResponse({"ok": True})
+        return JSONResponse({"ok": True, "trajectory": meta})
+
+    @app.api_route("/api/trajectories/{traj_id}", methods=["PATCH"])
+    async def _trajectory_rename(request: Request, traj_id: str) -> JSONResponse:
+        if not _origin_ok(request):
+            return JSONResponse({"ok": False, "error": "cross-origin"}, status_code=403)
+        payload, error = await _read_limited_json(
+            request, _MAX_RENAME_BODY_BYTES)
+        if error is not None:
+            return error
+        if not isinstance(payload, dict) or not isinstance(payload.get("name"), str):
+            return JSONResponse({"ok": False, "error": "bad-request",
+                                 "detail": '请求体需为 {name: "..."}'},
+                                status_code=400)
+        try:
+            meta = await asyncio.to_thread(
+                store.rename_trajectory, traj_id, payload["name"])
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": "bad-request",
+                                 "detail": str(exc)}, status_code=400)
+        except OSError as exc:
+            return JSONResponse({"ok": False, "error": "write-failed",
+                                 "detail": str(exc)}, status_code=500)
+        if meta is None:
+            return JSONResponse({"ok": False, "error": "not-found"},
+                                status_code=404)
+        return JSONResponse({"ok": True, "trajectory": meta})
+
+    @app.api_route("/api/trajectories/{traj_id}", methods=["DELETE"])
+    async def _trajectory_delete(request: Request, traj_id: str) -> JSONResponse:
+        if not _origin_ok(request):
+            return JSONResponse({"ok": False, "error": "cross-origin"}, status_code=403)
+        try:
+            deleted = await asyncio.to_thread(store.delete_trajectory, traj_id)
+        except OSError as exc:
+            return JSONResponse({"ok": False, "error": "write-failed",
+                                 "detail": str(exc)}, status_code=500)
+        return JSONResponse({"ok": True, "deleted": deleted})
 
     # ── 笛卡尔路点列表: 与示教轨迹库同一套同源/落盘规则 ─────────────────────
     @app.api_route("/api/waypoints", methods=["GET"])
@@ -2862,8 +3141,7 @@ def _health(daemon: Daemon) -> dict:
         "ok": True,
         "daemon": daemon.version,
         "sdk": daemon.session.sdk_version,
-        #: 本次会话是不是假传输。复用判据要用它 (`instance.is_same_instance`): 在一条
-        #: `--fake` 的调试进程旁边启动真机版, 复用会让操作员对着假设备操作。
+        #: 本次会话是不是假传输 —— 排障与多实例识别都靠它。
         "fake": daemon.session.fake,
         "connected": daemon.session.connected,
         "motionBusy": daemon.session.motion_in_flight(),
@@ -3011,8 +3289,7 @@ async def serve(session: Session, *, gripper: Optional[Any] = None,
                             "origin_changed": True})
 
     #: 窗口把手 —— `window_runner` 在 GUI 起来时交回来, `/api/focus`、`/api/export`
-    #: 与 `/api/pick-file` 用它抬窗口、弹保存/打开对话框 (见 `instance`)。无界面运行时
-    #: 永远是空。
+    #: 与 `/api/pick-file` 用它抬窗口、弹保存/打开对话框。无界面运行时永远是空。
     handles: List[Any] = []
 
     def _focus() -> bool:

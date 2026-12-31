@@ -31,7 +31,9 @@ from litearm_studio_daemon.session import (
     MOTION_COMMANDS,
     MOTION_UNKNOWN_MAX_S,
     MOVE_PATH_TIMEOUT_MIN_S,
+    PARAM_MODEL_COMMANDS,
     READ_COMMANDS,
+    READBACK_COMMANDS,
     TAKEOVER_COMMANDS,
     Session,
     _LatestWinsExecutor,
@@ -420,6 +422,67 @@ def test_get_tcp_runs_while_a_motion_is_still_in_flight(
     finally:
         release.set()
         mover.join()
+
+
+def test_tuning_snapshot_runs_while_a_motion_is_still_in_flight(
+        fake_session: Session) -> None:
+    """参数快照走只读读回通道, 不排在阻塞到位的 `movej` 后面 (issue #377)。"""
+    arm = fake_session._arm
+    real_movej = arm.movej
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_movej(*args, **kwargs):
+        started.set()
+        release.wait(2.0)
+        return real_movej(*args, **kwargs)
+
+    arm.movej = slow_movej  # type: ignore[method-assign]
+    mover = threading.Thread(
+        target=lambda: fake_session.execute("movej", {"q": Q7, "speed": 0.3}))
+    mover.start()
+    try:
+        assert started.wait(2.0), "movej 没跑起来 —— 用例前提不成立"
+        t0 = time.monotonic()
+        snap = fake_session.execute("tuning_snapshot", {})
+        read_dt = time.monotonic() - t0
+        assert isinstance(snap, dict) and "joints" in snap, snap
+        assert fake_session.motion_in_flight() is True
+        assert read_dt < 1.0, f"tuning_snapshot 排在了运动后面 ({read_dt:.3f}s)"
+    finally:
+        release.set()
+        mover.join()
+
+
+def test_tuning_snapshot_serializes_with_param_commands(
+        fake_session: Session) -> None:
+    """读回通道与 `_executor` 上的参数命令共享应答队列, 必须经 `_param_gate` 串行。"""
+    started = threading.Event()
+    release = threading.Event()
+    real = fake_session._tuning_snapshot
+
+    def slow_snapshot(arm):
+        started.set()
+        release.wait(2.0)
+        return real(arm)
+
+    fake_session._tuning_snapshot = slow_snapshot  # type: ignore[method-assign]
+    snapshotter = threading.Thread(
+        target=lambda: fake_session.execute("tuning_snapshot", {}))
+    reader: Optional[threading.Thread] = None
+    snapshotter.start()
+    try:
+        assert started.wait(2.0), "tuning_snapshot 没跑起来"
+        reader = threading.Thread(
+            target=lambda: fake_session.execute("get_joint_params", {}))
+        reader.start()
+        time.sleep(0.2)
+        assert reader.is_alive(), "get_joint_params 没有等 _param_gate"
+    finally:
+        release.set()
+        snapshotter.join()
+        if reader is not None:
+            reader.join()
 
 
 def test_a_cartesian_move_serializes_pose_reads(fake_session: Session) -> None:
@@ -1275,16 +1338,20 @@ def test_stop_jog_defaults_to_a_calm_speed(fake_session: Session) -> None:
 
 
 def test_takeover_commands_set_is_exactly_stop_jog_and_trajectory_stops() -> None:
-    """哨兵: 接管通道只收点动停止与回放/录制停止, 不许把普通运动塞进来。"""
+    """哨兵: 接管通道只收点动/回放/录制停止, 不许把普通运动塞进来。"""
     assert TAKEOVER_COMMANDS == frozenset(
-        {"stop_jog", "trajectory_stop", "trajectory_record_stop"})
+        {"stop_jog", "trajectory_stop", "trajectory_record_stop",
+         "joint_jog_stop"})
     assert "trajectory_stop" not in MOTION_COMMANDS
     assert "trajectory_record_stop" not in MOTION_COMMANDS
+    assert "joint_jog_stop" not in MOTION_COMMANDS
 
 
 def test_read_commands_set_is_exactly_get_tcp() -> None:
     """哨兵: 并行的只读通道只收 `get_tcp`, 不许顺手扩成配置读取。"""
     assert READ_COMMANDS == frozenset({"get_tcp"})
+    assert READBACK_COMMANDS == frozenset({"tuning_snapshot"})
+    assert READBACK_COMMANDS <= PARAM_MODEL_COMMANDS
 
 
 def test_energy_down_set_is_exactly_estop_and_disable() -> None:
@@ -1299,7 +1366,7 @@ def test_energy_down_set_is_exactly_estop_and_disable() -> None:
 def test_motion_commands_set_is_exactly_the_motion_entries() -> None:
     assert MOTION_COMMANDS == frozenset({
         "home", "movej", "movej_sync", "movel", "move_path",
-        "trajectory_replay",
+        "trajectory_replay", "joint_jog_start",
     })
 
 

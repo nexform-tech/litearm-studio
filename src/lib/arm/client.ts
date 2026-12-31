@@ -324,6 +324,9 @@ export function jointMoveTimeoutMs(
   return Math.max(REQUEST_TIMEOUT_MS, Math.ceil(needed))
 }
 
+/** 关节点动 RPC 在按住期间阻塞；比服务端 600s 上限晚 15s。 */
+const JOINT_JOG_TIMEOUT_MS = 615_000
+
 /** 轨迹回放 socket 兜底比 daemon 服务端预算（duration/speed + 60s）再晚 15s。 */
 const TRAJECTORY_REPLAY_TIMEOUT_HEADROOM_MS = 75_000
 
@@ -1132,6 +1135,24 @@ export class ArmClient {
    */
   stopJog(speed?: number): Promise<unknown> {
     return this._sendCmd('stop_jog', speed == null ? {} : { speed })
+  }
+
+  /**
+   * 关节连续点动：daemon 侧 100Hz `joint_follow` 流，按住期间 RPC 一直挂起，
+   * 松开（或到达软限位）才返回。`supersede` 允许它接管按下时仍在途的 1% 单击 movej。
+   */
+  jointJogStart(joint: number, sign: 1 | -1, speed: number): Promise<unknown> {
+    return this._guardMotion(
+      () => this._sendCmd('joint_jog_start', { joint, sign, speed }, JOINT_JOG_TIMEOUT_MS),
+      true,
+    )
+  }
+
+  /** 停止关节连续点动。与 {@link stopJog} 同理不走 `_guardMotion`（启动 RPC 仍在途）。 */
+  async jointJogStop(): Promise<{ stopped: boolean }> {
+    const raw = await this._sendCmd('joint_jog_stop', {}, 30_000)
+    const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+    return { stopped: r.stopped === true }
   }
 
   /**

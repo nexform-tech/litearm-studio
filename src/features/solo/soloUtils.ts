@@ -447,7 +447,7 @@ export function describeReadyPoseError(t: Translate, failure: ReadyPoseValidatio
   }
 }
 
-/** 就绪姿态不可执行时给操作员看的那句话：越限时说明轴号与当前软限位范围（issue #362）。 */
+/** 就绪姿态不可执行时给操作员看的那句话：越限时说明轴号与当前软限位范围（issue #362、#363）。 */
 export function describeReadyPoseTargetError(
   t: Translate,
   failure: ReadyPoseValidationFailure,

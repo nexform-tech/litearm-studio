@@ -27,7 +27,7 @@ from typing import Any
 
 import pytest
 
-from litearm_studio_daemon import updates, window
+from litearm_studio_daemon import __version__, updates, window
 from litearm_studio_daemon.obs import schema
 from litearm_studio_daemon.server import create_app, serve
 from litearm_studio_daemon.session import Session
@@ -281,7 +281,7 @@ def test_run_window_points_at_the_daemon_and_hands_back_a_handle(monkeypatch,
     handles: list = []
     window.run_window("http://127.0.0.1:8765/", on_ready=handles.append)
 
-    assert fake.created["title"] == window.APP_NAME
+    assert fake.created["title"] == f"{window.APP_NAME} {__version__}"
     assert fake.created["url"] == "http://127.0.0.1:8765/"
     assert tuple(fake.created["min_size"]) == window.WINDOW_MIN_SIZE
     # ⚠ `icon` 是 start() 的参数而不是 create_window() 的。
@@ -837,10 +837,9 @@ def test_focus_refuses_another_origin() -> None:
 
 
 def test_focus_still_answers_the_second_process() -> None:
-    """本机第二个实例的抬窗请求不带 `Origin` —— 那条路必须照常走通。
+    """本机工具发出的抬窗请求不带 `Origin` —— 那条路必须照常走通。
 
-    带 Origin 才判: `instance.py` 用的是 urllib, 它不发这个头; 把"没有 Origin"读成
-    跨源会让"图标被点了两次"变成一个突兀的 403。
+    带 Origin 才判: urllib 这类客户端不发这个头; 把"没有 Origin"读成跨源会变成 403。
     """
     from fastapi.testclient import TestClient
 

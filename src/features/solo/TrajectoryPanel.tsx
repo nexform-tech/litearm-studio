@@ -4,6 +4,7 @@ import type { TFunction } from 'i18next'
 import { toast } from 'sonner'
 import {
   AlertTriangle,
+  FolderCog,
   ListVideo,
   Pencil,
   Play,
@@ -26,6 +27,8 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { cn } from '@/lib/utils'
+import { exportFile } from '@/lib/export'
+import { pickTrajectoryImportFile } from '@/lib/pickFile'
 import type { JointLimits } from './soloUtils'
 import {
   armClient,
@@ -35,29 +38,41 @@ import {
 } from '@/lib/arm'
 import {
   addTrajectory,
+  buildTrajectoryExportJson,
   canAddTrajectory,
   DEFAULT_REPLAY_SPEED,
+  deleteTrajectoryFromDaemon,
   estimatedReplayDurationMs,
+  exportTrajectoriesOnDaemon,
+  fetchTrajectoryFromDaemon,
   formatDuration,
   formatTimestamp,
+  importTrajectoriesToDaemon,
+  loadTrajectoryLibraryFromDaemon,
   loadTrajectories,
-  loadTrajectoriesFromDaemon,
+  MAX_TRAJECTORIES,
+  MAX_TRAJECTORY_SAMPLES,
   newTrajectoryId,
-  removeTrajectory,
+  parseTrajectoryImport,
   renameTrajectory,
+  renameTrajectoryInDaemon,
   REPLAY_SPEED_OPTIONS,
   saveTrajectories,
-  saveTrajectoriesToDaemon,
+  saveTrajectoryToDaemon,
   trajectoryDurationMs,
+  trajectoryExportBaseName,
+  trajectoryToMeta,
   updateTrajectorySamples,
   validateTrajectorySamples,
   type Trajectory,
+  type TrajectoryMeta,
   type TrajectorySample,
 } from './trajectory'
 import {
   TrajectoryEditorDialog,
   type TrajectoryEditorSaveResult,
 } from './TrajectoryEditorDialog'
+import { TrajectoryManagerDialog } from './TrajectoryManagerDialog'
 
 type NoticeTone = 'warn' | 'danger' | 'ok'
 
@@ -217,7 +232,29 @@ export function TrajectoryPanel({
   onReplayActiveChange,
 }: TrajectoryPanelProps) {
   const { t } = useTranslation('solo')
-  const [library, setLibrary] = useState<Trajectory[]>(() => loadTrajectories())
+  const initialRef = useRef<{
+    local: Trajectory[]
+    cache: Map<string, TrajectorySample[]>
+  } | null>(null)
+  if (initialRef.current === null) {
+    const local = loadTrajectories()
+    initialRef.current = {
+      local,
+      cache: new Map(local.map((trajectory) => [trajectory.id, trajectory.samples])),
+    }
+  }
+  const [library, setLibrary] = useState<TrajectoryMeta[]>(() =>
+    initialRef.current!.local.map(trajectoryToMeta),
+  )
+  const samplesCacheRef = useRef<Map<string, TrajectorySample[]>>(initialRef.current!.cache)
+  const [maxTrajectories, setMaxTrajectories] = useState<number>(MAX_TRAJECTORIES)
+  const [exporting, setExporting] = useState(false)
+  const [exportProgress, setExportProgress] = useState<{
+    current: number
+    total: number
+  } | null>(null)
+  const [importing, setImporting] = useState(false)
+  const [managerOpen, setManagerOpen] = useState(false)
   const [recording, setRecording] = useState(false)
   const [enteringZeroGravity, setEnteringZeroGravity] = useState(false)
   const [exitingZeroGravity, setExitingZeroGravity] = useState(false)
@@ -238,7 +275,7 @@ export function TrajectoryPanel({
   const [replayTarget, setReplayTarget] = useState<Trajectory | null>(null)
   const [replaySpeed, setReplaySpeed] = useState<number>(DEFAULT_REPLAY_SPEED)
   const [renameTarget, setRenameTarget] = useState<{ id: string; draft: string } | null>(null)
-  const [deleteTarget, setDeleteTarget] = useState<Trajectory | null>(null)
+  const [deleteTarget, setDeleteTarget] = useState<TrajectoryMeta | null>(null)
   const [editTarget, setEditTarget] = useState<Trajectory | null>(null)
 
   const recordingRef = useRef(false)
@@ -273,6 +310,82 @@ export function TrajectoryPanel({
   faultRef.current = fault
   const onReplayActiveChangeRef = useRef(onReplayActiveChange)
   onReplayActiveChangeRef.current = onReplayActiveChange
+  const maxTrajectoriesRef = useRef(maxTrajectories)
+  maxTrajectoriesRef.current = maxTrajectories
+
+  /** 缓存里凑齐所有采样点时返回完整库（用于 localStorage 离线回退与镜像）。 */
+  const fullLibraryFromCache = (metas: TrajectoryMeta[]): Trajectory[] | null => {
+    const full: Trajectory[] = []
+    for (const meta of metas) {
+      const samples = samplesCacheRef.current.get(meta.id)
+      if (!samples) return null
+      full.push({ id: meta.id, name: meta.name, createdAt: meta.createdAt, samples })
+    }
+    return full
+  }
+
+  const mirrorLocalCache = (metas: TrajectoryMeta[]) => {
+    const full = fullLibraryFromCache(metas)
+    if (full) saveTrajectories(full)
+  }
+
+  const ensureSamples = async (id: string): Promise<TrajectorySample[] | null> => {
+    const cached = samplesCacheRef.current.get(id)
+    if (cached) return cached
+    const outcome = await fetchTrajectoryFromDaemon(id)
+    if (outcome.kind !== 'ok') return null
+    samplesCacheRef.current.set(id, outcome.value.samples)
+    return outcome.value.samples
+  }
+
+  const daemonErrorText = (error: string, detail: string): string =>
+    error === 'library-full'
+      ? t('trajectory.libraryFull', { max: maxTrajectoriesRef.current })
+      : detail || t('trajectory.saveFailed')
+
+  const persistNewTrajectory = async (
+    trajectory: Trajectory,
+    current: TrajectoryMeta[],
+    max: number,
+  ): Promise<{ ok: true; meta: TrajectoryMeta } | { ok: false; detail?: string }> => {
+    const outcome = await saveTrajectoryToDaemon(trajectory)
+    if (outcome.kind === 'ok') {
+      samplesCacheRef.current.set(trajectory.id, trajectory.samples)
+      mirrorLocalCache([outcome.value, ...current])
+      return { ok: true, meta: outcome.value }
+    }
+    if (outcome.kind === 'error') {
+      return { ok: false, detail: daemonErrorText(outcome.error, outcome.detail) }
+    }
+    if (!canAddTrajectory(current, max)) return { ok: false }
+    const full = fullLibraryFromCache(current)
+    if (!full) return { ok: false }
+    if (!saveTrajectories([trajectory, ...full])) return { ok: false }
+    samplesCacheRef.current.set(trajectory.id, trajectory.samples)
+    return { ok: true, meta: trajectoryToMeta(trajectory) }
+  }
+
+  const persistUpdatedTrajectory = async (
+    trajectory: Trajectory,
+    current: TrajectoryMeta[],
+  ): Promise<{ ok: true; meta: TrajectoryMeta } | { ok: false; detail?: string }> => {
+    const outcome = await saveTrajectoryToDaemon(trajectory)
+    if (outcome.kind === 'ok') {
+      samplesCacheRef.current.set(trajectory.id, trajectory.samples)
+      mirrorLocalCache(current.map((meta) => (meta.id === trajectory.id ? outcome.value : meta)))
+      return { ok: true, meta: outcome.value }
+    }
+    if (outcome.kind === 'error') {
+      return { ok: false, detail: daemonErrorText(outcome.error, outcome.detail) }
+    }
+    const full = fullLibraryFromCache(current)
+    if (!full) return { ok: false }
+    if (!saveTrajectories(updateTrajectorySamples(full, trajectory.id, trajectory.samples))) {
+      return { ok: false }
+    }
+    samplesCacheRef.current.set(trajectory.id, trajectory.samples)
+    return { ok: true, meta: trajectoryToMeta(trajectory) }
+  }
 
   const cancelReplay = useCallback((tryStopArm = false) => {
     const wasActive = replayingRef.current !== null
@@ -295,24 +408,38 @@ export function TrajectoryPanel({
     }
   }, [])
 
-  // 首次挂载：先用 localStorage 同步渲染，再向本地 daemon 读权威轨迹库。
-  // daemon 为空而本地有有效轨迹时迁移上传，避免旧用户升级后丢库；读不到就继续用本地缓存。
+  // 首次挂载：先用 localStorage 里的完整副本同步渲染，再向本地 daemon 读权威轨迹库
+  // （只含元数据 + 条数上限）。daemon 为空而本地有有效轨迹时逐条迁移上传，
+  // 避免旧用户升级后丢库；读不到就继续用本地缓存。
   useEffect(() => {
     const gen = libraryVersionRef.current
-    const local = loadTrajectories()
+    const local = initialRef.current?.local ?? []
     void (async () => {
-      const daemon = await loadTrajectoriesFromDaemon()
+      const outcome = await loadTrajectoryLibraryFromDaemon()
       if (!mountedRef.current || libraryVersionRef.current !== gen) return
-      if (daemon === null) return
-      if (daemon.length === 0 && local.length > 0) {
-        const uploaded = await saveTrajectoriesToDaemon(local)
-        if (!mountedRef.current || libraryVersionRef.current !== gen) return
-        if (uploaded) saveTrajectories(local)
+      if (outcome.kind !== 'ok') return
+      const { trajectories, maxTrajectories: max } = outcome.value
+      setMaxTrajectories(max)
+      if (trajectories.length === 0 && local.length > 0) {
+        // 服务端新条目排前：倒序上传以保留本地顺序。
+        const uploaded: TrajectoryMeta[] = []
+        for (let i = local.length - 1; i >= 0; i--) {
+          const saved = await saveTrajectoryToDaemon(local[i])
+          if (!mountedRef.current || libraryVersionRef.current !== gen) return
+          if (saved.kind !== 'ok') {
+            for (const meta of uploaded) {
+              void deleteTrajectoryFromDaemon(meta.id).catch(() => {})
+            }
+            return
+          }
+          uploaded.unshift(saved.value)
+        }
         return
       }
       libraryVersionRef.current += 1
-      setLibrary(daemon)
-      saveTrajectories(daemon)
+      // daemon 是权威副本: 本地缓存里的采样点可能过期, 丢掉让后续按需重新读取。
+      samplesCacheRef.current.clear()
+      setLibrary(trajectories)
     })()
   }, [])
 
@@ -484,12 +611,53 @@ export function TrajectoryPanel({
           notifyTrajectory('warn', t('trajectory.tooShort'))
           return
         }
+        const current = libraryRef.current
+        const name = t('trajectory.defaultName', { n: current.length + 1 })
+        if (result.samples.length >= MAX_TRAJECTORY_SAMPLES) {
+          const max = maxTrajectoriesRef.current
+          if (!canAddTrajectory(current, max)) {
+            setSampleCount(result.samples.length)
+            setElapsedMs(result.durationMs)
+            setPending({ samples: result.samples, name })
+            notifyTrajectory('warn', t('trajectory.libraryFull', { max }))
+            return
+          }
+          const trajectory: Trajectory = {
+            id: newTrajectoryId(),
+            name,
+            samples: result.samples,
+            createdAt: Date.now(),
+          }
+          persistBusyRef.current = true
+          let saved: { ok: true; meta: TrajectoryMeta } | { ok: false; detail?: string }
+          try {
+            saved = await persistNewTrajectory(trajectory, current, max)
+          } finally {
+            persistBusyRef.current = false
+          }
+          if (!mountedRef.current || recordGenerationRef.current !== gen) return
+          if (!saved.ok) {
+            setSampleCount(result.samples.length)
+            setElapsedMs(result.durationMs)
+            setPending({ samples: result.samples, name })
+            notifyTrajectory('danger', saved.detail || t('trajectory.saveFailed'))
+            return
+          }
+          libraryVersionRef.current += 1
+          setLibrary((prev) => [saved.meta, ...prev.filter((m) => m.id !== saved.meta.id)])
+          notifyTrajectory(
+            'ok',
+            t('trajectory.autoSaved', {
+              points: result.samples.length,
+              time: formatDuration(result.durationMs),
+              name,
+            }),
+          )
+          return
+        }
         setSampleCount(result.samples.length)
         setElapsedMs(result.durationMs)
-        setPending({
-          samples: result.samples,
-          name: t('trajectory.defaultName', { n: libraryRef.current.length + 1 }),
-        })
+        setPending({ samples: result.samples, name })
       } catch (err) {
         if (!mountedRef.current || recordGenerationRef.current !== gen) return
         recordingRef.current = false
@@ -504,6 +672,11 @@ export function TrajectoryPanel({
   const startRecording = async () => {
     if (!enabled || !connected || simMode || fault) {
       notifyTrajectory('warn', t('trajectory.needEnabled'))
+      return
+    }
+    const max = maxTrajectoriesRef.current
+    if (!canAddTrajectory(libraryRef.current, max)) {
+      notifyTrajectory('warn', t('trajectory.libraryFull', { max }))
       return
     }
     if (
@@ -581,40 +754,31 @@ export function TrajectoryPanel({
     })()
   }
 
-  /** 先写本地 daemon（成功后再 best-effort 缓存 localStorage），失败则回退 localStorage。 */
-  const persistTrajectories = async (next: Trajectory[]): Promise<boolean> => {
-    libraryVersionRef.current += 1
-    const savedToDaemon = await saveTrajectoriesToDaemon(next)
-    if (savedToDaemon) {
-      saveTrajectories(next)
-      return true
-    }
-    return saveTrajectories(next)
-  }
-
   const savePending = async () => {
     if (!pending || persistBusyRef.current) return
-    if (!canAddTrajectory(library)) {
-      notifyTrajectory('warn', t('trajectory.libraryFull'))
+    const current = libraryRef.current
+    const max = maxTrajectoriesRef.current
+    if (!canAddTrajectory(current, max)) {
+      notifyTrajectory('warn', t('trajectory.libraryFull', { max }))
       return
     }
-    const name = pending.name.trim() || t('trajectory.defaultName', { n: library.length + 1 })
+    const name = pending.name.trim() || t('trajectory.defaultName', { n: current.length + 1 })
     const trajectory: Trajectory = {
       id: newTrajectoryId(),
       name,
       samples: pending.samples,
       createdAt: Date.now(),
     }
-    const next = addTrajectory(library, trajectory)
     persistBusyRef.current = true
     try {
-      const persisted = await persistTrajectories(next)
+      const saved = await persistNewTrajectory(trajectory, current, max)
       if (!mountedRef.current) return
-      if (!persisted) {
-        notifyTrajectory('danger', t('trajectory.saveFailed'))
+      if (!saved.ok) {
+        notifyTrajectory('danger', saved.detail || t('trajectory.saveFailed'))
         return
       }
-      setLibrary(next)
+      libraryVersionRef.current += 1
+      setLibrary(addTrajectory(current, saved.meta))
       setPending(null)
       notifyTrajectory('ok', t('trajectory.saved'))
     } finally {
@@ -622,7 +786,7 @@ export function TrajectoryPanel({
     }
   }
 
-  const openRename = (trajectory: Trajectory) => {
+  const openRename = (trajectory: TrajectoryMeta) => {
     if (replayingRef.current !== null || exitingZeroGravityRef.current) return
     setRenameTarget({ id: trajectory.id, draft: trajectory.name })
   }
@@ -631,16 +795,31 @@ export function TrajectoryPanel({
     if (!renameTarget || persistBusyRef.current) return
     const name = renameTarget.draft.trim()
     if (!name) return
-    const next = renameTrajectory(library, renameTarget.id, name)
+    const current = libraryRef.current
+    const id = renameTarget.id
     persistBusyRef.current = true
     try {
-      const persisted = await persistTrajectories(next)
+      const outcome = await renameTrajectoryInDaemon(id, name)
       if (!mountedRef.current) return
-      if (!persisted) {
-        notifyTrajectory('danger', t('trajectory.saveFailed'))
+      let next: TrajectoryMeta[]
+      if (outcome.kind === 'ok') {
+        next = current.map((meta) => (meta.id === id ? outcome.value : meta))
+        mirrorLocalCache(next)
+      } else if (outcome.kind === 'error') {
+        notifyTrajectory('danger', daemonErrorText(outcome.error, outcome.detail))
         setRenameTarget(null)
         return
+      } else {
+        const full = fullLibraryFromCache(current)
+        const fallback = full ? renameTrajectory(full, id, name) : null
+        if (!fallback || !saveTrajectories(fallback)) {
+          notifyTrajectory('danger', t('trajectory.saveFailed'))
+          setRenameTarget(null)
+          return
+        }
+        next = renameTrajectory(current, id, name)
       }
+      libraryVersionRef.current += 1
       setLibrary(next)
       setRenameTarget(null)
     } finally {
@@ -648,9 +827,33 @@ export function TrajectoryPanel({
     }
   }
 
-  const openEditor = (trajectory: Trajectory) => {
+  const openEditor = (trajectory: TrajectoryMeta) => {
     if (replayingRef.current !== null) return
-    setEditTarget(trajectory)
+    const cached = samplesCacheRef.current.get(trajectory.id)
+    if (cached) {
+      setEditTarget({
+        id: trajectory.id,
+        name: trajectory.name,
+        createdAt: trajectory.createdAt,
+        samples: cached,
+      })
+      return
+    }
+    void (async () => {
+      const samples = await ensureSamples(trajectory.id)
+      if (!mountedRef.current) return
+      if (!samples) {
+        notifyTrajectory('danger', t('trajectory.loadFailed'))
+        return
+      }
+      if (replayingRef.current !== null) return
+      setEditTarget({
+        id: trajectory.id,
+        name: trajectory.name,
+        createdAt: trajectory.createdAt,
+        samples,
+      })
+    })()
   }
 
   const closeEditor = () => {
@@ -675,21 +878,29 @@ export function TrajectoryPanel({
       limits: jointLimits ?? undefined,
     })
     if (validation) return { ok: false, validation }
-    const current = libraryRef.current.find((item) => item.id === target.id)
-    if (!current) {
+    const currentMeta = libraryRef.current.find((item) => item.id === target.id)
+    if (!currentMeta) {
       setEditTarget(null)
       notifyTrajectory('danger', t('trajectory.editorErrorNotFound'))
       return { ok: false, message: t('trajectory.editorErrorNotFound') }
     }
-    const next = updateTrajectorySamples(libraryRef.current, target.id, samples)
+    const updated: Trajectory = {
+      id: target.id,
+      name: currentMeta.name,
+      createdAt: target.createdAt,
+      samples,
+    }
     persistBusyRef.current = true
     try {
-      const persisted = await persistTrajectories(next)
+      const saved = await persistUpdatedTrajectory(updated, libraryRef.current)
       if (!mountedRef.current) {
         return { ok: false, message: t('trajectory.saveFailed') }
       }
-      if (!persisted) return { ok: false, message: t('trajectory.saveFailed') }
-      setLibrary(next)
+      if (!saved.ok) {
+        return { ok: false, message: saved.detail || t('trajectory.saveFailed') }
+      }
+      libraryVersionRef.current += 1
+      setLibrary((prev) => prev.map((meta) => (meta.id === updated.id ? saved.meta : meta)))
       setEditTarget(null)
       notifyTrajectory('ok', t('trajectory.saved'))
       return { ok: true }
@@ -698,27 +909,227 @@ export function TrajectoryPanel({
     }
   }
 
-  const openDelete = (trajectory: Trajectory) => {
+  const openDelete = (trajectory: TrajectoryMeta) => {
     if (replayingRef.current !== null || exitingZeroGravityRef.current) return
     setDeleteTarget(trajectory)
   }
 
-  const confirmDelete = async () => {
-    if (!deleteTarget || persistBusyRef.current) return
-    const next = removeTrajectory(library, deleteTarget.id)
+  const deleteTrajectories = async (ids: string[]): Promise<boolean> => {
+    if (ids.length === 0 || persistBusyRef.current) return false
+    const current = libraryRef.current
+    const targets = current.filter((meta) => ids.includes(meta.id))
+    if (targets.length === 0) return true
     persistBusyRef.current = true
     try {
-      const persisted = await persistTrajectories(next)
-      if (!mountedRef.current) return
-      if (!persisted) {
-        notifyTrajectory('danger', t('trajectory.saveFailed'))
-        setDeleteTarget(null)
-        return
+      const deletedIds: string[] = []
+      let errorDetail: string | null = null
+      let unavailable = false
+      for (const target of targets) {
+        const outcome = await deleteTrajectoryFromDaemon(target.id)
+        if (outcome.kind === 'ok') deletedIds.push(target.id)
+        else if (outcome.kind === 'error') {
+          errorDetail = daemonErrorText(outcome.error, outcome.detail)
+          break
+        } else {
+          unavailable = true
+          break
+        }
       }
+      let next = current.filter((meta) => !deletedIds.includes(meta.id))
+      for (const id of deletedIds) samplesCacheRef.current.delete(id)
+      if (errorDetail !== null) {
+        if (!mountedRef.current) return false
+        if (deletedIds.length > 0) {
+          libraryVersionRef.current += 1
+          mirrorLocalCache(next)
+          setLibrary(next)
+        }
+        notifyTrajectory('danger', errorDetail)
+        return false
+      }
+      if (unavailable) {
+        const stillIds = targets
+          .filter((target) => !deletedIds.includes(target.id))
+          .map((target) => target.id)
+        const full = fullLibraryFromCache(next)
+        const fallback = full ? full.filter((t) => !stillIds.includes(t.id)) : null
+        if (!fallback || !saveTrajectories(fallback)) {
+          if (!mountedRef.current) return false
+          if (deletedIds.length > 0) {
+            libraryVersionRef.current += 1
+            setLibrary(next)
+          }
+          notifyTrajectory('danger', t('trajectory.saveFailed'))
+          return false
+        }
+        next = next.filter((meta) => !stillIds.includes(meta.id))
+        for (const id of stillIds) samplesCacheRef.current.delete(id)
+      } else {
+        mirrorLocalCache(next)
+      }
+      if (!mountedRef.current) return false
+      libraryVersionRef.current += 1
       setLibrary(next)
-      setDeleteTarget(null)
+      return true
     } finally {
       persistBusyRef.current = false
+    }
+  }
+
+  const confirmDelete = async () => {
+    if (!deleteTarget) return
+    await deleteTrajectories([deleteTarget.id])
+    if (!mountedRef.current) return
+    setDeleteTarget(null)
+  }
+
+  const runExport = async (blob: Blob, filename: string) => {
+    const outcome = await exportFile(blob, filename)
+    if (!mountedRef.current) return
+    if (outcome.kind === 'saved') {
+      notifyTrajectory('ok', t('trajectory.exportSaved', { path: outcome.path }))
+    } else if (outcome.kind === 'failed') {
+      notifyTrajectory('danger', t('trajectory.exportFailed', { message: outcome.detail }))
+    }
+  }
+
+  const exportTrajectories = async (
+    ids: string[],
+    libraryFile = false,
+  ): Promise<boolean> => {
+    if (exporting) return false
+    const wanted = new Set(ids)
+    const metas = libraryRef.current.filter((meta) => wanted.has(meta.id))
+    if (metas.length === 0) return false
+    setExporting(true)
+    setExportProgress({ current: 0, total: metas.length })
+    try {
+      // 优先让 daemon 逐条读盘直接写文件（不受页面内存与 /api/export 体积上限限制）。
+      const daemonOutcome = await exportTrajectoriesOnDaemon(ids)
+      if (!mountedRef.current) return false
+      if (daemonOutcome.kind === 'ok') {
+        if (daemonOutcome.value.saved) {
+          notifyTrajectory(
+            'ok',
+            t('trajectory.exportSaved', { path: daemonOutcome.value.path }),
+          )
+          return true
+        }
+        if (daemonOutcome.value.reason === 'cancelled') return false
+      } else if (daemonOutcome.kind === 'error') {
+        notifyTrajectory(
+          'danger',
+          t('trajectory.exportFailed', { message: daemonOutcome.detail }),
+        )
+        return false
+      }
+      // 没有本地窗口（纯浏览器/无界面）时回退到页面内构建文件。
+      const full: Trajectory[] = []
+      for (const meta of metas) {
+        const samples = await ensureSamples(meta.id)
+        if (!mountedRef.current) return false
+        if (!samples) {
+          notifyTrajectory('danger', t('trajectory.loadFailed'))
+          return false
+        }
+        full.push({ id: meta.id, name: meta.name, createdAt: meta.createdAt, samples })
+        setExportProgress({ current: full.length, total: metas.length })
+      }
+      const filename =
+        libraryFile || full.length > 1
+          ? 'litearm-trajectories.json'
+          : `${trajectoryExportBaseName(full[0].name)}.json`
+      await runExport(
+        new Blob([buildTrajectoryExportJson(full)], { type: 'application/json' }),
+        filename,
+      )
+      return true
+    } finally {
+      if (mountedRef.current) {
+        setExporting(false)
+        setExportProgress(null)
+      }
+    }
+  }
+
+  const importTrajectories = async () => {
+    if (importing || persistBusyRef.current) return
+    const picked = await pickTrajectoryImportFile()
+    if (!mountedRef.current) return
+    if (picked.kind === 'cancelled') return
+    if (picked.kind === 'unavailable') {
+      notifyTrajectory('warn', t('trajectory.importUnavailable'))
+      return
+    }
+    if (picked.kind === 'failed') {
+      notifyTrajectory('danger', t('trajectory.importFailed', { message: picked.detail }))
+      return
+    }
+    setImporting(true)
+    persistBusyRef.current = true
+    try {
+      const outcome = await importTrajectoriesToDaemon(
+        picked.kind === 'path' ? { path: picked.path } : { content: picked.content },
+      )
+      if (!mountedRef.current) return
+      if (outcome.kind === 'ok') {
+        const imported = outcome.value
+        libraryVersionRef.current += 1
+        setLibrary((prev) => [...imported, ...prev])
+        notifyTrajectory('ok', t('trajectory.imported', { count: imported.length }))
+        return
+      }
+      if (outcome.kind === 'error') {
+        notifyTrajectory(
+          'danger',
+          outcome.error === 'library-full'
+            ? daemonErrorText(outcome.error, outcome.detail)
+            : t('trajectory.importFailed', { message: outcome.detail || outcome.error }),
+        )
+        return
+      }
+      // 没有 daemon: 浏览器读到的内容在本地解析并按 localStorage 回退规则保存。
+      if (picked.kind !== 'content') {
+        notifyTrajectory('warn', t('trajectory.importUnavailable'))
+        return
+      }
+      const parsed = parseTrajectoryImport(picked.content)
+      if (!parsed || parsed.length === 0) {
+        notifyTrajectory('danger', t('trajectory.importInvalid'))
+        return
+      }
+      const current = libraryRef.current
+      const max = maxTrajectoriesRef.current
+      if (current.length + parsed.length > max) {
+        notifyTrajectory('warn', t('trajectory.libraryFull', { max }))
+        return
+      }
+      const full = fullLibraryFromCache(current)
+      if (!full) {
+        notifyTrajectory('danger', t('trajectory.importUnavailable'))
+        return
+      }
+      const usedIds = new Set(current.map((meta) => meta.id))
+      const incoming = parsed.map((trajectory) => {
+        let id = trajectory.id
+        while (usedIds.has(id)) id = newTrajectoryId()
+        usedIds.add(id)
+        return { ...trajectory, id }
+      })
+      if (!saveTrajectories([...incoming, ...full])) {
+        notifyTrajectory('danger', t('trajectory.saveFailed'))
+        return
+      }
+      for (const trajectory of incoming) {
+        samplesCacheRef.current.set(trajectory.id, trajectory.samples)
+      }
+      const metas = incoming.map(trajectoryToMeta)
+      libraryVersionRef.current += 1
+      setLibrary((prev) => [...metas, ...prev])
+      notifyTrajectory('ok', t('trajectory.imported', { count: incoming.length }))
+    } finally {
+      persistBusyRef.current = false
+      if (mountedRef.current) setImporting(false)
     }
   }
 
@@ -761,7 +1172,7 @@ export function TrajectoryPanel({
     }
   }
 
-  const requestReplay = (trajectory: Trajectory) => {
+  const requestReplay = (trajectory: TrajectoryMeta) => {
     if (!enabled || !connected || simMode || fault) {
       notifyTrajectory('warn', t('trajectory.needEnabled'))
       return
@@ -774,10 +1185,46 @@ export function TrajectoryPanel({
       editTarget !== null
     )
       return
-    if (trajectory.samples.length < 2) return
-    cancelEnteringZeroGravity()
-    setReplaySpeed(DEFAULT_REPLAY_SPEED)
-    setReplayTarget(trajectory)
+    if (trajectory.sampleCount < 2) return
+    const cached = samplesCacheRef.current.get(trajectory.id)
+    if (cached) {
+      cancelEnteringZeroGravity()
+      setReplaySpeed(DEFAULT_REPLAY_SPEED)
+      setReplayTarget({
+        id: trajectory.id,
+        name: trajectory.name,
+        createdAt: trajectory.createdAt,
+        samples: cached,
+      })
+      return
+    }
+    void (async () => {
+      const samples = await ensureSamples(trajectory.id)
+      if (!mountedRef.current) return
+      if (!samples) {
+        notifyTrajectory('danger', t('trajectory.loadFailed'))
+        return
+      }
+      if (!enabledRef.current || !connectedRef.current || simModeRef.current || faultRef.current) {
+        return
+      }
+      if (
+        recordingRef.current ||
+        replayingRef.current !== null ||
+        exitingZeroGravityRef.current ||
+        enteringZeroGravityRef.current
+      ) {
+        return
+      }
+      cancelEnteringZeroGravity()
+      setReplaySpeed(DEFAULT_REPLAY_SPEED)
+      setReplayTarget({
+        id: trajectory.id,
+        name: trajectory.name,
+        createdAt: trajectory.createdAt,
+        samples,
+      })
+    })()
   }
 
   const startReplay = async (trajectory: Trajectory, speed: number) => {
@@ -959,7 +1406,7 @@ export function TrajectoryPanel({
           data-testid="trajectory-count"
           className="rounded-full border border-line-soft bg-muted/60 px-2 py-0.5 font-mono text-[0.75rem] font-semibold tabular-nums text-ink-soft"
         >
-          {t('trajectory.count', { count: library.length })}
+          {t('trajectory.count', { count: library.length, max: maxTrajectories })}
         </span>
 
         <div className="ml-auto flex flex-wrap items-center gap-1.5">
@@ -1023,6 +1470,19 @@ export function TrajectoryPanel({
                 : t('trajectory.record')}
             </Button>
           )}
+          <span className="mx-0.5 h-4 w-px flex-none bg-line-soft" aria-hidden="true" />
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-testid="trajectory-manage"
+            onClick={() => setManagerOpen(true)}
+            disabled={replayFlowBusy || recording || enteringZeroGravity}
+            className="h-auto cursor-pointer gap-1 px-2.5 py-1.5 text-[0.8125rem] disabled:cursor-not-allowed"
+          >
+            <FolderCog className="size-3.5" />
+            {t('trajectory.manage')}
+          </Button>
         </div>
       </div>
 
@@ -1137,8 +1597,8 @@ export function TrajectoryPanel({
                   </div>
                   <div className="mt-0.5 truncate text-[0.8125rem] leading-snug text-ink-soft tabular-nums">
                     {t('trajectory.meta', {
-                      points: trajectory.samples.length,
-                      time: formatDuration(trajectoryDurationMs(trajectory)),
+                      points: trajectory.sampleCount,
+                      time: formatDuration(trajectory.durationMs),
                       date: formatTimestamp(trajectory.createdAt),
                     })}
                   </div>
@@ -1519,6 +1979,23 @@ export function TrajectoryPanel({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <TrajectoryManagerDialog
+        open={managerOpen}
+        onOpenChange={setManagerOpen}
+        library={library}
+        maxTrajectories={maxTrajectories}
+        busy={replayFlowBusy || recording || enteringZeroGravity}
+        importing={importing}
+        exporting={exporting}
+        exportProgress={exportProgress}
+        onDelete={deleteTrajectories}
+        onExport={(ids) => exportTrajectories(ids)}
+        onExportAll={() =>
+          exportTrajectories(libraryRef.current.map((meta) => meta.id), true)
+        }
+        onImport={importTrajectories}
+      />
 
       {editTarget ? (
         <TrajectoryEditorDialog

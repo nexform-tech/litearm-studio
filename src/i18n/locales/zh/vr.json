@@ -66,7 +66,9 @@
     "gripperServiceWaiting": "等待桥上报夹爪状态（开始遥操后由桥拉起汇总服务）。",
     "gripperControlledByHeadset": "夹爪开合由头显扳机控制（按下闭合 / 松开张开）。",
     "detailOpen": "链路详情",
-    "detailTitle": "VR 链路详情"
+    "detailTitle": "VR 链路详情",
+    "armLinkState": "链路状态",
+    "armOwner": "控制方"
   },
   "load": {
     "title": "电机负载",
@@ -214,7 +216,9 @@
       "upstream.manage": "托管的进程",
       "effector.gripper_tcp_offset": "夹爪 TCP 偏置（x / y / z，米）",
       "teleop.q_home": "Home 位姿 · 侧装（q_home）",
-      "teleop.single_q_home": "Home 位姿 · 正装（single_q_home）"
+      "teleop.single_q_home": "Home 位姿 · 正装（single_q_home）",
+      "follow.right_serial": "右臂串口",
+      "follow.right_can": "右臂 CAN 口"
     },
     "bool": {
       "machine.real": [

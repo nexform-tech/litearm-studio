@@ -1,4 +1,4 @@
-"""Structured logging for the daemon — one record shape, one file, one API.
+"""Structured logging for the daemon — one record shape, one file per process, one API.
 
 Who reads this: anyone emitting an event from the daemon, and anyone wondering
 why a log line looks the way it does.
@@ -205,7 +205,8 @@ def configure(*, log_dir: Optional[Path] = None, version: str = "",
 
     directory = Path(log_dir) if log_dir is not None else default_log_dir()
     directory = directory.expanduser()
-    path = directory / handlers.LOG_FILE_NAME
+    pid = _current_pid()
+    path = directory / handlers.log_file_name(pid)
 
     with _lock:
         for handler in list(_logger.handlers):
@@ -218,7 +219,8 @@ def configure(*, log_dir: Optional[Path] = None, version: str = "",
         _service = SERVICE_NAME
         _version = version or ""
         _hostname = _resolve_hostname()
-        _pid = _current_pid()
+        _pid = pid
+        handlers.prune_stale_logs(directory, pid)
         # ⚠ 打不开日志文件**不是**启动失败的理由。真实场景: 状态目录只读 (容器里以
         # 只读 home 运行、磁盘满、权限被改过)。这时降级成"只有 stderr", 并在 stderr
         # 上说清为什么 —— 一个因为写不了日志而起不来的守护进程, 比没有日志更糟。
@@ -238,7 +240,7 @@ def configure(*, log_dir: Optional[Path] = None, version: str = "",
         # dropped before a record object is even built.
         _logger.setLevel(_logging_level(level))
         _configured = True
-        handlers._ACTIVE_DIR = directory if file_handler is not None else None
+        handlers._ACTIVE_FILE = path if file_handler is not None else None
     return file_handler
 
 
@@ -260,8 +262,7 @@ def is_configured() -> bool:
 
 def log_path() -> Optional[Path]:
     """The file currently being written, or ``None`` before :func:`configure`."""
-    directory = handlers.read_log_dir()
-    return None if directory is None else directory / handlers.LOG_FILE_NAME
+    return handlers.read_log_file()
 
 
 @contextmanager
@@ -548,7 +549,7 @@ def shutdown() -> None:
                 handler.close()
             except Exception:  # noqa: BLE001
                 pass
-        handlers._ACTIVE_DIR = None
+        handlers._ACTIVE_FILE = None
         _configured = False
 
 

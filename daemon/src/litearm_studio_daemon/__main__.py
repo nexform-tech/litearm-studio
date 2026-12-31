@@ -15,10 +15,9 @@ from typing import List, Optional
 
 from . import __version__, activation, fatal, netports, obs, updates
 from .bridge import BridgeManager, BridgeStatus, keep_requested
-from .instance import find_running, focus as focus_running
 from .obs import handlers as obs_handlers
 from .obs import schema as obs_schema
-from .server import HTTP_PORT_TRIES, _is_loopback, serve
+from .server import _is_loopback, serve
 from .session import Session
 from .vr import DEFAULT_ENDPOINT as VR_DEFAULT_ENDPOINT, FakeVrSession, VrSession
 from .window import WindowUnavailable
@@ -141,55 +140,6 @@ def build_parser() -> argparse.ArgumentParser:
                    help="用这条命令启动桥 (默认走 systemd 用户级单元 litearm-vr-bridge;"
                         " 也可用环境变量 LITEARM_VR_BRIDGE_CMD)")
     return p
-
-
-#: 这些选项一旦被显式改过, 本次启动就**不复用**在跑的实例 —— 它们描述的是"这次要一个
-#: 什么样的会话/界面", 而复用一个已经存在的实例等于把它们静默丢掉。这条纪律与 #74 定下
-#: 的"显式指定的选择不做退让"是同一条: 操作员指了 `--port /dev/ttyACM1`, 界面却停在上一个
-#: 进程握着的 ACM0 上, 正是最坏的失败形状。
-#:
-#: ⚠ 桌面条目 (`packaging/deb.py`) 不带任何参数, 走的就是复用那条路; 这些开关是给命令行
-#: 与台架用的。`fake` 也在里面, 所以 `_reuse_the_running_instance` 只可能以 `fake=False`
-#: 去探测: 开发构建的版本号彼此相同 (见 `instance` 模块文档末段), 让 `--fake` 复用等于把
-#: 上一个 checkout 的旧代码端给正在改代码的人。
-_SESSION_SHAPING = (
-    "fake", "fake_activated", "port", "ui_dir", "no_reconnect",
-    "no_gripper", "can_channel", "no_can_setup", "activation_url", "allow_origin",
-    "update_base_url", "no_update_check", "update_allow_insecure",
-    "bridge_port", "teleop_arm_port", "teleop_gripper_port",
-    "no_vr", "vr_endpoint", "no_bridge", "keep_bridge", "bridge_cmd",
-)
-
-
-def _reuse_the_running_instance(args: argparse.Namespace,
-                                defaults: argparse.Namespace) -> Optional[int]:
-    """已经有同一个构建在跑就复用它 (返回 0); 否则返回 `None`, 由调用者照常启动。
-
-    见 `instance` 模块文档: 串口是独占的, 第二个进程连不上机械臂, 而操作员读到的是硬件
-    故障。这里先问一圈环回端口上有没有同一个构建, 有就把它的**窗口抬到前面**。
-
-    ⚠ 与旧版不同: 这里**不再开一个浏览器窗口指向旧实例**。现在窗口由那个实例自己拥有
-    (见 `window` 模块), 一个进程一个窗口, 所以第二次启动做的是把它抬起来 —— 这就是桌面
-    程序点两次图标的规范行为, 也避免出现"两个窗口指向同一个会话"。旧实例是无界面运行
-    的 (`--no-open`) 时没有窗口可抬, 此时如实把地址打出来让操作员自己开。
-
-    ⚠ **必须在任何有副作用的构造之前调用** —— `build_gripper_session` 会真的去连 CAN。
-    """
-    if any(getattr(args, name) != getattr(defaults, name) for name in _SESSION_SHAPING):
-        return None
-    url = find_running(args.host, args.http_port, HTTP_PORT_TRIES,
-                       version=__version__, fake=False)
-    if url is None:
-        return None
-    print(f"[litearm-studio-daemon] 已有实例在运行, 复用它: {url}")
-    if args.no_open:
-        # 显式要求无界面 ⇒ 不碰任何窗口。地址仍然打出来, 操作员想开就自己开。
-        print(f"[litearm-studio-daemon] 界面在 {url} (--no-open: 没有开窗)")
-    elif focus_running(url):
-        print("[litearm-studio-daemon] 已把它的窗口抬到前面")
-    else:
-        print(f"[litearm-studio-daemon] 它没有窗口可抬起 (无界面运行?); 界面在 {url}")
-    return 0
 
 
 def _normalize_port(value: Optional[str]) -> Optional[str]:
@@ -340,8 +290,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         #   只等父进程退出、替换/重启, 然后把退出码交给调用者。它自己的日志写在
         #   配置旁边的 `apply.log` 里 (见 `updates.run_apply_helper`)。
         return updates.run_apply_helper(Path(args.apply_update))
-    #: 一份"什么都没指定"的对照 —— 复用判据要拿它逐项比较 (见 `_SESSION_SHAPING`)。
-    defaults = parser.parse_args([])
+    print(f"[litearm-studio-daemon] LiteArm Studio {__version__} 启动")
     # 结构化日志 (issue #79): 文件是权威历史, 页面只是它的一个视图。**排在任何有副作用
     # 的构造之前** —— 启动失败本身也要留下一条能读的记录。
     log_dir = Path(args.log_dir).expanduser() if args.log_dir else None
@@ -373,11 +322,6 @@ def main(argv: Optional[List[str]] = None) -> int:
                      "log_dir": str(log_dir or obs_handlers.default_log_dir()),
                      "log_file": str(obs.log_path() or ""),
                      "open_browser": not args.no_open})
-    # 已经在跑同一个构建 ⇒ 把窗口指向它, 本进程不起 (issue #75)。这一步排在 Session /
-    # 夹爪的构造**之前**: 夹爪的构造会连 CAN, 一旦连上就已经是"第二个会话"了。
-    reused = _reuse_the_running_instance(args, defaults)
-    if reused is not None:
-        return reused
     bridge = _build_bridge_manager(args)
     vr_owns_serial = False
     try:

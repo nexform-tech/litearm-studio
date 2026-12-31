@@ -37,11 +37,13 @@
     "conflictTitle": "Device in use",
     "abnormalTitle": "Device needs attention",
     "needsTakeover": "Taking over first stops and releases the current owner safely.",
+    "heldElsewhere": "Disconnect it in the other window or use another device.",
     "holders": {
       "manual": "Manual control",
       "vr": "VR teleoperation",
       "teleop": "Isomorphic teleoperation",
-      "upgrade": "Firmware upgrade"
+      "upgrade": "Firmware upgrade",
+      "external": "Another LiteArm Studio instance"
     },
     "abnormalReasons": {
       "crash": "the previous owner exited unexpectedly",
@@ -271,6 +273,7 @@
     "updateRequired": "A required update must be installed before the arm can move. Open Settings → About & updates and install it.",
     "updateInProgress": "An update is being installed and the application will restart shortly. Wait for the new version to open before moving the arm.",
     "trajectoryReplayFailed": "Trajectory replay failed: {{message}}",
+    "jointJogFailed": "Joint jog failed: {{message}}",
     "mustDisableFirst": "This operation requires a disabled arm: press Disable first, then retry",
     "zeroingFailed": "Zeroing failed"
   },

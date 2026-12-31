@@ -19,7 +19,6 @@ from litearm_studio_daemon.dfu import fake as fake_engine
 from litearm_studio_daemon.errors import TrajectoryReplayError
 from litearm_studio_daemon.server import (
     COMMAND_TIMEOUT_S,
-    HTTP_PORT_TRIES,
     MOVE_PATH_COMMAND_TIMEOUT_S,
     Daemon,
     _Client,
@@ -494,11 +493,7 @@ def test_health_reports_whether_a_board_is_sitting_in_the_bootloader() -> None:
 
 @pytest.mark.parametrize("fake", [True, False])
 def test_health_reports_whether_the_session_is_fake(fake: bool) -> None:
-    """`fake` 是复用判据的一半 (`instance.is_same_instance`)。
-
-    ⚠ 缺了它, 真机版的启动会复用一个 `--fake` 的调试进程 —— 操作员对着假设备操作, 而那
-    比多起一个进程更难发现。
-    """
+    """`fake` 如实反映本次会话是不是假传输 (排障与多实例识别都靠它)。"""
     session = Session(fake=fake, reconnect=False,
                       poll_period=0.05, state_push_interval=0.05)
     app = create_app(session, version=VERSION, repo_dist=Path("/nonexistent-ui"))
@@ -892,6 +887,8 @@ def _trajectory_params(duration_s: float, speed=None) -> dict:
 def test_command_timeout_covers_long_trajectory_replay() -> None:
     """流式回放按记录时长 / 倍率 + 60s 余量, 长轨迹不能再按 60s 先超时。"""
     assert command_timeout_s("trajectory_stop") == COMMAND_TIMEOUT_S
+    assert command_timeout_s("joint_jog_start") == 600.0
+    assert command_timeout_s("joint_jog_stop") == COMMAND_TIMEOUT_S
     # 120s 记录在 0.5x 下要 240s, 加 60s 余量 = 300s
     assert command_timeout_s(
         "trajectory_replay", _trajectory_params(120.0, 0.5)
@@ -1240,9 +1237,13 @@ def test_gripper_frame_detection(raw: str, expected: bool) -> None:
 
 @pytest.mark.parametrize("raw,expected", [
     ('{"t":"cmd","id":1,"m":"get_tcp","p":{}}', True),
+    ('{"t":"cmd","id":1,"m":"tuning_snapshot","p":{}}', True),
+    ('{"t":"cmd","id":1,"m":"tuning_catalog","p":{}}', True),
     ('{"t":"cmd","id":1,"m":"stop_jog","p":{}}', True),
     ('{"t":"cmd","id":1,"m":"trajectory_stop","p":{}}', True),
+    ('{"t":"cmd","id":1,"m":"joint_jog_stop","p":{}}', True),
     ('{"t":"cmd","id":1,"m":"trajectory_replay","p":{}}', False),
+    ('{"t":"cmd","id":1,"m":"joint_jog_start","p":{}}', False),
     ('{"t":"cmd","id":1,"m":"movej","p":{}}', False),
     ('{"t":"cmd","id":1,"m":"estop","p":{}}', False),   # 安全帧走另一条判据
     ('{"t":"connect"}', False),
@@ -1310,10 +1311,10 @@ def test_cli_fake_unactivated_parses_with_fake() -> None:
     assert build_parser().parse_args(["--fake"]).fake_activated is True
 
 
-# ------------------------------------------------- 复用已经在跑的实例 (issue #75)
+# ------------------------------------------------- 再次启动 = 另起一个实例
 
-def _serve_must_not_run(monkeypatch, cli):
-    """把 `serve` 换成哨兵: 走到它就说明**又起了一个守护进程**, 正是 #75 的缺陷。"""
+def _serve_must_run(monkeypatch, cli):
+    """把 `serve` 换成哨兵: 走到它就说明**又起了一个守护进程**。"""
     class _Started(Exception):
         pass
 
@@ -1324,105 +1325,27 @@ def _serve_must_not_run(monkeypatch, cli):
     return _Started
 
 
-def test_main_reuses_the_running_instance_instead_of_starting_a_second(
-        monkeypatch, capsys) -> None:
-    """再启动一次, 不该另起一个连不上机械臂的会话 (串口被上一个进程独占)。
-
-    ⚠ 探测本身由 `test_instance.py` 钉住; 这里替换掉它, 断言的是**启动路径的走向**:
-    没走到 `serve`, 就没有第二个守护进程。
-    """
+def test_main_always_starts_its_own_instance(monkeypatch) -> None:
+    """再次启动不再复用/抬窗: 两个实例各自起来, 设备互斥在连接时按设备判定。"""
     from litearm_studio_daemon import __main__ as cli
 
-    _serve_must_not_run(monkeypatch, cli)
-    monkeypatch.setattr(cli, "find_running", lambda *a, **k: "http://127.0.0.1:8765/")
-    monkeypatch.setattr(cli, "focus_running", lambda url: True)
+    _Started = _serve_must_run(monkeypatch, cli)
+    monkeypatch.setattr(cli, "build_gripper_session", lambda args: None)
 
-    assert cli.main(["--no-open"]) == 0
-    assert "复用它" in capsys.readouterr().out
-
-
-def test_main_raises_the_running_window_instead_of_opening_a_second_one(
-        monkeypatch, capsys) -> None:
-    """复用时必须**把它的窗口抬到前面**。
-
-    窗口现在由那个进程自己拥有 (一个进程一个窗口), 所以第二次启动不再新开窗口 —— 那会
-    造出两个窗口指向同一个会话。抬不起来 (旧实例是无界面运行) 时说清楚地址即可。
-    """
-    from litearm_studio_daemon import __main__ as cli
-
-    _serve_must_not_run(monkeypatch, cli)
-    monkeypatch.setattr(cli, "find_running", lambda *a, **k: "http://127.0.0.1:8765/")
-    focused: list[str] = []
-    monkeypatch.setattr(cli, "focus_running",
-                        lambda url: (focused.append(url), True)[1])
-
-    assert cli.main([]) == 0
-    assert focused == ["http://127.0.0.1:8765/"]
-    assert "抬到前面" in capsys.readouterr().out
+    for _ in range(2):
+        with pytest.raises(_Started):
+            cli.main(["--no-open"])
 
 
-def test_main_does_not_touch_windows_when_asked_to_run_without_one(
-        monkeypatch, capsys) -> None:
-    """`--no-open` 是显式要求无界面 ⇒ 复用也不该去抬窗口, 只把地址打出来。"""
-    from litearm_studio_daemon import __main__ as cli
+def test_main_prints_the_host_version_on_startup(monkeypatch, capsys) -> None:
+    from litearm_studio_daemon import __main__ as cli, __version__
 
-    _serve_must_not_run(monkeypatch, cli)
-    monkeypatch.setattr(cli, "find_running", lambda *a, **k: "http://127.0.0.1:8765/")
-    focused: list[str] = []
-    monkeypatch.setattr(cli, "focus_running", focused.append)
-
-    assert cli.main(["--no-open"]) == 0
-    assert focused == []
-    assert "http://127.0.0.1:8765/" in capsys.readouterr().out
-
-
-@pytest.mark.parametrize("argv", [
-    ["--port", "/dev/ttyACM9"],
-    ["--fake"],
-    ["--can-channel", "can1"],
-    ["--ui-dir", "/tmp/other-ui"],
-    ["--no-gripper"],
-])
-def test_main_does_not_reuse_when_this_launch_names_a_specific_session(
-        monkeypatch, argv) -> None:
-    """显式指定了会话形状 ⇒ 连探测都不做, 照常启动。
-
-    ⚠ 复用等于把这些选择**静默丢掉** —— 与 #74 定下的"显式指定的选择不做退让"是同一条
-    纪律 (见 `__main__._SESSION_SHAPING`)。
-    """
-    from litearm_studio_daemon import __main__ as cli
-
-    _Started = _serve_must_not_run(monkeypatch, cli)
-    probed: list[dict] = []
-    monkeypatch.setattr(cli, "find_running",
-                        lambda *a, **k: probed.append(k) or "http://127.0.0.1:8765/")
+    _Started = _serve_must_run(monkeypatch, cli)
     monkeypatch.setattr(cli, "build_gripper_session", lambda args: None)
 
     with pytest.raises(_Started):
-        cli.main([*argv, "--no-open"])
-    assert probed == [], "显式指定会话形状时不该去探测"
-
-
-def test_main_probes_for_this_build_on_the_ports_the_picker_would_use(monkeypatch) -> None:
-    """探测的入参也要对: 本构建的版本号, 以及与 `pick_free_http_port` 同一个范围。"""
-    from litearm_studio_daemon import __main__ as cli, __version__
-
-    seen: dict = {}
-
-    def _find(host, start, tries, *, version, fake=False):
-        seen.update(host=host, start=start, tries=tries, version=version, fake=fake)
-        return None
-
-    async def _serve(*args, **kwargs):
-        return None
-
-    monkeypatch.setattr(cli, "find_running", _find)
-    monkeypatch.setattr(cli, "serve", _serve)
-    monkeypatch.setattr(cli, "build_gripper_session", lambda args: None)
-
-    assert cli.main(["--no-open"]) == 0
-    assert seen == {"host": "127.0.0.1", "start": 49321, "tries": HTTP_PORT_TRIES,
-                    "version": __version__, "fake": False}
+        cli.main(["--no-open"])
+    assert f"LiteArm Studio {__version__}" in capsys.readouterr().out
 
 
 # ------------------------------------------------------------ 固件升级的帧

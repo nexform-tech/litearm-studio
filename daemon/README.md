@@ -130,52 +130,25 @@ litearm-studio-daemon --allow-origin http://localhost:8000
 
 ⚠ 放行一个来源 = 让那个来源的页面能驱动机械臂。只在你确知用途时才加。
 
-### 第二次启动：复用已经在跑的实例（#75）
+### 多实例：同一台机器可以开多个窗口（#75）
 
-窗口现在属于本进程，关掉它就退出了（见下一节），所以正常路径上不会有旧进程留着。这条复用
-是给另外两种情况兜底：**图标被连点两次**，以及**升级后旧版本的进程还活着**。它们原本会另起
-一个会话：绑下一个空闲端口，而串口是独占的（SDK 的 `SerialTransport` 用 `flock`），新进程
-打不开 —— 窗口里是「打不开 /dev/ttyACM0」，机械臂却正握在上一个进程手里。界面把这读成
-硬件故障。
+再次启动 `litearm-studio` 会另起一个实例，自动挑下一个空闲 HTTP 端口并打开自己的窗口。
+同一个构建、同一种会话都不再复用/抬窗；原来的问题（第二个进程连不上串口、界面报成硬件
+故障）改由**按设备**的跨进程互斥解决：
 
-现在启动时会先扫一遍 `--http-port` 起的那一组端口（范围与 `pick_free_http_port` 一致：
-上一个实例可能因为默认端口被别的程序占着而挪到了下一个端口），探到**同一个构建**的守护进程就
-`POST /api/focus` 请它**把自己的窗口抬到前面**，然后立即退出，不再起第二个：
+- **跨进程设备锁**（`device_locks.py`）: 真机设备（臂按序列号，读不到才退回端口名；
+  夹爪按 CAN 通道 + CAN id）在 `<state dir>/device-locks/` 下各有一个 OS 文件锁，从
+  `ownership.DeviceRegistry.claim` 持有到 `release`。锁随进程退出由内核释放，不需要清理
+  残留记录；状态目录可用 `LITEARM_STUDIO_STATE_DIR` 覆盖。`--fake` 会话不占锁。
+- **跨进程冲突拒绝**: 另一个实例持有设备时申请租约抛 `OwnershipConflict`，`holder.owner`
+  为 `external`；它不可被 `takeover` 抢走（需要先在那个窗口断开）。夹爪 CAN 没有内核级
+  独占，这道锁是防止两个实例同时驱动同一只夹爪的关键。
+- **自动连接避开已占用的臂**: 不带显式端口的 `connect` 若首选臂被另一个实例占用，会按
+  `list_ports` 的顺序改选另一台空闲的臂；所有候选都被占用时返回 `external` 冲突。
+  显式选端口（`--port` 或顶栏下拉）不做退让，被占用就明确拒绝。
+- **VR 预留不算跨进程锁**: 共享桥的 `vr` 预占每个实例都会在本地登记一份，不占文件锁。
 
-⚠ **这一圈是并发探的，不是逐个探。** 逐个探时整个扫描的上界是"端口数 × 单次超时"
-（50 × 0.3 s = 15 s），而它排在窗口**之前** —— 探不到东西的那一圈就是"第一次双击"那一圈，
-于是这 15 s 就是一段什么都看不见的黑屏，与程序自身快不快无关。有机器会让这个代价全部
-兑现：实测一台 Windows 连**没人监听的**环回端口也要约 2 s 才回 `ECONNREFUSED`（不是
-立刻拒绝），每个探测因此只能等到自己的 0.3 s 超时。并发之后上界变成**一次**超时，同一台机器
-实测 50 个端口 15.6 s → 0.35 s（那 2 s 是每个连接各自的，连接之间不排队）。判据没有跟着
-变：仍然是同一个构建、同一种会话，仍然取**端口最小**的那个实例。
-
-```bash
-$ litearm-studio-daemon
-[litearm-studio-daemon] 已有实例在运行, 复用它: http://127.0.0.1:49321/
-[litearm-studio-daemon] 已把它的窗口抬到前面
-```
-
-⚠ **不新开窗口**：一个进程一个窗口，新开一个会让两个窗口指向同一个会话。旧实例是无界面
-运行的（`--no-open`）时没有窗口可抬，此时如实把地址打出来。`--no-open` 的本次启动也不碰
-任何窗口。
-
-判据只有两条，都来自不需要会话的 `/api/health`（见 `instance.py`）：
-
-- **同一个构建** —— `daemon` 字段（打包时注入的 release 版本）必须相等。装了新版而旧进程
-  还活着时**不**复用：那会把旧界面端给操作员，比多起一个进程更难解释。
-- **同一种会话** —— `fake` 字段必须为假。在一条 `--fake` 的调试进程旁边启动真机版，复用会
-  让操作员对着假设备操作。
-
-**以下选项一旦被显式改过就不复用**（`__main__._SESSION_SHAPING`）：`--fake`、
-`--fake-unactivated`、`--port`、`--ui-dir`、`--no-reconnect`、
-`--no-gripper`、`--can-channel`、`--no-can-setup`、`--activation-url`、`--allow-origin`、
-`--update-base-url`、`--no-update-check`、`--update-allow-insecure`、
-`--bridge-port`、`--teleop-arm-port`、`--teleop-gripper-port`、
-`--no-vr`、`--vr-endpoint`、`--no-bridge`、`--keep-bridge`、`--bridge-cmd`。
-它们描述的是"这次要一个什么样的会话"，而复用一个已经在跑的实例等于把它们静默丢掉 ——
-与「显式指定的口不做退让」（见「串口怎么选」）是同一条纪律。桌面条目不带参数，走的就是
-复用那条路。
+`/api/focus` 仍然保留（本进程窗口的抬窗接口），启动路径不再探测其它实例。
 
 ### 设备所有权与端口
 
@@ -301,21 +274,23 @@ $ litearm-studio-daemon
 OpenTelemetry 的日志数据模型。页面的「日志」页是它的一个视图，而文件本身才是权威历史 ——
 关掉窗口、换一个端口、换一个浏览器 profile，历史都还在（这正是 issue #80 的修法）。
 
-默认位置按平台惯例（`obs/handlers.default_log_dir`）：
+默认位置按平台惯例（`obs/handlers.default_log_dir`）。每个实例写自己的
+`daemon-<pid>.jsonl`（`<pid>` 即进程号，也记在每条记录的 `pid` 字段里），同目录多实例
+互不混写、互不轮转对方的文件；日志页只读当前进程的文件：
 
 | 平台 | 目录 |
 | --- | --- |
-| Linux | `$XDG_STATE_HOME/litearm-studio/daemon.jsonl`（默认 `~/.local/state/litearm-studio/`） |
-| macOS | `~/Library/Logs/litearm-studio/daemon.jsonl` |
-| Windows | `%LOCALAPPDATA%\litearm-studio\Logs\daemon.jsonl` |
+| Linux | `$XDG_STATE_HOME/litearm-studio/daemon-<pid>.jsonl`（默认 `~/.local/state/litearm-studio/`） |
+| macOS | `~/Library/Logs/litearm-studio/daemon-<pid>.jsonl` |
+| Windows | `%LOCALAPPDATA%\litearm-studio\Logs\daemon-<pid>.jsonl` |
 
 ```bash
 # 看最近发生了什么
-tail -n 20 ~/.local/state/litearm-studio/daemon.jsonl | jq -c '{ts,severity,event,body}'
+tail -n 20 ~/.local/state/litearm-studio/daemon-<pid>.jsonl | jq -c '{ts,severity,event,body}'
 
 # 只看失败的命令
 jq -c 'select(.event=="arm.command.failed") | {ts,method:.fields.method,err:.fields.error_kind}' \
-  ~/.local/state/litearm-studio/daemon.jsonl
+  ~/.local/state/litearm-studio/daemon-<pid>.jsonl
 
 # 改目录 / 级别 / 轮转
 litearm-studio-daemon --log-dir /tmp/litearm-logs --log-level DEBUG
@@ -327,7 +302,7 @@ litearm-studio-daemon --log-dir /tmp/litearm-logs --log-level DEBUG
 - `--log-level LEVEL` —— 写入**文件**的最低级别，默认 `INFO`。`DEBUG` 会记下每一条命令
   的参数与返回，用于排障；`INFO` 只记真正改变机器的命令（`enable`/`movej`/`estop`…）
   与所有失败。
-- `--log-max-bytes` / `--log-backups` —— 按体积轮转，默认 5MB × 5 份。
+- `--log-max-bytes` / `--log-backups` —— 按体积轮转，默认 5MB × 5 份。启动时会清理已退出实例的日志文件，只保留最近一个；仍在运行实例的文件不会动。
 - `--log-stdout` —— 把同样的 JSONL 也写到 stderr，给 Fluent Bit / Loki / 容器运行时采集用。
 
 实现**只用标准库，没有额外依赖**：记录 schema 在本仓的 `obs/schema.py`（字段名照

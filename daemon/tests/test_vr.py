@@ -63,7 +63,11 @@ class FakeBridge:
         #: 收动作的应答内容（默认照桥的成功回执形状）
         self.reply: dict = {"ok": True, "code": "estop_sent", "result": {}}
         self.actions: list[dict] = []
-        self.session.declare_queryable("litearm/v4/armA/vr_rpc", self._on_query)
+        self.action_topics: list[str] = []
+        for arm in ("armA", "armB"):
+            self.session.declare_queryable(
+                f"litearm/v4/{arm}/vr_rpc",
+                lambda query, aid=arm: self._on_query(query, aid))
         self.pubs = {
             arm: self.session.declare_publisher(f"litearm/v4/{arm}/vr_status")
             for arm in ("armA", "armB")
@@ -73,7 +77,8 @@ class FakeBridge:
     def endpoint(self) -> str:
         return f"tcp/127.0.0.1:{self.port}"
 
-    def _on_query(self, query: Any) -> None:
+    def _on_query(self, query: Any, arm: str = "armA") -> None:
+        self.action_topics.append(arm)
         self.actions.append(json.loads(bytes(query.payload)))
         query.reply(query.key_expr, json.dumps(self.reply).encode("utf-8"))
 
@@ -118,6 +123,56 @@ def test_two_arms_arrive_on_one_wildcard_subscription(bridge: FakeBridge) -> Non
         states = [f for f in frames if f.get("t") == "vr_state"]
         assert states[0]["state"]["arm_id"] in ("armA", "armB")
         assert vr.conn_info()["arms"] == ["armA", "armB"]
+    finally:
+        vr.close()
+
+
+def test_arm_b_joining_after_connect_reaches_the_console_without_restart(
+        bridge: FakeBridge) -> None:
+    """桥重启后 armB 才开始发布：快照与 `vr_conn` 都要跟上来，不需要重连。"""
+    vr = VrSession(endpoint=bridge.endpoint)
+    frames: list[dict] = []
+    vr.add_listener(frames.append)
+    vr.start()
+    try:
+        assert wait_until(lambda: vr.status == "waiting"), vr.conn_info()
+        bridge.push("armA", {"arm_id": "armA"})
+        assert wait_until(lambda: vr.status == "connected"), vr.conn_info()
+        assert wait_until(lambda: any(
+            f.get("t") == "vr_state" and f.get("arm") == "armA" for f in frames))
+
+        bridge.push("armB", {"arm_id": "armB"})
+        assert wait_until(lambda: sorted(vr.snapshots()) == ["armA", "armB"])
+        assert wait_until(lambda: any(
+            f.get("t") == "vr_state" and f.get("arm") == "armB" for f in frames))
+        assert wait_until(lambda: any(
+            f.get("t") == "vr_conn" and f.get("arms") == ["armA", "armB"]
+            for f in frames))
+    finally:
+        vr.close()
+
+
+def test_dual_arm_snapshots_route_actions_to_the_primary_arm(
+        bridge: FakeBridge) -> None:
+    """整机动作发给 armA 的 RPC：桥在任一条臂的 queryable 上都作用到整机，
+    参数（如两条臂的臂清单）原样透传。"""
+    vr = VrSession(endpoint=bridge.endpoint)
+    vr.start()
+    try:
+        assert wait_until(lambda: vr.status == "waiting"), vr.conn_info()
+        bridge.push("armB", {"arm_id": "armB"})
+        bridge.push("armA", {"arm_id": "armA"})
+        assert wait_until(lambda: sorted(vr.snapshots()) == ["armA", "armB"])
+        vr.execute("vr.set_arm_devices", {
+            "devices": {"armA": "/dev/ttyUSB0", "armB": "/dev/ttyUSB1"},
+        })
+        vr.execute("vr.estop")
+        assert bridge.action_topics == ["armA", "armA"]
+        assert bridge.actions == [
+            {"action": "arms.set",
+             "devices": {"armA": "/dev/ttyUSB0", "armB": "/dev/ttyUSB1"}},
+            {"action": "estop"},
+        ]
     finally:
         vr.close()
 

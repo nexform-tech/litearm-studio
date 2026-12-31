@@ -137,7 +137,7 @@ describe('useSoloState speed governor', () => {
     expect(mocks.setSpeed).not.toHaveBeenCalled()
 
     await act(async () => {
-      result.current.homeJoints()
+      await result.current.homeJoints()
       await Promise.resolve()
       await Promise.resolve()
     })

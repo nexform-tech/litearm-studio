@@ -66,6 +66,8 @@ def test_two_arms_come_up_with_their_ports(fake: FakeVrSession) -> None:
     assert (left["side"], right["side"]) == ("left", "right")
     assert left["device"] == FAKE_DEVICES["armA"]
     assert right["device"] == FAKE_DEVICES["armB"]
+    assert {"follow_server_armA", "follow_server_armB"} <= set(
+        fake.state("armA")["processes"])
     # 一个口是谁定的：一条是装机默认、一条是操作员确认过的 —— 界面上这两行
     # **不该长得一样**，所以开局就把两种都给出来
     assert {left["device_source"], right["device_source"]} == {"config", "record"}
@@ -253,6 +255,9 @@ def test_schema_lists_every_tier_and_the_locked_ones(fake: FakeVrSession) -> Non
     assert entries["machine.mount"]["values"] == [
         "single_side", "single_upright", "dual_side", "dual_upright"]
     assert entries["bridge.status_hz"]["kind"] == "int"
+    assert entries["follow.right_serial"]["value"] == "/dev/ttyACM1"
+    assert entries["follow.right_can"]["value"] == "can1"
+    assert entries["bridge.zenoh_right_arm_id"]["writable"] is False
     locked = entries["bridge.port"]
     assert locked["writable"] is False and locked["locked_why"]
 

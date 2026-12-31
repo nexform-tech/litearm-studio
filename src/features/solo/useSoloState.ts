@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import type { PadCell } from '../../components/DirectionPad'
@@ -231,7 +231,7 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
   //: 被接管时清空，下一条目标改以实测为基准 —— 否则一条到不了的端点目标会
   //: 被原样带进后续命令。滑条松手时用它区分"还在动的轴"和"已经到位的轴"
   //: （见 `jointTargetFrom`）。
-  const jointSent = useRef<number[] | null>(null)
+  const jointSent = useRef<typeof pendingJoints>(null)
   //: 最新一帧广播的实测百分比。滑条松手的目标在**真正发送时**才解析，要用的是
   //: 发送那一刻的实测值，而不是松手那一刻的闭包快照。
   const jointMeasured = useRef(jointPct)
@@ -242,8 +242,12 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
   //: 作废代号。reset/disable 之后旧命令可能还挂在链路上，新的目标不能等它 ——
   //: 清目标时把泵的代数推进一格，旧泵收尾时看到代数变了就不再碰状态。
   const jointQueueEpoch = useRef(0)
-  /** 关节长按点动的重复定时器；同一时刻只允许一个方向在跑。 */
+  /** 仿真模式关节长按点动的本地定时器；同一时刻只允许一个方向在跑。 */
   const jointJogTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  /** 就绪姿态下发请求代号：连续点击时只让最新一次刷新完成后下发（issue #363）。 */
+  const readyPoseRequestRef = useRef(0)
+  /** 实机连续点动的会话号与在途标记（松开时据此决定是否发 joint_jog_stop）。 */
+  const jointJogRef = useRef({ seq: 0, running: false, joint: 0 })
   /** 在途的 enterZeroGravity 请求；并发调用复用同一个 promise，避免重复发 zero_g_start。 */
   const zeroGEnterInFlightRef = useRef<Promise<boolean> | null>(null)
   /** 在途的 exitZeroGravity 请求；并发调用复用同一个 promise，避免重复发 zero_g_stop。 */
@@ -285,6 +289,13 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
     const resolved = resolveReadyPose({ custom: false, joints: null }, jointCount, jointLimits)
     return resolved.joints === null ? describeReadyPoseTargetError(t, resolved.failure) : null
   }, [jointCount, jointLimits, t])
+
+  // 下发就绪姿态前会异步重读软限位（issue #363）；读回期间连接身份、轴数或
+  // 实机/仿真模式变了，旧的解析结果就不能再下发。
+  const armContextRef = useRef({ connected, conn, jointCount, real: s.real })
+  useEffect(() => {
+    armContextRef.current = { connected, conn, jointCount, real: s.real }
+  }, [connected, conn, jointCount, s.real])
 
   useEffect(() => {
     if (!connected) {
@@ -369,11 +380,12 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
   const runJointDispatch = useCallback(
     (job: JointDispatchJob) => {
       const next = job.resolve ? job.resolve() : job.next
-      jointSent.current = next
+      const sent = { pct: next, seq: job.seq }
+      jointSent.current = sent
       // 排队期间滑条显示的是创建时的目标；发送时若基准变了，把显示也改成
       // 真正发出去的那组，免得界面说一套、链路走另一套。
       if (jointDispatchSeq.current === job.seq) {
-        setPendingJoints({ pct: next, seq: job.seq })
+        setPendingJoints(sent)
       }
       return job.send(next)
         .then(() => {
@@ -386,17 +398,17 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
           // 这条目标没有落地（超时 / 拒绝 / 被接管）。它不能再作为下一条的
           // "在途目标"：软限位端点这类到不了的目标会因此被原样继承，让只动
           // 另一根轴的下一条命令再卡满一次 15 s（PR #283 追加测试）。
-          if (jointSent.current === next) jointSent.current = null
+          if (jointSent.current === sent) jointSent.current = null
           reportError(job.errorKey, err, job.vars)
         })
         .finally(() => {
-          if (jointDispatchSeq.current !== job.seq) return
-          setPendingJoints(null)
+          // 就绪操作可能撤掉排队项并恢复显示这条在途目标，只清理自身。
+          setPendingJoints((prev) => prev?.seq === job.seq ? null : prev)
           // 没有排队目标时，成功落地的目标不再作为下一次的基准：广播很快会跟上，
           // 之后应以实测为准（别的客户端也可能刚动过臂）。有排队目标时保留它，
           // 让排队目标发送时还能续上仍在途的轴。失败/超时的情形已在 `catch`
           // 里清掉，这里只处理成功。
-          if (!jointQueued.current && jointSent.current === next) {
+          if (!jointQueued.current && jointSent.current === sent) {
             jointSent.current = null
           }
         })
@@ -739,19 +751,24 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
     }
   }, [realEnabled, realJointFault, pendingJoints, clearJointTarget])
 
-  /** 停止关节长按点动。重复定时器只存在于一次按住期间，松开/失能/卸载都要清掉。 */
+  /** 停止关节长按点动：清仿真定时器，并通知 daemon 结束实机 follow 流。 */
   const stopJointJog = useCallback(() => {
     if (jointJogTimerRef.current !== null) {
       clearInterval(jointJogTimerRef.current)
       jointJogTimerRef.current = null
     }
-  }, [])
+    const jog = jointJogRef.current
+    jog.seq += 1
+    if (!jog.running) return
+    jog.running = false
+    void Promise.resolve(armClient.jointJogStop()).catch((err) => {
+      reportError('solo:ops.jointJog', err, { n: jog.joint + 1 })
+    })
+  }, [reportError])
 
   /**
-   * 关节长按点动：按住期间按固定节拍把同一关节的目标推进 0.3%，每条 movej 都带
-   * `supersede` 接管上一条。速度取全局滑条与 10% 的较小值，所以无论滑条拉多高，
-   * 点动都不会超过额定速度的 10%。
-   *
+   * 关节长按点动。实机由 daemon 以 100Hz `joint_follow` 推目标并保持跟随；
+   * 速度取全局滑条与 10% 的较小值，所以无论滑条拉多高，点动都不会超过额定速度的 10%。
    * 仿真模式只推进前端虚拟姿态，不下发任何指令。
    */
   const startJointJog = useCallback((key: number, sign: 1 | -1) => {
@@ -784,27 +801,19 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
       return
     }
 
-    let current = [...displayPct]
     const speed = Math.min(JOINT_JOG_SPEED, s.speed / 100)
-    const tick = () => {
-      const next = current.map((v, i) =>
-        i === key ? Math.min(100, Math.max(0, v + sign * JOINT_JOG_STEP_PCT)) : v,
-      )
-      if (next[key] === current[key]) {
-        stopJointJog()
-        return
-      }
-      current = next
-      dispatchJointTarget(
-        next,
-        () => armClient.movej(next.map((v, i) => toRad(v, i)), speed, { supersede: true }),
-        'solo:ops.jointJog',
-        { n: key + 1 },
-      )
-    }
-    tick()
-    jointJogTimerRef.current = setInterval(tick, JOINT_JOG_INTERVAL_MS)
-  }, [s.real, s.speed, connected, enableOn, displayPct, jointPct, dispatchJointTarget, t, toRad, stopJointJog])
+    const jog = jointJogRef.current
+    const seq = ++jog.seq
+    jog.running = true
+    jog.joint = key
+    void Promise.resolve(armClient.jointJogStart(key, sign, speed))
+      .catch((err) => {
+        if (jog.seq === seq) reportError('solo:ops.jointJog', err, { n: key + 1 })
+      })
+      .finally(() => {
+        if (jog.seq === seq) jog.running = false
+      })
+  }, [s.real, s.speed, connected, enableOn, jointPct, reportError, t, stopJointJog])
 
   // 失能/断线/故障时不许继续按住；组件卸载也要清掉定时器。
   useEffect(() => {
@@ -823,6 +832,11 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
   const cartesianZeroGravityBlocked =
     s.real && (realMode === '零重力' || broadcastMode === '零重力')
   const realFaulted = realJointFault || realStateFault
+
+  // 广播进入零重力时取消在途刷新，即使之后又切回位置模式也不能补发。
+  useLayoutEffect(() => {
+    if (cartesianZeroGravityBlocked) readyPoseRequestRef.current += 1
+  }, [cartesianZeroGravityBlocked])
 
   /** 笛卡尔运动前的统一门禁：未连接 / 不支持 / 零重力 / 故障 / 未使能都给明确提示。 */
   const ensureCartesianMotionAllowed = useCallback((): boolean => {
@@ -872,6 +886,7 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
       update({ mode: target, modeIntent: null })
       return Promise.resolve(true)
     }
+    if (target === '零重力') readyPoseRequestRef.current += 1
     update({ mode: target, modeIntent: target })
     const action = target === '零重力' ? armClient.zeroGStart() : armClient.zeroGStop()
     return action.then(
@@ -1201,7 +1216,11 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
     ...metricsState,
 
     speed: s.speed,
-    setSpeed: (v: number) => update({ speed: v }),
+    setSpeed: (v: number) => {
+      // 倍率变了，在途的就绪姿态限位刷新不能按旧倍率下发。
+      if (v !== s.speed) readyPoseRequestRef.current += 1
+      update({ speed: v })
+    },
     /** 运动门禁用的「已使能」：实机要求状态机处于可运行态，故障时仍为假。 */
     enabled: enableOn,
     /** 使能开关用的「驱动带电」：实机只看固件 enabled 位，故障但带电时仍为真。 */
@@ -1278,26 +1297,82 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
     readyPoseSaveBlockedReason,
     saveReadyPose,
     restoreDefaultReadyPose,
-    homeJoints: () => {
+    homeJoints: async () => {
       // 未连接 / 仿真 / 零重力 / 未使能时不要把滑条先拨到目标再静默不动 —— 那会让
       // 操作员以为姿态已经变了。先给提示，再决定要不要下发。
       if (!ensureJointMotionAllowed()) return
-      // 就绪/折叠姿态：自定义姿态（校验通过时）或出厂默认 HOME_JOINTS（按轴数裁剪/补齐）。
-      // 连出厂默认都越出当前软限位时没有可执行目标：拦下下发并把越限轴与范围告诉
-      // 操作员，不能悄悄裁剪成另一个姿态（issue #362）。
-      const target = readyPose.joints
-      if (!target) {
-        toast.warning(describeReadyPoseTargetError(t, readyPose.failure), {
+      // 别的客户端可能改过软限位，挂载时读回的那份已经过期（issue #363）：下发前
+      // 重新读回当前软限位，再用新限位重新解析/校验就绪姿态。读不到或期间连接/
+      // 轴数/实机模式、姿态、倍率、零重力/使能/故障状态变了就拦下这次下发。
+      const request = ++readyPoseRequestRef.current
+      const context = armContextRef.current
+      const poseVersion = readyPoseVersionRef.current
+      const seqAtCall = jointDispatchSeq.current
+      // 立即撤销旧排队项，保留在途目标，刷新期间的新拖动仍由原泵处理。
+      if (jointQueued.current) {
+        jointQueued.current = null
+        setPendingJoints(jointSent.current)
+      }
+      const isStale = () => {
+        const latest = armContextRef.current
+        return (
+          !readyPoseMountedRef.current ||
+          request !== readyPoseRequestRef.current ||
+          readyPoseVersionRef.current !== poseVersion ||
+          jointDispatchSeq.current !== seqAtCall ||
+          latest.connected !== context.connected ||
+          latest.conn !== context.conn ||
+          latest.jointCount !== context.jointCount ||
+          latest.real !== context.real
+        )
+      }
+      let raw: unknown
+      try {
+        raw = await armClient.getJointParams()
+      } catch (err) {
+        if (isStale()) return
+        console.warn('get_joint_params failed; blocking ready-pose move', err)
+        toast.warning(t('solo:controlBar.readyPoseLimitRefreshFailed'), {
+          id: 'solo-ready-pose-limits-refresh-failed',
+        })
+        return
+      }
+      if (isStale()) return
+      const fresh = normalizeLimits(raw)
+      if (!fresh || fresh.length < context.jointCount) {
+        toast.warning(t('solo:controlBar.readyPoseLimitRefreshFailed'), {
+          id: 'solo-ready-pose-limits-refresh-failed',
+        })
+        return
+      }
+      setJointLimits(fresh)
+      // 就绪/折叠姿态：按最新软限位重新解析（自定义越限时回退出厂默认）。
+      // 连出厂默认都越出当前软限位时没有可执行目标：拦下下发并把越限轴与范围
+      // 告诉操作员，不能悄悄裁剪成另一个姿态（issue #362）。
+      const resolved = resolveReadyPose(storedReadyPose, context.jointCount, fresh)
+      if (resolved.joints === null) {
+        toast.warning(describeReadyPoseTargetError(t, resolved.failure), {
           id: 'solo-ready-pose-target-invalid',
         })
         return
       }
+      const checked = validateReadyPose(resolved.joints, context.jointCount, fresh)
+      if (!checked.ok) {
+        toast.warning(describeReadyPoseTargetError(t, checked), {
+          id: 'solo-ready-pose-target-invalid',
+        })
+        return
+      }
+      const target = checked.joints
       // 就绪姿态本身也要在滑条上保持到落地：它和滑条松手一样是 supersede 接管，
       // 不能只写一下 jointPct 就被下一帧广播盖回实测（review finding）。
       // ⚠ 这里**只**发这条运动的倍率，不写固件调速器：后者是全局且持续的上限，
       // 回零/就绪姿态顺手写它会让之后的滑条被一个看不见的上限夹住（issue #236）。
       dispatchJointTarget(
-        target.map((rad, i) => toPct(rad, i)),
+        target.map((rad, i) => {
+          const lim = fresh[i] ?? JOINT_LIMITS[i] ?? { min: -Math.PI, max: Math.PI }
+          return Math.min(100, Math.max(0, ((rad - lim.min) / (lim.max - lim.min)) * 100))
+        }),
         () => armClient.movejSync(target, s.speed / 100, { supersede: true }),
         'solo:controlBar.readyPose',
       )
@@ -1366,7 +1441,7 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
       // 只认界面当前这根滑条：目标长度 = 这台臂的轴数，不再多发内置 7 轴的残余。
       // 其余轴取实测还是取在途目标由 `jointTargetFrom` 决定：已经到位的不把旧目标
       // 带进新命令，还在动的继续朝它在途目标走（issue #281）。
-      const next = jointTargetFrom(jointPct, jointSent.current, key, clamped)
+      const next = jointTargetFrom(jointPct, jointSent.current?.pct ?? null, key, clamped)
       if (connected && s.real) {
         dispatchJointTarget(
           next,
@@ -1381,7 +1456,7 @@ export function useSoloState(options: UseSoloStateOptions = {}) {
           true,
           // 排队期间实测可能已经变了（上一条超时/停下）：发送前用最新的
           // 实测与在途目标重建其余轴，别把上一条没走到的目标带进来。
-          () => jointTargetFrom(jointMeasured.current, jointSent.current, key, clamped),
+          () => jointTargetFrom(jointMeasured.current, jointSent.current?.pct ?? null, key, clamped),
         )
       } else {
         // 仿真/未连接：只更新虚拟姿态（纯前端），不向真机下发任何指令。

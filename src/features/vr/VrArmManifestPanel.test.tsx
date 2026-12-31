@@ -146,6 +146,26 @@ describe('VR 臂映射卡', () => {
     expect(save).toHaveBeenCalledWith({ armA: '/dev/ttyUSB0' }, {})
   })
 
+  it('两条臂都改了 → 两张表一起送，桥按臂分别落盘', () => {
+    const save = vi.fn()
+    render(<VrArmManifestPanel v={viewOf({
+      rows: [row(), row({ arm: 'armB', side: 'right', device: '/dev/serial/by-id/usb-B' })],
+      save,
+    })} />)
+
+    fireEvent.change(screen.getByTestId('manifest-input-device-armA'), {
+      target: { value: '/dev/ttyUSB0' },
+    })
+    fireEvent.change(screen.getByTestId('manifest-input-device-armB'), {
+      target: { value: '/dev/ttyUSB1' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: '保存到桥' }))
+
+    expect(save).toHaveBeenCalledWith(
+      { armA: '/dev/ttyUSB0', armB: '/dev/ttyUSB1' }, {},
+    )
+  })
+
   it('只改夹爪的口也一样能存，而且只送夹爪那张表', () => {
     const save = vi.fn()
     render(<VrArmManifestPanel v={viewOf({ save })} />)
